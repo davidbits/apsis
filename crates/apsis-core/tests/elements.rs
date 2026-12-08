@@ -6,7 +6,7 @@ use apsis_core::{frame::FrameId, state::CartesianState};
 use hifitime::Epoch;
 use nalgebra::Vector3;
 use proptest::prelude::*;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 const MU_VALLADO: f64 = 398600.4418e9;
 const MU: f64 = 3.986e14;
@@ -91,6 +91,8 @@ fn singular_cases_follow_vallado_conventions() {
         (in_plane(x, y, 1e7, 0.3, 1.2, 0.5), 0.3, 0.0, 0.0, 1.2, 0.5),
         (in_plane(x, y, 7e6, 0.0, 0.0, 2.0), 0.0, 0.0, 0.0, 0.0, 2.0),
         (in_plane(nt, qt, 2.4e7, 0.3, 0.4, 0.5), 0.3, tiny, 0.0, raan + 0.4, 0.5),
+        // Retrograde: periapsis at 135 deg counterclockwise from x is 225 deg about h = -z.
+        (in_plane(x, -y, 2.4e7, 0.3, 1.25 * PI, 0.5), 0.3, PI, 0.0, 1.25 * PI, 0.5),
     ];
     for (s, e, i, raan, w, nu) in cases {
         let k = to_keplerian(&s, MU);
@@ -102,6 +104,9 @@ fn singular_cases_follow_vallado_conventions() {
         // The conventions define these as exact zeros.
         assert!(i > 1e-11 || k.raan == 0.0, "equatorial raan");
         assert!(e != 0.0 || k.arg_periapsis == 0.0, "circular arg_periapsis");
+        let back = to_cartesian(&k, MU, epoch(), FRAME);
+        assert_vec_close(back.position, s.position, 1e-9);
+        assert_vec_close(back.velocity, s.velocity, 1e-9);
     }
 }
 
