@@ -5,7 +5,7 @@
 
 use apsis_core::ephemeris::{Ephemeris, EphemerisError};
 use apsis_core::force::{ForceModel, PointMass, Segment, ThirdBody};
-use apsis_core::propagator::{Integrator, Method, propagate};
+use apsis_core::propagator::{Integrator, Method, PropagationError, propagate};
 use apsis_core::{frame::FrameId, state::CartesianState};
 use hifitime::Epoch;
 use nalgebra::{Vector3, Vector6};
@@ -154,4 +154,33 @@ fn the_same_n_body_propagation_twice_is_bit_identical() {
     let start = state(FrameId::EARTH_J2000, &reference);
     let run = || propagate(&start, &forces(&ephemeris, 399, &[10, 301]), &dop853(), 7.0 * 86400.0);
     assert_eq!(run().expect("propagates"), run().expect("propagates"));
+}
+
+fn year_1700() -> Epoch {
+    Epoch::from_gregorian_utc_at_midnight(1700, 1, 1)
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn third_body_outside_the_kernel_makes_the_acceleration_nan() {
+    let third = ThirdBody::new(ephemeris(), 301).expect("GM known");
+    let segment = Segment { epoch: year_1700(), frame: FrameId::EARTH_J2000 };
+    let mut a = Vector3::new(1.0, 2.0, 3.0);
+    third.accelerate(&segment, 0.0, &Vector6::new(7e6, 0.0, 0.0, 0.0, 7.5e3, 0.0), &mut a);
+    assert!(a.iter().all(|x| x.is_nan()), "{a:?}");
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn propagation_outside_the_kernel_is_step_size_underflow() {
+    let start = CartesianState {
+        epoch: year_1700(),
+        frame: FrameId::EARTH_J2000,
+        position: Vector3::new(7e6, 0.0, 0.0),
+        velocity: Vector3::new(0.0, 7.5e3, 0.0),
+    };
+    // Fixed step: an adaptive method turns the NaN into a NaN step and panics in `Duration::from_seconds`.
+    let rk4 = Integrator { method: Method::Rk4 { step: 60.0 }, max_steps: 1_000 };
+    let got = propagate(&start, &forces(&ephemeris(), 399, &[301]), &rk4, 600.0);
+    assert_eq!(got, Err(PropagationError::StepSizeUnderflow));
 }
