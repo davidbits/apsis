@@ -1,0 +1,30 @@
+title = "Scenario loading in apsis-io"
+agent = "implementer"
+owns = ["crates/apsis-io/Cargo.toml", "crates/apsis-io/src/scenario.rs", "crates/apsis-io/src/lib.rs"]
+max_lines = 230
+tests = "T-0034"
+goal = """
+Implement the versioned TOML scenario loader of ADR 0009 in a new module `crates/apsis-io/src/scenario.rs`,
+against the reference tests in `crates/apsis-io/tests/scenario.rs` and the fixture `scenarios/leo-24h.toml`,
+which task T-0034 wrote and you cannot edit. Start your branch on those tests as the `worker-report` skill says.
+Read `docs/adr/0009-scenario-schema.md` in full (the Decision, the example, the rejection paragraph, Rejected)
+and `crates/apsis-core/src/{state,elements,time,propagator,maneuver,force}.rs`. The public API is exactly the
+stub `tasks/T-0035.stub/crates/apsis-io/src/scenario.rs`: keep every item, derive and doc comment, drop its
+`#![allow(..)]` line and stub wording, replace the bodies. Make `crates/apsis-io/Cargo.toml` and `src/lib.rs`
+equal to the stub's copies (`nalgebra` moves to `[dependencies]`; `pub mod scenario;`).
+
+Decided by the ADR: a private serde mirror of the file with `deny_unknown_fields` on every table and externally
+tagged enums; a lenient first parse that reads `schema` alone so a version error wins over any other; then
+checks in the order the rejection paragraph lists them, each returning `Invalid { key, reason }` or
+`Time { key, source }` with the key as the file spells it (`maneuvers[0].epoch_utc`); degrees to radians on
+entry; Keplerian input converted with `elements::to_cartesian`; the integrator checked by constructing
+`Propagator::new`; datasets resolved with `dataset::locate`. The prototype that parsed the example is under
+`/home/davidyoung/claude-scratch/apsis-T-0021/` (read it; do not copy what the ADR did not keep).
+If a reference test looks wrong, report `BLOCKED` with the test name and your evidence.
+"""
+accept = [
+  "every test in crates/apsis-io/tests/scenario.rs passes, unmodified",
+  "the public API equals the stub item for item; crates/apsis-io/Cargo.toml and lib.rs equal the stub's copies",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0035",
+]
