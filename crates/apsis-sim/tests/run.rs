@@ -137,10 +137,11 @@ fn burn_on_a_sample_epoch_is_in_that_sample_and_not_the_one_before() {
 #[test]
 fn same_epoch_burns_apply_in_input_order_each_to_the_previous_result() {
     let rtn = |dv| burn(secs(600), Axes::Rtn, dv);
-    let [a, b] = [rtn([0.0, 10.0, 0.0]), rtn([10.0, 0.0, 0.0])];
+    let [a, b] = [rtn([0.0, 10.0, 0.0]), rtn([0.0, 0.0, 10.0])];
     let (in_order, swapped) = (at_10(&[a, b]), at_10(&[b, a]));
     assert!(matches(&in_order, &[a, b]) && matches(&swapped, &[b, a]));
-    // The second burn's RTN axes follow the first's result, so the orders differ by about 1e-2 m/s.
+    // A radial burn would commute with the transverse one. A normal one tilts the transverse axis by
+    // dv_N / v, so the orders differ by dv_T * dv_N / v = 100 / 7.6e3 = 1.3e-2 m/s; assert a tenth of it.
     assert!((in_order.velocity - swapped.velocity).norm() > 1e-3);
 }
 
