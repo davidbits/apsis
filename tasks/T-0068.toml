@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-core/tests/nbody.rs",
   "crates/apsis-core/benches/propagation.rs",
 ]
-max_lines = 50
+max_lines = 60
 goal = """
 ADR 0018 (`docs/adr/0018-eclipse-detection.md`) takes body radii from NAIF's `pck00011.tpc`, now pinned as the
 dataset `pck00011` (the gate sets `APSIS_DATASET_PCK00011` to its path, as it does for the other datasets).
