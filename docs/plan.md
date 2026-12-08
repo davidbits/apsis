@@ -117,7 +117,12 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-Nothing is dispatched. Start with the first item under Next.
+- T-0044 (architect): ADR 0013 entity and component model.
+- T-0045 (architect): ADR 0014 Lambert targeting, crate or hand-written (`library-first`); the test and model
+  pair follows it, and its model task owns `lib.rs`.
+- T-0046 (test-author), then T-0047 (numerics-engineer): `EventFunction` and `Propagator::locate`. Lead decision:
+  the trait lives in `propagator.rs`, so no task needs `lib.rs`; event functions such as eclipses go in
+  `apsis_core::event` later. Sign-change and far-side conventions are in both contracts.
 
 ## Next
 
