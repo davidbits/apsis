@@ -179,6 +179,8 @@ extended-precision reference on the pinned DE440 kernel.
   rejected. Lead decisions: `Event::apply` is removed (the run matches on the event); overlap is judged on
   `start + duration`, not depletion; `propellant_mass` in a sample during a burn is the segment-start value
   (ADR 0016's rule, documented on `RunCheckpoint::world`).
+- T-0060 (architect): ADR 0018 eclipse detection: shadow geometry, source of body radii, step bound, and a
+  reference (CSPICE `gfoclt` or a closed form), prototype capped at two orbits.
 
 ## Next
 
