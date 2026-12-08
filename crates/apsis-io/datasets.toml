@@ -23,3 +23,11 @@ retrieved = 2026-12-08T14:09:00Z
 sha256 = "678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b"
 size_bytes = 5257
 licence = "NAIF rules of use: free use, unmodified redistribution (naif.jpl.nasa.gov/naif/rules.html)"
+
+[pck00011]
+url = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc"
+version = "pck00011.tpc, NAIF 2022-12-27, IAU WGCCRE 2015 sizes and orientations"
+retrieved = 2026-12-08T19:32:43Z
+sha256 = "3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"
+size_bytes = 131226
+licence = "NAIF rules of use: free use, unmodified redistribution (naif.jpl.nasa.gov/naif/rules.html)"

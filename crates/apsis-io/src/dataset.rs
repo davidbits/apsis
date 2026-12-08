@@ -139,9 +139,12 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn manifest_parses_with_the_three_pinned_datasets() {
+    fn manifest_parses_with_the_four_pinned_datasets() {
         let manifest = manifest();
-        assert_eq!(manifest.keys().collect::<Vec<_>>(), ["de440s", "gm_de440", "naif0012"]);
+        assert_eq!(
+            manifest.keys().collect::<Vec<_>>(),
+            ["de440s", "gm_de440", "naif0012", "pck00011"]
+        );
         for d in manifest.values() {
             let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
             assert!(d.sha256.len() == 64 && d.sha256.chars().all(hex));
