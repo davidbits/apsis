@@ -9,8 +9,11 @@ use anyhow::{Result, bail};
 use crate::{arch, log_dir};
 
 const TAIL_LINES: usize = 40;
+/// The leading steps that need no compiling: fmt, typos, markers.
+const TEXT_STEPS: usize = 3;
 
-pub fn run(root: &Path, package: Option<&str>) -> Result<()> {
+/// Runs the gate; with `compiles` false, only the steps a branch of not yet compilable tests can pass.
+pub fn run(root: &Path, package: Option<&str>, compiles: bool) -> Result<()> {
     let scope = package.map_or_else(|| vec!["--workspace"], |p| vec!["--package", p]);
     let steps: [(&str, Vec<&str>); 9] = [
         ("fmt", vec!["cargo", "fmt", "--all", "--check"]),
@@ -32,7 +35,7 @@ pub fn run(root: &Path, package: Option<&str>) -> Result<()> {
     fs::create_dir_all(log_dir(root))?;
     arch::check(root)?;
     println!("ok   arch");
-    for (name, argv) in steps {
+    for (name, argv) in steps.into_iter().take(if compiles { usize::MAX } else { TEXT_STEPS }) {
         step(root, name, &argv)?;
         println!("ok   {name}");
     }

@@ -24,14 +24,14 @@ enum Cli {
     Verify,
     /// Mutation-test the Rust code changed on the current task branch.
     Mutants,
-    /// Rebase a task branch onto main, verify it, fast-forward main and clean up.
+    /// Rebase a task branch (and the test task it is stacked on) onto main, verify, fast-forward, clean up.
     Merge { id: String },
 }
 
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().context("xtask has no parent")?;
     match Cli::parse() {
-        Cli::Check { package } => check::run(root, package.as_deref()),
+        Cli::Check { package } => check::run(root, package.as_deref(), true),
         Cli::Staged => task::staged(root),
         Cli::Verify => task::verify(root),
         Cli::Mutants => task::mutants(root),
