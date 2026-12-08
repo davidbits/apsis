@@ -16,5 +16,6 @@
 
 pub mod elements;
 pub mod frame;
+pub mod kepler;
 pub mod state;
 pub mod time;
