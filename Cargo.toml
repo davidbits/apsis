@@ -10,6 +10,9 @@ publish = false
 
 # Every third-party dependency is declared here once; crates inherit with `workspace = true`.
 [workspace.dependencies]
+hifitime = "=4.3.2"
+nalgebra = { version = "=0.35.0", features = ["serde-serialize"] }
+serde = { version = "=1.0.229", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
