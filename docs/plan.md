@@ -2,21 +2,169 @@
 
 The lead keeps this file current: update it after every merge.
 
+## How to use this plan
+
+- The roadmap covers the whole scope of Apsis. Phases and items come from `BRIEF.md` and are a guideline:
+  reorder, merge or replace them through an ADR. The binding rules in `CLAUDE.md` are not negotiable.
+- Work the earliest unfinished phase. Turn its unchecked items into task contracts, as many at once as have
+  disjoint owned paths. Later phases stay as items until their phase starts.
+- Each item names its validation reference. A physical model is two tasks: reference tests, then the model.
+- A phase is done when its milestone runs as an automated test in the gate. Tick items as they merge, and
+  record anything learned that changes a later phase.
+
 ## Done
 
 - Tooling: workspace, `xtask` gate and merge train, hooks, agents, skills.
-- T-0001: `crates/apsis-core` scaffolded (empty lib, lowest layer in `layers.toml`); workspace members include `crates/*`. Dry run of the dispatch loop.
+- T-0001: `crates/apsis-core` scaffolded (empty lib, lowest layer in `layers.toml`); workspace members include
+  `crates/*`. Dry run of the dispatch loop.
 
-## Next
+## Roadmap
 
-1. **ADR: crate layout and layering** (`architect`). Start from `BRIEF.md` sections 17, 18 and 20; adopt it
-   only if nothing simpler scales. Output: the ADR, then the lead fills in `layers.toml`.
-2. **ADR: ODE integration** (`architect`). Needs RK4, adaptive Dormand-Prince, dense output and event
-   detection (eclipse, burn start and stop, sphere-of-influence change). Prototype candidates on a Kepler orbit.
-3. **ADR: ephemeris, frames and time** (`architect`). Boundary between `anise`, `hifitime` and `satkit`;
-   one owner per concern.
-4. **First vertical slice** (`BRIEF.md` section 20): load a scenario, propagate 24 h, execute a scheduled
-   maneuver, export the trajectory, validate against a reference, benchmark. Reference tests come before each model.
+### Phase 1 - Simulation core
+
+Decisions first, then the first vertical slice, then the rest of the core.
+
+- [ ] ADR: crate layout and layering (`architect`). Start from `BRIEF.md` sections 17, 18 and 20; adopt it only
+      if nothing simpler scales. The lead then fills in `layers.toml`.
+- [ ] ADR: ODE integration (`architect`). Needs RK4, adaptive Dormand-Prince, dense output and event detection
+      (eclipse, burn start and stop, sphere-of-influence change). Prototype candidates on a Kepler orbit.
+- [ ] ADR: ephemeris, frames and time (`architect`). Boundary between `anise`, `hifitime` and `satkit`; one
+      owner per concern.
+- [ ] ADR: units and state representation: `uom` against plain SI `f64` newtypes; how a state carries its frame
+      and epoch.
+- [ ] Core types: Cartesian state, Keplerian elements and conversions. Reference: Vallado worked examples;
+      round-trip property tests.
+- [ ] Time: epochs and time scales, continuous internal time, UTC only at boundaries. Reference: `hifitime` and
+      SPICE leap-second data.
+- [ ] Reference frames: barycentric, body-centred inertial, body-fixed, orbital (RTN, LVLH). Reference: SPICE.
+- [ ] Analytical two-body propagation. Reference: analytical Kepler solution; energy and momentum conservation.
+- [ ] Numerical integration: fixed-step RK4 and adaptive Dormand-Prince behind one propagator interface.
+      Reference: convergence order against the Kepler solution.
+- [ ] Composable force models as traits; point-mass gravity first.
+- [ ] Impulsive maneuver. Reference: Hohmann transfer delta-v, Vallado.
+- [ ] Scenario loading from TOML with a versioned schema.
+- [ ] Trajectory export: CSV and a versioned binary format.
+- [ ] Headless CLI: `apsis run` and `apsis validate`.
+- [ ] **First vertical slice** (`BRIEF.md` section 20): load a scenario, propagate 24 h, execute a scheduled
+      maneuver, export the trajectory, validate against a reference, benchmark.
+- [ ] Dataset management: manifests with source, version, retrieval time, validity, SHA-256 and licence;
+      `cargo xtask` download with pinned, cached, offline use.
+- [ ] Ephemerides through `anise`: Sun, planets, major moons; immutable and shared by `Arc`. Reference: SPICE.
+- [ ] N-body propagation with third-body gravity. Reference: published reference trajectories, GMAT or Orekit.
+- [ ] Simulation clock (`Realtime`, `Accelerated`, `Unbounded`) and deterministic event scheduler; simulation
+      time, wall time, step size and output rate independent. Reference: deterministic replay.
+- [ ] Criterion benchmarks for propagation, reporting simulated seconds per wall second with hardware, scenario,
+      models and tolerances stated.
+
+**Milestone:** Earth-orbit and interplanetary trajectories propagate to within stated tolerance of reference
+solutions, in the gate.
+
+### Phase 2 - Spacecraft and mission engine
+
+- [ ] ADR: entity and component model: a maintained ECS (`hecs`, `bevy_ecs`) against plain structs; immutable
+      vehicle configuration separate from mutable state.
+- [ ] Spacecraft entity with rigid body and mass properties (translation only).
+- [ ] Propulsion: finite-duration burns, thrust and specific impulse, mass depletion. Reference: rocket equation;
+      GMAT finite burn.
+- [ ] Mission events driven by the scheduler: maneuvers, mode changes, commands.
+- [ ] Eclipse detection (umbra and penumbra) as integrator events. Reference: GMAT or Orekit eclipse times.
+- [ ] Ground tracks, line of sight and ground-station access windows. Reference: Orekit access intervals.
+- [ ] Scenario definitions for LEO, GEO, lunar and interplanetary cases; JSON alongside TOML.
+- [ ] World-state snapshot and restore; versioned checkpoint format (`postcard` with a version header).
+- [ ] Replay of a recorded run. Reference: bit-identical output on one platform.
+- [ ] Lambert targeting. Reference: published Lambert test cases (Vallado, Izzo).
+
+**Milestone:** a complete spacecraft mission runs reproducibly without a GUI, and replays identically from a
+checkpoint.
+
+### Phase 3 - High-fidelity environment
+
+- [ ] IERS Earth orientation: polar motion, UT1-UTC, length of day; Bulletin A and B ingestion. Reference: IERS
+      data and SPICE frame transformations.
+- [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008.
+      Reference: EGM reference cases; GMAT or Orekit.
+- [ ] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion (F10.7,
+      Ap). Reference: NRL reference outputs.
+- [ ] Atmospheric drag force model.
+- [ ] Solar radiation pressure with eclipse shadowing.
+- [ ] Ground infrastructure: stations with masks and availability.
+- [ ] Fidelity profiles: named sets of force models and tolerances selectable per scenario and per vehicle.
+- [ ] Minor bodies configurable from kernels.
+
+**Milestone:** high-fidelity Earth-orbit propagation matches GMAT or Orekit over multi-day arcs within stated
+tolerance.
+
+### Phase 4 - Predictive engine
+
+- [ ] Independent branches forked from an immutable snapshot; shared read-only environment; the live simulation
+      is never mutated by a prediction.
+- [ ] Branch modifications: maneuvers, configuration, component failures, schedules, station availability.
+- [ ] Parallel branch execution with `rayon`: bounded pools, cancellation, resource limits.
+- [ ] Prediction versioning and invalidation when the live state updates.
+- [ ] Estimated state type: state, covariance, epoch, frame, provenance.
+- [ ] State-transition matrix and covariance propagation. Reference: finite-difference check; Orekit.
+- [ ] Monte Carlo: parameter sampling with a named seeded generator, deterministic per-branch seeds, stable
+      ordering of aggregated results. Reference: statistical reference distributions.
+- [ ] Sensitivity analysis and statistical aggregation; outputs report uncertainty and model assumptions.
+- [ ] CLI: `apsis predict` and `apsis monte-carlo`.
+- [ ] Performance: prediction latency, steps per second, memory per branch, Monte Carlo throughput, parallel
+      scaling, error against reference; target 100x real time for a representative orbital scenario, then 1000x.
+
+**Milestone:** hundreds of alternative mission futures run and compare faster than real time, reproducibly.
+
+### Phase 5 - Real-time digital twin
+
+- [ ] ADR: service boundary: modular monolith first; what justifies a separate worker or server.
+- [ ] CCSDS Orbit Data Messages: OPM, OMM, OEM read and write. Reference: CCSDS example messages.
+- [ ] SGP4 propagation with explicit TEME handling. Reference: Vallado SGP4 verification vectors.
+- [ ] Public catalogue ingestion from Space-Track or CelesTrak (GP/OMM); never treated as precise ephemerides.
+- [ ] Telemetry ingestion on `tokio`: timestamped, out-of-order, missing and stale data, provenance, connection
+      recovery, historical replay. The physics engine never depends on the network.
+- [ ] Measurement models and updates; extended and unscented Kalman filters. Reference: Orekit orbit
+      determination; filter consistency tests.
+- [ ] Orbit determination and state reconciliation into the current best estimate.
+- [ ] Continuous predictive execution from the live estimate.
+- [ ] Remote service API: Protobuf and gRPC (`prost`, `tonic`); `apsis serve`.
+
+**Milestone:** a digital twin stays synchronised with a real orbital object from available observations and
+continuously predicts its future state.
+
+### Phase 6 - Vehicle dynamics and launch
+
+- [ ] Six-degree-of-freedom dynamics with quaternion attitude. Reference: Basilisk; torque-free motion and
+      momentum conservation.
+- [ ] Attitude control: reaction wheels and thrusters, actuator limits, sensor noise, control laws.
+- [ ] Subsystems with configurable fidelity: power generation and battery, thermal, communications, data
+      storage, flight-software modes, failures.
+- [ ] Constraint evaluation: power, access, thermal and orbital limits.
+- [ ] Launch vehicles on the same entity model: stages, engines, propellant, changing mass and inertia.
+- [ ] Ascent: thrust curves and throttle, drag, guidance programs, staging, fairing separation, payload
+      deployment, all as scheduled events. Reference: a published ascent trajectory.
+- [ ] Maneuver and mission-plan optimisation.
+
+**Milestone:** a launch-to-orbit-to-operations mission simulates end to end.
+
+### Phase 7 - Native 3D interface
+
+- [ ] ADR: viewer architecture: the viewer consumes snapshots and submits commands; it never owns physical
+      state, and interpolation never touches integration.
+- [ ] Bevy renderer for Solar System, planet-centred and spacecraft views.
+- [ ] Floating origin and camera-relative coordinates over the `f64` state (evaluate `big_space`); true-scale
+      and labelled illustrative modes.
+- [ ] Trajectories, ground tracks, maneuver and thrust vectors, access lines, launch trajectories, uncertainty
+      envelopes.
+- [ ] `egui` controls: simulation speed, scenario branching, event timeline.
+- [ ] Telemetry and analysis plots with `egui_plot`.
+- [ ] NASA imagery assets recorded in dataset manifests; `apsis viewer`.
+
+**Milestone:** the complete platform is operable from the native desktop application.
+
+### Across all phases
+
+- [ ] Numerical reproducibility within stated tolerances across supported platforms.
+- [ ] Optional YAML scenario support.
+- [ ] GitHub Actions workflow mirroring `cargo xtask check`, once the owner creates the remote.
+- [ ] Public Rust API matching the shape in `BRIEF.md` section 12, with a crate-level example per crate.
 
 ## Open tooling decisions
 
