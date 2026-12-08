@@ -1,0 +1,67 @@
+//! Force models summed into one acceleration accumulator.
+
+use crate::frame::FrameId;
+use hifitime::Epoch;
+use nalgebra::{Vector3, Vector6};
+use serde::{Deserialize, Serialize};
+
+/// Integration segment: the epoch of integrator time 0 and the frame of the state.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    /// Epoch of integrator time 0.
+    pub epoch: Epoch,
+    /// Frame of the state vector.
+    pub frame: FrameId,
+}
+
+/// An acceleration source.
+pub trait ForceModel: Send + Sync {
+    /// Adds the acceleration, m/s^2 in `s.frame`, at `s.epoch + t` s for y = [r; v] into `a`.
+    fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>);
+}
+
+/// Point-mass gravity at the frame origin.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PointMass {
+    /// Gravitational parameter, m^3/s^2.
+    pub mu: f64,
+}
+
+impl ForceModel for PointMass {
+    fn accelerate(&self, _: &Segment, _: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
+        let r = y.fixed_rows::<3>(0);
+        *a -= r * (self.mu / r.norm().powi(3));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_relative_eq;
+    const MU: f64 = 3.986004418e14;
+    const G: f64 = 8.134_702_893_877_55; // MU / (7.0e6)^2
+    fn add(n: usize, y: [f64; 6], mut a: Vector3<f64>) -> Vector3<f64> {
+        let s = Segment { epoch: Epoch::from_et_seconds(0.0), frame: FrameId::EARTH_J2000 };
+        let f: Vec<Box<dyn ForceModel>> =
+            (0..n).map(|_| Box::new(PointMass { mu: MU }) as _).collect();
+        for m in &f {
+            m.accelerate(&s, 0.0, &y.into(), &mut a);
+        }
+        a
+    }
+
+    #[test]
+    fn point_mass_matches_hand_values_and_adds_to_the_accumulator() {
+        let r13 = [3.0e6, -4.0e6, 12.0e6].map(|r| -MU * r / 13.0e6_f64.powi(3));
+        let y7 = [7.0e6, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let y13 = [3.0e6, -4.0e6, 12.0e6, 1.0e3, -2.0e3, 3.0e3];
+        for (n, y, a0, want) in [
+            (1, y7, [0.0; 3], [-G, 0.0, 0.0]),
+            (1, y13, [0.0; 3], r13),
+            (2, y7, [1.0, 2.0, 3.0], [1.0 - 2.0 * G, 2.0, 3.0]),
+        ] {
+            let a = add(n, y, Vector3::from(a0));
+            assert_relative_eq!(a.as_slice(), &want[..], max_relative = 1e-15);
+        }
+    }
+}
