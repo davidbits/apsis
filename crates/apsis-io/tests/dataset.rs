@@ -1,6 +1,6 @@
 //! Dataset verification and lookup through the public API.
 
-use apsis_io::dataset::{Dataset, DatasetError, locate, manifest};
+use apsis_io::dataset::{Dataset, DatasetError, cache_dir, locate, manifest};
 use std::{fs, path::PathBuf};
 
 // FIPS 180-2 appendix B.1: SHA-256("abc").
@@ -16,6 +16,7 @@ fn tmp(name: &str) -> PathBuf {
 fn de440s_file_name_and_path() {
     let de440s = &manifest()["de440s"];
     assert_eq!(de440s.file_name(), "de440s.bsp");
+    assert_eq!(de440s.path(), cache_dir().join(&de440s.sha256).join("de440s.bsp"));
 }
 
 #[test]
