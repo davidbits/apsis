@@ -1,0 +1,49 @@
+title = "Reference tests for finite burns in the run"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/burn.rs", "crates/apsis-sim/Cargo.toml"]
+max_lines = 230
+goal = """
+Write the tests that define correct for finite burns scheduled in a run, which task T-0059 will implement in
+`crates/apsis-sim/src/{run,schedule}.rs`. The specification is ADR 0016
+(`docs/adr/0016-propulsion-and-mass.md`, Decision paragraph: the parts about `Event`, the stop, the checkpoint
+and the propellant) on top of ADR 0015. The exact API is the stub
+`tasks/T-0059.stub/crates/apsis-sim/src/{run,schedule}.rs`: `Event::Burn(SpacecraftId, FiniteBurn)`,
+`SpacecraftCheckpoint::burn_stop`, and `Event::apply` removed. `cargo xtask verify` compiles and lints your
+test against the stub; the tests cannot run until T-0059 exists. Read `crates/apsis-sim/tests/run.rs` for house
+style and helpers worth copying, `crates/apsis-core/src/maneuver.rs` (`Thrust`, `FiniteBurn`, `FiniteBurn::stop`)
+and `crates/apsis-core/tests/burn.rs`. In `crates/apsis-sim/Cargo.toml` add only `approx.workspace = true` under
+`[dev-dependencies]` if you compare floats with a tolerance. The file needs a `//!` line.
+
+Semantics, decided:
+- A burn event applies at its `start`: the stop is fixed once as `burn.stop(propellant_mass)` with the
+  propellant at that moment, and kept in `SpacecraftCheckpoint::burn_stop`. From then the spacecraft's
+  segments carry `thrust = Some(burn.thrust)` and end at the earliest of its next event, the stop and `end`.
+- A segment starts with `mass = dry_mass + propellant_mass`. Only the end of a thrusting segment writes
+  `propellant_mass = (propellant_mass - mass_flow * dt).max(0.0)`, `dt` being that segment's length in
+  seconds as the propagator took it. So `propellant_mass` in a sample taken during a burn is the value at the
+  start of the current segment; after the stop it is final. Coasting never changes it.
+- An impulsive maneuver during a burn ends the thrusting segment (propellant written) and the burn goes on
+  in the next segment with the same stop. Impulsive maneuvers use no propellant.
+- A burn with no propellant (stop == start) does nothing; a burn cut by `end` thrusts until `end`.
+- `InvalidPlan`: two burns of one spacecraft where the later starts before the earlier's `start + duration`
+  (depletion is not considered), and a burn on a spacecraft whose `dry_mass` is not positive.
+- Other spacecraft are undisturbed, bit for bit (ADR 0015); resume is bit-identical, also mid-burn.
+
+Reference, independent of the run: the same arcs chained through `apsis_core::propagator::propagate`, which is
+validated against the rocket equation and an extended-precision integration (`crates/apsis-core/tests/burn.rs`):
+coast to the burn start, thrust to the stop with the segment's mass, coast to the epoch. With the same
+integrator and the same segment boundaries the run's state at a segment end is bit-identical to the chain's;
+state that in a comment and assert `==` on bit patterns there. Samples inside a segment come from dense output:
+compare them to a chain ended at the sample epoch within a tolerance you derive and state. Use ADR 0016's case
+where you can: 400 N, isp 300 s, dry mass 800 kg, propellant 200 kg, the LEO of `tests/run.rs`, DOP853.
+"""
+accept = [
+  "one burn inside the run: the final orbit is bit-identical to the chained propagate reference; final propellant equals initial minus mass_flow times the burn seconds to 1e-12 kg; samples before the start are bit-identical to a run without the burn",
+  "samples during and after the burn match the chain ended at the sample epoch within the stated tolerance; propellant in a sample during the burn is the segment-start value and after the stop the final value",
+  "depletion: a burn asking 2000 s with 200 kg stops at FiniteBurn::stop (burn_stop in the checkpoint taken during the burn equals it), final propellant is exactly 0.0, and the orbit after equals the chain with the thrust arc ending at that stop",
+  "a maneuver during a burn: the final orbit is bit-identical to the chain coast, thrust, impulse, thrust (with the mass after the first thrust arc), coast; the burn's stop is unchanged by the maneuver",
+  "edges: a burn with zero propellant leaves the run bit-identical to one without it; a burn cut by `end` thrusts until `end` and writes the propellant used until then; a burn starting on a sample epoch is not in that sample's orbit",
+  "independence and resume: in a two-spacecraft world the spacecraft without the burn is bit-identical to its run alone; a run resumed from the checkpoint taken after every sample, including those during the burn, yields bit-identical samples and final world state",
+  "errors: overlapping burns on one spacecraft and a burn on dry_mass 0.0 are Err(InvalidPlan); the same two burns on two different spacecraft are Ok",
+  "cargo xtask verify passes on task/T-0058",
+]
