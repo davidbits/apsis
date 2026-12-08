@@ -12,14 +12,20 @@ const TAIL_LINES: usize = 40;
 
 pub fn run(root: &Path, package: Option<&str>) -> Result<()> {
     let scope = package.map_or_else(|| vec!["--workspace"], |p| vec!["--package", p]);
-    let steps: [(&str, Vec<&str>); 6] = [
+    let steps: [(&str, Vec<&str>); 9] = [
         ("fmt", vec!["cargo", "fmt", "--all", "--check"]),
         ("typos", vec!["typos"]),
+        ("markers", vec!["sh", "-c", "! git grep -nE 'TODO|FIXME|XXX' -- '*.rs' ':!xtask'"]),
         (
             "clippy",
             [&["cargo", "clippy", "--all-targets"], &scope[..], &["--", "-D", "warnings"]].concat(),
         ),
         ("test", [&["cargo", "nextest", "run", "--no-tests=pass"], &scope[..]].concat()),
+        ("doctest", vec!["cargo", "test", "--doc", "--workspace"]),
+        (
+            "doc",
+            vec!["env", "RUSTDOCFLAGS=-D warnings", "cargo", "doc", "--no-deps", "--workspace"],
+        ),
         ("deny", vec!["cargo", "deny", "check"]),
         ("shear", vec!["cargo", "shear"]),
     ];
@@ -34,7 +40,7 @@ pub fn run(root: &Path, package: Option<&str>) -> Result<()> {
 }
 
 /// Runs one step with output captured to its log; on failure prints the log tail.
-fn step(root: &Path, name: &str, argv: &[&str]) -> Result<()> {
+pub fn step(root: &Path, name: &str, argv: &[&str]) -> Result<()> {
     let log = log_dir(root).join(format!("{name}.log"));
     let wrap = std::env::var("XTASK_WRAP").unwrap_or_default();
     let mut argv = wrap.split_whitespace().chain(argv.iter().copied());
