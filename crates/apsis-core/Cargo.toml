@@ -12,3 +12,8 @@ workspace = true
 hifitime.workspace = true
 nalgebra.workspace = true
 serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+approx.workspace = true
+proptest.workspace = true
