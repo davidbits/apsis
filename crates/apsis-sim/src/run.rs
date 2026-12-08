@@ -292,3 +292,40 @@ impl<'a> Run<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{SpacecraftConfig, SpacecraftState};
+    use apsis_core::maneuver::{Axes, FiniteBurn};
+    use apsis_core::{force::PointMass, frame::FrameId, propagator::Method};
+    use hifitime::Unit;
+
+    #[test]
+    fn a_burn_checks_the_dry_mass_of_its_own_spacecraft_only() {
+        let epoch = Epoch::from_et_seconds(0.0);
+        let (position, velocity) = ([7.0e6, 0.0, 0.0], [0.0, 7.5e3, 0.0]);
+        let frame = FrameId::EARTH_J2000;
+        let orbit =
+            CartesianState { epoch, frame, position: position.into(), velocity: velocity.into() };
+        let config = [0.0, 1.0].map(|dry_mass| SpacecraftConfig { name: "s".into(), dry_mass });
+        let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0 }; 2];
+        let thrust = Thrust { force: [1.0, 0.0, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
+        let burn = FiniteBurn { start: epoch, duration: Unit::Second * 1, thrust };
+        let plan = |id| Plan {
+            world: World::new(config.clone().into(), WorldState { spacecraft: spacecraft.clone() })
+                .expect("equal lengths"),
+            end: epoch + Unit::Second * 10,
+            output: Unit::Second * 1,
+            integrator: Integrator {
+                method: Method::Dop853 { rtol: 1e-9, atol: 1e-9 },
+                max_steps: 1000,
+            },
+            schedule: Schedule::new(vec![Event::Burn(SpacecraftId(id), burn)]),
+        };
+        let forces: Vec<Vec<Box<dyn ForceModel>>> =
+            (0..2).map(|_| vec![Box::new(PointMass { mu: 3.986e14 }) as _]).collect();
+        assert_eq!(Run::new(plan(0), &forces).err(), Some(RunError::InvalidPlan));
+        assert!(Run::new(plan(1), &forces).is_ok());
+    }
+}
