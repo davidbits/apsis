@@ -18,6 +18,7 @@ pub mod elements;
 pub mod force;
 pub mod frame;
 pub mod kepler;
+pub mod maneuver;
 pub mod propagator;
 pub mod state;
 pub mod time;
