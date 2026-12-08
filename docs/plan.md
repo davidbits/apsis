@@ -34,16 +34,18 @@ The lead keeps this file current: update it after every merge.
   declared; `hifitime`, `nalgebra` and `serde` pinned in the workspace.
 - ADR 0005 (written by the lead): `thiserror` for library errors, `approx` 0.5.1 (the version `nalgebra` uses)
   and `proptest` for tests.
+- T-0007: `time::parse_utc` and `time::format_utc`, the only UTC boundary (`YYYY-MM-DDThh:mm:ss[.f]Z`), returning
+  epochs in `TimeScale::ET`; second 60 is rejected. Checked against SPICE `str2et`.
 - Tooling: stacked test and model tasks (`tests = "<id>"` in the model contract); the first task to use a
   dependency adds it to the workspace, because the gate rejects unused ones.
 
 ## In progress
 
-- T-0007 (`implementer`): UTC boundary parser and formatter in `src/time.rs`; adds `thiserror`, `approx` and
-  `proptest` (ADR 0005).
 - T-0008 (`test-author`) then T-0009 (`implementer`, `tests = "T-0008"`): Keplerian elements, the first stacked
-  pair. Dispatch T-0009 only after T-0007 has merged and `task/T-0008` is rebased onto `main`, because the
-  tests need the dev-dependencies T-0007 adds. Merge with `cargo xtask merge T-0009`.
+  pair. T-0008 is back with its worker after review. Before dispatching T-0009, rebase `task/T-0008` onto
+  `main` (it needs the dev-dependencies T-0007 added). Run `numerics-validator` on T-0009: the Vallado values
+  in the contract are from the lead's memory and agree with an independent recomputation only to about the
+  printed digits. Merge with `cargo xtask merge T-0009`.
 
 ## Roadmap
 
@@ -57,7 +59,7 @@ Decisions first, then the first vertical slice, then the rest of the core.
 - [x] ADR: units and state representation: ADR 0004.
 - [ ] Core types: Cartesian state, Keplerian elements and conversions. Reference: Vallado worked examples;
       round-trip property tests.
-- [ ] Time: epochs and time scales, continuous internal time, UTC only at boundaries. Reference: `hifitime` and
+- [x] Time (T-0007; UT1 waits for Phase 3): epochs and time scales, continuous internal time, UTC only at boundaries. Reference: `hifitime` and
       SPICE leap-second data. Per ADR 0003: epochs in `TimeScale::ET`, never hifitime `TDB` (6.9 us off SPICE);
       the boundary parser rejects second 60 (hifitime reads it as 59); no arithmetic on UTC-scale epochs.
 - [ ] Reference frames: barycentric, body-centred inertial, body-fixed, orbital (RTN, LVLH). Reference: SPICE.
