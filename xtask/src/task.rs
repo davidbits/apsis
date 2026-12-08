@@ -99,12 +99,16 @@ pub fn mutants(dir: &Path) -> Result<()> {
     fs::create_dir_all(&out)?;
     let diff = out.join("branch.diff");
     fs::write(&diff, git(dir, &["diff", "main...HEAD"])? + "\n")?;
-    let (diff, out) = (diff.to_string_lossy(), out.to_string_lossy());
+    let (diff, output) = (diff.to_string_lossy(), out.to_string_lossy());
     check::step(
         dir,
         "mutants",
-        &["cargo", "mutants", "--no-shuffle", "--in-diff", &diff, "--output", &out],
-    )
+        &["cargo", "mutants", "--no-shuffle", "--in-diff", &diff, "--output", &output],
+    )?;
+    // The counts are the evidence a worker reports: `N mutants tested: ... caught, ... unviable`.
+    let log = fs::read_to_string(out.join("mutants.log"))?;
+    println!("{}", log.lines().last().unwrap_or_default());
+    Ok(())
 }
 
 /// Lands `id` on `main`, after the test task it is stacked on, if any.
