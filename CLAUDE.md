@@ -32,6 +32,7 @@ vision and a guideline; decisions live in `docs/adr/`, progress and next steps i
 | Command | Use |
 |---|---|
 | `cargo xtask check [-p <crate>]` | The gate: arch, fmt, typos, markers, clippy, tests, doctests, docs, licences, unused deps. Logs in `target/xtask/`. |
+| `cargo xtask fetch` | Download the pinned datasets into the shared cache; `verify` runs it first. With them the gate runs the data tests. |
 | `cargo xtask mutants` | On a task branch: mutation-test the changed Rust code. |
 | `cargo xtask verify` | On a task branch: scope, size, commit messages, clean tree, then the gate. |
 | `cargo xtask merge <id>` | Lead only: land a task on `main`. |
