@@ -6,7 +6,7 @@ use apsis_core::{frame::FrameId, kepler::propagate, state::CartesianState};
 use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
 use proptest::prelude::*;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 const MU: f64 = 3.986e14;
 const FRAME: FrameId = FrameId { centre: 10, orientation: 1 };
@@ -76,16 +76,63 @@ fn hyperbolas() -> impl Strategy<Value = (CartesianState, f64)> {
         .prop_map(|(a, e, f, angles, dt)| (orbit(a, e, f * (-1.0_f64 / e).acos(), angles), dt))
 }
 
+fn assert_conserved(s: &CartesianState, dt: f64) {
+    let after = propagate(s, MU, dt);
+    let energy = |s: &CartesianState| s.velocity.norm_squared() / 2.0 - MU / s.position.norm();
+    let h = |s: &CartesianState| s.position.cross(&s.velocity);
+    assert_abs_diff_eq!(energy(&after) / energy(s), 1.0, epsilon = 1e-11);
+    assert_abs_diff_eq!(rel(h(&after), h(s)), 0.0, epsilon = 1e-11);
+}
+
+/// Error of the mean anomaly advance over `dt` against `n dt`, `n = sqrt(mu/|a|^3)`, from `to_keplerian`
+/// of both states. Ellipse: `M = E - e sin E`, wrapped to +-pi. Hyperbola: `M = e sinh F - F`, relative to
+/// `1 + |n dt|` because rounding in `nu` grows with `F`.
+fn anomaly_miss(s: &CartesianState, dt: f64) -> f64 {
+    let anomaly = |s: &CartesianState| {
+        let k = to_keplerian(s, MU);
+        let (e, nu) = (k.eccentricity, k.true_anomaly);
+        let half = (if nu > PI { nu - TAU } else { nu }) / 2.0;
+        let m = if e < 1.0 {
+            let ecc = 2.0 * ((1.0 - e).sqrt() * half.sin()).atan2((1.0 + e).sqrt() * half.cos());
+            ecc - e * ecc.sin()
+        } else {
+            let f = 2.0 * (((e - 1.0) / (e + 1.0)).sqrt() * half.tan()).atanh();
+            e * f.sinh() - f
+        };
+        (m, k.semi_major_axis)
+    };
+    let ((m0, a), (m1, _)) = (anomaly(s), anomaly(&propagate(s, MU, dt)));
+    let ndt = (MU / a.abs().powi(3)).sqrt() * dt;
+    let miss = m1 - m0 - ndt;
+    if a > 0.0 { miss.sin().atan2(miss.cos()) } else { miss / (1.0 + ndt.abs()) }
+}
+
+#[test]
+fn hard_cases_conserve_and_advance_the_anomaly() {
+    let angles = [0.5, 1.0, 2.0];
+    let mut cases = vec![
+        (orbit(-3.376279895489961e7, 1.234, 2.216, angles), -1.2965410340300508e4),
+        (orbit(-7.290053720083912e6, 1.744, 0.633, angles), -9.275605693595848e4),
+    ];
+    for e in [0.9, 0.874] {
+        for f in [0.98, 1.0, 1.02, 1.98, 2.0, 2.02] {
+            for nu in [0.5, 3.0] {
+                cases.extend([f, -f].map(|f| (orbit(2e7, e, nu, angles), f * period(2e7))));
+            }
+        }
+    }
+    for (s, dt) in cases {
+        assert_conserved(&s, dt);
+        assert_abs_diff_eq!(anomaly_miss(&s, dt), 0.0, epsilon = 1e-9);
+    }
+}
+
 proptest! {
     #[test]
     fn energy_and_angular_momentum_are_conserved(
         (s, dt) in prop_oneof![ellipses(0.0), hyperbolas()],
     ) {
-        let after = propagate(&s, MU, dt);
-        let energy = |s: &CartesianState| s.velocity.norm_squared() / 2.0 - MU / s.position.norm();
-        let h = |s: &CartesianState| s.position.cross(&s.velocity);
-        assert_abs_diff_eq!(energy(&after) / energy(&s), 1.0, epsilon = 1e-11);
-        assert_abs_diff_eq!(rel(h(&after), h(&s)), 0.0, epsilon = 1e-11);
+        assert_conserved(&s, dt);
     }
 
     #[test]
@@ -104,17 +151,12 @@ proptest! {
     }
 
     #[test]
-    fn mean_anomaly_advances_at_the_mean_motion((s, dt) in ellipses(0.01)) {
-        // Mean anomaly through the eccentric anomaly, E = 2 atan2(sqrt(1-e) sin(nu/2), sqrt(1+e) cos(nu/2)).
-        let mean_anomaly = |s: &CartesianState| {
-            let k = to_keplerian(s, MU);
-            let e = k.eccentricity;
-            let half = k.true_anomaly / 2.0;
-            let ecc = 2.0 * ((1.0 - e).sqrt() * half.sin()).atan2((1.0 + e).sqrt() * half.cos());
-            (ecc - e * ecc.sin(), k.semi_major_axis)
-        };
-        let ((m0, a), (m1, _)) = (mean_anomaly(&s), mean_anomaly(&propagate(&s, MU, dt)));
-        let miss = m1 - m0 - (MU / a.powi(3)).sqrt() * dt;
-        assert_abs_diff_eq!(miss.sin().atan2(miss.cos()), 0.0, epsilon = 1e-9);
+    fn ellipse_mean_anomaly_advances_at_the_mean_motion((s, dt) in ellipses(0.01)) {
+        assert_abs_diff_eq!(anomaly_miss(&s, dt), 0.0, epsilon = 1e-9);
+    }
+
+    #[test]
+    fn hyperbola_mean_anomaly_advances_at_the_mean_motion((s, dt) in hyperbolas()) {
+        assert_abs_diff_eq!(anomaly_miss(&s, dt), 0.0, epsilon = 1e-9);
     }
 }
