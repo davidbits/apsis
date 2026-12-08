@@ -42,7 +42,6 @@ fn solve(state: &CartesianState, mu: f64, dt: f64) -> (CartesianState, usize) {
     let (rn0, sqrt_mu) = (r0.norm(), mu.sqrt());
     let rv = r0.dot(&v0) / sqrt_mu;
     let alpha = 2.0 / rn0 - v0.norm_squared() / mu;
-    let epoch = state.epoch + dt * Unit::Second;
     let mut chi = if alpha > 0.0 {
         sqrt_mu * dt * alpha
     } else {
@@ -75,7 +74,7 @@ fn solve(state: &CartesianState, mu: f64, dt: f64) -> (CartesianState, usize) {
     let f_dot = sqrt_mu * chi * (z * c3 - 1.0) / (r * rn0);
     let g_dot = 1.0 - chi * chi * c2 / r;
     let after = CartesianState {
-        epoch,
+        epoch: state.epoch + dt * Unit::Second,
         position: f * r0 + g * v0,
         velocity: f_dot * r0 + g_dot * v0,
         ..*state
