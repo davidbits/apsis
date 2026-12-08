@@ -1,0 +1,124 @@
+//! Planetary ephemerides and gravitational parameters through `anise` (ADR 0008).
+
+use crate::{frame::FrameId, state::CartesianState};
+use anise::almanac::Almanac;
+use anise::errors::AlmanacError;
+use anise::math::cartesian::CartesianState as AniseState;
+use anise::naif::kpl::{KPLValue, Parameter, parser::parse_file, tpc::TPCItem};
+use anise::prelude::Frame;
+use anise::structure::dataset::DataSetError;
+use hifitime::Epoch;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Planetary ephemerides and gravitational parameters from pinned kernels; share it as `Arc<Ephemeris>`.
+pub struct Ephemeris {
+    almanac: Almanac,
+    /// NAIF id to gravitational parameter, m^3/s^2.
+    gm: BTreeMap<i32, f64>,
+}
+
+/// Why an ephemeris cannot be loaded or queried.
+#[derive(Debug, thiserror::Error)]
+pub enum EphemerisError {
+    /// A kernel could not be loaded.
+    #[error("kernel {path}")]
+    Kernel {
+        /// The kernel file.
+        path: PathBuf,
+        /// The loader's error.
+        source: Box<AlmanacError>,
+    },
+    /// The GM kernel could not be parsed.
+    #[error("GM kernel {path}")]
+    GmKernel {
+        /// The GM kernel file.
+        path: PathBuf,
+        /// The parser's error.
+        source: Box<DataSetError>,
+    },
+    /// The GM kernel has no value for this body.
+    #[error("no GM for NAIF body {0}")]
+    NoGm(i32),
+    /// The kernels do not cover the body, centre or epoch, or the axes need a kernel not loaded.
+    #[error("ephemeris lookup")]
+    Lookup(#[source] Box<AlmanacError>),
+}
+
+/// anise works in km and km/s.
+const KM: f64 = 1e3;
+
+fn anise_frame(frame: FrameId) -> Frame {
+    Frame::new(frame.centre, frame.orientation)
+}
+
+impl Ephemeris {
+    /// Loads the SPK `kernels` and the text GM kernel `gm` (NAIF `gm_de440.tpc`).
+    pub fn load(kernels: &[&Path], gm: &Path) -> Result<Self, EphemerisError> {
+        let almanac = kernels.iter().try_fold(Almanac::default(), |almanac, path| {
+            almanac.load(&path.to_string_lossy()).map_err(|e| EphemerisError::Kernel {
+                path: path.to_path_buf(),
+                source: Box::new(e),
+            })
+        })?;
+        let items = parse_file::<_, TPCItem>(gm, false).map_err(|e| EphemerisError::GmKernel {
+            path: gm.to_path_buf(),
+            source: Box::new(e),
+        })?;
+        let gm = items
+            .into_iter()
+            .filter_map(|(id, item)| match item.data.get(&Parameter::GravitationalParameter) {
+                Some(KPLValue::Float(mu)) => Some((id, mu * 1e9)),
+                _ => None,
+            })
+            .collect();
+        Ok(Self { almanac, gm })
+    }
+
+    /// Gravitational parameter of NAIF `body`, m^3/s^2.
+    pub fn gm(&self, body: i32) -> Result<f64, EphemerisError> {
+        self.gm.get(&body).copied().ok_or(EphemerisError::NoGm(body))
+    }
+
+    /// Geometric state of NAIF `body` relative to `frame.centre` in `frame.orientation` axes, m and m/s.
+    pub fn state(
+        &self,
+        body: i32,
+        frame: FrameId,
+        epoch: Epoch,
+    ) -> Result<CartesianState, EphemerisError> {
+        // SPK segments are in J2000 axes; the observer's axes make anise rotate, or refuse.
+        let target = Frame::new(body, FrameId::EARTH_J2000.orientation);
+        let state = self
+            .almanac
+            .transform(target, anise_frame(frame), epoch, None)
+            .map_err(|e| EphemerisError::Lookup(Box::new(e)))?;
+        Ok(CartesianState {
+            epoch,
+            frame,
+            position: state.radius_km * KM,
+            velocity: state.velocity_km_s * KM,
+        })
+    }
+
+    /// The same state expressed in the frame `to`: another centre, J2000 axes in Phase 1.
+    pub fn transform(
+        &self,
+        state: &CartesianState,
+        to: FrameId,
+    ) -> Result<CartesianState, EphemerisError> {
+        let [r, v] = [state.position / KM, state.velocity / KM];
+        let from =
+            AniseState::new(r.x, r.y, r.z, v.x, v.y, v.z, state.epoch, anise_frame(state.frame));
+        let out = self
+            .almanac
+            .transform_to(from, anise_frame(to), None)
+            .map_err(|e| EphemerisError::Lookup(Box::new(e)))?;
+        Ok(CartesianState {
+            epoch: state.epoch,
+            frame: to,
+            position: out.radius_km * KM,
+            velocity: out.velocity_km_s * KM,
+        })
+    }
+}

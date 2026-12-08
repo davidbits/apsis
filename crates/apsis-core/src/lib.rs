@@ -15,6 +15,7 @@
 //! ```
 
 pub mod elements;
+pub mod ephemeris;
 pub mod force;
 pub mod frame;
 pub mod kepler;

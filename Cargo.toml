@@ -10,6 +10,7 @@ publish = false
 
 # Every third-party dependency is declared here once; crates inherit with `workspace = true`.
 [workspace.dependencies]
+anise = { version = "=0.10.6", default-features = false }
 approx = "=0.5.1"
 csv = "=1.4.0"
 differential-equations = { version = "=0.7.1", features = ["nalgebra"] }
