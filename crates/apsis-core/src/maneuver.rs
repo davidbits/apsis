@@ -89,7 +89,6 @@ pub fn rtn_to_inertial(state: &CartesianState) -> Result<Matrix3<f64>, ManeuverE
     rtn_columns(&state.position, &state.velocity)
 }
 
-/// [`rtn_to_inertial`] for a position and velocity.
 pub(crate) fn rtn_columns(
     position: &Vector3<f64>,
     velocity: &Vector3<f64>,
@@ -114,5 +113,21 @@ impl ImpulsiveManeuver {
             Axes::Rtn => rtn_to_inertial(state)? * self.delta_v,
         };
         Ok(CartesianState { velocity: state.velocity + delta_v, ..*state })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stop_at_exact_depletion_is_start_plus_duration() {
+        // Some of these durations times 1e9 fall just under an integer, so truncating them would stop early.
+        let thrust = Thrust { force: Vector3::x() * G0, isp: 1.0, axes: Axes::Inertial };
+        let start = Epoch::from_et_seconds(0.0);
+        for ms in 1..2000 {
+            let duration = f64::from(ms) * Unit::Millisecond;
+            let stop = FiniteBurn { start, duration, thrust }.stop(duration.to_seconds());
+            assert_eq!(stop, start + duration, "{ms} ms");
+        }
     }
 }
