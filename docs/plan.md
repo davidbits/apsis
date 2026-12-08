@@ -163,7 +163,6 @@ continuously predicts its future state.
 
 - [ ] Numerical reproducibility within stated tolerances across supported platforms.
 - [ ] Optional YAML scenario support.
-- [ ] GitHub Actions workflow mirroring `cargo xtask check`, once the owner creates the remote.
 - [ ] Public Rust API matching the shape in `BRIEF.md` section 12, with a crate-level example per crate.
 
 ## Open tooling decisions
