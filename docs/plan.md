@@ -71,10 +71,13 @@ The lead keeps this file current: update it after every merge.
   every dataset verifies, else prints `skip data`; `verify` (and so `merge`) fetches first. Both kernels are in
   the cache on this machine.
 
+- T-0018, T-0019: impulsive maneuver in `apsis-core::maneuver` (`ImpulsiveManeuver::apply`, `Axes::{Inertial,
+  Rtn}`, `rtn_to_inertial`, columns R, T, N). Validated against Vallado 4e Example 6-1; no missed mutant. First
+  pair built against a stub: the one test defect (a tolerance that omitted the coast-timing term) surfaced when
+  the model ran, not before.
+
 ## In progress
 
-- T-0018 and T-0019, impulsive maneuver pair (stub in `tasks/T-0019.stub/`): model written; the Hohmann test's
-  eccentricity budget omitted the coast-timing term and is back with the test author.
 - T-0020 to T-0023, architect, ADRs 0008 to 0011: ephemeris and frame API, scenario schema, trajectory export
   formats, simulation clock with scheduler and events.
 
@@ -127,7 +130,7 @@ Decisions first, then the first vertical slice, then the rest of the core.
 - [x] Analytical two-body propagation (T-0010, T-0011).
 - [x] Numerical integration: RK4, DOPRI5 and DOP853 behind one propagator interface (T-0016, T-0017).
 - [x] Composable force models as traits; point-mass gravity first (ADR 0006; T-0014).
-- [ ] Impulsive maneuver. Reference: Hohmann transfer delta-v, Vallado.
+- [x] Impulsive maneuver (T-0018, T-0019). Reference: Hohmann transfer delta-v, Vallado.
 - [ ] Scenario loading from TOML with a versioned schema.
 - [ ] Trajectory export: CSV and a versioned binary format.
 - [ ] Headless CLI: `apsis run` and `apsis validate`.
