@@ -184,3 +184,33 @@ fn propagation_outside_the_kernel_is_step_size_underflow() {
     let got = propagate(&start, &forces(&ephemeris(), 399, &[301]), &rk4, 600.0);
     assert_eq!(got, Err(PropagationError::StepSizeUnderflow));
 }
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn adaptive_propagation_outside_the_kernel_is_step_size_underflow() {
+    let start = CartesianState {
+        epoch: year_1700(),
+        frame: FrameId::EARTH_J2000,
+        position: Vector3::new(7e6, 0.0, 0.0),
+        velocity: Vector3::new(0.0, 7.5e3, 0.0),
+    };
+    let forces = forces(&ephemeris(), 399, &[301]);
+    for method in
+        [Method::Dopri5 { rtol: 1e-9, atol: 1e-9 }, Method::Dop853 { rtol: 1e-9, atol: 1e-9 }]
+    {
+        let got = propagate(&start, &forces, &Integrator { method, max_steps: 1_000 }, 600.0);
+        assert_eq!(got, Err(PropagationError::StepSizeUnderflow), "{method:?}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn third_body_at_a_non_finite_offset_makes_the_acceleration_nan() {
+    let third = ThirdBody::new(ephemeris(), 301).expect("GM known");
+    let segment = Segment { epoch: et(EPOCH), frame: FrameId::EARTH_J2000 };
+    for t in [f64::NAN, f64::INFINITY] {
+        let mut a = Vector3::new(1.0, 2.0, 3.0);
+        third.accelerate(&segment, t, &Vector6::new(7e6, 0.0, 0.0, 0.0, 7.5e3, 0.0), &mut a);
+        assert!(a.iter().all(|x| x.is_nan()), "t = {t}: {a:?}");
+    }
+}
