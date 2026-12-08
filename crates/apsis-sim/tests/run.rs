@@ -219,7 +219,7 @@ fn final_state_is_bit_identical_at_any_output_rate() {
 }
 
 /// A run resumed from the checkpoint after every sample gives the straight run's later samples and end.
-fn assert_resumes_identically(p: Plan) {
+fn assert_resumes_identically(p: &Plan) {
     let f = forces(p.world.state().spacecraft.len());
     let (samples, last) = run_world(p.clone());
     assert_eq!(run_world(p.clone()).0, samples, "a fresh run differs");
@@ -241,12 +241,12 @@ fn assert_resumes_identically(p: Plan) {
 #[test]
 fn resume_from_a_checkpoint_after_every_sample_is_bit_identical() {
     // The burn at 7:13:37 lies between samples 43 and 44, so this resumes before, just before and after it.
-    assert_resumes_identically(day_plan(secs(600)));
+    assert_resumes_identically(&day_plan(secs(600)));
 }
 
 #[test]
 fn resume_of_the_prototype_world_is_bit_identical() {
-    assert_resumes_identically(prototype(secs(600), &burns()));
+    assert_resumes_identically(&prototype(secs(600), &burns()));
 }
 
 #[test]
