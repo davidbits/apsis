@@ -1,7 +1,7 @@
 title = "World and spacecraft types in apsis-sim"
 agent = "implementer"
 owns = ["crates/apsis-sim/src/world.rs", "crates/apsis-sim/src/lib.rs"]
-max_lines = 100
+max_lines = 125
 goal = """
 Add the module `crates/apsis-sim/src/world.rs` with the world model of ADR 0013: read
 `docs/adr/0013-entity-and-component-model.md`, whose code block is the exact public API for `SpacecraftId`,
