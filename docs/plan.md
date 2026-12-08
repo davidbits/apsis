@@ -218,15 +218,13 @@ extended-precision reference on the pinned DE440 kernel.
 
 Nothing is running: no open contract, no worktree. The session paused here at the user's request.
 
-
 ## Next
 
 - Eclipse module per ADR 0018, now unblocked (radii, T-0069; sampling, T-0065): `apsis_core::event` (`Discs`,
   `Shadow`, `Eclipse`) as a test-author and numerics-engineer pair, tests against `gfoclt` with the
   light-time-corrected Sun (scripts in `/home/davidyoung/claude-scratch/apsis-T-0060/ref`; `spiceypy` is in the
   T-0032 venv). Its model task owns `apsis-core/src/lib.rs`.
-
-- Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time. Open or queued:
+- Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time.
 - Next to write, disjoint from the eclipse work (`apsis-sim`, `apsis-io`, the CLI):
   - replay of a recorded run, on the snapshot;
   - scenario schema 2 per ADR 0020: unblocked (T-0069 merged); it owns the root `Cargo.toml` (`serde_json`)
