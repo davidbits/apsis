@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SubagentStop: log token use, and hold a worker until its task branch verifies."""
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -14,7 +15,7 @@ def git(directory, *args):
 
 def tokens(transcript):
     total = dict.fromkeys(USAGE_KEYS, 0)
-    for line in Path(transcript).read_text().splitlines():
+    for line in transcript.splitlines():
         usage = (json.loads(line).get("message") or {}).get("usage") or {}
         for key in USAGE_KEYS:
             total[key] += usage.get(key) or 0
@@ -27,7 +28,9 @@ def main():
     main_checkout = Path(git(top, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     branch = git(top, "branch", "--show-current")
 
-    entry = {"agent": event.get("agent_type"), "branch": branch, **tokens(event["agent_transcript_path"])}
+    transcript = Path(event["agent_transcript_path"]).read_text()
+    task = re.search(r"\bT-\d{4}\b", transcript)  # every dispatch prompt starts `Task <id>.`
+    entry = {"agent": event.get("agent_type"), "task": task and task[0], **tokens(transcript)}
     with open(main_checkout / ".claude/ledger.jsonl", "a") as ledger:
         ledger.write(json.dumps(entry) + "\n")
 
