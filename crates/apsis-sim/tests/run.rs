@@ -98,8 +98,8 @@ fn burns() -> [(u32, Burn); 6] {
 }
 
 /// Spacecraft `id`'s burns in epoch order, same-epoch ones in input order.
-fn burns_of(id: u32) -> Vec<Burn> {
-    let mut own: Vec<_> = burns().into_iter().filter(|b| b.0 == id).map(|b| b.1).collect();
+fn burns_of(id: usize) -> Vec<Burn> {
+    let mut own: Vec<_> = burns().into_iter().filter(|b| b.0 as usize == id).map(|b| b.1).collect();
     own.sort_by_key(|b| b.epoch);
     own
 }
@@ -256,13 +256,13 @@ fn prototype_world_matches_each_spacecrafts_chained_solution_at_every_sample_in_
     for (k, s) in (0..).zip(&samples) {
         for (i, sc) in s.spacecraft.iter().enumerate() {
             assert_eq!(sc.orbit.epoch, start() + secs(60) * k);
-            assert!(fits(&sc.orbit, &three()[i], &burns_of(i as u32)), "sample {k} of {i}");
+            assert!(fits(&sc.orbit, &three()[i], &burns_of(i)), "sample {k} of {i}");
         }
     }
     for (i, sc) in last.state().spacecraft.iter().enumerate() {
         assert!(
             sc.orbit.epoch == start() + 24 * Unit::Hour
-                && fits(&sc.orbit, &three()[i], &burns_of(i as u32))
+                && fits(&sc.orbit, &three()[i], &burns_of(i))
         );
     }
 }
@@ -272,7 +272,7 @@ fn each_spacecraft_is_bit_identical_to_the_same_spacecraft_run_alone() {
     let (samples, last) = run_world(prototype(secs(60), &burns()));
     for (i, orbit) in three().iter().enumerate() {
         let own: Vec<_> =
-            burns().into_iter().filter(|b| b.0 == i as u32).map(|b| (0, b.1)).collect();
+            burns().into_iter().filter(|b| b.0 as usize == i).map(|b| (0, b.1)).collect();
         let (alone, end) = run_world(world_plan(&[*orbit], secs(60), 24 * Unit::Hour, &own));
         assert!(track(&samples, i) == track(&alone, 0), "samples of {i}");
         assert_eq!(last.state().spacecraft[i], end.state().spacecraft[0], "end of {i}");
