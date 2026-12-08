@@ -17,7 +17,8 @@ Workers never add a dependency themselves: report `BLOCKED` with the candidate. 
 
 ## ADR template
 
-`docs/adr/NNNN-short-title.md`, at most one page:
+`docs/adr/NNNN-short-title.md`, at most one page (60 lines). A table or code block the contract asks for
+may follow the Decision paragraph:
 
 ```markdown
 # NNNN. Title
