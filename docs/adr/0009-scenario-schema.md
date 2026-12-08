@@ -30,11 +30,11 @@ pub const SCHEMA: u32 = 1;
 #[derive(Clone, Debug, PartialEq)] // initial: ET, FrameId { central_body.naif_id, frame_orientation }
 pub struct Scenario { pub initial: CartesianState, pub mu: f64 /* m^3/s^2 */, pub forces: Vec<Force>,
     pub integrator: Integrator, pub duration: hifitime::Duration, pub output_step: hifitime::Duration,
-    pub maneuvers: Vec<ImpulsiveManeuver>, pub datasets: BTreeMap<String, PathBuf> } // file order; located
+    pub maneuvers: Vec<ImpulsiveManeuver>, // file order; ADR 0011 schedules them
+    pub datasets: BTreeMap<String, PathBuf> } // sorted by name; paths verified by dataset::locate
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)] pub enum Force { PointMass } // snake_case, deny unknown
 impl Scenario { pub fn force_models(&self) -> Vec<Box<dyn ForceModel>>; } // PointMass { mu }, in order
-pub fn parse(text: &str) -> Result<Scenario, ScenarioError>;
-pub fn load(path: &Path) -> Result<Scenario, ScenarioError>; // read_to_string, then parse
+pub fn load(path: &Path) -> Result<Scenario, ScenarioError>; pub fn parse(text: &str) -> Result<Scenario, ScenarioError>;
 #[derive(Debug, thiserror::Error)] // Toml: syntax, unknown, missing or mistyped key, with line and column
 pub enum ScenarioError { Io { path: PathBuf, source: io::Error }, Toml(#[from] toml::de::Error),
     Version { found: u32 }, Time { key: String, source: TimeError }, // key: "maneuvers[0].epoch_utc"
