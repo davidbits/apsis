@@ -77,7 +77,7 @@ fn run(
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
     let forces = s.force_models();
-    let (start, frame): (hifitime::Epoch, _) = (s.initial.epoch, s.initial.frame);
+    let (start, frame) = (s.initial.epoch, s.initial.frame);
     let plan = Plan {
         initial: s.initial,
         end: start + s.duration,
@@ -88,7 +88,7 @@ fn run(
     let clock = speed.map_or(ClockMode::Unbounded, |factor| ClockMode::Accelerated { factor });
     let mut run = Run::new(plan, &forces)?;
     let began = Instant::now();
-    let mut states: Vec<apsis_core::state::CartesianState> = vec![];
+    let mut states = vec![];
     while let Some(sample) = run.next_sample()? {
         if let Some(at) = clock.release_at(sample.epoch - start) {
             std::thread::sleep(at.saturating_sub(began.elapsed()));
