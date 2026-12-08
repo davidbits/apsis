@@ -184,6 +184,9 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0060 (architect): ADR 0018 eclipse detection: shadow geometry, source of body radii, step bound, and a
   reference (CSPICE `gfoclt` or a closed form), prototype capped at two orbits.
+- T-0061 (architect): ADR 0019 snapshot file format and restore (`postcard`, version header, plan mismatch).
+- T-0062 (architect): ADR 0020 scenario schema 2 (several spacecraft, masses, finite burns, third bodies,
+  datasets, JSON).
 
 ## Next
 
