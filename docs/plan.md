@@ -84,26 +84,35 @@ The lead keeps this file current: update it after every merge.
 - T-0027, T-0028: `apsis-io::trajectory`, CSV and binary write and read, bit-exact round trip.
 - T-0029: `gm_de440` pinned in the manifest and fetched.
 
+- T-0025, T-0026: `time::format_utc` now labels the 36 s before each leap second, and the leap second itself
+  (second 60), correctly; cause is a `hifitime` 4.3.2 defect (leap table keyed by UTC, looked up with TAI).
+  Three validation rounds: all 27 leap seconds match an independent reference; labels before 1972 follow
+  `hifitime`'s table and are documented as not true UTC.
+- T-0030, T-0031: `apsis-sim::run` (`Plan`, `Run`, `RunCheckpoint`): samples from dense output, exact landing on
+  event epochs, bit-identical resume. Known limit: `max_steps` applies per segment and per resume, not per run.
+- T-0032, T-0033: `apsis-core::ephemeris::Ephemeris` through `anise` =0.10.6; 18 CSPICE states reproduced to
+  1e-14 and recomputed independently by the validator.
+- T-0034, T-0035: `apsis-io::scenario` (schema 1) and `scenarios/leo-24h.toml`.
+- T-0036, T-0037: `force::ThirdBody`; force values against 50-digit arithmetic on CSPICE positions; a 7 day
+  geostationary and a 200 day heliocentric trajectory against an order-8 Gauss-Legendre reference in extended
+  precision (`crates/apsis-core/tests/data/nbody_reference.py`). Orekit and GMAT were not usable here: neither
+  is installed and Orekit does not read the pinned SPK; cross-check against one of them is still open.
+- ADR 0012 (lead): CLI and benchmarks. `cargo xtask mutants` now runs the data tests.
+
 ## In progress
 
-- T-0025, T-0026 (stub `tasks/T-0026.stub/`): `time::format_utc` labelled the last 36 s before each leap second
-  one second early, a `hifitime` 4.3.2 defect (leap table keyed by UTC, looked up with TAI). Second round: the
-  validator found the fix printed second 60 at the 10 s step of 1972-01-01; tests now cover it.
-- T-0030, T-0031: run loop `apsis-sim::run` (tests written; model with `numerics-engineer`).
-- T-0032, T-0033: `apsis-core::ephemeris` through `anise` (owns the root `Cargo.toml`).
-- T-0034, T-0035: `apsis-io::scenario` and `scenarios/leo-24h.toml`.
+- T-0038, T-0039 (stub `tasks/T-0039.stub/`): `apps/apsis-cli`, `apsis run` and `apsis validate`, with the first
+  vertical slice as its end-to-end test. T-0039 owns the root `Cargo.toml`.
+- T-0040: tests for the failed third-body lookup (NaN, then `StepSizeUnderflow`).
 
 ## Next
 
-Only one open task may own the root `Cargo.toml`: the dependency-adding tasks (`clap`, `criterion`) go out one
-at a time, after T-0033.
-
-- Third-body force (`force::ThirdBody`, ADR 0008) and the N-body reference pair, after T-0033. Reference: an
-  independent propagation (GMAT or Orekit) or SPICE-derived trajectory; decide in the test contract.
-- Lead writes the CLI ADR (`clap`, `criterion`); `apps/apsis-cli` with `apsis run` and `apsis validate`, after the
-  run loop and scenario loading.
-- First vertical slice as the CLI's end-to-end test; Criterion benchmarks in `apsis-core/benches`.
-- LVLH beside RTN (ADR 0008) when its first consumer needs it; ecliptic and body-fixed axes are Phase 3.
+- Criterion benchmarks in `crates/apsis-core/benches` (ADR 0012; adds `criterion` =0.8.2, so after T-0039), with
+  the numbers recorded in `docs/benchmarks.md`.
+- Then close Phase 1: check the milestone against the gate and tick the roadmap.
+- Deferred by decision, not forgotten: body-fixed and ecliptic axes (Phase 3 Earth BPC, ADR 0008); LVLH beside
+  RTN with its first consumer (ADR 0008); third bodies in the scenario schema with the Phase 2 scenario set;
+  state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) with Phase 2 eclipses.
 
 ## Lessons for contracts
 
@@ -128,6 +137,11 @@ at a time, after T-0033.
 - Exact equality on epochs built by ET arithmetic cannot hold across a scale change: an epoch is whole
   nanoseconds and the scale offset is not. Time tests assert text-to-text identity, or 1 ns.
 
+- A worker's "equivalent mutant" on a comparison is often a missing boundary case: `1 + e * cos` against
+  `1 + e / cos` was called equivalent and a hyperbola told them apart. Check each claim by hand.
+- Size a model's `max_lines` from its stub: the stub's line count plus the logic. Scenario loading needed 300
+  where the contract allowed 230 and the stub alone was 104.
+
 ## Roadmap
 
 ### Phase 1 - Simulation core
@@ -142,20 +156,21 @@ Decisions first, then the first vertical slice, then the rest of the core.
 - [x] Time (T-0007; UT1 waits for Phase 3): epochs and time scales, continuous internal time, UTC only at boundaries. Reference: `hifitime` and
       SPICE leap-second data. Per ADR 0003: epochs in `TimeScale::ET`, never hifitime `TDB` (6.9 us off SPICE);
       the boundary parser rejects second 60 (hifitime reads it as 59); no arithmetic on UTC-scale epochs.
-- [ ] Reference frames: barycentric, body-centred inertial, body-fixed, orbital (RTN, LVLH). Reference: SPICE.
+- [x] Reference frames (T-0033, T-0019): barycentric and body-centred J2000 through `Ephemeris::transform`, RTN.
+      Body-fixed and ecliptic axes wait for the Phase 3 BPC, LVLH for its first consumer (ADR 0008). Reference: SPICE.
 - [x] Analytical two-body propagation (T-0010, T-0011).
 - [x] Numerical integration: RK4, DOPRI5 and DOP853 behind one propagator interface (T-0016, T-0017).
 - [x] Composable force models as traits; point-mass gravity first (ADR 0006; T-0014).
 - [x] Impulsive maneuver (T-0018, T-0019). Reference: Hohmann transfer delta-v, Vallado.
-- [ ] Scenario loading from TOML with a versioned schema.
-- [ ] Trajectory export: CSV and a versioned binary format.
+- [x] Scenario loading from TOML with a versioned schema (ADR 0009; T-0034, T-0035).
+- [x] Trajectory export: CSV and a versioned binary format (ADR 0010; T-0027, T-0028).
 - [ ] Headless CLI: `apsis run` and `apsis validate`.
 - [ ] **First vertical slice** (`BRIEF.md` section 20): load a scenario, propagate 24 h, execute a scheduled
       maneuver, export the trajectory, validate against a reference, benchmark.
 - [x] Dataset management (ADR 0007; T-0015, `cargo xtask fetch`): manifests with source, version, retrieval
       time, validity, SHA-256 and licence; `cargo xtask fetch` with pinned, cached, offline use.
-- [ ] Ephemerides through `anise`: Sun, planets, major moons; immutable and shared by `Arc`. Reference: SPICE.
-- [ ] N-body propagation with third-body gravity. Reference: published reference trajectories, GMAT or Orekit.
+- [x] Ephemerides through `anise` (ADR 0008; T-0032, T-0033): Sun, planets, major moons; immutable and shared by `Arc`. Reference: SPICE.
+- [x] N-body propagation with third-body gravity (T-0036, T-0037). Reference: published reference trajectories, GMAT or Orekit.
 - [ ] Simulation clock (`Realtime`, `Accelerated`, `Unbounded`) and deterministic event scheduler; simulation
       time, wall time, step size and output rate independent. Reference: deterministic replay.
 - [ ] Criterion benchmarks for propagation, reporting simulated seconds per wall second with hardware, scenario,
