@@ -1,7 +1,7 @@
 title = "Reference tests for event sampling inside a step"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/event.rs"]
-max_lines = 90
+max_lines = 105
 goal = """
 ADR 0018 (`docs/adr/0018-eclipse-detection.md`) amends ADR 0011: `EventFunction` gains a provided method
 `max_check` (default infinite), and `Propagator::locate` samples the dense output at most that far apart, so
