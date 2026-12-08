@@ -1,6 +1,6 @@
 //! Dataset verification and lookup through the public API.
 
-use apsis_io::dataset::{Dataset, DatasetError, locate, manifest};
+use apsis_io::dataset::{Dataset, DatasetError, cache_dir, locate, manifest};
 use std::{fs, path::PathBuf};
 
 // FIPS 180-2 appendix B.1: SHA-256("abc").
@@ -51,4 +51,9 @@ fn verify_reports_io_for_absent_file() {
 #[test]
 fn locate_rejects_unknown_name() {
     assert!(matches!(locate("nope"), Err(DatasetError::Unknown(n)) if n == "nope"));
+}
+
+#[test]
+fn cache_dir_is_never_empty() {
+    assert!(!cache_dir().as_os_str().is_empty());
 }
