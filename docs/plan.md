@@ -20,6 +20,9 @@ The lead keeps this file current: update it after every merge.
 - T-0002: ADR 0001 crate layout. Six crates: `apsis-core` (all physics, split by module), `apsis-sim`,
   `apsis-io`, `apsis-net` (Phase 5), `apps/apsis-cli`, `apps/apsis-viewer` (Phase 7). `layers.toml` holds the
   full layering. The lead declares modules in `apsis-core/src/lib.rs` before parallel tasks own them.
+- T-0005: ADR 0004 units and state. Bare SI `f64` and `nalgebra`, no `uom`; non-SI names carry a unit suffix;
+  `CartesianState` holds epoch and frame as fields; the integrator sees a raw `Vector6` and seconds. Packing
+  into `Vector6` measured about 30% slower than split (r, v): weigh it in the integration tasks.
 
 ## Roadmap
 
@@ -32,8 +35,7 @@ Decisions first, then the first vertical slice, then the rest of the core.
       (eclipse, burn start and stop, sphere-of-influence change). Prototype candidates on a Kepler orbit.
 - [ ] ADR: ephemeris, frames and time (`architect`). Boundary between `anise`, `hifitime` and `satkit`; one
       owner per concern.
-- [ ] ADR: units and state representation: `uom` against plain SI `f64` newtypes; how a state carries its frame
-      and epoch.
+- [x] ADR: units and state representation: ADR 0004.
 - [ ] Core types: Cartesian state, Keplerian elements and conversions. Reference: Vallado worked examples;
       round-trip property tests.
 - [ ] Time: epochs and time scales, continuous internal time, UTC only at boundaries. Reference: `hifitime` and
