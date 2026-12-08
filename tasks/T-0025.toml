@@ -1,7 +1,7 @@
 title = "Reference tests for format_utc at a leap second"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/time.rs"]
-max_lines = 60
+max_lines = 80
 goal = """
 The ADR 0010 prototype found that `apsis_core::time::format_utc` prints the UTC instants 2016-12-31T23:59:59 and
 the leap second after it one second early (as :58 and :59), so `parse_utc(format_utc(e))` returns an epoch 1 s
