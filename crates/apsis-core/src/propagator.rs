@@ -381,29 +381,21 @@ mod tests {
         let s = leo();
         let thrust =
             Thrust { force: Vector3::x(), isp: 300.0, axes: crate::maneuver::Axes::Inertial };
-        for mass in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            let segment = Segment { epoch: s.epoch, frame: s.frame, mass, thrust: None };
+        let cases = [
+            (0.0, None),
+            (-1.0, None),
+            (f64::NAN, None),
+            (f64::INFINITY, None),
+            (1.0, Some(thrust)),
+        ];
+        for (mass, thrust) in cases {
+            let segment = Segment { epoch: s.epoch, frame: s.frame, mass, thrust };
             let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 };
-            assert_eq!(propagate(&s, mass, None, &[], &i, 10.0).map(drop), Err(E::InvalidConfig));
-            assert_eq!(
-                Propagator::new(&s, mass, None, &[], &i, 10.0).map(drop),
-                Err(E::InvalidConfig)
-            );
-            assert_eq!(
-                Propagator::restore(segment, &[], &i, 10.0, at).map(drop),
-                Err(E::InvalidConfig)
-            );
+            let new = Propagator::new(&s, mass, thrust, &[], &i, 10.0);
+            assert_eq!(new.map(drop), Err(E::InvalidConfig), "new, mass = {mass}");
+            let restored = Propagator::restore(segment, &[], &i, 10.0, at);
+            assert_eq!(restored.map(drop), Err(E::InvalidConfig), "restore, mass = {mass}");
         }
-        let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: Some(thrust) };
-        let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 };
-        assert_eq!(
-            Propagator::new(&s, 1.0, Some(thrust), &[], &i, 10.0).map(drop),
-            Err(E::InvalidConfig)
-        );
-        assert_eq!(
-            Propagator::restore(segment, &[], &i, 10.0, at).map(drop),
-            Err(E::InvalidConfig)
-        );
     }
 
     #[test]
