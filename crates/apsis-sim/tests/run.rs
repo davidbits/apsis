@@ -9,7 +9,7 @@ use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::Vector3;
-use std::{slice::from_ref, sync::Arc};
+use std::{ops::Range, slice::from_ref, sync::Arc};
 
 const MU: f64 = 3.986004418e14;
 /// The ADR 0011 prototype measured at most 1.2e-5 m at rtol = atol = 1e-13; 1e-4 m leaves a factor of 8.
@@ -122,26 +122,26 @@ fn drain(mut run: Run) -> (Vec<WorldState>, World) {
 }
 
 fn run_world(plan: Plan) -> (Vec<WorldState>, World) {
-    let f = forces(plan.world.state().spacecraft.len());
-    drain(Run::new(plan, &f).expect("valid plan"))
+    let n = plan.world.state().spacecraft.len();
+    drain(Run::new(plan, &forces(n)).expect("valid plan"))
 }
 
 fn track(samples: &[WorldState], i: usize) -> Vec<State> {
     samples.iter().map(|s| s.spacecraft[i].orbit).collect()
 }
 
-/// Epoch, orbit and propellant bit patterns of spacecraft `i` in each state: `==` would equate -0.0 and 0.0.
-fn bits(states: &[WorldState], i: usize) -> Vec<(Epoch, Vec<u64>)> {
+/// Epoch, orbit and propellant bit patterns of spacecraft `ids` in each state: `==` would equate -0.0 and 0.0.
+fn bits(states: &[WorldState], ids: Range<usize>) -> Vec<(Epoch, Vec<u64>)> {
     let words = |s: &SpacecraftState| {
         let (o, m) = (&s.orbit, s.propellant_mass);
-        o.position.iter().chain(&o.velocity).chain([&m]).map(|x| x.to_bits()).collect()
+        (o.epoch, o.position.iter().chain(&o.velocity).chain([&m]).map(|x| x.to_bits()).collect())
     };
-    states.iter().map(|w| (w.spacecraft[i].orbit.epoch, words(&w.spacecraft[i]))).collect()
+    states.iter().flat_map(|w| w.spacecraft[ids.clone()].iter().map(words)).collect()
 }
 
-/// [`bits`] of spacecraft `0..n`; `n` is explicit so that an empty `states` is valid.
-fn all_bits(states: &[WorldState], n: usize) -> Vec<Vec<(Epoch, Vec<u64>)>> {
-    (0..n).map(|i| bits(states, i)).collect()
+/// The samples followed by the final state.
+fn with_end(samples: &[WorldState], end: &World) -> Vec<WorldState> {
+    [samples, from_ref(end.state())].concat()
 }
 
 /// Spacecraft 0's samples and final orbit of a one-spacecraft world.
@@ -234,7 +234,7 @@ fn two_inertial_burns_at_one_epoch_equal_one_burn_of_their_sum() {
 #[test]
 fn final_state_is_bit_identical_at_any_output_rate() {
     let [a, b, c] =
-        [7, 60, 3600].map(|n| all_bits(from_ref(run_world(day_plan(secs(n))).1.state()), 1));
+        [7, 60, 3600].map(|n| bits(from_ref(run_world(day_plan(secs(n))).1.state()), 0..1));
     assert!(a == b && b == c);
 }
 
@@ -243,7 +243,7 @@ fn assert_resumes_identically(p: &Plan) {
     let n = p.world.state().spacecraft.len();
     let f = forces(n);
     let (samples, last) = run_world(p.clone());
-    assert_eq!(all_bits(&run_world(p.clone()).0, n), all_bits(&samples, n), "a fresh run differs");
+    assert_eq!(bits(&run_world(p.clone()).0, 0..n), bits(&samples, 0..n), "a fresh run differs");
     let mut run = Run::new(p.clone(), &f).expect("valid plan");
     let mut at = vec![run.checkpoint()];
     while let Some(s) = run.next_sample().expect("propagates").cloned() {
@@ -255,12 +255,8 @@ fn assert_resumes_identically(p: &Plan) {
         let copy = cp.clone();
         assert_eq!((&copy, copy.spacecraft.len()), (&cp, f.len()), "clone {k}");
         let (rest, end) = drain(Run::resume(p.clone(), &f, cp).expect("valid checkpoint"));
-        let (got, want) = (all_bits(&rest, n), all_bits(&samples[k..], n));
-        assert_eq!(
-            (got, all_bits(from_ref(end.state()), n)),
-            (want, all_bits(from_ref(last.state()), n)),
-            "{k}"
-        );
+        let (got, want) = (with_end(&rest, &end), with_end(&samples[k..], &last));
+        assert_eq!(bits(&got, 0..n), bits(&want, 0..n), "{k}");
     }
 }
 
@@ -303,8 +299,8 @@ fn each_spacecraft_is_bit_identical_to_the_same_spacecraft_run_alone() {
         let own: Vec<_> =
             burns().into_iter().filter(|b| b.0 as usize == i).map(|b| (0, b.1)).collect();
         let (alone, end) = run_world(world_plan(&[*orbit], secs(60), 24 * Unit::Hour, &own));
-        assert_eq!(bits(&samples, i), bits(&alone, 0), "samples of {i}");
-        assert_eq!(bits(from_ref(last.state()), i), bits(from_ref(end.state()), 0), "end of {i}");
+        let (got, want) = (with_end(&samples, &last), with_end(&alone, &end));
+        assert_eq!(bits(&got, i..i + 1), bits(&want, 0..1), "{i}");
     }
 }
 
@@ -324,8 +320,8 @@ fn a_burn_on_another_spacecraft_at_the_same_epoch_leaves_spacecraft_2_unchanged(
     let without_burn_on_zero: Vec<_> =
         burns().into_iter().enumerate().filter(|b| b.0 != 2).map(|b| b.1).collect();
     let (rest, rest_last) = run_world(prototype(secs(60), &without_burn_on_zero));
-    assert_eq!(bits(&samples, 2), bits(&rest, 2));
-    assert_eq!(bits(from_ref(last.state()), 2), bits(from_ref(rest_last.state()), 2));
+    let (got, want) = (with_end(&samples, &last), with_end(&rest, &rest_last));
+    assert_eq!(bits(&got, 2..3), bits(&want, 2..3));
 }
 
 #[test]
@@ -349,29 +345,20 @@ fn world_is_the_plans_before_a_sample_then_that_sample_and_finish_keeps_configur
 
 #[test]
 fn invalid_plans_are_rejected() {
-    let inertial = |at| (0, burn(at, Axes::Inertial, [1.0, 0.0, 0.0]));
-    let late = start() + Unit::Nanosecond;
+    let ev = |id, at| (id, burn(at, Axes::Inertial, [1.0; 3]));
+    let one = |at| world_plan(&[initial()], secs(60), secs(120), &[ev(0, at)]);
     let mut skewed = three();
-    skewed[1].epoch = late;
+    skewed[1].epoch = start() + Unit::Nanosecond;
     let day = 24 * Unit::Hour;
-    let at_3 = (3, burn(secs(60), Axes::Inertial, [1.0, 0.0, 0.0]));
     let cases = [
         (plan(secs(60), secs(-1), &[]), 1),
         (plan(secs(0), secs(120), &[]), 1),
         (plan(secs(-60), secs(120), &[]), 1),
-        (world_plan(&[initial()], secs(60), secs(120), &[inertial(-1 * Unit::Nanosecond)]), 1),
-        (
-            world_plan(
-                &[initial()],
-                secs(60),
-                secs(120),
-                &[inertial(secs(120) + Unit::Nanosecond)],
-            ),
-            1,
-        ),
+        (one(-1 * Unit::Nanosecond), 1),
+        (one(secs(120) + Unit::Nanosecond), 1),
         (world_plan(&[], secs(60), day, &[]), 0),
         (world_plan(&skewed, secs(60), day, &[]), 3),
-        (world_plan(&three(), secs(60), day, &[at_3]), 3),
+        (world_plan(&three(), secs(60), day, &[ev(3, secs(60))]), 3),
         (world_plan(&three(), secs(60), day, &[]), 2),
         (world_plan(&three(), secs(60), day, &[]), 4),
     ];
@@ -391,12 +378,12 @@ fn propellant_is_unchanged_and_does_not_change_point_mass_samples() {
     let light = plan(secs(60), secs(1200), &[]);
     let mut heavy = light.clone();
     heavy.world.spacecraft_mut(SpacecraftId(0)).expect("in world").propellant_mass = 2.0;
-    let (mut got, end) = run_world(heavy);
-    let (mut want, last) = run_world(light);
-    got.push(end.state().clone());
-    want.push(last.state().clone());
-    want.iter_mut().for_each(|w| w.spacecraft[0].propellant_mass = 2.0);
-    assert_eq!(bits(&got, 0), bits(&want, 0));
+    let [(got, end), (want, last)] = [heavy, light].map(run_world);
+    let mut want = with_end(&want, &last);
+    for w in &mut want {
+        w.spacecraft[0].propellant_mass = 2.0;
+    }
+    assert_eq!(bits(&with_end(&got, &end), 0..1), bits(&want, 0..1));
 }
 
 #[test]
