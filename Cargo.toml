@@ -11,6 +11,7 @@ publish = false
 # Every third-party dependency is declared here once; crates inherit with `workspace = true`.
 [workspace.dependencies]
 approx = "=0.5.1"
+differential-equations = { version = "=0.7.1", features = ["nalgebra"] }
 hifitime = "=4.3.2"
 nalgebra = { version = "=0.35.0", features = ["serde-serialize"] }
 proptest = "=1.12.0"

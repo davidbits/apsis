@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+differential-equations.workspace = true
 hifitime.workspace = true
 nalgebra.workspace = true
 serde.workspace = true
