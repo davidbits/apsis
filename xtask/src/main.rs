@@ -22,6 +22,8 @@ enum Cli {
     Staged,
     /// Verify the current task branch: scope, size, commit messages, clean tree, gate.
     Verify,
+    /// Mutation-test the Rust code changed on the current task branch.
+    Mutants,
     /// Rebase a task branch onto main, verify it, fast-forward main and clean up.
     Merge { id: String },
 }
@@ -32,6 +34,7 @@ fn main() -> Result<()> {
         Cli::Check { package } => check::run(root, package.as_deref()),
         Cli::Staged => task::staged(root),
         Cli::Verify => task::verify(root),
+        Cli::Mutants => task::mutants(root),
         Cli::Merge { id } => task::merge(root, &id),
     }
 }

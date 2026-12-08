@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use globset::{Glob, GlobSetBuilder};
 use serde::Deserialize;
 
-use crate::{check, git};
+use crate::{check, git, log_dir};
 
 const MAX_COMMIT_LINES: usize = 300;
 
@@ -73,6 +73,20 @@ pub fn verify(dir: &Path) -> Result<()> {
     ensure!(lint.status.success(), "FAIL commits:\n{}", String::from_utf8_lossy(&lint.stdout));
 
     check::run(dir, None)
+}
+
+/// Mutates the Rust code this branch changed; fails if the tests miss a mutant.
+pub fn mutants(dir: &Path) -> Result<()> {
+    let out = log_dir(dir);
+    fs::create_dir_all(&out)?;
+    let diff = out.join("branch.diff");
+    fs::write(&diff, git(dir, &["diff", "main...HEAD"])? + "\n")?;
+    let (diff, out) = (diff.to_string_lossy(), out.to_string_lossy());
+    check::step(
+        dir,
+        "mutants",
+        &["cargo", "mutants", "--no-shuffle", "--in-diff", &diff, "--output", &out],
+    )
 }
 
 pub fn merge(root: &Path, id: &str) -> Result<()> {
