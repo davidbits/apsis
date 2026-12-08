@@ -4,7 +4,7 @@ description: The lead's build loop - choose the next task, route it to the right
 ---
 # Dispatch loop
 
-1. Read `docs/plan.md`. Pick the next unblocked item, or up to three items whose owned paths are disjoint.
+1. Read `docs/plan.md`. Pick every unblocked item whose owned paths are disjoint from the others.
 2. Prepare `main` so workers need no shared files: add dependencies to `[workspace.dependencies]`,
    place new crates in `layers.toml`, then commit. Dependencies need an ADR (`library-first`).
 3. Write and commit one contract per task (`task-contract`).
