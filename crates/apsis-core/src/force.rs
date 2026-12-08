@@ -1,9 +1,11 @@
 //! Force models summed into one acceleration accumulator.
 
+use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::frame::FrameId;
-use hifitime::Epoch;
+use hifitime::{Duration, Epoch};
 use nalgebra::{Vector3, Vector6};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Integration segment: the epoch of integrator time 0 and the frame of the state.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -31,6 +33,37 @@ impl ForceModel for PointMass {
     fn accelerate(&self, _: &Segment, _: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
         let r = y.fixed_rows::<3>(0);
         *a -= r * (self.mu / r.norm().powi(3));
+    }
+}
+
+/// Gravity of a body other than the frame centre, from the ephemeris (ADR 0008).
+pub struct ThirdBody {
+    ephemeris: Arc<Ephemeris>,
+    body: i32,
+    mu: f64,
+}
+
+impl ThirdBody {
+    /// A third body by NAIF id, with its gravitational parameter taken from `ephemeris`.
+    pub fn new(ephemeris: Arc<Ephemeris>, body: i32) -> Result<Self, EphemerisError> {
+        let mu = ephemeris.gm(body)?;
+        Ok(Self { ephemeris, body, mu })
+    }
+}
+
+impl ForceModel for ThirdBody {
+    fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
+        let epoch = s.epoch + Duration::from_seconds(t);
+        let Ok(state) = self.ephemeris.state(self.body, s.frame, epoch) else {
+            *a += Vector3::repeat(f64::NAN);
+            return;
+        };
+        let d = state.position - y.fixed_rows::<3>(0);
+        *a += d * (self.mu / d.norm().powi(3));
+        // The indirect term is the frame centre's own acceleration; the barycentre is inertial.
+        if s.frame.centre != 0 {
+            *a -= state.position * (self.mu / state.position.norm().powi(3));
+        }
     }
 }
 
