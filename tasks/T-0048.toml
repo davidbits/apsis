@@ -1,0 +1,26 @@
+title = "World and spacecraft types in apsis-sim"
+agent = "implementer"
+owns = ["crates/apsis-sim/src/world.rs", "crates/apsis-sim/src/lib.rs"]
+max_lines = 100
+goal = """
+Add the module `crates/apsis-sim/src/world.rs` with the world model of ADR 0013: read
+`docs/adr/0013-entity-and-component-model.md`, whose code block is the exact public API for `SpacecraftId`,
+`SpacecraftConfig`, `SpacecraftState`, `WorldState`, `World` and its three methods plus `new`, with the derives
+shown. Add `WorldError` (`thiserror`, ADR 0005; derive `Debug, PartialEq`) with the one variant
+`LengthMismatch`. In `lib.rs` add only `pub mod world;`, keeping the list sorted, and widen the `//!` line to
+name the world. Read `crates/apsis-sim/src/schedule.rs` for house style and `crates/apsis-core/src/state.rs`
+for `CartesianState`.
+
+Decided: masses are kg (ADR 0004); `World::new` checks only that the two lengths agree; `spacecraft_mut`
+returns `None` for an id past the end; there is no way to reach configuration mutably. Do not change `Plan` or
+`Run` (ADR 0013's last two lines of code are a later task), and add no snapshot or `postcard` code. Unit tests
+go in the file.
+"""
+accept = [
+  "World::new with 2 configurations and 1 state is Err(WorldError::LengthMismatch); with equal lengths, including zero, it is Ok",
+  "spacecraft_mut(SpacecraftId(1)) changes only state 1, seen through state(); an id equal to the length gives None",
+  "a clone shares the configuration (Arc::ptr_eq on config()) and a change to the clone's state leaves the original's state unchanged",
+  "the public API is exactly the ADR 0013 code block up to and including `impl World`, plus WorldError; lib.rs gains one module line",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0048",
+]
