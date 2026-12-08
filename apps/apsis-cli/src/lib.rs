@@ -77,8 +77,7 @@ fn run(
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
     let forces = s.force_models();
-    let (start, frame) = (s.initial.epoch, s.initial.frame);
-    let end = start + s.duration;
+    let (start, frame, end) = (s.initial.epoch, s.initial.frame, s.initial.epoch + s.duration);
     let plan = Plan {
         initial: s.initial,
         end,
