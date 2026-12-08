@@ -162,10 +162,12 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- Next to write, a pair: `Event::Burn(SpacecraftId, FiniteBurn)` in the run (ADR 0016): the burn stop in
-  `SpacecraftCheckpoint`, segments ending at the earliest of next event, stop and `end`, propellant written
-  back at the end of a thrusting segment, overlapping burns rejected. Known wart to settle there:
-  `WorldState.propellant_mass` in a sample taken during a burn is the value at the segment start.
+- T-0058 (test-author), then T-0059 (implementer): finite burns in the run (ADR 0016):
+  `Event::Burn(SpacecraftId, FiniteBurn)`, `SpacecraftCheckpoint::burn_stop`, segments ending at the earliest
+  of next event, stop and `end`, propellant written at the end of a thrusting segment, overlapping burns
+  rejected. Lead decisions: `Event::apply` is removed (the run matches on the event); overlap is judged on
+  `start + duration`, not depletion; `propellant_mass` in a sample during a burn is the segment-start value
+  (ADR 0016's rule, documented on `RunCheckpoint::world`).
 - T-0051, T-0052: Lambert solver per ADR 0014; T-0052 owns `lib.rs`. First validation INVALID: `ShortPeriod`
   returned the `LongPeriod` transfer near T_min on co-orbital geometries, and the minimum-time iteration
   diverged for lambda near -1. ADR 0017 (lead) states the safeguards; the test worker is adding reference
