@@ -108,18 +108,29 @@ The lead keeps this file current: update it after every merge.
 - Tooling: `verify` format-checks a pending test branch's files by path (a test in a crate its model has yet to
   create is not a workspace member, so `cargo fmt` skipped it).
 
+- T-0043: Criterion benchmarks `crates/apsis-core/benches/propagation.rs`; results in `docs/benchmarks.md`
+  (24 h LEO: DOP853 point mass 438 us, with Sun and Moon 23.7 ms, one core).
+
+**Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
+solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
+extended-precision reference on the pinned DE440 kernel.
+
 ## In progress
 
-- T-0043: Criterion benchmarks in `crates/apsis-core/benches` and `docs/benchmarks.md` (adds `criterion`).
+Nothing is dispatched. Start with the first item under Next.
 
 ## Next
 
-- Close Phase 1 when T-0043 merges: tick the benchmark item and re-read the milestone against the gate.
-- Phase 2 starts with its ADR (entity and component model). Carried into it or later, by decision:
-  body-fixed and ecliptic axes (Phase 3 Earth BPC, ADR 0008); LVLH beside RTN with its first consumer;
-  third bodies and datasets in the scenario schema with the Phase 2 scenario set (the CLI runs point-mass
-  scenarios only today); state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) with eclipses;
-  a run-wide `max_steps` budget; a cross-check of the N-body reference against Orekit or GMAT.
+- Phase 2 starts with its ADR: entity and component model (`hecs`, `bevy_ecs` or plain structs), architect.
+- Carried over from Phase 1 by decision:
+  - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
+    consumer;
+  - third bodies and datasets in the scenario schema, with the Phase 2 scenario set (the CLI runs point-mass
+    scenarios only today; N-body is reachable through the library);
+  - state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) with the Phase 2 eclipses;
+  - a run-wide `max_steps` budget (today per segment and per resume);
+  - a cross-check of the N-body reference against Orekit or GMAT (neither was usable on this machine);
+  - the propagator maps every integrator failure to `StepSizeUnderflow`.
 
 ## Lessons for contracts
 
@@ -188,7 +199,7 @@ Decisions first, then the first vertical slice, then the rest of the core.
 - [x] Simulation clock (`Realtime`, `Accelerated`, `Unbounded`) and deterministic event scheduler (ADR 0011;
       T-0024, T-0030, T-0031); simulation
       time, wall time, step size and output rate independent. Reference: deterministic replay.
-- [ ] Criterion benchmarks for propagation, reporting simulated seconds per wall second with hardware, scenario,
+- [x] Criterion benchmarks for propagation (T-0043; `docs/benchmarks.md`), reporting simulated seconds per wall second with hardware, scenario,
       models and tolerances stated.
 
 **Milestone:** Earth-orbit and interplanetary trajectories propagate to within stated tolerance of reference
