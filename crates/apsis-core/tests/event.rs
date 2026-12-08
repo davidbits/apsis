@@ -244,3 +244,93 @@ fn locating_leaves_the_trajectory_unchanged() {
     while !plain.step().unwrap() {}
     assert_eq!(located.state(), plain.state());
 }
+
+struct Every<F>(F, f64);
+
+impl<F: Fn(f64, &Vector6<f64>) -> f64 + Send + Sync> EventFunction for Every<F> {
+    fn value(&self, _: &Segment, t: f64, y: &Vector6<f64>) -> f64 {
+        self.0(t, y)
+    }
+
+    fn max_check(&self) -> f64 {
+        self.1
+    }
+}
+
+fn every<F: Fn(f64, &Vector6<f64>) -> f64 + Send + Sync>(f: F, max_check: f64) -> Every<F> {
+    Every(f, max_check)
+}
+
+fn first_step(dt: f64, g: &dyn EventFunction) -> Option<f64> {
+    let (i, f) = (integrator(Method::Rk4 { step: 100.0 }), forces());
+    let mut p = Propagator::new(&orbit(0.1, 0.0), 1.0, None, &f, &i, dt).expect("valid");
+    p.step().expect("valid");
+    p.locate(g).expect("valid")
+}
+
+fn at_roots(dt: f64, roots: &[f64], max_check: f64) -> Option<f64> {
+    first_step(dt, &every(|t, _| roots.iter().map(|r| t - r).product(), max_check))
+}
+
+#[test]
+fn max_check_finds_the_first_of_several_roots_exactly() {
+    for (dt, roots, want) in [(100.0, &[23.0, 53.0][..], 23.0), (-100.0, &[-53.0, -23.0], -23.0)] {
+        assert_eq!(at_roots(dt, roots, 10.0), Some(want), "{roots:?}");
+    }
+    assert_eq!(at_roots(100.0, &[23.0, 53.0, 83.0], 10.0), Some(23.0));
+}
+
+#[test]
+fn a_max_check_that_is_not_positive_and_finite_is_the_default() {
+    for c in [f64::NAN, 0.0, -1.0, f64::INFINITY] {
+        assert_eq!(at_roots(100.0, &[23.0, 53.0], c), None, "two roots, {c}");
+    }
+    for c in [10.0, f64::NAN, 0.0, -1.0, f64::INFINITY] {
+        assert_eq!(at_roots(100.0, &[37.3], c), Some(37.3), "one root, {c}");
+    }
+}
+
+#[test]
+fn a_root_on_an_interior_sample_is_returned_as_that_time() {
+    assert_eq!(first_step(100.0, &every(|t, _| t - 30.0, 10.0)), Some(30.0));
+}
+
+#[test]
+fn a_nan_at_an_interior_sample_voids_only_the_parts_touching_it() {
+    // The root 25 lies in [20, 30], which ends at the NaN; only 45 can be found.
+    let g = |t: f64, _: &Vector6<f64>| {
+        if t.total_cmp(&30.0).is_eq() { f64::NAN } else { (t - 25.0) * (t - 45.0) }
+    };
+    assert_eq!(first_step(100.0, &every(g, 10.0)), Some(45.0));
+}
+
+#[test]
+fn max_check_finds_a_crossing_pair_inside_one_600_s_step() {
+    let (e, delta_c) = (0.3_f64, 0.08_f64);
+    // r = a (1 - e cos E) is `radius` at E = pi -+ delta_c, 193 s apart around apoapsis; the start E0 = pi -
+    // 0.25 is 347 s before it. M = E - e sin E. Inverse of Vallado 4e, section 2.2, for nu0.
+    let half = (PI - 0.25) / 2.0;
+    let nu0 = 2.0 * ((1.0 + e).sqrt() * half.sin()).atan2((1.0 - e).sqrt() * half.cos());
+    let (radius, dm) = (A * (1.0 + e * delta_c.cos()), delta_c + e * delta_c.sin());
+    let want = times_at(e, nu0, 600.0, [PI - dm, PI + dm].into_iter());
+    let s = orbit(e, nu0);
+    let run = |max_check| {
+        let g = every(move |_, y| y.fixed_rows::<3>(0).norm() - radius, max_check);
+        found(&walk_orbit(&s, Method::Rk4 { step: 600.0 }, 600.0, &g))
+    };
+    assert_eq!(run(f64::INFINITY), []);
+    // Cubic Hermite dense output errs h^4 / 384 max|y''''| ~ r (w h)^4 / 384 = 420 m (w h = 0.37 at apoapsis),
+    // over the radial speed 140 m/s: 3 s; RK4's step error is far smaller. Ten s is a sixth of the 60 s sampling.
+    assert_times(&run(60.0), &want[..1], 10.0);
+}
+
+#[test]
+fn locating_with_max_check_leaves_the_trajectory_unchanged() {
+    let (s, f, dt) = apsis_run();
+    let i = integrator(DOP853);
+    let mut located = Propagator::new(&s, 1.0, None, &f, &i, dt).unwrap();
+    walk(&mut located, &every(r_dot_v, 60.0));
+    let mut plain = Propagator::new(&s, 1.0, None, &f, &i, dt).unwrap();
+    while !plain.step().unwrap() {}
+    assert_eq!(located.state(), plain.state());
+}
