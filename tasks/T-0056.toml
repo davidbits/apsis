@@ -1,7 +1,7 @@
 title = "Reference tests for the run over a world"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/run.rs"]
-max_lines = 220
+max_lines = 240
 goal = """
 Rewrite `crates/apsis-sim/tests/run.rs` so that it defines correct for the run over a world of several
 spacecraft, which task T-0057 will implement. The specification is `docs/adr/0015-run-over-a-world.md`
