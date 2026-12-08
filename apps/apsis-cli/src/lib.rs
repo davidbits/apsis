@@ -77,11 +77,10 @@ fn run(
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
     let forces = s.force_models();
-    let (start, frame, end): (hifitime::Epoch, _, _) =
-        (s.initial.epoch, s.initial.frame, s.initial.epoch + s.duration);
+    let (start, frame): (hifitime::Epoch, _) = (s.initial.epoch, s.initial.frame);
     let plan = Plan {
         initial: s.initial,
-        end,
+        end: start + s.duration,
         output: s.output_step,
         integrator: s.integrator,
         schedule: Schedule::new(s.maneuvers.iter().copied().map(Event::Maneuver).collect()),
@@ -96,7 +95,7 @@ fn run(
         }
         states.push(sample);
     }
-    if states.last().is_some_and(|last| last.epoch < end) {
+    if states.last().is_some_and(|last| last.epoch < start + s.duration) {
         states.push(run.finish()?);
     }
     eprintln!("propagated {} samples in {:?}", states.len(), began.elapsed());
