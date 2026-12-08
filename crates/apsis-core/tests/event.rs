@@ -334,3 +334,15 @@ fn locating_with_max_check_leaves_the_trajectory_unchanged() {
     while !plain.step().unwrap() {}
     assert_eq!(located.state(), plain.state());
 }
+
+#[test]
+fn the_part_count_uses_the_step_length_not_its_end_time() {
+    let (i, f) = (integrator(Method::Rk4 { step: 100.0 }), forces());
+    for (max_check, want) in [(100.0, None), (10.0, Some(120.0))] {
+        let mut p = Propagator::new(&orbit(0.1, 0.0), 1.0, None, &f, &i, 200.0).expect("valid");
+        p.step().expect("valid");
+        p.step().expect("valid");
+        let g = every(|t, _| (t - 120.0) * (t - 180.0), max_check);
+        assert_eq!(p.locate(&g).expect("valid"), want, "max_check {max_check}");
+    }
+}
