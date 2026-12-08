@@ -50,7 +50,7 @@ fn period(a: f64) -> f64 {
 }
 
 fn run(s: &CartesianState, method: Method, dt: f64) -> CartesianState {
-    propagate(s, &forces(MU), &integrator(method), dt).expect("valid configuration")
+    propagate(s, 1.0, None, &forces(MU), &integrator(method), dt).expect("valid configuration")
 }
 
 fn miss(got: &CartesianState, want: &CartesianState) -> f64 {
@@ -127,7 +127,9 @@ fn propagating_back_returns_the_start_and_zero_is_identity() {
             assert_abs_diff_eq!(m, 0.0, epsilon = 1e-9);
         }
         assert_eq!(run(&s, method, 0.0), s);
-        assert!(Propagator::new(&s, &f, &integrator(method), 0.0).unwrap().step().unwrap());
+        assert!(
+            Propagator::new(&s, 1.0, None, &f, &integrator(method), 0.0).unwrap().step().unwrap()
+        );
     }
 }
 
@@ -138,7 +140,7 @@ fn last_step_lands_on_dt_for_every_method() {
     for method in methods(30.0) {
         for dt in [1000.0, -1000.0, 1234.5] {
             assert_eq!(run(&s, method, dt).epoch, s.epoch + dt * Unit::Second);
-            let mut p = Propagator::new(&s, &f, &integrator(method), dt).unwrap();
+            let mut p = Propagator::new(&s, 1.0, None, &f, &integrator(method), dt).unwrap();
             while !p.step().unwrap() {}
             assert_eq!(p.checkpoint().t, dt);
         }
@@ -151,16 +153,16 @@ fn restore_from_a_checkpoint_is_bit_identical() {
     let (f, dt) = (forces(MU), 3000.0);
     for method in methods(30.0) {
         let i = integrator(method);
-        let mut p = Propagator::new(&s, &f, &i, dt).unwrap();
+        let mut p = Propagator::new(&s, 1.0, None, &f, &i, dt).unwrap();
         for _ in 0..5 {
             assert!(!p.step().unwrap());
         }
-        let seg = Segment { epoch: s.epoch, frame: s.frame };
+        let seg = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
         let restored = Propagator::restore(seg, &f, &i, dt, p.checkpoint()).unwrap();
-        let whole = propagate(&s, &f, &i, dt).unwrap();
+        let whole = propagate(&s, 1.0, None, &f, &i, dt).unwrap();
         assert_eq!(finish(p), whole);
         assert_eq!(finish(restored), whole);
-        assert_eq!(propagate(&s, &f, &i, dt).unwrap(), whole);
+        assert_eq!(propagate(&s, 1.0, None, &f, &i, dt).unwrap(), whole);
     }
 }
 
@@ -168,7 +170,8 @@ fn restore_from_a_checkpoint_is_bit_identical() {
 fn dop853_dense_output_matches_kepler_and_rejects_outside_times() {
     let s = leo();
     let f = forces(MU);
-    let mut p = Propagator::new(&s, &f, &integrator(methods(1.0)[2]), period(A_LEO)).unwrap();
+    let mut p =
+        Propagator::new(&s, 1.0, None, &f, &integrator(methods(1.0)[2]), period(A_LEO)).unwrap();
     assert_eq!(p.interpolate(0.0), Err(PropagationError::OutsideStep));
     assert_eq!(p.interpolate(50.0), Err(PropagationError::OutsideStep));
     loop {
@@ -192,7 +195,8 @@ fn invalid_configurations_and_step_budget_are_errors() {
     let s = leo();
     let f = forces(MU);
     let (nan, ok) = (f64::NAN, 1e-12);
-    let try_run = |method, max_steps, dt| propagate(&s, &f, &Integrator { method, max_steps }, dt);
+    let try_run =
+        |method, max_steps, dt| propagate(&s, 1.0, None, &f, &Integrator { method, max_steps }, dt);
     let rk4 = |step| Method::Rk4 { step };
     let invalid = [
         try_run(rk4(0.0), 10, 100.0),
@@ -220,8 +224,8 @@ fn two_half_mass_point_masses_equal_one() {
         vec![Box::new(PointMass { mu: MU / 2.0 }), Box::new(PointMass { mu: MU / 2.0 })];
     for method in methods(30.0) {
         let i = integrator(method);
-        let one = propagate(&s, &forces(MU), &i, 3000.0).unwrap();
-        let two = propagate(&s, &halves, &i, 3000.0).unwrap();
+        let one = propagate(&s, 1.0, None, &forces(MU), &i, 3000.0).unwrap();
+        let two = propagate(&s, 1.0, None, &halves, &i, 3000.0).unwrap();
         // Halving mu is exact in binary, so only summation order differs: 1e-12 is the contract's bound.
         for m in relative_miss(&two, &one) {
             assert_abs_diff_eq!(m, 0.0, epsilon = 1e-12);

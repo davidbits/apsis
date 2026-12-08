@@ -42,7 +42,9 @@ fn bench(c: &mut Criterion) {
     for (name, method) in methods {
         let integrator = integrator(method);
         group.bench_function(name, |b| {
-            b.iter(|| propagate(black_box(&start), &point_mass, black_box(&integrator), DAY));
+            b.iter(|| {
+                propagate(black_box(&start), 1.0, None, &point_mass, black_box(&integrator), DAY)
+            });
         });
     }
     let (spk, gm) = (env::var("APSIS_DATASET_DE440S"), env::var("APSIS_DATASET_GM_DE440"));
@@ -56,7 +58,9 @@ fn bench(c: &mut Criterion) {
         }
         let integrator = integrator(methods[2].1);
         group.bench_function("dop853_1e-12_sun_moon", |b| {
-            b.iter(|| propagate(black_box(&start), &forces, black_box(&integrator), DAY));
+            b.iter(|| {
+                propagate(black_box(&start), 1.0, None, &forces, black_box(&integrator), DAY)
+            });
         });
     } else {
         eprintln!(

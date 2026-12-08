@@ -2,18 +2,23 @@
 
 use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::frame::FrameId;
+use crate::maneuver::Thrust;
 use hifitime::{Duration, Epoch};
 use nalgebra::{Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Integration segment: the epoch of integrator time 0 and the frame of the state.
+/// Integration segment: the epoch of integrator time 0, the frame of the state, and the spacecraft.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
     /// Epoch of integrator time 0.
     pub epoch: Epoch,
     /// Frame of the state vector.
     pub frame: FrameId,
+    /// Mass at integrator time 0, kg, dry plus propellant.
+    pub mass: f64,
+    /// Thrust firing over the whole segment.
+    pub thrust: Option<Thrust>,
 }
 
 /// An acceleration source.
@@ -78,7 +83,12 @@ mod tests {
     const MU: f64 = 3.986004418e14;
     const G: f64 = 8.134_702_893_877_55; // MU / (7.0e6)^2
     fn add(n: usize, y: [f64; 6], mut a: Vector3<f64>) -> Vector3<f64> {
-        let s = Segment { epoch: Epoch::from_et_seconds(0.0), frame: FrameId::EARTH_J2000 };
+        let s = Segment {
+            epoch: Epoch::from_et_seconds(0.0),
+            frame: FrameId::EARTH_J2000,
+            mass: 1.0,
+            thrust: None,
+        };
         let f: Vec<Box<dyn ForceModel>> =
             (0..n).map(|_| Box::new(PointMass { mu: MU }) as _).collect();
         for m in &f {

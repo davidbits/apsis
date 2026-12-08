@@ -68,11 +68,11 @@ fn restored<'a>(
     dt: f64,
     n: usize,
 ) -> Propagator<'a> {
-    let mut p = Propagator::new(s, f, i, dt).expect("valid");
+    let mut p = Propagator::new(s, 1.0, None, f, i, dt).expect("valid");
     for _ in 0..n {
         p.step().expect("valid");
     }
-    let segment = Segment { epoch: s.epoch, frame: s.frame };
+    let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
     Propagator::restore(segment, f, i, dt, p.checkpoint()).expect("valid")
 }
 
@@ -86,7 +86,7 @@ fn walk(p: &mut Propagator<'_>, g: &dyn EventFunction) -> Steps {
 }
 
 fn walk_orbit(s: &CartesianState, method: Method, dt: f64, g: &dyn EventFunction) -> Steps {
-    walk(&mut Propagator::new(s, &forces(), &integrator(method), dt).expect("valid"), g)
+    walk(&mut Propagator::new(s, 1.0, None, &forces(), &integrator(method), dt).expect("valid"), g)
 }
 
 fn found(steps: &Steps) -> Vec<f64> {
@@ -147,7 +147,7 @@ fn root_on_a_step_end_is_reported_by_that_step_only() {
 fn apsides_over_three_periods_match_keplers_equation_and_are_perpendicular() {
     let (e, nu0, dt) = (0.1, 1.0, 3.0 * period());
     let (s, f) = (orbit(e, nu0), forces());
-    let mut p = Propagator::new(&s, &f, &integrator(DOP853), dt).unwrap();
+    let mut p = Propagator::new(&s, 1.0, None, &f, &integrator(DOP853), dt).unwrap();
     let (mut got, mut done) = (Vec::new(), false);
     while !done {
         done = p.step().unwrap();
@@ -206,10 +206,10 @@ fn no_sign_change_means_no_event() {
 fn locate_outside_a_step_is_an_error() {
     let (s, f, g) = (orbit(0.1, 0.0), forces(), of(|t, _| t - 5.0));
     let i = integrator(Method::Rk4 { step: 30.0 });
-    let fresh = Propagator::new(&s, &f, &i, 3000.0);
+    let fresh = Propagator::new(&s, 1.0, None, &f, &i, 3000.0);
     assert_eq!(fresh.unwrap().locate(&g), Err(PropagationError::OutsideStep));
     assert_eq!(restored(&s, &f, &i, 3000.0, 5).locate(&g), Err(PropagationError::OutsideStep));
-    let mut empty = Propagator::new(&s, &f, &i, 0.0).unwrap();
+    let mut empty = Propagator::new(&s, 1.0, None, &f, &i, 0.0).unwrap();
     assert_eq!(empty.locate(&g), Err(PropagationError::OutsideStep));
     assert!(empty.step().unwrap());
     assert_eq!(empty.locate(&g), Err(PropagationError::OutsideStep));
@@ -238,9 +238,9 @@ fn located_times_are_bit_identical_after_a_restore() {
 fn locating_leaves_the_trajectory_unchanged() {
     let (s, f, dt) = apsis_run();
     let i = integrator(DOP853);
-    let mut located = Propagator::new(&s, &f, &i, dt).unwrap();
+    let mut located = Propagator::new(&s, 1.0, None, &f, &i, dt).unwrap();
     walk(&mut located, &of(r_dot_v));
-    let mut plain = Propagator::new(&s, &f, &i, dt).unwrap();
+    let mut plain = Propagator::new(&s, 1.0, None, &f, &i, dt).unwrap();
     while !plain.step().unwrap() {}
     assert_eq!(located.state(), plain.state());
 }

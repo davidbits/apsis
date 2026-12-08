@@ -49,8 +49,12 @@ fn assert_force_cases(start: Vector3<f64>) {
             panic!("columns")
         };
         let third = ThirdBody::new(ephemeris.clone(), body).expect("GM known");
-        let segment =
-            Segment { epoch: et(seconds - 3600.0), frame: FrameId { centre, orientation: 1 } };
+        let segment = Segment {
+            epoch: et(seconds - 3600.0),
+            frame: FrameId { centre, orientation: 1 },
+            mass: 1.0,
+            thrust: None,
+        };
         let y = Vector6::new(rx, ry, rz, 1.0e3, -2.0e3, 3.0e3);
         let mut a = start;
         third.accelerate(&segment, 3600.0, &y, &mut a);
@@ -116,7 +120,8 @@ fn assert_matches_reference(csv: &str, frame: FrameId, bodies: &[i32], rtol: f64
     for row in &reference[1..] {
         let want = state(frame, row);
         let [p, v] = [want.position.norm(), want.velocity.norm()];
-        let run = |f: &Forces| propagate(&start, f, &dop853(), row[0]).expect("propagates");
+        let run =
+            |f: &Forces| propagate(&start, 1.0, None, f, &dop853(), row[0]).expect("propagates");
         let (got, plain) = (run(&n_body), run(&two_body));
         let at = format!("t = {} s", row[0]);
         assert!((got.position - want.position).norm() <= rtol * p, "{at}");
@@ -152,7 +157,9 @@ fn the_same_n_body_propagation_twice_is_bit_identical() {
     let ephemeris = ephemeris();
     let reference = numbers(&rows(include_str!("data/nbody_earth.csv"))[0]);
     let start = state(FrameId::EARTH_J2000, &reference);
-    let run = || propagate(&start, &forces(&ephemeris, 399, &[10, 301]), &dop853(), 7.0 * 86400.0);
+    let run = || {
+        propagate(&start, 1.0, None, &forces(&ephemeris, 399, &[10, 301]), &dop853(), 7.0 * 86400.0)
+    };
     assert_eq!(run().expect("propagates"), run().expect("propagates"));
 }
 
@@ -164,7 +171,8 @@ fn year_1700() -> Epoch {
 #[ignore = "dataset: de440s"]
 fn third_body_outside_the_kernel_makes_the_acceleration_nan() {
     let third = ThirdBody::new(ephemeris(), 301).expect("GM known");
-    let segment = Segment { epoch: year_1700(), frame: FrameId::EARTH_J2000 };
+    let segment =
+        Segment { epoch: year_1700(), frame: FrameId::EARTH_J2000, mass: 1.0, thrust: None };
     let mut a = Vector3::new(1.0, 2.0, 3.0);
     third.accelerate(&segment, 0.0, &Vector6::new(7e6, 0.0, 0.0, 0.0, 7.5e3, 0.0), &mut a);
     assert!(a.iter().all(|x| x.is_nan()), "{a:?}");
@@ -181,7 +189,7 @@ fn propagation_outside_the_kernel_is_step_size_underflow() {
     };
     // Fixed step: an adaptive method turns the NaN into a NaN step and panics in `Duration::from_seconds`.
     let rk4 = Integrator { method: Method::Rk4 { step: 60.0 }, max_steps: 1_000 };
-    let got = propagate(&start, &forces(&ephemeris(), 399, &[301]), &rk4, 600.0);
+    let got = propagate(&start, 1.0, None, &forces(&ephemeris(), 399, &[301]), &rk4, 600.0);
     assert_eq!(got, Err(PropagationError::StepSizeUnderflow));
 }
 
@@ -198,7 +206,8 @@ fn adaptive_propagation_outside_the_kernel_is_step_size_underflow() {
     for method in
         [Method::Dopri5 { rtol: 1e-9, atol: 1e-9 }, Method::Dop853 { rtol: 1e-9, atol: 1e-9 }]
     {
-        let got = propagate(&start, &forces, &Integrator { method, max_steps: 1_000 }, 600.0);
+        let got =
+            propagate(&start, 1.0, None, &forces, &Integrator { method, max_steps: 1_000 }, 600.0);
         assert_eq!(got, Err(PropagationError::StepSizeUnderflow), "{method:?}");
     }
 }
@@ -207,7 +216,8 @@ fn adaptive_propagation_outside_the_kernel_is_step_size_underflow() {
 #[ignore = "dataset: de440s"]
 fn third_body_at_a_non_finite_offset_makes_the_acceleration_nan() {
     let third = ThirdBody::new(ephemeris(), 301).expect("GM known");
-    let segment = Segment { epoch: et(EPOCH), frame: FrameId::EARTH_J2000 };
+    let segment =
+        Segment { epoch: et(EPOCH), frame: FrameId::EARTH_J2000, mass: 1.0, thrust: None };
     for t in [f64::NAN, f64::INFINITY] {
         let mut a = Vector3::new(1.0, 2.0, 3.0);
         third.accelerate(&segment, t, &Vector6::new(7e6, 0.0, 0.0, 0.0, 7.5e3, 0.0), &mut a);

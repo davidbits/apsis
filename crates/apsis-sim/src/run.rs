@@ -68,7 +68,7 @@ pub struct Run<'a> {
 /// The run at the start of the segment from `s`, before its first step.
 fn segment_at(plan: &Plan, s: &CartesianState, event: usize, sample: u64) -> RunCheckpoint {
     RunCheckpoint {
-        segment: Segment { epoch: s.epoch, frame: s.frame },
+        segment: Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None },
         segment_end: plan.schedule.events().get(event).map_or(plan.end, Event::epoch),
         step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 },
         next_event: event,

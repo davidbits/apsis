@@ -6,6 +6,7 @@
 //! `t + (dt - t)`, which can miss `dt` by an ulp, so the propagator keeps its own time.
 
 use crate::force::{ForceModel, Segment};
+use crate::maneuver::Thrust;
 use crate::state::CartesianState;
 use PropagationError as E;
 use differential_equations::interpolate::Interpolation;
@@ -62,7 +63,8 @@ pub struct Checkpoint {
 /// Why a propagation failed.
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum PropagationError {
-    /// A step or tolerance not finite and positive, `max_steps == 0`, or a non-finite `dt`.
+    /// A step or tolerance not finite and positive, `max_steps == 0`, a non-finite `dt`, a mass not finite and
+    /// positive, or a thrust (not yet integrated, so coasting would be silently wrong).
     #[error("invalid integrator configuration")]
     InvalidConfig,
     /// More than `max_steps` accepted steps would be needed.
@@ -87,11 +89,13 @@ pub trait EventFunction: Send + Sync {
 /// State `dt` seconds after `state` (negative goes backwards), in its frame, under the summed `forces`.
 pub fn propagate(
     state: &CartesianState,
+    mass: f64,
+    thrust: Option<Thrust>,
     forces: &[Box<dyn ForceModel>],
     integrator: &Integrator,
     dt: f64,
 ) -> Res<CartesianState> {
-    let mut p = Propagator::new(state, forces, integrator, dt)?;
+    let mut p = Propagator::new(state, mass, thrust, forces, integrator, dt)?;
     while !p.step()? {}
     Ok(p.state())
 }
@@ -160,11 +164,13 @@ impl<'a> Propagator<'a> {
     /// Starts a segment at `state` that ends `dt` seconds later (negative goes backwards).
     pub fn new(
         state: &CartesianState,
+        mass: f64,
+        thrust: Option<Thrust>,
         forces: &'a [Box<dyn ForceModel>],
         integrator: &Integrator,
         dt: f64,
     ) -> Res<Self> {
-        let segment = Segment { epoch: state.epoch, frame: state.frame };
+        let segment = Segment { epoch: state.epoch, frame: state.frame, mass, thrust };
         let at = Checkpoint { t: 0.0, y: state.to_vector(), h: 0.0 };
         Self::restore(segment, forces, integrator, dt, at)
     }
@@ -192,7 +198,11 @@ impl<'a> Propagator<'a> {
                 ([rtol, atol], Box::new(Erk::dop853().rtol(rtol).atol(atol).h0(h).max_steps(n)))
             }
         };
-        let valid = control.iter().all(|x| x.is_finite() && *x > 0.0) && dt.is_finite();
+        let valid = control.iter().all(|x| x.is_finite() && *x > 0.0)
+            && dt.is_finite()
+            && segment.mass.is_finite()
+            && segment.mass > 0.0
+            && segment.thrust.is_none();
         if !valid || integrator.max_steps == 0 {
             return Err(E::InvalidConfig);
         }
@@ -328,7 +338,7 @@ mod tests {
             let (t0, dt) = (sign * 1.356820360829086, sign * 7.078345356144619);
             assert_ne!(t0 + (dt - t0), dt);
             let at = Checkpoint { t: t0, y: s.to_vector(), h: 0.0 };
-            let segment = Segment { epoch: s.epoch, frame: s.frame };
+            let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
             let mut p = Propagator::restore(segment, &[], &i, dt, at).unwrap();
             assert!(p.step().unwrap());
             assert_eq!(p.checkpoint().t, dt);
@@ -346,7 +356,7 @@ mod tests {
         for (dt, want) in
             [(100.5, Ok(())), (1.01 * 100.0, Err(E::MaxSteps)), (-1.01 * 100.0, Err(E::MaxSteps))]
         {
-            assert_eq!(propagate(&leo(), &[], &i, dt).map(drop), want, "dt = {dt}");
+            assert_eq!(propagate(&leo(), 1.0, None, &[], &i, dt).map(drop), want, "dt = {dt}");
         }
     }
 
@@ -359,10 +369,52 @@ mod tests {
             (OfT(|t| if t < 5.0 { f64::NAN } else { t - 10.0 }), None),
         ];
         for (g, want) in cases {
-            let mut p = Propagator::new(&leo(), &[], &i, 10.0).unwrap();
+            let mut p = Propagator::new(&leo(), 1.0, None, &[], &i, 10.0).unwrap();
             assert!(p.step().unwrap());
             assert_eq!(p.locate(&g), Ok(want));
         }
+    }
+
+    #[test]
+    fn invalid_mass_or_any_thrust_is_invalid_config() {
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 10 };
+        let s = leo();
+        let thrust =
+            Thrust { force: Vector3::x(), isp: 300.0, axes: crate::maneuver::Axes::Inertial };
+        for mass in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let segment = Segment { epoch: s.epoch, frame: s.frame, mass, thrust: None };
+            let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 };
+            assert_eq!(propagate(&s, mass, None, &[], &i, 10.0).map(drop), Err(E::InvalidConfig));
+            assert_eq!(
+                Propagator::new(&s, mass, None, &[], &i, 10.0).map(drop),
+                Err(E::InvalidConfig)
+            );
+            assert_eq!(
+                Propagator::restore(segment, &[], &i, 10.0, at).map(drop),
+                Err(E::InvalidConfig)
+            );
+        }
+        let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: Some(thrust) };
+        let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 };
+        assert_eq!(
+            Propagator::new(&s, 1.0, Some(thrust), &[], &i, 10.0).map(drop),
+            Err(E::InvalidConfig)
+        );
+        assert_eq!(
+            Propagator::restore(segment, &[], &i, 10.0, at).map(drop),
+            Err(E::InvalidConfig)
+        );
+    }
+
+    #[test]
+    fn mass_does_not_change_a_point_mass_orbit() {
+        let f: Vec<Box<dyn ForceModel>> =
+            vec![Box::new(crate::force::PointMass { mu: 3.986004418e14 })];
+        let i =
+            Integrator { method: Method::Dop853 { rtol: 1e-12, atol: 1e-12 }, max_steps: 100_000 };
+        let period = 2.0 * std::f64::consts::PI * (7e6_f64.powi(3) / 3.986004418e14).sqrt();
+        let run = |m| propagate(&leo(), m, None, &f, &i, period).unwrap();
+        assert_eq!(run(1.0), run(1000.0));
     }
 
     #[test]
@@ -377,7 +429,14 @@ mod tests {
         for k in [f64::NAN, f64::INFINITY, 1e-12] {
             let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Wild(k))];
             for method in methods {
-                let got = propagate(&leo(), &f, &Integrator { method, max_steps: 1_000_000 }, 10.0);
+                let got = propagate(
+                    &leo(),
+                    1.0,
+                    None,
+                    &f,
+                    &Integrator { method, max_steps: 1_000_000 },
+                    10.0,
+                );
                 assert_eq!(got, Err(E::StepSizeUnderflow), "{method:?}, k = {k}");
             }
         }

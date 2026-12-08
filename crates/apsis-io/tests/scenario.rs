@@ -128,7 +128,10 @@ fn force_model_is_the_point_mass_of_the_scenario() {
     let scenario = parse(TEXT).unwrap();
     let models = scenario.force_models();
     assert_eq!(models.len(), 1);
-    let (segment, y) = (Segment { epoch: start(), frame: FRAME }, scenario.initial.to_vector());
+    let (segment, y) = (
+        Segment { epoch: start(), frame: FRAME, mass: 1.0, thrust: None },
+        scenario.initial.to_vector(),
+    );
     let (mut got, mut want) = (Vector3::zeros(), Vector3::zeros());
     models[0].accelerate(&segment, 0.0, &y, &mut got);
     PointMass { mu: MU }.accelerate(&segment, 0.0, &y, &mut want);

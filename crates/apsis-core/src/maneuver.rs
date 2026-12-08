@@ -14,6 +14,17 @@ pub enum Axes {
     Rtn,
 }
 
+/// A constant thrust over a whole segment.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Thrust {
+    /// Thrust force, N, in `axes`.
+    pub force: Vector3<f64>,
+    /// Specific impulse, s.
+    pub isp: f64,
+    /// The axes of `force`.
+    pub axes: Axes,
+}
+
 /// An instantaneous change of velocity at one epoch. Mass is not modelled yet.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImpulsiveManeuver {

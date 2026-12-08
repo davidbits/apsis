@@ -259,7 +259,7 @@ pub fn parse(text: &str) -> Result<Scenario, ScenarioError> {
     let initial = initial(f.initial_state, mu, epoch, frame)?;
     let (integrator, bad) = f.integrator.parts();
     let models: [Box<dyn ForceModel>; 1] = [Box::new(PointMass { mu })];
-    let valid = Propagator::new(&initial, &models, &integrator, duration_s).is_ok();
+    let valid = Propagator::new(&initial, 1.0, None, &models, &integrator, duration_s).is_ok();
     check(valid, &format!("integrator.{bad}"), "invalid integrator configuration")?;
     let repeated = f.forces.iter().enumerate().any(|(i, x)| f.forces[..i].contains(x));
     check(!repeated, "forces", "must not repeat a force")?;
