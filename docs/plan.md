@@ -162,7 +162,11 @@ extended-precision reference on the pinned DE440 kernel.
   `SpacecraftCheckpoint`, segments ending at the earliest of next event, stop and `end`, propellant written
   back at the end of a thrusting segment, overlapping burns rejected. Known wart to settle there:
   `WorldState.propellant_mass` in a sample taken during a burn is the value at the segment start.
-- T-0051 (test-author), then T-0052 (numerics-engineer): Lambert solver per ADR 0014; T-0052 owns `lib.rs`.
+- T-0051, T-0052: Lambert solver per ADR 0014; T-0052 owns `lib.rs`. First validation INVALID: `ShortPeriod`
+  returned the `LongPeriod` transfer near T_min on co-orbital geometries, and the minimum-time iteration
+  diverged for lambda near -1. ADR 0017 (lead) states the safeguards; the test worker is adding reference
+  rows for those regions and the model worker is fixing, in parallel; then rebase the model on the tests.
+  The validator also judged the 46 "equivalent" missed mutants: about half were missing tests.
 
 ## Next
 
@@ -201,6 +205,10 @@ extended-precision reference on the pinned DE440 kernel.
   crates and its own solver and hit the 80-turn limit. Cap the candidates (three) and name the cases.
 - A tolerance copied from an ADR holds only for that ADR's orbit and span. T-0046 needed four rounds: state in
   the contract which measurement applies to the test's own orbit, or have the validator measure it.
+- Reference tests taken from published cases cover ordinary geometry only. For an iterative solver the
+  contract must name the edges of each branch as rows (Lambert: `tof` at 1.005 and 1.0 x T_min, lambda near -1
+  at M >= 1), and the validator must be sent the worker's mutant claims: the fixed validator prompt carries
+  none of the report.
 - proptest writes regressions beside the test file (`tests/<name>.proptest-regressions`), not in
   `proptest-regressions/`; with the fixed seed, pin a found failure as an explicit case instead.
 
