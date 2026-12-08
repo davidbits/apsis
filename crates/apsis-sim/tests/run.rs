@@ -91,7 +91,7 @@ fn burns() -> [(u32, Burn); 6] {
         (0, prototype_burn()),
         (2, rtn(shared, [0.0, 10.0, 0.0])),
         (0, rtn(shared, [2.0, 0.0, 3.0])),
-        (2, rtn(Unit::Hour + secs(437) + 250 * Unit::Millisecond, [1.0, 5.0, -4.0])),
+        (2, rtn(3600 * Unit::Second + secs(437) + 250 * Unit::Millisecond, [1.0, 5.0, -4.0])),
         (2, rtn(shared, [0.0, 0.0, 10.0])),
         (0, burn(3 * Unit::Hour, Axes::Inertial, [3.0, 0.0, 4.0])),
     ]
@@ -231,7 +231,8 @@ fn assert_resumes_identically(p: Plan) {
     }
     assert_eq!(at.len(), samples.len() + 1);
     for (k, cp) in at.into_iter().enumerate() {
-        assert_eq!((cp.clone(), cp.spacecraft.len()), (cp, f.len()), "clone {k}");
+        let copy = cp.clone();
+        assert_eq!((&copy, copy.spacecraft.len()), (&cp, f.len()), "clone {k}");
         let (rest, end) = drain(Run::resume(p.clone(), &f, cp).expect("valid checkpoint"));
         assert_eq!((&rest[..], end.state()), (&samples[k..], last.state()), "{k}");
     }
