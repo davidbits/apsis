@@ -1,0 +1,33 @@
+title = "End-to-end tests for the apsis CLI: the first vertical slice"
+agent = "test-author"
+owns = ["apps/apsis-cli/tests/slice.rs"]
+max_lines = 190
+goal = """
+Write the end-to-end tests that define correct for the `apsis` command line that task T-0039 will implement:
+the first vertical slice of `BRIEF.md` section 20 (load a scenario, propagate 24 h, execute a scheduled
+maneuver, export the trajectory, validate against a reference). The specification is
+`docs/adr/0012-cli-and-benchmarks.md`; the API is the stub `tasks/T-0039.stub/apps/apsis-cli/src/lib.rs`
+(`apsis_cli::execute`) and the binary `apsis` (`env!("CARGO_BIN_EXE_apsis")`). `cargo xtask verify` compiles and
+lints your file against the stub; the tests cannot run until T-0039 exists. Read ADRs 0009, 0010 and 0011,
+`scenarios/leo-24h.toml`, `crates/apsis-io/src/{scenario,trajectory}.rs`, `crates/apsis-sim/tests/run.rs` (the
+analytical reference pattern) and `crates/apsis-core/src/{kepler,maneuver,time}.rs`. Crates available to the
+test, from the stub's `Cargo.toml`: `apsis-cli`, `apsis-core`, `apsis-io`, `apsis-sim`, `hifitime`, `anyhow`,
+`clap`, and `std`; no others. House style: a `//!` line, no `unwrap` outside `#[test]`.
+
+The scenario path is `concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/leo-24h.toml")`; write outputs under
+`env!("CARGO_TARGET_TMPDIR")` with a file name unique to each test. The reference is independent of the run
+loop: load the scenario with `apsis_io::scenario::load` for its initial state, mu and maneuver only, then
+`kepler::propagate` to each sample epoch, chained through `ImpulsiveManeuver::apply` at the burn epoch (the
+burn, 18:00:00 UTC, falls on a sample). The scenario integrates with DOP853 at rtol = atol = 1e-12, for which
+ADR 0011 measured 6.9e-5 m before and 1.5e-4 m after a burn over 24 h: assert 1e-3 m and 1e-6 m/s and say why
+beside the assertion. Sample k is at start + k * 60 s in `hifitime` durations; 24 h gives 1441 samples.
+"""
+accept = [
+  "run to CSV through execute: Ok; the file read with trajectory::read_csv has 1441 samples in frame 399/1, sample k at start + k * 60 s exactly, every sample within 1e-3 m and 1e-6 m/s of the chained kepler reference; the sample at the burn epoch already includes the 10 m/s transverse burn",
+  "formats agree: the same run to a .bin path read with read_binary equals the CSV samples bit for bit",
+  "determinism: two runs give byte-identical files and byte-identical stdout; stdout names the sample count 1441",
+  "pacing does not change the result: a run of a short scenario written by the test (duration 2 s, output step 1 s, no maneuver) with --speed 1000 gives the same bytes as without --speed",
+  "the real binary: `apsis validate <scenario>` exits 0 with stdout `ok <path>` and a newline; `apsis run` to a .csv exits 0 and writes the same bytes as execute; a scenario with schema = 2 exits 1 for both subcommands with the schema error on stderr and no output file; an output path ending .txt, a missing --out and an unknown subcommand each exit 2",
+  "execute returns Err for a missing scenario file and for an unwritable output path (a directory that does not exist)",
+  "cargo xtask verify passes on task/T-0038",
+]
