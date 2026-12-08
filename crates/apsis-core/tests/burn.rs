@@ -111,7 +111,7 @@ fn leo_rtn_burn_matches_the_extended_precision_reference() {
     let forces = earth();
     // ADR 0016 measured 1.3e-6 m and 1.4e-9 m/s at 1200 s; the limits are ten times those.
     let (position, velocity) = (1.3e-5, 1.4e-8);
-    for (row, dt) in rows.iter().zip([0.0, 300.0, 600.0, 900.0, 1200.0]).skip(1) {
+    for (row, dt) in rows.iter().skip(1).zip([300.0, 600.0, 900.0, 1200.0]) {
         let got = burn(&rows[0], leo_thrust(), 1000.0, &forces, dt);
         assert_eq!(got.epoch, row.epoch);
         assert!((got.position - row.position).norm() < position, "position at {dt} s");
