@@ -19,11 +19,13 @@ BASH_RULES = [
         "Git hooks are part of the gate. Fix what they report.",
     ),
     (r"git\s+push\b", "This repo is local-only. The lead merges with `cargo xtask merge <id>`."),
-    (
-        r"cargo\s+(build|check|clippy|test|nextest)\b",
-        "Use `cargo xtask check [-p <crate>]`: one line per step, full logs in target/xtask/.",
-    ),
 ]
+# Applies inside the project only: a prototype outside it has no gate.
+CARGO_RULE = (
+    r"cargo\s+(build|check|clippy|test|nextest)\b",
+    "Use `cargo xtask check [-p <crate>]`: one line per step, full logs in target/xtask/.",
+)
+PROJECT = Path(__file__).resolve().parents[2]
 
 
 def deny(reason):
@@ -65,8 +67,11 @@ def main():
     event = json.load(sys.stdin)
     tool, tool_input = event["tool_name"], event["tool_input"]
     if tool == "Bash":
-        for pattern, reason in BASH_RULES:
-            if re.search(COMMAND + pattern, tool_input["command"], re.MULTILINE):
+        command = tool_input["command"]
+        target = re.match(r"\s*cd\s+(/\S+)", command)
+        outside = target and not Path(target[1]).resolve().is_relative_to(PROJECT)
+        for pattern, reason in BASH_RULES + [CARGO_RULE] * (not outside):
+            if re.search(COMMAND + pattern, command, re.MULTILINE):
                 deny(reason)
         return
     path = Path(event["cwd"], tool_input["file_path"])
