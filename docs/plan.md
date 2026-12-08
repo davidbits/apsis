@@ -155,6 +155,17 @@ The lead keeps this file current: update it after every merge.
   one-spacecraft world (`dry_mass` 1.0 kg, name from the file stem); its output is unchanged. Segment mass is
   dry plus propellant; nothing writes propellant yet. Tolerance note: the e = 0.69 prototype orbit reaches
   1.0e-4 m against `kepler::propagate` over 24 h at DOP853 1e-13 (the LEO stays below 1.2e-5 m).
+- T-0051, T-0052: `apsis-core::lambert::solve` (ADRs 0014 and 0017): Izzo's method, zero and multiple
+  revolutions, both branches, prograde and retrograde. Three validation rounds. The first found `ShortPeriod`
+  returning the `LongPeriod` transfer near T_min and a diverging minimum-time iteration; ADR 0017 (lead) added
+  bracketed branches, a bracketed T_min and a residual-checked stop. Validated against the lamberthub
+  published cases, an independent golden-section T_min (1e-12), and the round trip through `kepler::propagate`
+  (1e-8 |r2| at M = 0, 1e-11 |r2| at M >= 1, including `tof` equal to T_min). Worst iteration counts: 7 at
+  M = 0, 17 at M >= 1, 43 for T_min. Known limits: at M = 0 with points metres apart (lambda >= 1 - 1e-5) T
+  is ill-conditioned (relative residual 1e-9 to 1e-2, sub-millimetre in position) and from lambda >= 1 - 6e-8
+  the result is `NoConvergence`; a unit test pins that `NoConvergence` only to catch a mutant and must change
+  if the solver improves there; 66 of 503 mutants are missed, each judged equivalent or slower-only by the
+  validator.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -168,18 +179,13 @@ extended-precision reference on the pinned DE440 kernel.
   rejected. Lead decisions: `Event::apply` is removed (the run matches on the event); overlap is judged on
   `start + duration`, not depletion; `propellant_mass` in a sample during a burn is the segment-start value
   (ADR 0016's rule, documented on `RunCheckpoint::world`).
-- T-0051, T-0052: Lambert solver per ADR 0014; T-0052 owns `lib.rs`. First validation INVALID: `ShortPeriod`
-  returned the `LongPeriod` transfer near T_min on co-orbital geometries, and the minimum-time iteration
-  diverged for lambda near -1. ADR 0017 (lead) states the safeguards; the test worker is adding reference
-  rows for those regions and the model worker is fixing, in parallel; then rebase the model on the tests.
-  The validator also judged the 46 "equivalent" missed mutants: about half were missing tests.
 
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time. Open or queued:
   - eclipse detection on the state events (done, T-0047). Needs an ADR first: shadow geometry (conical umbra
     and penumbra), where body radii come from (no radii dataset is pinned), and a reference, since GMAT and
-    Orekit are not installed. Its model task needs `apsis-core/src/lib.rs`, which T-0052 owns until it merges.
+    Orekit are not installed. Its model task needs `apsis-core/src/lib.rs`, free again since T-0052 merged.
 - After the run over a world: mission events, snapshot and restore (`postcard`, first use adds the dependency), replay.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
@@ -290,7 +296,8 @@ solutions, in the gate.
       bodies and datasets in the schema (a schema bump, ADR 0009), so the CLI can run N-body scenarios.
 - [ ] World-state snapshot and restore; versioned checkpoint format (`postcard` with a version header).
 - [ ] Replay of a recorded run. Reference: bit-identical output on one platform.
-- [ ] Lambert targeting. Reference: published Lambert test cases (Vallado, Izzo).
+- [x] Lambert targeting (ADRs 0014, 0017; T-0051, T-0052). Reference: published Lambert test cases (Vallado,
+      Curtis, Battin, Der, GMAT) and the Kepler round trip.
 
 **Milestone:** a complete spacecraft mission runs reproducibly without a GUI, and replays identically from a
 checkpoint.
