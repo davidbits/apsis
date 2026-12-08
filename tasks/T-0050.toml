@@ -1,0 +1,48 @@
+title = "ADR 0016: propulsion and mass in the integrated state"
+agent = "architect"
+owns = ["docs/adr/0016-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how a finite-duration burn is modelled in `apsis-core`, which means how thrust, specific
+impulse and the changing mass reach the integrator. Today the integrated state is `Vector6<f64>` = [r; v],
+`ForceModel::accelerate` adds an acceleration and knows no mass, and a `Checkpoint` is (t, y, h). Read `BRIEF.md`
+(propulsion), ADRs 0002, 0004, 0006, 0011 and 0013 (`SpacecraftConfig.dry_mass`,
+`SpacecraftState.propellant_mass`, kg), `crates/apsis-core/src/{force,propagator,maneuver}.rs` and
+`docs/benchmarks.md`.
+
+Decide, with exact Rust signatures in a code block:
+1. Where mass lives during integration: a seventh state component (then the state type, `Checkpoint`,
+   `ForceModel` and dense output change: say exactly how, and what it costs the point-mass benchmark), or a
+   separate quadrature, or a closed form valid for constant thrust and specific impulse. Later consumers
+   (drag and radiation pressure in Phase 3 need mass and area; the state-transition matrix in Phase 4 widens
+   the state again) should not force a second redesign: say how the choice grows.
+2. The thrust model: constant thrust and specific impulse first; direction fixed in inertial or RTN axes
+   (`maneuver::Axes`); `g0` = 9.80665 m/s^2 exactly.
+3. Burn start and stop: both are discontinuities, so the integrator must land on them as on scheduled events
+   (ADR 0011); a burn that would use more propellant than there is stops at depletion: say how that epoch is
+   found (closed form for constant mass flow, or a state event through `Propagator::locate`).
+4. How the mass at the end of a segment gets back to `SpacecraftState.propellant_mass`.
+5. Determinism: checkpoint and restore during a burn must stay bit-identical.
+
+Boundaries with work running beside this: how a run steps a world and how events name a spacecraft is ADR 0015
+(task T-0049); `EventFunction` and `Propagator::locate` are task T-0047 (ADR 0011 gives their signatures).
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0050/` (never `/tmp`; start each command with `cd` to
+the absolute path; path dependency on `/home/davidyoung/projects/apsis/crates/apsis-core` or a copy of its
+propagator): a burn in field-free space against the Tsiolkovsky rocket equation (delta-v and final mass), and
+a constant-thrust burn in LEO against an independent high-precision integration (`mpmath` or equivalent, in
+the style of `crates/apsis-core/tests/data/nbody_reference.py`); report the errors at DOP853 rtol = atol = 1e-12,
+the bit identity of a restore during the burn, and the point-mass benchmark before and after if the state
+type changes. Name the reference the later test task should use (the rocket equation; a GMAT finite burn is the
+roadmap's reference: say whether it can be run or which published case stands in).
+Write the ADR from the `library-first` template, at most 60 lines. Converge: decide, prototype once, then write.
+Out of scope: variable thrust and throttle curves, attitude, multiple engines and staging (Phase 6), the
+scenario schema for burns.
+"""
+accept = [
+  "docs/adr/0016-*.md exists, follows the template and is at most 60 lines",
+  "a code block gives every changed or new signature in apsis-core: the state type seen by forces, ForceModel, Checkpoint, the thrust model and the burn description",
+  "the ADR states how burn start, stop and propellant depletion are landed on, and how final mass returns to SpacecraftState",
+  "the ADR records the prototype result: error against the rocket equation, error against the independent LEO burn reference, restore bit identity during a burn, and the benchmark cost if the state type changes",
+  "the ADR names the reference for the propulsion test task and each call site that must change",
+  "cargo xtask verify passes on task/T-0050",
+]
