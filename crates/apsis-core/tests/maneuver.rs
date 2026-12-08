@@ -54,7 +54,7 @@ fn hohmann_matches_vallado_6_1() {
 
 #[test]
 fn transfer_time_matches_vallado_6_1() {
-    let a_t = (6378.137 * 2.0 + 191.34411 + 35781.34857) / 2.0;
+    let a_t: f64 = (6378.137 * 2.0 + 191.34411 + 35781.34857) / 2.0;
     let minutes = PI * (a_t.powi(3) / 398600.4418).sqrt() / 60.0;
     // One unit of the last printed digit; the book prints 315.4027 where the formula gives 315.40280.
     assert_abs_diff_eq!(minutes, 315.4027, epsilon = 1e-4);
@@ -90,7 +90,7 @@ proptest! {
     #[test]
     fn prograde_burn_changes_energy_by_v_dv_plus_half_dv_squared(
         s in ellipses(),
-        dv in 10.0..1000.0,
+        dv in 10.0_f64..1000.0,
     ) {
         let energy = |s: &CartesianState| s.velocity.norm_squared() / 2.0 - MU / s.position.norm();
         let v = s.velocity.norm();
