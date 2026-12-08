@@ -12,3 +12,7 @@ workspace = true
 apsis-core = { path = "../apsis-core" }
 hifitime.workspace = true
 serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+nalgebra.workspace = true

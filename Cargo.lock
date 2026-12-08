@@ -134,7 +134,9 @@ version = "0.1.0"
 dependencies = [
  "apsis-core",
  "hifitime",
+ "nalgebra",
  "serde",
+ "thiserror",
 ]
 
 [[package]]

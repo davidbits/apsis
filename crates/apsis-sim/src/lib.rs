@@ -4,4 +4,5 @@
 //! ```
 
 pub mod clock;
+pub mod run;
 pub mod schedule;
