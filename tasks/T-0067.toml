@@ -1,0 +1,45 @@
+title = "Run snapshots"
+agent = "implementer"
+owns = [
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/src/lib.rs",
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/world.rs",
+  "crates/apsis-sim/Cargo.toml",
+  "Cargo.toml",
+]
+max_lines = 150
+tests = "T-0066"
+goal = """
+Implement the snapshot of a run as ADR 0019 decides (`docs/adr/0019-snapshot-file-format.md`: its Decision
+paragraph, layout comment and version rule are the specification, to the letter), as the new module
+`crates/apsis-sim/src/snapshot.rs`, against the reference tests in `crates/apsis-sim/tests/snapshot.rs`, which
+task T-0066 wrote and you cannot edit. Start your branch on those tests as the `worker-report` skill says. The
+public API is exactly the stub `tasks/T-0067.stub/crates/apsis-sim/src/snapshot.rs`, with its doc comments.
+
+Exact changes outside the module:
+- Root `Cargo.toml`, `[workspace.dependencies]`, keeping the list sorted: add
+  `postcard = { version = "=1.2.0", default-features = false, features = ["use-std"] }` and change the serde
+  line to `serde = { version = "=1.0.229", features = ["derive", "rc"] }`. Nothing else in that file.
+- `crates/apsis-sim/Cargo.toml`: add `postcard.workspace = true` and `sha2.workspace = true` under
+  `[dependencies]`, sorted.
+- `lib.rs`: add only `pub mod snapshot;`, sorted, and name the snapshot in the `//!` line.
+- `run.rs` and `world.rs`: add `Serialize` to the derives of `Plan` and `World` (serde `rc` encodes the `Arc`
+  slice), nothing else.
+The stub directory holds those manifests and `lib.rs` as they should end up.
+
+Decided: `read` checks, in this order, magic, version, trailer, plan digest, decode, no bytes left; `write`
+builds one buffer and calls `write_all` once; `read` uses `read_to_end`. Add in `snapshot.rs` the unit test the
+ADR requires: the bytes of one fixed small snapshot (a one-spacecraft world, fixed epoch, no burn) pinned as a
+literal, with a comment that a failure means the encoding changed and `VERSION` and the literal change
+together. If a reference test looks wrong, report `BLOCKED` with the test name and your evidence. Run
+`cargo xtask mutants` once; if a looping mutant interrupts it, do not rerun: report the mutants finished and
+probe the rest of your changed lines by hand.
+"""
+accept = [
+  "every test in crates/apsis-sim/tests/snapshot.rs passes, unmodified, and every existing test passes untouched",
+  "the public API of snapshot.rs is exactly the stub's; Plan and World gain only the Serialize derive; the manifests change only by the lines in the goal",
+  "the pinned-bytes unit test exists and passes; cargo xtask check reports deny and shear ok",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0067",
+]

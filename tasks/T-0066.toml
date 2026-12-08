@@ -1,0 +1,29 @@
+title = "Reference tests for run snapshots"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/snapshot.rs"]
+max_lines = 170
+goal = """
+Write the tests that define correct for the snapshot of a run (ADR 0019,
+`docs/adr/0019-snapshot-file-format.md`: the Decision paragraph and the layout comment are the specification),
+which task T-0067 will implement as `crates/apsis-sim/src/snapshot.rs`. The exact API is the stub
+`tasks/T-0067.stub/crates/apsis-sim/src/snapshot.rs` (`VERSION`, `write`, `read`, `SnapshotError`).
+`cargo xtask verify` compiles and lints your test against the stub; the tests cannot run until T-0067 exists.
+Read `crates/apsis-sim/tests/{run,burn}.rs` for the worlds, helpers and house style (copy what you need; the
+three-spacecraft world and the finite burn are there) and `crates/apsis-sim/src/run.rs`. The file needs a `//!`
+line. Test crates available: `apsis-sim`, `apsis-core`, `hifitime`, `nalgebra`, `approx`.
+
+The properties are the ADR's: restore is bit-identical, and nothing wrong is ever accepted. The forces
+description is any `Serialize` value the caller chooses: use a small one of your own (for example the list of
+gravitational parameters the test's forces are built from). The layout is fixed, so the tests may address
+bytes by offset: 0..8 magic `APSISSNP`, 8..10 version u16 little-endian, 10..42 plan digest, then the body, then
+a 32-byte SHA-256 trailer of everything before it.
+"""
+accept = [
+  "round trip: for the three-spacecraft world of tests/run.rs with one finite burn, a snapshot written after every sample (including those during the burn) reads back == to the checkpoint, and a run resumed from the read checkpoint yields bit-identical samples and final world state to the uninterrupted run",
+  "the same checkpoint written twice gives identical bytes; the bytes start with the magic and VERSION as u16 little-endian",
+  "corruption: flipping one bit in each byte of a mid-burn snapshot is rejected every time, as NotSnapshot in the magic, UnsupportedVersion in the version and Corrupt elsewhere; every truncation and one appended byte are rejected",
+  "version: the bytes with version 0, VERSION + 1 and 65535 written at offset 8 (trailer recomputed, so only the version is wrong) give UnsupportedVersion with that number",
+  "plan mismatch, each PlanMismatch: the burn start 1 ns later; another `end`; another output interval; a spacecraft's dry mass changed; the forces description changed by one ulp; and reading with the right plan still succeeds afterwards",
+  "an empty input and an input of 41 bytes are rejected without a panic",
+  "cargo xtask verify passes on task/T-0066",
+]
