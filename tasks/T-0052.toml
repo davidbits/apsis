@@ -1,7 +1,7 @@
 title = "Lambert solver in apsis-core"
 agent = "numerics-engineer"
 owns = ["crates/apsis-core/src/lambert.rs", "crates/apsis-core/src/lib.rs"]
-max_lines = 350
+max_lines = 365
 tests = "T-0051"
 goal = """
 Implement the Lambert solver of ADR 0014 as the new module `crates/apsis-core/src/lambert.rs`, against the
