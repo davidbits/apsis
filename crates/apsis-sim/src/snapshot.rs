@@ -63,13 +63,14 @@ pub fn read(
         return Err(SnapshotError::UnsupportedVersion(version));
     }
     let (signed, trailer) = bytes.split_at(bytes.len().saturating_sub(32));
-    if signed.len() < HEADER || *Sha256::digest(signed) != *trailer {
+    if *Sha256::digest(signed) != *trailer {
         return Err(SnapshotError::Corrupt);
     }
-    if signed[10..HEADER] != digest(plan, forces)? {
+    let (header, body) = signed.split_at_checked(HEADER).ok_or(SnapshotError::Corrupt)?;
+    if header[10..] != digest(plan, forces)? {
         return Err(SnapshotError::PlanMismatch);
     }
-    let (at, rest) = postcard::take_from_bytes(&signed[HEADER..])?;
+    let (at, rest) = postcard::take_from_bytes(body)?;
     if rest.is_empty() { Ok(at) } else { Err(SnapshotError::Corrupt) }
 }
 
