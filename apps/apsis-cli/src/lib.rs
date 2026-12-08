@@ -11,6 +11,7 @@ use apsis_io::{scenario, trajectory};
 use apsis_sim::clock::ClockMode;
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use clap::{Parser, Subcommand};
 use std::{ffi::OsString, fs::File, io::Write, path::Path, path::PathBuf, time::Instant};
 
@@ -76,27 +77,33 @@ fn run(
     stdout: &mut impl Write,
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
-    let forces = s.force_models();
+    let forces = [s.force_models()];
     let (start, frame) = (s.initial.epoch, s.initial.frame);
+    let name = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let config = [SpacecraftConfig { name, dry_mass: 1.0 }];
+    let orbit = SpacecraftState { orbit: s.initial, propellant_mass: 0.0 };
     let plan = Plan {
-        initial: s.initial,
+        world: World::new(config.into(), WorldState { spacecraft: vec![orbit] })?,
         end: start + s.duration,
         output: s.output_step,
         integrator: s.integrator,
-        schedule: Schedule::new(s.maneuvers.iter().copied().map(Event::Maneuver).collect()),
+        schedule: Schedule::new(
+            s.maneuvers.iter().map(|m| Event::Maneuver(SpacecraftId(0), *m)).collect(),
+        ),
     };
     let clock = speed.map_or(ClockMode::Unbounded, |factor| ClockMode::Accelerated { factor });
     let mut run = Run::new(plan, &forces)?;
     let began = Instant::now();
     let mut states = vec![];
     while let Some(sample) = run.next_sample()? {
+        let sample = sample.spacecraft[0].orbit;
         if let Some(at) = clock.release_at(sample.epoch - start) {
             std::thread::sleep(at.saturating_sub(began.elapsed()));
         }
         states.push(sample);
     }
     if states.last().is_some_and(|last| last.epoch < start + s.duration) {
-        states.push(run.finish()?);
+        states.push(run.finish()?.state().spacecraft[0].orbit);
     }
     eprintln!("propagated {} samples in {:?}", states.len(), began.elapsed());
     let file = File::create(&out.path)?;

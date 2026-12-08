@@ -1,28 +1,36 @@
-//! Time-ordered events applied to a run (ADR 0011).
+//! Time-ordered events applied to a run (ADR 0011), each naming its spacecraft (ADR 0015).
 
+use crate::world::SpacecraftId;
 use apsis_core::maneuver::{ImpulsiveManeuver, ManeuverError};
 use apsis_core::state::CartesianState;
 use hifitime::Epoch;
 use serde::{Deserialize, Serialize};
 
-/// Something that happens to the state at an epoch.
+/// Something that happens to one spacecraft at an epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
-    /// An impulsive burn.
-    Maneuver(ImpulsiveManeuver),
+    /// An impulsive burn of that spacecraft.
+    Maneuver(SpacecraftId, ImpulsiveManeuver),
 }
 
 impl Event {
     /// When the event happens.
     #[must_use]
     pub fn epoch(&self) -> Epoch {
-        let Self::Maneuver(m) = self;
+        let Self::Maneuver(_, m) = self;
         m.epoch
+    }
+
+    /// The spacecraft the event happens to.
+    #[must_use]
+    pub fn spacecraft(&self) -> SpacecraftId {
+        let Self::Maneuver(id, _) = self;
+        *id
     }
 
     /// The state just after the event; `s` must be at its epoch.
     pub fn apply(&self, s: &CartesianState) -> Result<CartesianState, ManeuverError> {
-        let Self::Maneuver(m) = self;
+        let Self::Maneuver(_, m) = self;
         m.apply(s)
     }
 }
@@ -52,7 +60,8 @@ mod tests {
 
     fn burn(t: f64, dv: f64) -> Event {
         let (epoch, delta_v) = (Epoch::from_et_seconds(t), [dv, 0.0, 0.0].into());
-        Event::Maneuver(ImpulsiveManeuver { epoch, delta_v, axes: Axes::Inertial })
+        let m = ImpulsiveManeuver { epoch, delta_v, axes: Axes::Inertial };
+        Event::Maneuver(SpacecraftId(0), m)
     }
 
     fn state(t: f64, vx: f64) -> CartesianState {
@@ -71,6 +80,7 @@ mod tests {
     fn apply_and_epoch_forward_to_the_maneuver() {
         let e = burn(10.0, 2.0);
         assert_eq!(e.epoch(), Epoch::from_et_seconds(10.0));
+        assert_eq!(e.spacecraft(), SpacecraftId(0));
         assert_eq!(e.apply(&state(10.0, 0.0)), Ok(state(10.0, 2.0)));
         assert_eq!(e.apply(&state(11.0, 0.0)), Err(ManeuverError::EpochMismatch));
     }
