@@ -15,7 +15,7 @@ removes the worktree and branch, and commits the removal of `tasks/<id>.toml`. H
 worker commit survives; never squash.
 
 For a model task with `tests = "<id>"`, merge the model task only: the train rebases the test branch, then the
-model branch on top of it, runs the full gate on the stack and closes both contracts.
+model branch on top of it, runs the full gate on the stack, closes both contracts and removes the stub.
 
 - `FAIL rebase`: send the branch back to its worker with the conflicting files; it rebases and reports again.
 - Any other `FAIL`: send the printed failure to the worker verbatim. Do not fix code yourself.

@@ -22,13 +22,18 @@ accept = [
 ```
 
 - `id` is `T-` plus four digits, increasing. `owns` are globs relative to the repo root; `*` crosses directories.
-- `owns` and `max_lines` are enforced by hooks and by `cargo xtask verify`; the rest is the worker's brief.
+- `owns` and `max_lines` are enforced by the write hook, at every commit and by `cargo xtask verify`; the rest is
+  the worker's brief.
 - `max_lines` counts Rust lines added by the whole branch. Set it tight: estimate, then do not pad.
 - One task is one reviewable change in one crate. If `goal` needs the word "and" twice, split it.
 - `accept` items are observable: a test, a command output, a number with a tolerance. Never "works correctly".
 - A contract that implements a model never owns the reference tests or fixtures it must pass; those belong to
   the `test-author` task before it. The model contract names that task with `tests = "<id>"`: its branch is
   stacked on `task/<tests>`, and the pair merges together.
-- Both contracts of such a pair state the same public signatures in `goal`, exactly: the tests are written
-  before the code exists and cannot compile until the model task is done.
+- Such a pair comes with a stub, committed with the contracts: `tasks/<model id>.stub/<repo path>` holds the
+  model's file with every public item and `unimplemented!()` bodies, under a `//!` line and
+  `#![allow(unused, clippy::all, clippy::pedantic, missing_docs)]`, plus any other file it needs to compile (a
+  `lib.rs` with the module declared). The stub is the exact API: both goals point to it instead of repeating
+  signatures. `cargo xtask verify` compiles and lints the test branch against it; the tests still cannot run
+  until the model task is done. The merge removes the stub.
 - The worker sees only this file and the repo. Anything you know that it needs goes in `goal`.

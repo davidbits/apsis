@@ -36,7 +36,8 @@ on a decision, make the decision, amend the contract and resume it; if it failed
 ## Rules
 
 - A physical model gets two tasks: `test-author` writes the reference tests first, then the model is implemented
-  against them. Commit both contracts together, the model's with `tests = "<test task id>"`. Dispatch the test
+  against them. Commit both contracts and the stub together, the model's with `tests = "<test task id>"`
+  (`task-contract` describes the stub). Dispatch the test
   task; when it reports `DONE`, have `reviewer` check it, then dispatch the model task. Never merge the test task
   alone: `cargo xtask merge <model id>` lands both.
 - If the model worker reports a reference test as wrong, send it to the test worker, never to the model worker.
