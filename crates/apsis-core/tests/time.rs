@@ -32,11 +32,20 @@ fn malformed_text_is_invalid() {
         "2000-01-01 12:00:00Z",
         "2000-13-01T12:00:00Z",
         "+000-01-01T12:00:00Z",
+        "2000-01-01T12:00Z",
+        "2000-01-01-05T12:00:00Z",
+        "2000-01-01T12:00:00.0123456789Z",
         "garbage",
         "",
     ] {
         assert!(matches!(parse_utc(text), Err(TimeError::Invalid(_))), "{text}");
     }
+}
+
+#[test]
+fn format_writes_nine_fraction_digits() {
+    let epoch = parse_utc("2000-01-01T12:00:00.5Z").unwrap();
+    assert_eq!(format_utc(epoch), "2000-01-01T12:00:00.500000000Z");
 }
 
 proptest! {
