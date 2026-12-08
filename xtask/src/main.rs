@@ -2,6 +2,7 @@
 
 mod arch;
 mod check;
+mod fetch;
 mod task;
 
 use std::path::{Path, PathBuf};
@@ -18,6 +19,8 @@ enum Cli {
         #[arg(short, long)]
         package: Option<String>,
     },
+    /// Download the pinned datasets that are absent from the cache or fail verification.
+    Fetch,
     /// Reject a staged commit that adds too many Rust lines or leaves the task's owned paths.
     Staged,
     /// Verify the current task branch: scope, size, commit messages, clean tree, gate.
@@ -32,6 +35,7 @@ fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().context("xtask has no parent")?;
     match Cli::parse() {
         Cli::Check { package } => check::run(root, package.as_deref(), true),
+        Cli::Fetch => fetch::run(),
         Cli::Staged => task::staged(root),
         Cli::Verify => task::verify(root),
         Cli::Mutants => task::mutants(root),

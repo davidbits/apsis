@@ -7,11 +7,15 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
+apsis-io = { path = "../crates/apsis-io" }
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
 globset = "0.4"
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "=0.8.5"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider"] }
 
 [lints]
 workspace = true

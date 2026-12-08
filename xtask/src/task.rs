@@ -117,6 +117,7 @@ pub fn verify(dir: &Path) -> Result<()> {
     let base =
         task.tests.as_ref().map_or_else(|| "main".to_owned(), |tests| format!("task/{tests}"));
 
+    crate::fetch::run()?;
     let dirty = git(dir, &["status", "--porcelain"])?;
     ensure!(dirty.is_empty(), "FAIL clean: commit or discard these changes:\n{dirty}");
 

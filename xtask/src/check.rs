@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Result, bail};
+use apsis_io::dataset;
 
 use crate::{arch, log_dir};
 
@@ -15,6 +16,9 @@ const TEXT_STEPS: usize = 3;
 /// Runs the gate; with `compiles` false, only the steps a branch of not yet compilable tests can pass.
 pub fn run(root: &Path, package: Option<&str>, compiles: bool) -> Result<()> {
     let scope = package.map_or_else(|| vec!["--workspace"], |p| vec!["--package", p]);
+    let (data, all) = data_env();
+    let ignored: &[&str] = if all { &["--run-ignored", "all"] } else { &[] };
+    let data: Vec<&str> = data.iter().map(String::as_str).collect();
     let steps: [(&str, Vec<&str>); 9] = [
         ("fmt", vec!["cargo", "fmt", "--all", "--check"]),
         ("typos", vec!["typos"]),
@@ -23,7 +27,17 @@ pub fn run(root: &Path, package: Option<&str>, compiles: bool) -> Result<()> {
             "clippy",
             [&["cargo", "clippy", "--all-targets"], &scope[..], &["--", "-D", "warnings"]].concat(),
         ),
-        ("test", [&["cargo", "nextest", "run", "--no-tests=pass"], &scope[..]].concat()),
+        (
+            "test",
+            [
+                &["env"],
+                &data[..],
+                &["cargo", "nextest", "run", "--no-tests=pass"],
+                &scope[..],
+                ignored,
+            ]
+            .concat(),
+        ),
         ("doctest", vec!["cargo", "test", "--doc", "--workspace"]),
         (
             "doc",
@@ -40,6 +54,24 @@ pub fn run(root: &Path, package: Option<&str>, compiles: bool) -> Result<()> {
         println!("ok   {name}");
     }
     Ok(())
+}
+
+/// `APSIS_DATASET_<NAME>=<path>` for each verified dataset, and whether none is missing, in which case
+/// the data tests run (ADR 0007).
+fn data_env() -> (Vec<String>, bool) {
+    let (mut env, mut missing) = (Vec::new(), Vec::new());
+    for name in dataset::manifest().into_keys() {
+        match dataset::locate(&name) {
+            Ok(path) => {
+                env.push(format!("APSIS_DATASET_{}={}", name.to_uppercase(), path.display()));
+            }
+            Err(_) => missing.push(name),
+        }
+    }
+    if !missing.is_empty() {
+        println!("skip data: {} missing (cargo xtask fetch)", missing.join(", "));
+    }
+    (env, missing.is_empty())
 }
 
 /// Runs one step with output captured to its log; on failure prints the log tail.
