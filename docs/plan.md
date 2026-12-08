@@ -188,6 +188,12 @@ The lead keeps this file current: update it after every merge.
   to an encoded type bumps `VERSION`; nothing migrates; a pinned-bytes test enforces it. `postcard` =1.2.0,
   serde gains `rc`. Prototype: 1442 of 1442 restores bit-identical, 705 to 782 bytes, every bit flip rejected.
   hifitime encodes epochs as text, exact as measured: re-check on upgrade.
+- T-0063: `pck00011` pinned in the dataset manifest (body radii, ADR 0018).
+- T-0062: ADR 0020 scenario schema 2. One epoch; `spacecraft[i]` with masses, state, maneuvers and burns; one
+  `forces` list for all (`point_mass`, `third_body`); `ephemeris` names datasets, never paths; schema 1 is
+  rejected; JSON by extension through `serde_json` with `float_roundtrip` (without it 30 % of doubles misread);
+  `apsis-io` depends on `apsis-sim` and `load` builds the `Plan` and forces; the CLI writes one file per
+  spacecraft (changes ADR 0012's single file). ADR 0009 is marked amended.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -196,25 +202,24 @@ extended-precision reference on the pinned DE440 kernel.
 ## In progress
 
 - Eclipse work per ADR 0018, in order:
-  - T-0063 (mechanic): pin `pck00011` in the dataset manifest;
   - T-0064 (test-author), then T-0065 (numerics-engineer): `EventFunction::max_check` and sampling in `locate`;
-  - to write after T-0063: `Ephemeris::radius` and the PCK path in `Ephemeris::load` (pair; call sites in the
-    bench and in `tests/{ephemeris,nbody}.rs`);
+  - T-0068 (test-author), then T-0069 (implementer): `Ephemeris::radius` and the PCK path in
+    `Ephemeris::load`; lead decision: a `PckKernel` error variant beside ADR 0018's `NoRadius`;
   - to write after those: `apsis_core::event` (`Discs`, `Shadow`, `Eclipse`), tests against `gfoclt` with the
     light-time-corrected Sun (scripts in `/home/davidyoung/claude-scratch/apsis-T-0060/ref`; `spiceypy` is in the
     T-0032 venv). Its model task owns `apsis-core/src/lib.rs`.
 - T-0066 (test-author), then T-0067 (implementer): run snapshots per ADR 0019; T-0067 owns the root
   `Cargo.toml` (adds `postcard`, serde `rc`) and `apsis-sim`'s `lib.rs`, `run.rs`, `world.rs`.
-- T-0062 (architect): ADR 0020 scenario schema 2 (several spacecraft, masses, finite burns, third bodies,
-  datasets, JSON).
 
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time. Open or queued:
 - Next to write, disjoint from the eclipse work (`apsis-sim`, `apsis-io`, the CLI):
   - replay of a recorded run, on the snapshot;
-  - scenario schema 2 (ADR 0009 bump): several spacecraft, masses, finite burns, third bodies and datasets;
-    then the LEO, GEO, lunar and interplanetary scenario set and JSON;
+  - scenario schema 2 per ADR 0020: to write after T-0067 (root `Cargo.toml`, for `serde_json`) and T-0069
+    (`Ephemeris::load` takes a PCK, so the schema's `ephemeris` table needs a `pck` name: lead decision to put
+    in the contract, ADR 0020 predates it). Split: `apsis-io` loader pair, then the CLI (one file per
+    spacecraft), then the LEO, GEO, lunar and interplanetary scenario files;
   - mission events beyond maneuvers and burns (mode changes, commands): needs a decision on what a mode is
     before Phase 6 subsystems exist.
 - Carried over from Phase 1 by decision:
