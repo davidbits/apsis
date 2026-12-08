@@ -1,0 +1,70 @@
+title = "Numerical propagation behind one interface in apsis-core"
+agent = "numerics-engineer"
+owns = ["Cargo.toml", "crates/apsis-core/Cargo.toml", "crates/apsis-core/src/propagator.rs"]
+max_lines = 220
+tests = "T-0016"
+goal = """
+Implement the `propagator` module of ADR 0006 in `crates/apsis-core/src/propagator.rs` against the reference
+tests in `crates/apsis-core/tests/propagator.rs`, which task T-0016 wrote and you cannot edit. Start your
+branch on those tests as the `worker-report` skill says. Public API, exactly:
+
+    #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]   // on Method, Integrator and Checkpoint
+    pub enum Method { Rk4 { step: f64 }, Dopri5 { rtol: f64, atol: f64 }, Dop853 { rtol: f64, atol: f64 } }
+    pub struct Integrator { pub method: Method, pub max_steps: usize }
+    pub struct Checkpoint { pub t: f64, pub y: Vector6<f64>, pub h: f64 }
+    #[derive(Debug, PartialEq, thiserror::Error)]
+    pub enum PropagationError { InvalidConfig, MaxSteps, StepSizeUnderflow, OutsideStep }
+    pub fn propagate(state: &CartesianState, forces: &[Box<dyn ForceModel>], integrator: &Integrator, dt: f64)
+        -> Result<CartesianState, PropagationError>
+    pub struct Propagator<'a> { /* private */ }
+    impl<'a> Propagator<'a> {
+        pub fn new(state: &CartesianState, forces: &'a [Box<dyn ForceModel>], integrator: &Integrator, dt: f64)
+            -> Result<Self, PropagationError>
+        pub fn restore(segment: Segment, forces: &'a [Box<dyn ForceModel>], integrator: &Integrator, dt: f64,
+            at: Checkpoint) -> Result<Self, PropagationError>
+        pub fn step(&mut self) -> Result<bool, PropagationError>      // one accepted step; true once t == dt
+        pub fn interpolate(&mut self, t: f64) -> Result<Vector6<f64>, PropagationError>   // last step only
+        pub fn checkpoint(&self) -> Checkpoint
+        pub fn state(&self) -> CartesianState
+    }
+
+All in `apsis_core::propagator`. Semantics, decided:
+- Integrator time `t` is seconds since the segment epoch, which is `state.epoch`; `y` is `[r; v]` in SI. `dt` may
+  be negative (backwards). `state()` is the state at segment epoch plus `t`, in the segment frame.
+- The last step is cut so that `t == dt` exactly (bit for bit), for every method, including RK4 when `step` does
+  not divide `dt`. `propagate` returns a state whose epoch is `state.epoch` plus `dt` seconds. With `dt == 0`
+  the state is returned unchanged and `step` returns `true` at once.
+- `Rk4 { step }` is the step magnitude in seconds, whatever the sign of `dt`. `rtol` and `atol` apply to every
+  component of `y`.
+- `InvalidConfig`: a step or tolerance that is not finite and positive, `max_steps == 0`, or a non-finite `dt`.
+  `MaxSteps`: more than `max_steps` accepted steps would be needed. `StepSizeUnderflow`: the adaptive step
+  shrinks below what f64 can advance, or the state becomes non-finite. `OutsideStep`: `interpolate` asked for
+  a `t` outside the last accepted step (or before any step).
+- `restore` continues from a checkpoint taken by `checkpoint()`; finishing from it gives a final state
+  bit-identical to the uninterrupted run. The same inputs always give bit-identical outputs.
+
+Read `docs/adr/0006-propagator-and-forces.md` and `docs/adr/0002-ode-integration.md` first: they name the crate
+calls to drive (`ExplicitRungeKutta::rk4`, `dopri5`, `dop853`, `OrdinaryNumericalMethod::step`,
+`Interpolation::interpolate`), the end-step rule (Hairer: within 1 % of the end, go to it), and two traps: the
+crate's `step` never stops at the end time on its own, and its `max_steps` defaults to 10000 and does not catch
+a step size that keeps shrinking. The ADR 0006 prototype, if still present, is in
+`/home/davidyoung/claude-scratch/apsis-T-0012/proto`; it is a starting point, not a reference.
+
+Root `Cargo.toml`: add exactly this line to `[workspace.dependencies]`, keeping the list sorted:
+
+    differential-equations = { version = "=0.7.1", features = ["nalgebra"] }
+
+`crates/apsis-core/Cargo.toml`: add it under `[dependencies]` with `workspace = true`.
+
+No allocation per step: the right-hand side sums the force slice into one accumulator. Do not add events, an
+STM or any force model. Put unit tests for anything the reference tests cannot reach (the end-step cut, the
+underflow path) in `propagator.rs`, table-driven. If a reference test looks wrong, report `BLOCKED` with the
+test name and your evidence; do not work around it.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/propagator.rs passes, unmodified",
+  "the public API is exactly the signature in the goal",
+  "unit test: StepSizeUnderflow is returned, not a hang or a panic, for a right-hand side that forces the step to collapse (a force model returning a non-finite or exploding acceleration)",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0017",
+]
