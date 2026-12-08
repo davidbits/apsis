@@ -79,14 +79,18 @@ fn in_plane(n: Vector3<f64>, q: Vector3<f64>, a: f64, e: f64, w: f64, nu: f64) -
 
 #[test]
 fn singular_cases_follow_vallado_conventions() {
-    let (inc, raan) = (0.5_f64, 1.0_f64);
-    let node = Vector3::new(raan.cos(), raan.sin(), 0.0);
-    let up = Vector3::new(-raan.sin() * inc.cos(), raan.cos() * inc.cos(), inc.sin());
-    let (x, y) = (Vector3::x(), Vector3::y());
+    let basis = |i: f64, raan: f64| {
+        let node = Vector3::new(raan.cos(), raan.sin(), 0.0);
+        (node, Vector3::new(-raan.sin() * i.cos(), raan.cos() * i.cos(), i.sin()))
+    };
+    let (inc, raan, tiny) = (0.5, 1.0, 1e-13); // tiny: below the 1e-11 rad equatorial threshold
+    let ((n, q), (nt, qt), (x, y)) =
+        (basis(inc, raan), basis(tiny, raan), (Vector3::x(), Vector3::y()));
     let cases = [
-        (in_plane(node, up, 7e6, 0.0, 0.0, 0.7), 0.0, inc, raan, 0.0, 0.7),
+        (in_plane(n, q, 7e6, 0.0, 0.0, 0.7), 0.0, inc, raan, 0.0, 0.7),
         (in_plane(x, y, 1e7, 0.3, 1.2, 0.5), 0.3, 0.0, 0.0, 1.2, 0.5),
         (in_plane(x, y, 7e6, 0.0, 0.0, 2.0), 0.0, 0.0, 0.0, 0.0, 2.0),
+        (in_plane(nt, qt, 2.4e7, 0.3, 0.4, 0.5), 0.3, tiny, 0.0, raan + 0.4, 0.5),
     ];
     for (s, e, i, raan, w, nu) in cases {
         let k = to_keplerian(&s, MU);
@@ -96,7 +100,7 @@ fn singular_cases_follow_vallado_conventions() {
             assert_abs_diff_eq!(got, want, epsilon = 1e-9);
         }
         // The conventions define these as exact zeros.
-        assert!(i != 0.0 || k.raan == 0.0, "equatorial raan");
+        assert!(i > 1e-11 || k.raan == 0.0, "equatorial raan");
         assert!(e != 0.0 || k.arg_periapsis == 0.0, "circular arg_periapsis");
     }
 }
