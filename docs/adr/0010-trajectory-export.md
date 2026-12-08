@@ -5,8 +5,9 @@ Date: 2026-12-08
 
 ## Decision
 `apsis-io::trajectory` writes and reads a trajectory (`CartesianState` samples in one frame) as CSV through `csv`
-1.4.0 (+5 crates in `apsis-io`: `csv`, `csv-core`, `memchr` Unlicense OR MIT; `itoa` MIT OR Apache-2.0; `ryu`
-Apache-2.0 OR BSL-1.0) and as fixed little-endian binary through `std` alone, no encoder crate. Both hold the
+1.4.0 (`cargo tree -p csv`: 6 crates, 5 new in `apsis-io`: `csv` 1.4.0, `csv-core` 0.1.13, `memchr` 2.8.4, all
+Unlicense OR MIT; `itoa` 1.0.19 MIT OR Apache-2.0; `ryu` 1.0.23 Apache-2.0 OR BSL-1.0; the sixth, `serde_core`, is already there) and as fixed little-endian
+binary through `std` alone, no encoder crate. Both hold the
 version and frame once at the top; the epoch is an `i64`, ET nanoseconds since J2000 (`to_et_duration`), exact,
 the same integer in both, valid about 1707 to 2292. CSV floats are `ryu` text, the shortest that parses back to
 the same bits (`-0.0`, `5e-324`, `inf`), read by `str::parse`; only NaN payloads are lost. A reader decodes the
@@ -45,15 +46,14 @@ BRIEF section 12 asks for versioned CSV and binary exports; rule 2 needs bit-exa
 | CSV, `csv` 1.4.0 (chosen) | 8 836 424 | 39.5 ms | 25.5 ms |
 | CSV by hand (`{:?}`, `split`) | 8 836 398 | 43.7 ms | 25.7 ms |
 | binary, `std` `to_le_bytes` (chosen) | 4 838 474 | 6.7 ms | 1.5 ms |
-| binary, `postcard` 1.2.0 `to_slice` (`to_io`: 221 ms) | 4 924 875 | 8.4 ms | 6.6 ms |
+| binary, `postcard` 1.2.0, MIT OR Apache-2.0, 10 crates, 2 new (`cobs` 0.3.0); `to_slice` (`to_io` 221 ms) | 4 924 875 | 8.4 ms | 6.6 ms |
 
 Every variant restored every epoch, frame and f64 bit; five writes and two processes gave one SHA-256 per format;
 version 2 gave `UnsupportedVersion(2)`; `cargo deny` passes. `format_utc` then `parse_utc` restored all 86401
 epochs, but the instants 2016-12-31T23:59:59 and :60 UTC format as :58 and :59 and read back 1 s early.
 
 ## Rejected
-- `postcard` 1.2.0: varint `et_ns` makes records variable length (no seek by index, no numpy dtype), reads are
-  4 times slower, and `from_io` turns every I/O error into `DeserializeUnexpectedEnd`. Checkpoints keep it.
+- `postcard` 1.2.0: its varint `et_ns` makes records variable length, so a reader cannot seek by record index.
 - CSV by hand: equal speed, but redoes header handling and the line and field error positions `csv` reports.
 - UTC time column, alone or beside `et_ns`: lossy at leap seconds, and two time columns are two truths.
 - ET seconds as `f64`: 119 ns resolution in 2026, so epochs do not round-trip. Frame columns: file data per row.
