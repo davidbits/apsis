@@ -45,18 +45,26 @@ The lead keeps this file current: update it after every merge.
   first implementation failed validation twice; the two-value Newton bounce is covered only by unit tests in
   `kepler.rs`, not by the reference tests.
 - Tooling: property tests run with a fixed seed (`PROPTEST_RNG_SEED=0` in `.cargo/config.toml`).
+- T-0012: ADR 0006 propagator and force-model interface. `ForceModel::accelerate` adds into an accumulator
+  given a `Segment` (epoch, frame), seconds and the raw state; forces are `&[Box<dyn ForceModel>]` summed in
+  order; `Propagator` exposes `step`, `interpolate`, `checkpoint` and `restore`; `kepler::propagate` stays a
+  free function.
 - Tooling: stacked test and model tasks (`tests = "<id>"` in the model contract); the first task to use a
   dependency adds it to the workspace, because the gate rejects unused ones.
 
 ## In progress
 
-- T-0012 (`architect`): ADR 0006, the propagator and force-model interface in `apsis-core`.
 - T-0013 (`architect`): ADR 0007, dataset manifests and download.
+- T-0014 (`implementer`): `force` module from ADR 0006 (`Segment`, `ForceModel`, `PointMass`), and the
+  `propagator` module stub.
 
 ## Next
 
-- After ADR 0006: numerical integration (RK4, DOPRI5, DOP853) with point-mass gravity as a stacked pair
-  (`numerics-engineer`); it adds `differential-equations` =0.7.1. Then the impulsive maneuver pair.
+- After T-0014: numerical integration (`propagator` module of ADR 0006: RK4, DOPRI5, DOP853, `Propagator`,
+  checkpoint, dense output) as a stacked pair (`test-author`, then `numerics-engineer`); it adds
+  `differential-equations` =0.7.1 with feature `nalgebra`. The contract must cover: the last step cut to land on
+  `dt`, `max_steps`, backward propagation, restore bit-identical to an uninterrupted run. Then the impulsive
+  maneuver pair.
 - After ADR 0007: scaffold `crates/apsis-io` with dataset manifests; then ephemerides and reference frames
   through `anise`, which need the pinned kernels.
 
@@ -94,7 +102,7 @@ Decisions first, then the first vertical slice, then the rest of the core.
 - [x] Analytical two-body propagation (T-0010, T-0011).
 - [ ] Numerical integration: fixed-step RK4 and adaptive Dormand-Prince behind one propagator interface.
       Reference: convergence order against the Kepler solution.
-- [ ] Composable force models as traits; point-mass gravity first.
+- [ ] Composable force models as traits; point-mass gravity first (ADR 0006; T-0014).
 - [ ] Impulsive maneuver. Reference: Hohmann transfer delta-v, Vallado.
 - [ ] Scenario loading from TOML with a versioned schema.
 - [ ] Trajectory export: CSV and a versioned binary format.
