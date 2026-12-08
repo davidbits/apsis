@@ -128,6 +128,12 @@ The lead keeps this file current: update it after every merge.
   times match Kepler's equation to 4.3e-10 s over 3 LEO periods at DOP853 1e-14 (4.35e-9 s at 1e-13: the
   integrator's error, growing with time). Limits: an even number of crossings in one step is not seen; the run
   loop does not call `locate` yet.
+- T-0049: ADR 0015 the run over a world. One track per spacecraft (own propagator, forces, events, cursor); a
+  track's segments end only at its own events, so each trajectory is bit-identical to that spacecraft run
+  alone (cutting all tracks at every event broke this in the prototype). `Event::Maneuver(SpacecraftId, ..)`,
+  forces `&[Vec<Box<dyn ForceModel>>]` by id, `next_sample` lends `&WorldState`, `finish` returns the `World`.
+  `RunCheckpoint` is `WorldState` plus a `SpacecraftCheckpoint` each: the snapshot task serialises the whole
+  `RunCheckpoint`, since a `WorldState` alone does not resume bit-identically.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -135,8 +141,9 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0049 (architect): ADR 0015 the run over a world. T-0050 (architect): ADR 0016 propulsion and mass in the
-  integrated state.
+- T-0050 (architect): ADR 0016 propulsion and mass in the integrated state. The run-over-a-world task (ADR
+  0015: `run.rs`, `schedule.rs`, `tests/run.rs`, the CLI's `fn run`) waits for it, because ADR 0016 may widen
+  `Event::apply` and `Checkpoint`; as a test and model pair its stub must include the CLI's `lib.rs`.
 - T-0051 (test-author), then T-0052 (numerics-engineer): Lambert solver per ADR 0014; T-0052 owns `lib.rs`.
 
 ## Next
@@ -145,7 +152,7 @@ extended-precision reference on the pinned DE440 kernel.
   - eclipse detection on the state events (done, T-0047). Needs an ADR first: shadow geometry (conical umbra
     and penumbra), where body radii come from (no radii dataset is pinned), and a reference, since GMAT and
     Orekit are not installed. Its model task needs `apsis-core/src/lib.rs`, which T-0052 owns until it merges.
-- After ADRs 0015 and 0016: `Plan.world` in the run (one task: `run.rs`, its tests and the CLI call site), the
+- After ADR 0016: the run over a world (ADR 0015), the
   propulsion pair, mission events, snapshot and restore (`postcard`, first use adds the dependency), replay.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
