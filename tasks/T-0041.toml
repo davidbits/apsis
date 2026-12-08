@@ -1,0 +1,19 @@
+title = "Test that a failed third-body lookup never panics"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/nbody.rs"]
+max_lines = 30
+goal = """
+T-0040 found a defect: with DOPRI5 or DOP853, a `ThirdBody` whose ephemeris lookup fails adds NaN, the
+adaptive step becomes NaN, and the next `ThirdBody::accelerate` calls `hifitime::Duration::from_seconds(NaN)`,
+which panics, so the `StepSizeUnderflow` that ADR 0008 names never arrives. Task T-0042 fixes it in
+`crates/apsis-core/src/force.rs`; add the tests that define correct to `crates/apsis-core/tests/nbody.rs`,
+beside `propagation_outside_the_kernel_is_step_size_underflow`, in the file's data-test pattern. Read ADR 0008
+and `crates/apsis-core/src/{force,propagator}.rs`. The signatures do not change: the stub
+`tasks/T-0042.stub/` is the current `force.rs`, and `cargo xtask verify` lints against it; the new tests
+fail (by panicking) until T-0042 lands.
+"""
+accept = [
+  "propagating an Earth-centred state with PointMass plus a Moon ThirdBody from an epoch outside de440s (year 1700) returns Err(PropagationError::StepSizeUnderflow) with Method::Dopri5 and with Method::Dop853, without panicking",
+  "ThirdBody::accelerate called with t = NaN and with t = infinity leaves every component of the accumulator NaN and does not panic, for a segment epoch inside the kernel",
+  "cargo xtask verify passes on task/T-0041",
+]
