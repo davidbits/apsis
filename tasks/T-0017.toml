@@ -1,7 +1,7 @@
 title = "Numerical propagation behind one interface in apsis-core"
 agent = "numerics-engineer"
 owns = ["Cargo.toml", "crates/apsis-core/Cargo.toml", "crates/apsis-core/src/propagator.rs"]
-max_lines = 220
+max_lines = 330
 tests = "T-0016"
 goal = """
 Implement the `propagator` module of ADR 0006 in `crates/apsis-core/src/propagator.rs` against the reference
