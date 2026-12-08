@@ -1,0 +1,38 @@
+title = "Finite burns: thrust in the propagator"
+agent = "implementer"
+owns = [
+  "crates/apsis-core/src/force.rs",
+  "crates/apsis-core/src/maneuver.rs",
+  "crates/apsis-core/src/propagator.rs",
+]
+max_lines = 90
+tests = "T-0054"
+goal = """
+Implement finite burns in `apsis-core` as ADR 0016 decides (`docs/adr/0016-propulsion-and-mass.md`: read it),
+against the reference tests in `crates/apsis-core/tests/burn.rs`, which task T-0054 wrote and you cannot edit.
+Start your branch on those tests as the `worker-report` skill says. The public API is exactly what the stubs
+`tasks/T-0055.stub/crates/apsis-core/src/{maneuver,force}.rs` add to the current files, with their doc
+comments: `G0`, `Thrust::mass_flow`, `FiniteBurn`, `FiniteBurn::stop`, `Segment::mass_at`. `propagator.rs`
+gains no public item.
+
+Semantics, decided:
+- `mass_flow` = |force| / (isp * G0). `mass_at(t)` = mass - mass_flow * t with a thrust, `mass` without.
+- The propagator's rhs adds force / mass_at(t) after the force slice; for `Axes::Rtn` rotate the force by the
+  R, T, N columns of the current y at every evaluation, with the convention of `maneuver::rtn_to_inertial`
+  (share the code; do not write the rotation twice). A degenerate r x v must give NaN, which the propagator
+  already turns into `StepSizeUnderflow`.
+- `InvalidConfig` no longer rejects a thrust as such (remove that case, its doc sentence and its unit-test
+  row); with a thrust it rejects a `mass_flow` or a `mass_at(dt)` that is not finite and positive.
+- `FiniteBurn::stop(propellant)`: start + duration when propellant / mass_flow seconds is at least the
+  duration (exactly that epoch, no float round trip), else start + that many seconds truncated to the
+  nanosecond below. A zero force never depletes.
+- A coasting segment (`thrust: None`) must stay bit-identical to today: every existing test passes untouched.
+Unit tests in the files cover only what the reference tests cannot reach. If a reference test looks wrong,
+report `BLOCKED` with the test name and your evidence.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/burn.rs passes, unmodified, and every other existing test passes untouched except the one unit-test row removed",
+  "the public API changes only by the additions of the stubs",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0055",
+]
