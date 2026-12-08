@@ -1,7 +1,7 @@
 title = "Reference tests for Keplerian element conversions"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/elements.rs", "crates/apsis-core/proptest-regressions/*"]
-max_lines = 120
+max_lines = 135
 goal = """
 Write the tests that define correct for the Cartesian to Keplerian conversions that task T-0009 will implement.
 The code does not exist yet, so this file cannot compile: `cargo xtask verify` runs only fmt, typos and markers
