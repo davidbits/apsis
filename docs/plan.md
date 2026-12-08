@@ -116,6 +116,8 @@ The lead keeps this file current: update it after every merge.
   (500 forks of 1000 spacecraft: 3.2 ms; `hecs` 95.8 ms, `bevy_ecs` 37.5 ms). Both ECS crates give a different
   entity id after restore than the uninterrupted run, which breaks rule 2. A snapshot is `WorldState` alone.
   `Plan.initial` becomes `Plan.world` (changes ADR 0011's `Run`).
+- T-0048: `apsis-sim::world` (`SpacecraftId`, `SpacecraftConfig`, `SpacecraftState`, `WorldState`, `World`,
+  `WorldError`), exactly ADR 0013 up to `impl World`. `Plan` and `Run` are unchanged so far.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -123,8 +125,8 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0048 (implementer): `apsis-sim::world` types of ADR 0013. Next after it: `Plan.world` and `Run::world`
-  (touches `run.rs`, its tests and the CLI), then propulsion (needs its own ADR: how mass enters the integrated
+- Lead: sizing `Plan.world` and a multi-spacecraft `Run` (ADR 0013 gives no signatures for samples, events
+  naming a `SpacecraftId`, or the checkpoint). Then propulsion (its own ADR: how mass enters the integrated
   state), mission events, snapshot (`postcard`, first use adds the dependency) and replay.
 - T-0045 (architect): ADR 0014 Lambert targeting, crate or hand-written (`library-first`); the test and model
   pair follows it, and its model task owns `lib.rs`.
@@ -138,7 +140,7 @@ extended-precision reference on the pinned DE440 kernel.
   - Lambert targeting pair (new module; Vallado and Izzo cases);
   - state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) as a pair in `propagator.rs`, then
     eclipse detection on top of them.
-- After T-0048: `Plan.world` in the run, propulsion ADR, mission events, snapshot and restore, replay.
+- After the world types (T-0048, done): `Plan.world` in the run, propulsion ADR, mission events, snapshot and restore, replay.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
     consumer;
@@ -226,7 +228,8 @@ solutions, in the gate.
 
 - [x] ADR: entity and component model: ADR 0013 (T-0044), plain structs; immutable vehicle configuration in an
       `Arc` slice, separate from mutable `WorldState`.
-- [ ] Spacecraft entity with rigid body and mass properties (translation only).
+- [ ] Spacecraft entity with rigid body and mass properties (translation only). Types: T-0048; the run
+      does not use them yet.
 - [ ] Propulsion: finite-duration burns, thrust and specific impulse, mass depletion. Reference: rocket equation;
       GMAT finite burn.
 - [ ] Mission events driven by the scheduler: maneuvers, mode changes, commands.
