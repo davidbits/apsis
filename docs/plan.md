@@ -194,6 +194,11 @@ The lead keeps this file current: update it after every merge.
   rejected; JSON by extension through `serde_json` with `float_roundtrip` (without it 30 % of doubles misread);
   `apsis-io` depends on `apsis-sim` and `load` builds the `Plan` and forces; the CLI writes one file per
   spacecraft (changes ADR 0012's single file). ADR 0009 is marked amended.
+- T-0066, T-0067: `apsis_sim::snapshot::{write, read}` per ADR 0019 (`postcard` added, serde `rc`). Tests:
+  restore bit-identical after every sample of a three-spacecraft run with a burn; every bit flip, truncation,
+  wrong version and changed plan or forces rejected; a pinned-bytes unit test guards `VERSION`. Mutation
+  testing was not rerun after the worker removed the one comparison with two missed mutants. Not yet reachable
+  from the CLI.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -201,8 +206,8 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-Session state: the three test tasks below are written and reviewed (APPROVE), each on its branch in a worktree
-under `.claude/worktrees/`; the three model tasks were dispatched on top of them. A fresh session finds the
+Session state: the two test tasks below are written and reviewed (APPROVE), each on its branch in a worktree
+under `.claude/worktrees/`; the two model tasks were dispatched on top of them. A fresh session finds the
 branches with `git worktree list`; a model task without a `DONE` report is re-dispatched, then reviewed
 (T-0065 also by `numerics-validator`) and merged by its own id, which lands the test task too.
 
@@ -213,15 +218,13 @@ branches with `git worktree list`; a model task without a `DONE` report is re-di
   - to write after those: `apsis_core::event` (`Discs`, `Shadow`, `Eclipse`), tests against `gfoclt` with the
     light-time-corrected Sun (scripts in `/home/davidyoung/claude-scratch/apsis-T-0060/ref`; `spiceypy` is in the
     T-0032 venv). Its model task owns `apsis-core/src/lib.rs`.
-- T-0066 (test-author), then T-0067 (implementer): run snapshots per ADR 0019; T-0067 owns the root
-  `Cargo.toml` (adds `postcard`, serde `rc`) and `apsis-sim`'s `lib.rs`, `run.rs`, `world.rs`.
 
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time. Open or queued:
 - Next to write, disjoint from the eclipse work (`apsis-sim`, `apsis-io`, the CLI):
   - replay of a recorded run, on the snapshot;
-  - scenario schema 2 per ADR 0020: to write after T-0067 (root `Cargo.toml`, for `serde_json`) and T-0069
+  - scenario schema 2 per ADR 0020: to write after T-0069; it owns the root `Cargo.toml` (`serde_json`)
     (`Ephemeris::load` takes a PCK, so the schema's `ephemeris` table needs a `pck` name: lead decision to put
     in the contract, ADR 0020 predates it). Split: `apsis-io` loader pair, then the CLI (one file per
     spacecraft), then the LEO, GEO, lunar and interplanetary scenario files;
@@ -335,7 +338,8 @@ solutions, in the gate.
 - [ ] Ground tracks, line of sight and ground-station access windows. Reference: Orekit access intervals.
 - [ ] Scenario definitions for LEO, GEO, lunar and interplanetary cases; JSON alongside TOML. Includes third
       bodies and datasets in the schema (a schema bump, ADR 0009), so the CLI can run N-body scenarios.
-- [ ] World-state snapshot and restore; versioned checkpoint format (`postcard` with a version header).
+- [x] World-state snapshot and restore; versioned checkpoint format (ADR 0019; T-0066, T-0067). Open: a CLI
+      command to write and resume from one.
 - [ ] Replay of a recorded run. Reference: bit-identical output on one platform.
 - [x] Lambert targeting (ADRs 0014, 0017; T-0051, T-0052). Reference: published Lambert test cases (Vallado,
       Curtis, Battin, Der, GMAT) and the Kepler round trip.
