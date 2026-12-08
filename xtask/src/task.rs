@@ -149,11 +149,13 @@ pub fn mutants(dir: &Path) -> Result<()> {
     let diff = out.join("branch.diff");
     fs::write(&diff, git(dir, &["diff", "main...HEAD"])? + "\n")?;
     let (diff, output) = (diff.to_string_lossy(), out.to_string_lossy());
-    check::step(
-        dir,
-        "mutants",
-        &["cargo", "mutants", "--no-shuffle", "--in-diff", &diff, "--output", &output],
-    )?;
+    // Data tests are ignored tests fed by the environment (ADR 0007); without them their mutants look missed.
+    let (data, all) = check::data_env();
+    let data: Vec<&str> = data.iter().map(String::as_str).collect();
+    let mutants = ["cargo", "mutants", "--no-shuffle", "--in-diff", &diff, "--output", &output];
+    let ignored: &[&str] =
+        if all { &["--test-tool", "nextest", "--", "--run-ignored", "all"] } else { &[] };
+    check::step(dir, "mutants", &[&["env"], &data[..], &mutants, ignored].concat())?;
     // The counts are the evidence a worker reports: `N mutants tested: ... caught, ... unviable`.
     let log = fs::read_to_string(out.join("mutants.log"))?;
     println!("{}", log.lines().last().unwrap_or_default());

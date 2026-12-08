@@ -58,7 +58,7 @@ pub fn run(root: &Path, package: Option<&str>, compiles: bool) -> Result<()> {
 
 /// `APSIS_DATASET_<NAME>=<path>` for each verified dataset, and whether none is missing, in which case
 /// the data tests run (ADR 0007).
-fn data_env() -> (Vec<String>, bool) {
+pub fn data_env() -> (Vec<String>, bool) {
     let (mut env, mut missing) = (Vec::new(), Vec::new());
     for name in dataset::manifest().into_keys() {
         match dataset::locate(&name) {
