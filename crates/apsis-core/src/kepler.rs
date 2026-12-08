@@ -204,8 +204,8 @@ mod tests {
     #[test]
     fn guess_is_near_the_anomaly_solution() {
         for (a, e, nu0, nu1, tolerance) in [
-            // Ellipse: |E - M| <= e, so sqrt(a) dM is within 2 e sqrt(a) of chi, 1% here.
-            (7e6, 0.01, 0.5, 2.5, 1e-2),
+            // Ellipse from periapsis: sqrt(a) dM misses chi = sqrt(a) dE by sqrt(a) e sin E, 3.4% here.
+            (7e6, 0.3, 0.0, 2.9, 5e-2),
             // Hyperbola, short arc: first order, relative error r0.v0 dt / (2 r0^2), about 1e-7 here.
             (-7e6, 1.5, 0.3, 0.300_001, 1e-6),
             // Hyperbola, dt about +-2e6 s: the logarithmic asymptote, error 1e-3 or less here.
