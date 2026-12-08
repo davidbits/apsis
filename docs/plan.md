@@ -201,6 +201,11 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+Session state: the three test tasks below are written and reviewed (APPROVE), each on its branch in a worktree
+under `.claude/worktrees/`; the three model tasks were dispatched on top of them. A fresh session finds the
+branches with `git worktree list`; a model task without a `DONE` report is re-dispatched, then reviewed
+(T-0065 also by `numerics-validator`) and merged by its own id, which lands the test task too.
+
 - Eclipse work per ADR 0018, in order:
   - T-0064 (test-author), then T-0065 (numerics-engineer): `EventFunction::max_check` and sampling in `locate`;
   - T-0068 (test-author), then T-0069 (implementer): `Ephemeris::radius` and the PCK path in
