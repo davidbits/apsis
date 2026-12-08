@@ -175,6 +175,13 @@ The lead keeps this file current: update it after every merge.
   stop is truncated to the nanosecond below); overlap is judged on `start + duration`; impulsive maneuvers
   use no propellant; the scenario schema and the CLI cannot express a burn or a mass yet. Mutation testing was
   not rerun after the last unit test, and 14 looping mutants timed out.
+- T-0060: ADR 0018 eclipse detection. Conical umbra and penumbra (Montenbruck and Gill 3.4.2) as
+  `EventFunction`s in a new `apsis_core::event`, with a shadow fraction for Phase 3. The Sun's direction is
+  corrected for light time and aberration (a geometric Sun is 0.080 s off in LEO, 1.26 s in GEO). Radii from a
+  new pinned dataset, `pck00011.tpc`, through `Ephemeris::radius`; `Ephemeris::load` gains the PCK path. Amends
+  ADR 0011: `EventFunction::max_check`, and `locate` samples inside long steps (GEO steps reach 1363 s, longer
+  than a short eclipse). Prototype against CSPICE `gfoclt` with a light-time-corrected Sun: 3.9e-7 s in LEO,
+  4.4e-6 s in GEO; reference trusted to 1e-5 s.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -182,8 +189,14 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0060 (architect): ADR 0018 eclipse detection: shadow geometry, source of body radii, step bound, and a
-  reference (CSPICE `gfoclt` or a closed form), prototype capped at two orbits.
+- Eclipse work per ADR 0018, in order:
+  - T-0063 (mechanic): pin `pck00011` in the dataset manifest;
+  - T-0064 (test-author), then T-0065 (numerics-engineer): `EventFunction::max_check` and sampling in `locate`;
+  - to write after T-0063: `Ephemeris::radius` and the PCK path in `Ephemeris::load` (pair; call sites in the
+    bench and in `tests/{ephemeris,nbody}.rs`);
+  - to write after those: `apsis_core::event` (`Discs`, `Shadow`, `Eclipse`), tests against `gfoclt` with the
+    light-time-corrected Sun (scripts in `/home/davidyoung/claude-scratch/apsis-T-0060/ref`; `spiceypy` is in the
+    T-0032 venv). Its model task owns `apsis-core/src/lib.rs`.
 - T-0061 (architect): ADR 0019 snapshot file format and restore (`postcard`, version header, plan mismatch).
 - T-0062 (architect): ADR 0020 scenario schema 2 (several spacecraft, masses, finite burns, third bodies,
   datasets, JSON).
@@ -191,9 +204,6 @@ extended-precision reference on the pinned DE440 kernel.
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time. Open or queued:
-  - eclipse detection on the state events (done, T-0047). Needs an ADR first: shadow geometry (conical umbra
-    and penumbra), where body radii come from (no radii dataset is pinned), and a reference, since GMAT and
-    Orekit are not installed. Its model task needs `apsis-core/src/lib.rs`, free again since T-0052 merged.
 - Next to write, disjoint from the eclipse work (`apsis-sim`, `apsis-io`, the CLI):
   - snapshot and restore: the whole `RunCheckpoint` (ADR 0015) through `postcard` with a version header; needs
     a short ADR for the file format, and the first task to use `postcard` adds it to the workspace;
