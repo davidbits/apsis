@@ -122,6 +122,12 @@ The lead keeps this file current: update it after every merge.
   dependency: seven crates prototyped, none correct near 0 and 180 degrees (`lambert_izzo` 2.0.0 misses by
   7.6e-8 |r2| and swaps the multi-revolution branches). Finding: `kepler::propagate` misses by 5.4 cm (2.8e-9
   relative) on a fast hyperbola; Lambert round-trip tolerances allow for it.
+- T-0046, T-0047: state events. `propagator::EventFunction` and `Propagator::locate`: sign change over the last
+  accepted step (start value non-zero; end value zero or of opposite sign), bisection on the dense output to
+  adjacent f64, far-side time returned; exact for a function of time alone. Located apsis and radius-crossing
+  times match Kepler's equation to 4.3e-10 s over 3 LEO periods at DOP853 1e-14 (4.35e-9 s at 1e-13: the
+  integrator's error, growing with time). Limits: an even number of crossings in one step is not seen; the run
+  loop does not call `locate` yet.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -135,23 +141,21 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0049 (architect): ADR 0015 the run over a world. T-0050 (architect): ADR 0016 propulsion and mass in the
   integrated state.
 - T-0051 (test-author), then T-0052 (numerics-engineer): Lambert solver per ADR 0014; T-0052 owns `lib.rs`.
-- T-0046 (test-author), then T-0047 (numerics-engineer): `EventFunction` and `Propagator::locate`. Lead decision:
-  the trait lives in `propagator.rs`, so no task needs `lib.rs`; event functions such as eclipses go in
-  `apsis_core::event` later. Sign-change and far-side conventions are in both contracts.
 
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time. Open or queued:
   - Lambert targeting pair (new module; Vallado and Izzo cases);
-  - state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) as a pair in `propagator.rs`, then
-    eclipse detection on top of them.
+  - eclipse detection on the state events (done, T-0047). Needs an ADR first: shadow geometry (conical umbra
+    and penumbra), where body radii come from (no radii dataset is pinned), and a reference, since GMAT and
+    Orekit are not installed. Its model task needs `apsis-core/src/lib.rs`, which T-0052 owns until it merges.
 - After the world types (T-0048, done): `Plan.world` in the run, propulsion ADR, mission events, snapshot and restore, replay.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
     consumer;
   - third bodies and datasets in the scenario schema, with the Phase 2 scenario set (the CLI runs point-mass
     scenarios only today; N-body is reachable through the library);
-  - state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) with the Phase 2 eclipses;
+  - the run loop calling `Propagator::locate` (ADR 0011: restore from the step start with `dt` at the root);
   - `kepler::propagate` accuracy on fast hyperbolas (5.4 cm on a 661 s arc, ADR 0014): find the cause;
   - a run-wide `max_steps` budget (today per segment and per resume);
   - a cross-check of the N-body reference against Orekit or GMAT (neither was usable on this machine);
@@ -351,6 +355,10 @@ continuously predicts its future state.
   on a weak test caught it (9 arithmetic mutants missed) and also flagged one equivalent mutant (`>` against
   `>=` on a tie). After the first numerical task, decide whether to move it into `cargo xtask verify`, with
   equivalent mutants excluded in `.cargo/mutants.toml`.
+
+- **A mutant that times out fails `cargo xtask mutants`.** T-0047: `||` to `&&` in a loop's stop test hangs
+  the tests; cargo-mutants counts it as caught but exits non-zero. Decide: a per-mutant timeout treated as
+  caught in `xtask`, before mutation testing becomes a gate.
 
 ## Dependency findings (checked 2026-12-08; inputs to the ADRs)
 
