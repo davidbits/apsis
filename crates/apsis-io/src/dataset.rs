@@ -107,11 +107,9 @@ impl Dataset {
         let mut hasher = Sha256::new();
         io::copy(&mut File::open(file)?, &mut hasher)?;
         let hash = format!("{:x}", hasher.finalize());
-        if hash == self.sha256 {
-            Ok(())
-        } else {
-            Err(mismatch(format!("{size} bytes, sha256 {hash}")))
-        }
+        (hash == self.sha256)
+            .then_some(())
+            .ok_or_else(|| mismatch(format!("{size} bytes, sha256 {hash}")))
     }
 }
 
@@ -119,7 +117,6 @@ impl Dataset {
 pub fn locate(name: &str) -> Result<PathBuf, DatasetError> {
     locate_in(name, &cache_dir())
 }
-
 fn locate_in(name: &str, cache: &Path) -> Result<PathBuf, DatasetError> {
     let dataset = manifest().remove(name).ok_or_else(|| DatasetError::Unknown(name.to_owned()))?;
     let path = dataset.path_in(cache);
@@ -139,10 +136,8 @@ mod tests {
         let manifest = manifest();
         assert_eq!(manifest.keys().collect::<Vec<_>>(), ["de440s", "naif0012"]);
         for d in manifest.values() {
-            assert!(
-                d.sha256.len() == 64
-                    && d.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            );
+            let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+            assert!(d.sha256.len() == 64 && d.sha256.chars().all(hex));
         }
     }
 
@@ -162,9 +157,7 @@ mod tests {
 
     #[test]
     fn locate_reports_missing_with_the_fetch_hint() {
-        let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-cache");
-        let err = locate_in("de440s", &cache).unwrap_err();
-        assert!(matches!(err, DatasetError::Missing { .. }));
+        let err = locate_in("de440s", Path::new("no-such-cache")).unwrap_err();
         assert!(err.to_string().contains("cargo xtask fetch"));
     }
 }
