@@ -49,12 +49,15 @@ The lead keeps this file current: update it after every merge.
   given a `Segment` (epoch, frame), seconds and the raw state; forces are `&[Box<dyn ForceModel>]` summed in
   order; `Propagator` exposes `step`, `interpolate`, `checkpoint` and `restore`; `kepler::propagate` stays a
   free function.
+- T-0013: ADR 0007 dataset manifests. One `crates/apsis-io/datasets.toml` pinned by SHA-256 and size; cache at
+  `$APSIS_DATA_DIR`, else the XDG cache; `dataset::locate` verifies on every call and never downloads; only
+  `cargo xtask fetch` uses the network; data tests are `#[ignore = "dataset: <name>"]` and read
+  `APSIS_DATASET_<NAME>`, which the gate sets.
 - Tooling: stacked test and model tasks (`tests = "<id>"` in the model contract); the first task to use a
   dependency adds it to the workspace, because the gate rejects unused ones.
 
 ## In progress
 
-- T-0013 (`architect`): ADR 0007, dataset manifests and download.
 - T-0014 (`implementer`): `force` module from ADR 0006 (`Segment`, `ForceModel`, `PointMass`), and the
   `propagator` module stub.
 
@@ -65,8 +68,12 @@ The lead keeps this file current: update it after every merge.
   `differential-equations` =0.7.1 with feature `nalgebra`. The contract must cover: the last step cut to land on
   `dt`, `max_steps`, backward propagation, restore bit-identical to an uninterrupted run. Then the impulsive
   maneuver pair.
-- After ADR 0007: scaffold `crates/apsis-io` with dataset manifests; then ephemerides and reference frames
-  through `anise`, which need the pinned kernels.
+- Dataset management per ADR 0007, in order: (1) `mechanic`/`implementer`: scaffold `crates/apsis-io` with
+  `datasets.toml` and `dataset::locate` (adds `sha2` =0.10.9, `toml`); (2) the lead, in `xtask`: `cargo xtask
+  fetch` (`ureq` =3.6.0 without defaults, `rustls` =0.23.48 with `ring`, `rustls-native-certs` =0.8.5), the test
+  step sets `APSIS_DATASET_<NAME>` and runs ignored tests when every dataset verifies, `verify` and `merge` fetch
+  first. Then ephemerides and reference frames through `anise`; their first test re-checks Earth to Moon
+  against SPICE with the pinned `de440s.bsp`, because the ADR 0003 scratch directory also held a truncated copy.
 
 ## Lessons for contracts
 
@@ -109,8 +116,8 @@ Decisions first, then the first vertical slice, then the rest of the core.
 - [ ] Headless CLI: `apsis run` and `apsis validate`.
 - [ ] **First vertical slice** (`BRIEF.md` section 20): load a scenario, propagate 24 h, execute a scheduled
       maneuver, export the trajectory, validate against a reference, benchmark.
-- [ ] Dataset management: manifests with source, version, retrieval time, validity, SHA-256 and licence;
-      `cargo xtask` download with pinned, cached, offline use.
+- [ ] Dataset management (ADR 0007 decided; implementation open): manifests with source, version, retrieval
+      time, validity, SHA-256 and licence; `cargo xtask fetch` with pinned, cached, offline use.
 - [ ] Ephemerides through `anise`: Sun, planets, major moons; immutable and shared by `Arc`. Reference: SPICE.
 - [ ] N-body propagation with third-body gravity. Reference: published reference trajectories, GMAT or Orekit.
 - [ ] Simulation clock (`Realtime`, `Accelerated`, `Unbounded`) and deterministic event scheduler; simulation
