@@ -1,0 +1,57 @@
+title = "Start apsis-io with the dataset manifest and locate"
+agent = "implementer"
+owns = ["Cargo.toml", "crates/apsis-io/*"]
+max_lines = 150
+goal = """
+Create the `apsis-io` crate with the dataset manifest, lookup and verification of ADR 0007. Read
+`docs/adr/0007-dataset-manifests.md` (the Decision is the specification) and `crates/apsis-core/Cargo.toml` for
+the manifest style. `apsis-io` is already in `layers.toml`; no network code belongs here.
+
+Root `Cargo.toml`: add exactly these lines to `[workspace.dependencies]`, keeping the list sorted:
+
+    sha2 = "=0.10.9"
+    toml = "=1.2.3"
+
+`crates/apsis-io/Cargo.toml`: package `apsis-io`, fields and lints inherited from the workspace as in
+`apsis-core`; dependencies `serde`, `sha2`, `thiserror`, `toml`, all `workspace = true`. No `apsis-core`
+dependency yet: nothing here uses it.
+
+`crates/apsis-io/datasets.toml`, two entries in the ADR's format:
+- `[de440s]`: copy the entry from the ADR exactly.
+- `[naif0012]`: url `https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls`, version
+  `"naif0012, leap seconds through 2017-01-01"`, retrieved `2026-12-08T14:09:00Z`, no validity bounds, sha256
+  `678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b`, size_bytes 5257, the same licence text.
+
+`crates/apsis-io/src/lib.rs` (crate doc line plus `pub mod dataset;`) and `src/dataset.rs`, public API exactly:
+
+    pub struct Dataset { pub url: String, pub version: String, pub retrieved: toml::value::Datetime,
+        pub valid_from: Option<String>, pub valid_to: Option<String>, pub sha256: String,
+        pub size_bytes: u64, pub licence: String }                    // Debug, Clone, Deserialize
+    pub enum DatasetError { Unknown(String), Missing { name: String, path: PathBuf },
+        Mismatch { path: PathBuf, expected: String, actual: String }, Io(std::io::Error) }   // thiserror
+    pub fn manifest() -> BTreeMap<String, Dataset>     // datasets.toml through include_str!
+    pub fn cache_dir() -> PathBuf                       // $APSIS_DATA_DIR, else $XDG_CACHE_HOME/apsis, else $HOME/.cache/apsis
+    impl Dataset {
+        pub fn file_name(&self) -> &str                 // last segment of url
+        pub fn path(&self) -> PathBuf                   // cache_dir()/<sha256>/<file name>
+        pub fn verify(&self, file: &Path) -> Result<(), DatasetError>   // size first, then SHA-256
+    }
+    pub fn locate(name: &str) -> Result<PathBuf, DatasetError>   // verifies on every call; never downloads
+
+The `Missing` message tells the reader to run `cargo xtask fetch`. `Mismatch` reports size as well as hash when
+the size differs (put both in the expected and actual strings). `manifest()` may panic on a malformed embedded
+file, with a `# Panics` doc: a unit test proves it parses. Keep the environment lookup in one private function
+that takes the lookup as a parameter, so tests never set process environment variables. Tests that need files
+write them under `env!("CARGO_TARGET_TMPDIR")` in `tests/dataset.rs` (with a `//!` line), never under `/tmp`.
+"""
+accept = [
+  "manifest() returns exactly de440s and naif0012, and every sha256 is 64 lowercase hex digits",
+  "file_name of de440s is de440s.bsp and its path ends with <sha256>/de440s.bsp",
+  "cache directory: APSIS_DATA_DIR wins, then XDG_CACHE_HOME/apsis, then HOME/.cache/apsis, as one table-driven test of the private function",
+  "verify accepts a file whose size and SHA-256 match: use the three bytes \"abc\", SHA-256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad (FIPS 180-2 test vector)",
+  "verify returns Mismatch for a wrong size and for a right size with wrong content, and Io for a file that does not exist",
+  "locate(\"nope\") is Err(Unknown); locate of a manifest dataset absent from the cache is Err(Missing) whose message contains `cargo xtask fetch`",
+  "cargo tree -p apsis-io shows no ureq, reqwest, tokio or rustls",
+  "cargo xtask mutants reports no missed mutant, or the report names each by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0015",
+]
