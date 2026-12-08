@@ -13,6 +13,7 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+missing_docs = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -21,6 +22,8 @@ cognitive_complexity = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
+# A typed error documents itself.
+missing_errors_doc = "allow"
 # Numerical code: f64 casts and short physics names are intended.
 cast_precision_loss = "allow"
 many_single_char_names = "allow"
