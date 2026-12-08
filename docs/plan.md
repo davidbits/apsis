@@ -45,6 +45,8 @@ The lead keeps this file current: update it after every merge.
   first implementation failed validation twice; the two-value Newton bounce is covered only by unit tests in
   `kepler.rs`, not by the reference tests.
 - Tooling: property tests run with a fixed seed (`PROPTEST_RNG_SEED=0` in `.cargo/config.toml`).
+- Tooling: the pre-commit hook rejects a staged file outside the task's `owns` (`cargo xtask staged`), because
+  the write hook cannot see shell edits; `cargo xtask verify` lints a test branch against the model's stub.
 - T-0012: ADR 0006 propagator and force-model interface. `ForceModel::accelerate` adds into an accumulator
   given a `Segment` (epoch, frame), seconds and the raw state; forces are `&[Box<dyn ForceModel>]` summed in
   order; `Propagator` exposes `step`, `interpolate`, `checkpoint` and `restore`; `kepler::propagate` stays a
@@ -79,16 +81,12 @@ Nothing is dispatched. Start with the first item under Next.
 
 ## Lessons for contracts
 
-- A test task cannot be compiled or linted until its model exists. Tell the test author: a `//!` line, reference
-  literals as printed with no underscores. After the model worker commits, the lead rebases `task/<model>` onto
-  `task/<tests>` and runs `cargo xtask check -p <crate>` and `cargo xtask mutants` in the model worktree; missed
-  mutants that need a new reference test go to the test worker.
+- A test task is compiled and linted against the model's stub (`tasks/<model id>.stub/`, see `task-contract`),
+  but its tests cannot run until the model exists. After the model worker commits, the lead rebases
+  `task/<model>` onto `task/<tests>` and runs `cargo xtask check -p <crate>` and `cargo xtask mutants` in the
+  model worktree; missed mutants that need a new reference test go to the test worker.
 - State singular-case and threshold conventions in both contracts; the T-0009 worker had to invent one.
 - One concern per dependency ADR: T-0004 covered five and hit the turn limit.
-- Tell test authors, who cannot run clippy: no `unwrap` outside `#[test]` functions (use `expect` in helpers),
-  `f64::midpoint` for midpoints, reference literals as printed.
-- `simplifier` once deleted an acceptance assertion from a stacked task's reference tests; its definition now
-  forbids that and ends with `cargo xtask verify`. Still check its diff touches only the model's files.
 - Size `max_lines` from the public API, not the logic: every public field and function needs a doc line, and
   each acceptance test is about ten lines. Three contracts in a row were set too low and had to be raised.
 - Iterative solvers go to `numerics-engineer`, not `implementer`. Their contracts name the hard regions (near
