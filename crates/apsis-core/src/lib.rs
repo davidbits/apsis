@@ -19,6 +19,7 @@ pub mod ephemeris;
 pub mod force;
 pub mod frame;
 pub mod kepler;
+pub mod lambert;
 pub mod maneuver;
 pub mod propagator;
 pub mod state;
