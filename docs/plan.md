@@ -148,6 +148,13 @@ The lead keeps this file current: update it after every merge.
   against the rocket equation (4.2e-11 m/s, 2.7e-7 m bounds) and an independent 30-digit `mpmath` LEO burn
   (`tests/data/burn_reference.py`; bounds 1.3e-5 m, 1.4e-8 m/s), which the validator reproduced with its own
   integration to 5.1e-8 m. The run does not schedule burns yet. Impulsive maneuvers use no propellant.
+- T-0056, T-0057: the run over a world (ADR 0015). `Plan.world`, one private `Track` per spacecraft,
+  `Event::Maneuver(SpacecraftId, ..)`, `SpacecraftCheckpoint`, `RunCheckpoint { world, spacecraft, next_sample }`,
+  forces per spacecraft, `next_sample -> &WorldState`, `finish -> World`. Three spacecraft with six interleaved
+  burns: each bit-identical to itself run alone and across a resume after every sample. The CLI builds a
+  one-spacecraft world (`dry_mass` 1.0 kg, name from the file stem); its output is unchanged. Segment mass is
+  dry plus propellant; nothing writes propellant yet. Tolerance note: the e = 0.69 prototype orbit reaches
+  1.0e-4 m against `kepler::propagate` over 24 h at DOP853 1e-13 (the LEO stays below 1.2e-5 m).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -155,10 +162,7 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0056 (test-author), then T-0057 (implementer): the run over a world (ADR 0015) with impulsive maneuvers
-  only: `run.rs`, `schedule.rs`, the CLI's `fn run`. Lead decision: the CLI's one-spacecraft world gets
-  `dry_mass` 1.0 kg until the schema carries masses (ADR 0015 said 0.0, which the propagator rejects).
-- After it, a second pair: `Event::Burn(SpacecraftId, FiniteBurn)` in the run (ADR 0016): the burn stop in
+- Next to write, a pair: `Event::Burn(SpacecraftId, FiniteBurn)` in the run (ADR 0016): the burn stop in
   `SpacecraftCheckpoint`, segments ending at the earliest of next event, stop and `end`, propellant written
   back at the end of a thrusting segment, overlapping burns rejected. Known wart to settle there:
   `WorldState.propellant_mass` in a sample taken during a burn is the value at the segment start.
@@ -271,8 +275,8 @@ solutions, in the gate.
 
 - [x] ADR: entity and component model: ADR 0013 (T-0044), plain structs; immutable vehicle configuration in an
       `Arc` slice, separate from mutable `WorldState`.
-- [ ] Spacecraft entity with rigid body and mass properties (translation only). Types: T-0048; the run
-      does not use them yet.
+- [x] Spacecraft entity with rigid body and mass properties (translation only): T-0048, and the run over a
+      world, T-0057.
 - [ ] Propulsion: finite-duration burns, thrust and specific impulse, mass depletion. Core model done (ADR
       0016; T-0053 to T-0055) against the rocket equation and an independent integration; GMAT was not
       usable. Open: burns scheduled by the run, propellant written back to `SpacecraftState`.
