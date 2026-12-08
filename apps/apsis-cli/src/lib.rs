@@ -124,3 +124,27 @@ fn run(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TARGET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
+    const OFF_STEP: &str = "schema = 1\nepoch_utc = \"2025-06-01T12:00:00Z\"\nduration_s = 2.5\n\
+        output_step_s = 1.0\nframe_orientation = 1\nforces = [\"point_mass\"]\n\
+        central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }\n\
+        integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1000 }\nmaneuvers = []\n\
+        initial_state.cartesian = { position_m = [7.0e6, 0.0, 0.0], velocity_m_s = [0.0, 7.5e3, 0.0] }\n";
+
+    #[test]
+    fn a_duration_off_the_step_appends_the_final_state() -> anyhow::Result<()> {
+        let path = format!("{TARGET}/cli_off_step.toml");
+        let out = format!("{TARGET}/cli_off_step.csv");
+        std::fs::write(&path, OFF_STEP)?;
+        let mut stdout = vec![];
+        execute(["apsis", "run", &path, "--out", &out].map(Into::into), &mut stdout)?;
+        let text = String::from_utf8(stdout)?;
+        assert!(text.starts_with("4 samples\nfinal 2025-06-01T12:00:02."), "{text}");
+        Ok(())
+    }
+}
