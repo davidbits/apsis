@@ -1,7 +1,7 @@
 title = "Start apsis-io with the dataset manifest and locate"
 agent = "implementer"
 owns = ["Cargo.toml", "crates/apsis-io/*"]
-max_lines = 150
+max_lines = 215
 goal = """
 Create the `apsis-io` crate with the dataset manifest, lookup and verification of ADR 0007. Read
 `docs/adr/0007-dataset-manifests.md` (the Decision is the specification) and `crates/apsis-core/Cargo.toml` for
