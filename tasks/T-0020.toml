@@ -1,0 +1,40 @@
+title = "ADR 0008: ephemeris and frame API"
+agent = "architect"
+owns = ["docs/adr/0008-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: the `apsis-core` API through which physics reads ephemerides and changes frames. ADR 0003
+already chose `anise` =0.10.6 (no default features), one `Arc<Almanac>`, `FrameId` as a pair of NAIF ids and
+epochs in `TimeScale::ET`; do not reopen those. Read ADRs 0001, 0003, 0004, 0006 and 0007, and
+`crates/apsis-core/src/{frame,state,force,propagator}.rs`.
+
+Decide, with exact Rust signatures in a code block:
+1. The ephemeris type (module `ephemeris.rs`): how it is built from kernel paths (core never calls
+   `dataset::locate`; ADR 0007), the query for the state of a target relative to a `FrameId` at an `Epoch` in SI
+   metres and m/s (anise returns km), its error type, and the aberration policy (geometric only in Phase 1?).
+2. Where gravitational parameters come from (anise constants, a pinned PCK or GM kernel as a new dataset, or
+   scenario input) so that N-body and SPICE-referenced tests use one stated value per body.
+3. The third-body `ForceModel` (ADR 0006 trait, unchanged): fields, and the formula it uses (direct minus
+   indirect term) with the frame centre taken from `Segment::frame`.
+4. Frame changes of a `CartesianState`: the function for translating between centres and rotating between
+   orientations, which frames Phase 1 supports (barycentric and body-centred J2000; body-fixed through which
+   kernel, or deferred to Phase 3 with the Earth BPC), and where the orbital frames live (RTN is being added in
+   `maneuver.rs` as `rtn_to_inertial`; LVLH convention and location).
+5. The cost: measure one `anise` state lookup and state its allocations, since the third-body force calls it at
+   every integrator stage; say whether a cache or interpolation layer is needed now (prefer none).
+
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0020/` against the pinned kernel
+`$HOME/.cache/apsis/c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2/de440s.bsp` (verified,
+32726016 bytes): Earth to Moon and Sun to Earth at 2025-06-01T12:00:00 TDB against CSPICE (`spiceypy`; the ADR
+0003 prototype under `/home/davidyoung/claude-scratch/apsis-T-0003/` may hold a usable venv; its `de440s.bsp`
+copy is truncated, do not use it). Record the differences and the SPICE values to full precision.
+Write the ADR from the `library-first` template, at most 60 lines; a table or code block may follow the Decision paragraph. Converge: decide, prototype once where asked, then write. Prototypes live outside the repo (never `/tmp`; start each command with `cd` to the absolute path) and are not merged.
+Out of scope: the N-body propagation test design, Earth orientation, the scenario schema.
+"""
+accept = [
+  "docs/adr/0008-*.md exists, follows the template and is at most 60 lines",
+  "a code block gives the exact signatures of the ephemeris type, its query, its error type, the third-body force and the frame-change function",
+  "the ADR states the source of each body's gravitational parameter and the aberration policy",
+  "the ADR records the prototype differences against CSPICE with the pinned de440s.bsp, and the measured cost of one lookup",
+  "cargo xtask verify passes on task/T-0020",
+]

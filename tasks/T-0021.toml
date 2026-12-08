@@ -1,0 +1,36 @@
+title = "ADR 0009: scenario schema"
+agent = "architect"
+owns = ["docs/adr/0009-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: the versioned TOML scenario schema that `apsis run` loads, and the `apsis-io` types behind it.
+Read `BRIEF.md` (sections on scenarios, the CLI and section 20, the first vertical slice), ADRs 0001, 0003, 0004,
+0006 and 0007, `crates/apsis-core/src/{state,elements,time,force,propagator}.rs` and
+`tasks/T-0019.stub/crates/apsis-core/src/maneuver.rs` (the impulsive maneuver being added). `toml` =1.2.3 and
+`serde` are already workspace dependencies; ADR 0001 puts the schema in `apsis-io` (above `apsis-core` and
+`apsis-sim`) and scenario files in `scenarios/`.
+
+Decide:
+1. The schema: a version field and the policy for an unknown or older version; epoch (UTC text at the
+   boundary, parsed by `time::parse_utc`), frame, central body and its gravitational parameter, initial state
+   (Cartesian or Keplerian), integrator method and tolerances, force models, duration, output step, impulsive
+   maneuvers, and datasets by manifest name. Units are SI with the unit in the key name or stated once.
+   Unknown keys are errors.
+2. The Rust types (serde, in `apsis-io`, module `scenario.rs`), the function that loads and validates a file,
+   its error type, and how the result converts to the `apsis-core` types; give the signatures in a code block.
+3. What `apsis validate <file>` checks (schema and physical sanity, without propagating) as a list.
+4. One complete example: the vertical-slice scenario, a low Earth orbit propagated 24 h with one scheduled
+   impulsive maneuver, point-mass gravity, DOP853.
+
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0021/`: parse the example with `toml` and serde into
+the proposed types, and show the error text for an unknown key and a wrong version.
+Write the ADR from the `library-first` template, at most 60 lines; a table or code block may follow the Decision paragraph. Converge: decide, prototype once where asked, then write. Prototypes live outside the repo (never `/tmp`; start each command with `cd` to the absolute path) and are not merged.
+Out of scope: JSON and YAML, trajectory output formats, the clock and scheduler, vehicles.
+"""
+accept = [
+  "docs/adr/0009-*.md exists, follows the template and is at most 60 lines",
+  "the Decision shows the complete vertical-slice scenario as TOML, with a schema version",
+  "a code block gives the load function, its error type and the top-level types",
+  "the ADR lists what validation rejects and states the version policy",
+  "cargo xtask verify passes on task/T-0021",
+]
