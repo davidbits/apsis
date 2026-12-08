@@ -166,6 +166,15 @@ The lead keeps this file current: update it after every merge.
   the result is `NoConvergence`; a unit test pins that `NoConvergence` only to catch a mutant and must change
   if the solver improves there; 66 of 503 mutants are missed, each judged equivalent or slower-only by the
   validator.
+- T-0058, T-0059: finite burns in the run (ADR 0016). `Event::Burn(SpacecraftId, FiniteBurn)`,
+  `SpacecraftCheckpoint::burn_stop`; `Event::apply` removed. Segments end at the earliest of the next own
+  event, the burn stop and `end`; the end of a thrusting segment writes the propellant. The run's state at
+  each segment end is bit-identical to the arcs chained through `propagator::propagate`; resume is
+  bit-identical mid-burn; other spacecraft are undisturbed. Known limits: propellant in a sample during a burn
+  is the segment-start value; after depletion a remainder below one nanosecond of mass flow may be left (the
+  stop is truncated to the nanosecond below); overlap is judged on `start + duration`; impulsive maneuvers
+  use no propellant; the scenario schema and the CLI cannot express a burn or a mass yet. Mutation testing was
+  not rerun after the last unit test, and 14 looping mutants timed out.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -173,12 +182,6 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0058 (test-author), then T-0059 (implementer): finite burns in the run (ADR 0016):
-  `Event::Burn(SpacecraftId, FiniteBurn)`, `SpacecraftCheckpoint::burn_stop`, segments ending at the earliest
-  of next event, stop and `end`, propellant written at the end of a thrusting segment, overlapping burns
-  rejected. Lead decisions: `Event::apply` is removed (the run matches on the event); overlap is judged on
-  `start + duration`, not depletion; `propellant_mass` in a sample during a burn is the segment-start value
-  (ADR 0016's rule, documented on `RunCheckpoint::world`).
 - T-0060 (architect): ADR 0018 eclipse detection: shadow geometry, source of body radii, step bound, and a
   reference (CSPICE `gfoclt` or a closed form), prototype capped at two orbits.
 
@@ -188,7 +191,14 @@ extended-precision reference on the pinned DE440 kernel.
   - eclipse detection on the state events (done, T-0047). Needs an ADR first: shadow geometry (conical umbra
     and penumbra), where body radii come from (no radii dataset is pinned), and a reference, since GMAT and
     Orekit are not installed. Its model task needs `apsis-core/src/lib.rs`, free again since T-0052 merged.
-- After the run over a world: mission events, snapshot and restore (`postcard`, first use adds the dependency), replay.
+- Next to write, disjoint from the eclipse work (`apsis-sim`, `apsis-io`, the CLI):
+  - snapshot and restore: the whole `RunCheckpoint` (ADR 0015) through `postcard` with a version header; needs
+    a short ADR for the file format, and the first task to use `postcard` adds it to the workspace;
+  - replay of a recorded run, on the snapshot;
+  - scenario schema 2 (ADR 0009 bump): several spacecraft, masses, finite burns, third bodies and datasets;
+    then the LEO, GEO, lunar and interplanetary scenario set and JSON;
+  - mission events beyond maneuvers and burns (mode changes, commands): needs a decision on what a mode is
+    before Phase 6 subsystems exist.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
     consumer;
@@ -289,7 +299,8 @@ solutions, in the gate.
       world, T-0057.
 - [ ] Propulsion: finite-duration burns, thrust and specific impulse, mass depletion. Core model done (ADR
       0016; T-0053 to T-0055) against the rocket equation and an independent integration; GMAT was not
-      usable. Open: burns scheduled by the run, propellant written back to `SpacecraftState`.
+      usable. Burns are scheduled by the run and propellant written back (T-0058, T-0059). Open: burns
+      and masses in the scenario schema.
 - [ ] Mission events driven by the scheduler: maneuvers, mode changes, commands.
 - [ ] Eclipse detection (umbra and penumbra) as integrator events, on the state-event machinery
       (`EventFunction`, `Propagator::locate`: done, T-0047). Reference: GMAT or Orekit eclipse times.
