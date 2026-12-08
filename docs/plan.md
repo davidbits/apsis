@@ -134,6 +134,12 @@ The lead keeps this file current: update it after every merge.
   forces `&[Vec<Box<dyn ForceModel>>]` by id, `next_sample` lends `&WorldState`, `finish` returns the `World`.
   `RunCheckpoint` is `WorldState` plus a `SpacecraftCheckpoint` each: the snapshot task serialises the whole
   `RunCheckpoint`, since a `WorldState` alone does not resume bit-identically.
+- T-0050: ADR 0016 propulsion and mass. Mass is not integrated: `Segment` carries mass at t = 0 and the thrust
+  firing over the segment, `mass_at(t) = m0 - mdot t` in closed form, the rhs adds F / mass_at(t). A burn is a
+  scheduled `Event::Burn(FiniteBurn)`; its stop, limited by depletion, is fixed in closed form and kept in the
+  run checkpoint. Prototype: rocket equation to 4.2e-12 m/s, LEO burn to 1.3e-6 m against 30-digit `mpmath`,
+  point-mass benchmark unchanged and bit-identical (a 7th state component cost 9 % and moved every coast).
+  Impulsive maneuvers still use no propellant: undecided.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -141,9 +147,15 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0050 (architect): ADR 0016 propulsion and mass in the integrated state. The run-over-a-world task (ADR
-  0015: `run.rs`, `schedule.rs`, `tests/run.rs`, the CLI's `fn run`) waits for it, because ADR 0016 may widen
-  `Event::apply` and `Checkpoint`; as a test and model pair its stub must include the CLI's `lib.rs`.
+- T-0053 (implementer): `Segment { mass, thrust }`, `Thrust` data type, `propagate` and `Propagator::new`
+  arguments, all call sites; no trajectory changes; `thrust: Some` is `InvalidConfig` until the pair lands.
+  Lead decisions: call sites without a known mass pass 1.0 kg (so the CLI's one-spacecraft world gets
+  `dry_mass` 1.0, not ADR 0015's 0.0, which ADR 0016 rejects as `InvalidConfig`).
+- Then, in order (each touches `run.rs` or the files of the one before):
+  1. finite-burn pair, additive on T-0053: tests (rocket equation, `tests/data/burn_reference.py`), then
+     `G0`, `Thrust::mass_flow`, `Segment::mass_at`, `FiniteBurn`, the thrust term in the rhs;
+  2. the run over a world (ADR 0015) with `Event::Burn` and the burn stop in the checkpoint (ADR 0016); as a
+     pair its stub must include the CLI's `lib.rs`.
 - T-0051 (test-author), then T-0052 (numerics-engineer): Lambert solver per ADR 0014; T-0052 owns `lib.rs`.
 
 ## Next
@@ -152,8 +164,7 @@ extended-precision reference on the pinned DE440 kernel.
   - eclipse detection on the state events (done, T-0047). Needs an ADR first: shadow geometry (conical umbra
     and penumbra), where body radii come from (no radii dataset is pinned), and a reference, since GMAT and
     Orekit are not installed. Its model task needs `apsis-core/src/lib.rs`, which T-0052 owns until it merges.
-- After ADR 0016: the run over a world (ADR 0015), the
-  propulsion pair, mission events, snapshot and restore (`postcard`, first use adds the dependency), replay.
+- After the run over a world: mission events, snapshot and restore (`postcard`, first use adds the dependency), replay.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
     consumer;
@@ -251,8 +262,8 @@ solutions, in the gate.
 - [ ] Propulsion: finite-duration burns, thrust and specific impulse, mass depletion. Reference: rocket equation;
       GMAT finite burn.
 - [ ] Mission events driven by the scheduler: maneuvers, mode changes, commands.
-- [ ] Eclipse detection (umbra and penumbra) as integrator events. Builds the state-dependent event machinery
-      first (`EventFunction`, `Propagator::locate`, ADR 0011). Reference: GMAT or Orekit eclipse times.
+- [ ] Eclipse detection (umbra and penumbra) as integrator events, on the state-event machinery
+      (`EventFunction`, `Propagator::locate`: done, T-0047). Reference: GMAT or Orekit eclipse times.
 - [ ] Ground tracks, line of sight and ground-station access windows. Reference: Orekit access intervals.
 - [ ] Scenario definitions for LEO, GEO, lunar and interplanetary cases; JSON alongside TOML. Includes third
       bodies and datasets in the schema (a schema bump, ADR 0009), so the CLI can run N-body scenarios.
