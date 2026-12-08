@@ -6,12 +6,12 @@ description: The lead's build loop - choose the next task, route it to the right
 
 1. Read `docs/plan.md`. Pick the next unblocked item, or up to three items whose owned paths are disjoint.
 2. Prepare `main` so workers need no shared files: add dependencies to `[workspace.dependencies]`,
-   place new crates in `layers.toml` and the workspace `members`, then commit. Dependencies need an ADR (`library-first`).
+   place new crates in `layers.toml`, then commit. Dependencies need an ADR (`library-first`).
 3. Write and commit one contract per task (`task-contract`).
 4. Spawn the contract's agent with the prompt `Task <id>. Read tasks/<id>.toml and carry it out.` and nothing else.
    Independent tasks go out in one message so they run in parallel.
-5. When a worker reports `DONE`, run in order, each on the worker's worktree path:
-   `simplifier`, then `reviewer`, plus `numerics-validator` for any physical model.
+5. When a worker reports `DONE`, run `simplifier`, then `reviewer`, plus `numerics-validator` for any physical
+   model, each with the prompt `Task <id>. Worktree <absolute path>.` and nothing else.
    Send `CHANGES` or `INVALID` findings back to the original worker with SendMessage.
 6. Merge (`merge-train`), update `docs/plan.md`, commit it, and go to 1.
 
@@ -32,6 +32,8 @@ on a decision, make the decision, amend the contract and resume it; if it failed
 ## Rules
 
 - A physical model gets two tasks: `test-author` writes the reference tests first, then the model is implemented against them.
-- Never run two tasks whose `owns` overlap. Never let a worker edit `Cargo.toml` at the root, `layers.toml`, or tooling.
+- Never run two tasks whose `owns` overlap. Never let a worker edit `layers.toml` or tooling.
+- The root `Cargo.toml` is yours, with one exception: the first crate under a new top-level directory
+  (such as `apps/`) owns it too, to add the `members` glob, because the glob fails until the directory exists.
 - Read `.claude/ledger.jsonl` after each task. A task that cost far more than its peers was specified badly: fix the contract style, not the agent.
 - When an agent makes a mistake a check could have caught, apply `retro` before continuing.
