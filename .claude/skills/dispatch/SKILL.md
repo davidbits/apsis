@@ -1,0 +1,37 @@
+---
+name: dispatch
+description: The lead's build loop - choose the next task, route it to the right agent tier, review, merge. Use at session start and after every merge.
+---
+# Dispatch loop
+
+1. Read `docs/plan.md`. Pick the next unblocked item, or up to three items whose owned paths are disjoint.
+2. Prepare `main` so workers need no shared files: add dependencies to `[workspace.dependencies]`,
+   place new crates in `layers.toml` and the workspace `members`, then commit. Dependencies need an ADR (`library-first`).
+3. Write and commit one contract per task (`task-contract`).
+4. Spawn the contract's agent with the prompt `Task <id>. Read tasks/<id>.toml and carry it out.` and nothing else.
+   Independent tasks go out in one message so they run in parallel.
+5. When a worker reports `DONE`, run in order, each on the worker's worktree path:
+   `simplifier`, then `reviewer`, plus `numerics-validator` for any physical model.
+   Send `CHANGES` or `INVALID` findings back to the original worker with SendMessage.
+6. Merge (`merge-train`), update `docs/plan.md`, commit it, and go to 1.
+
+## Routing
+
+| Work | Agent | Model |
+|---|---|---|
+| Find where something is | `scout` | haiku |
+| Fully specified, no decisions: scaffolding, manifests, renames, fixtures | `mechanic` | haiku |
+| Feature in one crate with clear acceptance criteria | `implementer` | sonnet |
+| Reference and property tests for a model | `test-author` | sonnet |
+| Crate layout, trait boundaries, dependency spikes | `architect` | opus |
+| Integrators, frames, harmonics, filters, covariance | `numerics-engineer` | opus |
+
+Choose the cheapest agent that can finish without making a design decision. If a worker reports `BLOCKED`
+on a decision, make the decision, amend the contract and resume it; if it failed on difficulty, re-dispatch one tier up.
+
+## Rules
+
+- A physical model gets two tasks: `test-author` writes the reference tests first, then the model is implemented against them.
+- Never run two tasks whose `owns` overlap. Never let a worker edit `Cargo.toml` at the root, `layers.toml`, or tooling.
+- Read `.claude/ledger.jsonl` after each task. A task that cost far more than its peers was specified badly: fix the contract style, not the agent.
+- When an agent makes a mistake a check could have caught, apply `retro` before continuing.
