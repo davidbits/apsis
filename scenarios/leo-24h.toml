@@ -1,0 +1,12 @@
+# Vertical slice: one LEO orbit around Earth for 24 h under point-mass gravity, with one RTN burn.
+schema = 1
+epoch_utc = "2025-06-01T12:00:00Z"
+duration_s = 86400.0                 # ET (TDB) seconds, as are all durations
+output_step_s = 60.0
+frame_orientation = 1                # NAIF id, J2000; the frame centre is the central body
+forces = ["point_mass"]              # summed in this order
+central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.01, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+maneuvers = [{ epoch_utc = "2025-06-01T18:00:00Z", axes = "rtn", delta_v_m_s = [0.0, 10.0, 0.0] }]
