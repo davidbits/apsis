@@ -1,0 +1,31 @@
+title = "Analytical two-body propagation in apsis-core"
+agent = "implementer"
+owns = ["crates/apsis-core/src/kepler.rs", "crates/apsis-core/src/lib.rs"]
+max_lines = 90
+tests = "T-0010"
+goal = """
+Implement analytical two-body propagation in a new module `crates/apsis-core/src/kepler.rs` against the
+reference tests in `crates/apsis-core/tests/kepler.rs`, which task T-0010 wrote and you cannot edit. Start your
+branch on those tests as the `worker-report` skill says. In `lib.rs` add only `pub mod kepler;`, keeping the
+module list sorted. Public API, exactly:
+
+    pub fn propagate(state: &CartesianState, mu: f64, dt: f64) -> CartesianState
+
+in `apsis_core::kepler`: the state after `dt` seconds (negative `dt` propagates backwards) on the two-body orbit
+about a point mass of gravitational parameter `mu` in m^3/s^2 at the frame origin. The result keeps the frame
+and has epoch `state.epoch` plus `dt` seconds. It covers ellipses and hyperbolas; a parabola and a rectilinear
+orbit (zero angular momentum) are out of scope. Everything is SI (ADR 0004).
+
+Read `crates/apsis-core/src/state.rs` and `elements.rs`, and `docs/adr/0004-units-and-state.md`. Use the
+universal-variable formulation with Stumpff functions (Vallado algorithm 8, KEPLER), so that one code path
+serves ellipses and hyperbolas, with a Newton iteration that stops on convergence to f64 precision and has a
+fixed iteration cap. The function cannot fail, so there is no error type; no crate offers this without a
+second state type (ADR 0003 rejected them), so it is written here. Add nothing else. If a reference test looks
+wrong, report `BLOCKED` with the test name and your evidence; do not work around it.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/kepler.rs passes, unmodified",
+  "the public API is exactly the signature in the goal, and lib.rs gains exactly one line",
+  "cargo xtask mutants reports no missed mutant, or the report names each equivalent one",
+  "cargo xtask verify passes on task/T-0011",
+]

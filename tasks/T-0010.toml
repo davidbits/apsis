@@ -1,0 +1,37 @@
+title = "Reference tests for analytical two-body propagation"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/kepler.rs", "crates/apsis-core/proptest-regressions/*"]
+max_lines = 120
+goal = """
+Write the tests that define correct for the analytical two-body propagator that task T-0011 will implement.
+The code does not exist yet, so this file cannot compile and `cargo xtask verify` runs only fmt, typos and
+markers for you: check every name against this signature, which T-0011 implements exactly:
+
+    pub fn propagate(state: &CartesianState, mu: f64, dt: f64) -> CartesianState
+
+in `apsis_core::kepler`: the state after `dt` seconds (negative `dt` propagates backwards) on the two-body orbit
+about a point mass of gravitational parameter `mu` in m^3/s^2 at the frame origin. The result keeps the frame
+and has epoch `state.epoch` plus `dt` seconds. It covers ellipses and hyperbolas; a parabola and a rectilinear
+orbit (zero angular momentum) are out of scope. Everything is SI (ADR 0004).
+
+Read `crates/apsis-core/src/state.rs`, `frame.rs` and `elements.rs` (`to_keplerian` and `to_cartesian` exist and
+are validated; use them to build states), and `crates/apsis-core/tests/elements.rs` for the house style. Write
+every reference value exactly as its source prints it, with no digit-group underscores. The file needs a `//!`
+line. `approx` 0.5.1 and `proptest` are available.
+
+Reference: Vallado, Fundamentals of Astrodynamics and Applications, 4th edition, Example 2-4 (KEPLER), with
+mu = 398600.4418 km^3/s^2. The lead recalls these values; recompute the example independently before trusting
+them and report any figure you cannot reconcile rather than adjusting it.
+r0 = [1131.340, -2282.343, 6672.423] km, v0 = [-5.64305, 4.30333, 2.42879] km/s, dt = 40 min gives
+r = [-4219.7527, 4363.0292, -3958.7666] km, v = [3.689866, -1.916735, -6.112511] km/s.
+Convert to SI where the values enter the test and take the tolerance from the digits the book prints.
+"""
+accept = [
+  "propagate matches Vallado example 2-4 for position and velocity, tolerance from the printed digits and stated beside it",
+  "proptest over ellipses (e 0 to 0.9) and hyperbolas (e 1.1 to 3), dt within plus or minus two periods (ellipse) or 1e5 s (hyperbola): specific energy and the angular momentum vector are conserved to 1e-11 relative",
+  "proptest: propagate(propagate(s, dt), -dt) returns s to 1e-9 relative",
+  "proptest on ellipses: propagating one period 2 pi sqrt(a^3/mu) returns the initial position and velocity to 1e-9 relative",
+  "proptest on ellipses: the mean anomaly computed from to_keplerian of the result (through the eccentric anomaly) advances by sqrt(mu/a^3) dt modulo 2 pi, to 1e-9 rad: an independent check of Kepler's equation",
+  "the result's epoch is state.epoch plus dt seconds and its frame is unchanged",
+  "every name used matches the signature in the goal; cargo xtask verify passes on task/T-0010",
+]
