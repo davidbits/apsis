@@ -140,6 +140,9 @@ The lead keeps this file current: update it after every merge.
   run checkpoint. Prototype: rocket equation to 4.2e-12 m/s, LEO burn to 1.3e-6 m against 30-digit `mpmath`,
   point-mass benchmark unchanged and bit-identical (a 7th state component cost 9 % and moved every coast).
   Impulsive maneuvers still use no propellant: undecided.
+- T-0053: `Segment { mass, thrust }`, the `maneuver::Thrust` data type, `mass` and `thrust` arguments on
+  `propagate` and `Propagator::new`; every call site passes 1.0 kg and `None`; no trajectory changed. Any
+  thrust is `InvalidConfig` until T-0055 lands.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -147,15 +150,12 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0053 (implementer): `Segment { mass, thrust }`, `Thrust` data type, `propagate` and `Propagator::new`
-  arguments, all call sites; no trajectory changes; `thrust: Some` is `InvalidConfig` until the pair lands.
-  Lead decisions: call sites without a known mass pass 1.0 kg (so the CLI's one-spacecraft world gets
-  `dry_mass` 1.0, not ADR 0015's 0.0, which ADR 0016 rejects as `InvalidConfig`).
-- Then, in order (each touches `run.rs` or the files of the one before):
-  1. finite-burn pair, additive on T-0053: tests (rocket equation, `tests/data/burn_reference.py`), then
-     `G0`, `Thrust::mass_flow`, `Segment::mass_at`, `FiniteBurn`, the thrust term in the rhs;
-  2. the run over a world (ADR 0015) with `Event::Burn` and the burn stop in the checkpoint (ADR 0016); as a
-     pair its stub must include the CLI's `lib.rs`.
+- T-0054 (test-author), then T-0055 (implementer): finite burns per ADR 0016, additive on T-0053: rocket
+  equation and an independent `mpmath` LEO burn (`tests/data/burn_reference.py`); `G0`, `Thrust::mass_flow`,
+  `Segment::mass_at`, `FiniteBurn`, the thrust term in the rhs.
+- Then the run over a world (ADR 0015) with `Event::Burn` and the burn stop in the checkpoint (ADR 0016); as a
+  pair its stub must include the CLI's `lib.rs`. Lead decision: the CLI's one-spacecraft world gets `dry_mass`
+  1.0 kg until the schema carries masses (ADR 0015 said 0.0, which ADR 0016 rejects as `InvalidConfig`).
 - T-0051 (test-author), then T-0052 (numerics-engineer): Lambert solver per ADR 0014; T-0052 owns `lib.rs`.
 
 ## Next
