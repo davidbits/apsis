@@ -26,4 +26,6 @@ accept = [
 - `max_lines` counts Rust lines added by the whole branch. Set it tight: estimate, then do not pad.
 - One task is one reviewable change in one crate. If `goal` needs the word "and" twice, split it.
 - `accept` items are observable: a test, a command output, a number with a tolerance. Never "works correctly".
+- A contract that implements a model never owns the reference tests or fixtures it must pass; those belong to
+  the `test-author` task before it.
 - The worker sees only this file and the repo. Anything you know that it needs goes in `goal`.

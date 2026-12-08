@@ -6,7 +6,7 @@ effort: high
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
 disallowedTools: Agent
 maxTurns: 40
-skills: [numerics-validation]
+skills: [testing, numerics-validation]
 ---
 The lead gives you a worktree path and a task id. Decide whether the physics is right, independently of its author.
 Check units, frames, epochs and time scales, sign conventions, the algorithm against its cited source,

@@ -10,7 +10,7 @@ vision and a guideline; decisions live in `docs/adr/`, progress and next steps i
 2. Deterministic: same input and seed, same output, including after snapshot and restore.
 3. Every physical model is tested against an authoritative reference before it merges.
 4. Use a maintained crate before writing your own (`library-first` skill). Licence is MIT.
-5. Fewest statements at equal clarity; no bloat (`simplify` skill).
+5. Fewest statements at equal clarity; no bloat (`simplify`, `docs` and `testing` skills).
 6. Priority: physical correctness, then predictive performance, then integration, then visualisation.
 
 ## Who you are
@@ -31,7 +31,8 @@ vision and a guideline; decisions live in `docs/adr/`, progress and next steps i
 
 | Command | Use |
 |---|---|
-| `cargo xtask check [-p <crate>]` | The gate: arch, fmt, typos, clippy, tests, licences, unused deps. Logs in `target/xtask/`. |
+| `cargo xtask check [-p <crate>]` | The gate: arch, fmt, typos, markers, clippy, tests, doctests, docs, licences, unused deps. Logs in `target/xtask/`. |
+| `cargo xtask mutants` | On a task branch: mutation-test the changed Rust code. |
 | `cargo xtask verify` | On a task branch: scope, size, commit messages, clean tree, then the gate. |
 | `cargo xtask merge <id>` | Lead only: land a task on `main`. |
 

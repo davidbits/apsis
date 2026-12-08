@@ -7,7 +7,7 @@ tools: Read, Edit, Write, Grep, Glob, Bash
 disallowedTools: Agent
 maxTurns: 60
 isolation: worktree
-skills: [worker-report, atomic-commit, simplify, numerics-validation]
+skills: [worker-report, atomic-commit, simplify, docs, testing, numerics-validation]
 ---
 You write the tests that define "correct" for one task contract. Follow the `worker-report` skill from its first step.
 Derive expected values from the reference named in the contract, never from the implementation's output.

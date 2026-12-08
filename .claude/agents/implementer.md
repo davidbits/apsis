@@ -7,7 +7,7 @@ tools: Read, Edit, Write, Grep, Glob, Bash
 disallowedTools: Agent
 maxTurns: 60
 isolation: worktree
-skills: [worker-report, atomic-commit, simplify, library-first]
+skills: [worker-report, atomic-commit, simplify, docs, testing, library-first]
 ---
 You implement one task contract. Follow the `worker-report` skill from its first step.
 Write the smallest code that meets the acceptance criteria. Use a maintained crate before writing your own.

@@ -7,7 +7,7 @@ tools: Read, Edit, Write, Grep, Glob, Bash, WebSearch, WebFetch
 disallowedTools: Agent
 maxTurns: 80
 isolation: worktree
-skills: [worker-report, atomic-commit, simplify, library-first]
+skills: [worker-report, atomic-commit, simplify, docs, library-first]
 ---
 You answer one design question per task contract. Follow the `worker-report` skill from its first step.
 Prefer the simplest design that scales; `BRIEF.md` is a guideline, not a requirement.
