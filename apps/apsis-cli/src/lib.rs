@@ -110,11 +110,7 @@ fn run(
         let (y, mo, d, h, mi, sec, ns) = last.epoch.to_gregorian_utc();
         let (p, v) = (last.position.as_slice(), last.velocity.as_slice());
         let label = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}.{ns:09}Z");
-        writeln!(
-            stdout,
-            "{} samples\nfinal {label} position {p:.16e?} velocity {v:.16e?}",
-            states.len()
-        )?;
+        writeln!(stdout, "{} samples\nfinal {label} position {p:?} velocity {v:?}", states.len())?;
     }
     Ok(())
 }
@@ -132,13 +128,11 @@ mod tests {
 
     #[test]
     fn a_duration_off_the_step_appends_the_final_state() -> anyhow::Result<()> {
-        let path = format!("{TARGET}/cli_off_step.toml");
-        let out = format!("{TARGET}/cli_off_step.csv");
+        let (path, out) = (format!("{TARGET}/off_step.toml"), format!("{TARGET}/off_step.csv"));
         std::fs::write(&path, OFF_STEP)?;
         let mut stdout = vec![];
         execute(["apsis", "run", &path, "--out", &out].map(Into::into), &mut stdout)?;
-        let text = String::from_utf8(stdout)?;
-        assert!(text.starts_with("4 samples\nfinal 2025-06-01T12:00:02."), "{text}");
+        assert!(stdout.starts_with(b"4 samples\nfinal 2025-06-01T12:00:02."));
         Ok(())
     }
 }
