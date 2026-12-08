@@ -155,9 +155,13 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- Next to write: the run over a world (ADR 0015) with `Event::Burn` and the burn stop in the checkpoint (ADR 0016); as a
-  pair its stub must include the CLI's `lib.rs`. Lead decision: the CLI's one-spacecraft world gets `dry_mass`
-  1.0 kg until the schema carries masses (ADR 0015 said 0.0, which ADR 0016 rejects as `InvalidConfig`).
+- T-0056 (test-author), then T-0057 (implementer): the run over a world (ADR 0015) with impulsive maneuvers
+  only: `run.rs`, `schedule.rs`, the CLI's `fn run`. Lead decision: the CLI's one-spacecraft world gets
+  `dry_mass` 1.0 kg until the schema carries masses (ADR 0015 said 0.0, which the propagator rejects).
+- After it, a second pair: `Event::Burn(SpacecraftId, FiniteBurn)` in the run (ADR 0016): the burn stop in
+  `SpacecraftCheckpoint`, segments ending at the earliest of next event, stop and `end`, propellant written
+  back at the end of a thrusting segment, overlapping burns rejected. Known wart to settle there:
+  `WorldState.propellant_mass` in a sample taken during a burn is the value at the segment start.
 - T-0051 (test-author), then T-0052 (numerics-engineer): Lambert solver per ADR 0014; T-0052 owns `lib.rs`.
 
 ## Next
