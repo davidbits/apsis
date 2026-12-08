@@ -152,10 +152,16 @@ fn one_burn_ends_on_the_chained_orbit_and_its_samples_follow_the_chain() {
 #[test]
 fn depletion_stops_the_burn_at_finite_burn_stop_and_empties_the_tank() {
     let b = burn(600.5, 2000.0);
-    // Rocket equation: 200 kg at 400 / (300 g0) = 0.135962 kg/s lasts 1470.9975 s.
-    assert!((b.stop(PROP) - at(600.5 + 1470.9975)).abs() < Unit::Nanosecond * 2);
+    // Rocket equation, written out: |F| = sqrt(10^2 + 400^2 + 50^2) = sqrt(162600) N empties 200 kg of
+    // isp 300 s in 200 * 300 * g0 / |F| = 1459.2 s, truncated to the ns below; 1 ns allows the last ulp.
+    let depletion = 200.0 * 300.0 * 9.80665 / 162_600.0_f64.sqrt();
+    let want = at(600.5) + (depletion * 1e9).floor() * Unit::Nanosecond;
     let (stop, last) = checked(vec![burn_on(0, b)], 3000.0, 21);
-    assert_eq!((stop, last.propellant_mass), (Some(b.stop(PROP)), 0.0));
+    assert!((b.stop(PROP) - want).abs() <= Unit::Nanosecond);
+    assert_eq!(stop, Some(b.stop(PROP)));
+    // Truncating the stop leaves (propellant - mass_flow * dt).max(0.0): zero, or less than mass_flow * 1 ns.
+    let left = last.propellant_mass;
+    assert!(left.is_sign_positive() && left < b.thrust.mass_flow() * 1e-9, "{left}");
     assert_eq!(pv(&last.orbit), pv(&chain(&b, None, at(3000.0)).0));
 }
 
@@ -216,7 +222,7 @@ fn overlapping_burns_on_one_spacecraft_and_a_massless_burner_are_invalid_plans()
     let [a, b, c] = [burn(600.0, 300.0), burn(800.0, 300.0), burn(900.0, 300.0)];
     let cases = [
         (DRY, vec![burn_on(0, a), burn_on(0, b)], true),
-        // The first burn depletes at 2071 s, but depletion is not considered: it asks until 2600 s.
+        // The first burn depletes at 2059.7 s, but depletion is not considered: it asks until 2600 s.
         (DRY, vec![burn_on(0, burn(600.0, 2000.0)), burn_on(0, burn(2300.0, 100.0))], true),
         (0.0, vec![burn_on(0, a)], true),
         (DRY, vec![burn_on(0, a), burn_on(0, c)], false),
