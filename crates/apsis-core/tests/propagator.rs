@@ -122,7 +122,7 @@ fn propagating_back_returns_the_start_and_zero_is_identity() {
     let f = forces(MU);
     for method in methods(5.0) {
         let back = run(&run(&s, method, 500.0), method, -500.0);
-        // 1e-9 relative: Dopri5's error is under 0.1 m per period against r = 6.9e6 m.
+        // 1e-9 relative, the contract's bound: Rk4 h = 5 s (order 4, ~1e-11) and rtol = 1e-12 keep 1000 s well below.
         for m in relative_miss(&back, &s) {
             assert_abs_diff_eq!(m, 0.0, epsilon = 1e-9);
         }
