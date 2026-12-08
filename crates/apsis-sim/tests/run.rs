@@ -119,7 +119,7 @@ fn every_sample_matches_the_chained_solution_and_the_burn_shows_in_the_later_one
     let (samples, last) = pull(day_plan(secs(60)), &forces());
     assert!(samples.iter().chain([&last]).all(|s| matches(s, &[prototype_burn()])));
     assert!(matches(&samples[433], &[]));
-    // Over the 23 s of coasting the gravity gradient (1.2e-6 /s^2) rotates the 10 m/s by under 3e-4 m/s.
+    // Over the 23 s coast gravity (n^2 = 1.2e-6 /s^2) shifts the 10 m/s by n^2 dv t^2 / 2 = 3e-3 m/s.
     let dv = (samples[434].velocity - reference(&[], samples[434].epoch).velocity).norm();
     assert!((dv - 10.0).abs() < 1e-2, "{dv}");
 }
