@@ -1,0 +1,15 @@
+output: [failure]
+
+pre-commit:
+  commands:
+    fmt:
+      run: cargo fmt --all --check
+    typos:
+      run: typos {staged_files}
+    size:
+      run: cargo xtask staged
+
+commit-msg:
+  commands:
+    conventional:
+      run: committed --commit-file {1}
