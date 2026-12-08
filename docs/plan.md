@@ -202,6 +202,13 @@ The lead keeps this file current: update it after every merge.
 - T-0068, T-0069: `Ephemeris::radius` (first `RADII` value of `pck00011.tpc`, m) and the PCK as third
   argument of `Ephemeris::load`; errors `PckKernel` and `NoRadius`. A file with no radii at all (a binary
   kernel passed as the PCK, which `anise` reads as empty) is a `PckKernel` error.
+- T-0064, T-0065: `EventFunction::max_check` and sampling in `Propagator::locate` (ADR 0018 amending 0011):
+  the step is cut into equal parts no longer than `max_check`, and the first part with a sign change is
+  bisected; the default (infinite) is bit-identical to before. Validated: first validation found the tests
+  blind to a part count taken from the end time instead of the step length; a second-step case was added.
+  Known limits: a tiny positive `max_check` gives a huge part count, not an error (`Eclipse` returns a fixed
+  60 s); only the first sign change in a step is reported; Rk4 dense output is cubic Hermite (2 s off on a
+  600 s step of an e = 0.3 orbit).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -209,18 +216,15 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-Session state: the test task below is written and reviewed (APPROVE), on its branch in a worktree under
-`.claude/worktrees/`; the model task was dispatched on top of it. A fresh session finds the
-branches with `git worktree list`; a model task without a `DONE` report is re-dispatched, then reviewed
-(T-0065 also by `numerics-validator`) and merged by its own id, which lands the test task too.
+Nothing is running: no open contract, no worktree. The session paused here at the user's request.
 
-- Eclipse work per ADR 0018, in order:
-  - T-0064 (test-author), then T-0065 (numerics-engineer): `EventFunction::max_check` and sampling in `locate`;
-  - to write after it: `apsis_core::event` (`Discs`, `Shadow`, `Eclipse`), tests against `gfoclt` with the
-    light-time-corrected Sun (scripts in `/home/davidyoung/claude-scratch/apsis-T-0060/ref`; `spiceypy` is in the
-    T-0032 venv). Its model task owns `apsis-core/src/lib.rs`.
 
 ## Next
+
+- Eclipse module per ADR 0018, now unblocked (radii, T-0069; sampling, T-0065): `apsis_core::event` (`Discs`,
+  `Shadow`, `Eclipse`) as a test-author and numerics-engineer pair, tests against `gfoclt` with the
+  light-time-corrected Sun (scripts in `/home/davidyoung/claude-scratch/apsis-T-0060/ref`; `spiceypy` is in the
+  T-0032 venv). Its model task owns `apsis-core/src/lib.rs`.
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time. Open or queued:
 - Next to write, disjoint from the eclipse work (`apsis-sim`, `apsis-io`, the CLI):
