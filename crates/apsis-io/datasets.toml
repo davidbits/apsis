@@ -1,0 +1,17 @@
+[de440s]
+url = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de440s.bsp"
+version = "DE440s, NAIF release 2020-12-21"
+retrieved = 2026-12-08T14:00:41Z
+valid_from = "1849-12-26T00:00:00 ET"
+valid_to = "2150-01-22T00:00:00 ET"
+sha256 = "c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2"
+size_bytes = 32726016
+licence = "NAIF rules of use: free use, unmodified redistribution (naif.jpl.nasa.gov/naif/rules.html)"
+
+[naif0012]
+url = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls"
+version = "naif0012, leap seconds through 2017-01-01"
+retrieved = 2026-12-08T14:09:00Z
+sha256 = "678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b"
+size_bytes = 5257
+licence = "NAIF rules of use: free use, unmodified redistribution (naif.jpl.nasa.gov/naif/rules.html)"
