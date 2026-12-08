@@ -23,6 +23,10 @@ The lead keeps this file current: update it after every merge.
 - T-0005: ADR 0004 units and state. Bare SI `f64` and `nalgebra`, no `uom`; non-SI names carry a unit suffix;
   `CartesianState` holds epoch and frame as fields; the integrator sees a raw `Vector6` and seconds. Packing
   into `Vector6` measured about 30% slower than split (r, v): weigh it in the integration tasks.
+- T-0003: ADR 0002 ODE integration. `differential-equations` =0.7.1 (feature `nalgebra`) for RK4, DOPRI5 and
+  DOP853 with dense output; Apsis hand-rolls only the event loop. Checkpoint is (t, y, h). Integrate in seconds
+  since the segment epoch. Absolute event time reaches 1e-9 s only at tolerance 1e-13 or tighter. Set
+  `max_steps` explicitly (default 10000).
 
 ## Roadmap
 
@@ -31,8 +35,7 @@ The lead keeps this file current: update it after every merge.
 Decisions first, then the first vertical slice, then the rest of the core.
 
 - [x] ADR: crate layout and layering: ADR 0001.
-- [ ] ADR: ODE integration (`architect`). Needs RK4, adaptive Dormand-Prince, dense output and event detection
-      (eclipse, burn start and stop, sphere-of-influence change). Prototype candidates on a Kepler orbit.
+- [x] ADR: ODE integration: ADR 0002.
 - [ ] ADR: ephemeris, frames and time (`architect`). Boundary between `anise`, `hifitime` and `satkit`; one
       owner per concern.
 - [x] ADR: units and state representation: ADR 0004.
@@ -180,7 +183,8 @@ continuously predicts its future state.
 
 | Crate | Finding |
 |---|---|
-| `ode_solvers` | RK4, DOPRI5, DOP853; no event detection. Candidates: `diffsol`, `differential-equations`. |
+| `differential-equations` | Chosen in ADR 0002, pinned =0.7.1, Apache-2.0. Built-in events are too coarse. |
+| `ode_solvers` | Rejected: DOP853 is first order on time-dependent equations (issue #44); no events. |
 | `anise` | SPK, BPC, PCK, FK; MPL-2.0. 0.10 is stable, 1.0 is beta: pin 0.10. |
 | `hifitime` | Active, MPL-2.0. |
 | `satkit` | MIT/Apache. SGP4, NRLMSISE-00, IERS EOP, frames; gravity to degree and order 70 only. |
