@@ -322,12 +322,19 @@ fn minimum_time_is_right_across_the_failing_band() {
     assert!(branches(1).iter().all(|&n| matches!(solve(r1, r2, 3442.0, MU, PRO, n), Err(LambertError::BelowMinimumTime { .. }))));
 }
 
-/// ADR 0017 rule 2: a call at the reported minimum solves; 1e-6 |r2| is the ADR's tolerance there.
+/// ADR 0017 rule 2: a call at the reported minimum solves and arrives, since T is flat at the minimum. The 0.01 degree
+/// short-period rows need 16 and 17 iterations (validator), so they catch an iteration cap of 15.
 #[test]
 fn time_equal_to_the_minimum_solves() {
-    for (r1, r2) in [der_1(), behind(1.0)] {
-        for n in branches(1) {
-            round_trip(r1, r2, minimum(r1, r2, n), (MU, PRO, n), 1e-6);
+    let (r1, r2) = behind(0.01);
+    let rows = [
+        (der_1(), branches(1)),
+        (behind(1.0), branches(1)),
+        ((r1, r2), [branches(1)[1], branches(3)[1]]),
+    ];
+    for ((r1, r2), ns) in rows {
+        for n in ns {
+            round_trip(r1, r2, minimum(r1, r2, n), (MU, PRO, n), 1e-11);
         }
     }
 }
