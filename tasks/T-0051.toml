@@ -1,7 +1,7 @@
 title = "Reference tests for Lambert targeting"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/lambert.rs"]
-max_lines = 260
+max_lines = 330
 goal = """
 Write the tests that define correct for the Lambert solver that task T-0052 will add as
 `crates/apsis-core/src/lambert.rs`. The specification is `docs/adr/0014-lambert-targeting.md` (the rules
