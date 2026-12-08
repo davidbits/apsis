@@ -1,7 +1,7 @@
 //! Impulsive maneuver: an instantaneous velocity change, in inertial or RTN axes.
 
 use crate::state::CartesianState;
-use hifitime::Epoch;
+use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Matrix3, Vector3};
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +25,44 @@ pub struct Thrust {
     pub axes: Axes,
 }
 
-/// An instantaneous change of velocity at one epoch. Mass is not modelled yet.
+/// Standard gravity, m/s^2, exact: converts specific impulse in seconds to exhaust velocity.
+pub const G0: f64 = 9.80665;
+
+impl Thrust {
+    /// Propellant mass flow, kg/s: `|force| / (isp * G0)`.
+    #[must_use]
+    pub fn mass_flow(&self) -> f64 {
+        self.force.norm() / (self.isp * G0)
+    }
+}
+
+/// A burn at constant thrust from `start` for `duration`, or until the propellant runs out.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FiniteBurn {
+    /// When the thrust starts.
+    pub start: Epoch,
+    /// The longest the thrust lasts.
+    pub duration: Duration,
+    /// The thrust while it lasts.
+    pub thrust: Thrust,
+}
+
+impl FiniteBurn {
+    /// When the thrust stops for a spacecraft holding `propellant_mass` kg at `start`: after `duration`, or
+    /// at depletion if that is sooner, truncated to the nanosecond below.
+    #[must_use]
+    pub fn stop(&self, propellant_mass: f64) -> Epoch {
+        let depletion = propellant_mass / self.thrust.mass_flow();
+        // A zero flow gives infinity or NaN, which never undercuts the duration.
+        if depletion < self.duration.to_seconds() {
+            self.start + (depletion * 1e9).floor() * Unit::Nanosecond
+        } else {
+            self.start + self.duration
+        }
+    }
+}
+
+/// An instantaneous change of velocity at one epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImpulsiveManeuver {
     /// When the burn happens; `apply` accepts only a state at exactly this epoch.
@@ -49,11 +86,19 @@ pub enum ManeuverError {
 
 /// The rotation whose columns are the R, T and N unit vectors of `state`, in the state's frame.
 pub fn rtn_to_inertial(state: &CartesianState) -> Result<Matrix3<f64>, ManeuverError> {
-    let h = state.position.cross(&state.velocity);
+    rtn_columns(&state.position, &state.velocity)
+}
+
+/// [`rtn_to_inertial`] for a position and velocity.
+pub(crate) fn rtn_columns(
+    position: &Vector3<f64>,
+    velocity: &Vector3<f64>,
+) -> Result<Matrix3<f64>, ManeuverError> {
+    let h = position.cross(velocity);
     if h == Vector3::zeros() {
         return Err(ManeuverError::DegenerateOrbit);
     }
-    let r = state.position.normalize();
+    let r = position.normalize();
     let n = h.normalize();
     Ok(Matrix3::from_columns(&[r, n.cross(&r), n]))
 }

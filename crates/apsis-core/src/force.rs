@@ -21,6 +21,14 @@ pub struct Segment {
     pub thrust: Option<Thrust>,
 }
 
+impl Segment {
+    /// Mass, kg, at integrator time `t` s: `mass` less the thrust's mass flow times `t`; `mass` when coasting.
+    #[must_use]
+    pub fn mass_at(&self, t: f64) -> f64 {
+        self.mass - self.thrust.map_or(0.0, |th| th.mass_flow() * t)
+    }
+}
+
 /// An acceleration source.
 pub trait ForceModel: Send + Sync {
     /// Adds the acceleration, m/s^2 in `s.frame`, at `s.epoch + t` s for y = [r; v] into `a`.

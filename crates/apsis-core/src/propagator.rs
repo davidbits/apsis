@@ -6,7 +6,7 @@
 //! `t + (dt - t)`, which can miss `dt` by an ulp, so the propagator keeps its own time.
 
 use crate::force::{ForceModel, Segment};
-use crate::maneuver::Thrust;
+use crate::maneuver::{Axes, Thrust, rtn_columns};
 use crate::state::CartesianState;
 use PropagationError as E;
 use differential_equations::interpolate::Interpolation;
@@ -64,7 +64,7 @@ pub struct Checkpoint {
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum PropagationError {
     /// A step or tolerance not finite and positive, `max_steps == 0`, a non-finite `dt`, a mass not finite and
-    /// positive, or a thrust (not yet integrated, so coasting would be silently wrong).
+    /// positive, or a thrust whose mass flow is not finite and positive or that drains the mass within `dt`.
     #[error("invalid integrator configuration")]
     InvalidConfig,
     /// More than `max_steps` accepted steps would be needed.
@@ -110,6 +110,16 @@ impl ODE<f64, Vector6<f64>> for Rhs<'_> {
         let mut a = Vector3::zeros();
         for f in self.forces {
             f.accelerate(&self.segment, t, y, &mut a);
+        }
+        if let Some(th) = self.segment.thrust {
+            let force = match th.axes {
+                Axes::Inertial => th.force,
+                Axes::Rtn => {
+                    rtn_columns(&y.fixed_rows::<3>(0).into(), &y.fixed_rows::<3>(3).into())
+                        .map_or(Vector3::repeat(f64::NAN), |m| m * th.force)
+                }
+            };
+            a += force / self.segment.mass_at(t);
         }
         dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
         dydt.fixed_rows_mut::<3>(3).copy_from(&a);
@@ -202,7 +212,10 @@ impl<'a> Propagator<'a> {
             && dt.is_finite()
             && segment.mass.is_finite()
             && segment.mass > 0.0
-            && segment.thrust.is_none();
+            && segment.thrust.is_none_or(|th| {
+                let (flow, end) = (th.mass_flow(), segment.mass_at(dt));
+                flow.is_finite() && flow > 0.0 && end.is_finite() && end > 0.0
+            });
         if !valid || integrator.max_steps == 0 {
             return Err(E::InvalidConfig);
         }
@@ -376,18 +389,10 @@ mod tests {
     }
 
     #[test]
-    fn invalid_mass_or_any_thrust_is_invalid_config() {
+    fn invalid_mass_is_invalid_config() {
         let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 10 };
         let s = leo();
-        let thrust =
-            Thrust { force: Vector3::x(), isp: 300.0, axes: crate::maneuver::Axes::Inertial };
-        let cases = [
-            (0.0, None),
-            (-1.0, None),
-            (f64::NAN, None),
-            (f64::INFINITY, None),
-            (1.0, Some(thrust)),
-        ];
+        let cases = [(0.0, None), (-1.0, None), (f64::NAN, None), (f64::INFINITY, None)];
         for (mass, thrust) in cases {
             let segment = Segment { epoch: s.epoch, frame: s.frame, mass, thrust };
             let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 };
