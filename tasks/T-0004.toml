@@ -1,0 +1,30 @@
+title = "ADR 0003: ephemeris, frames and time"
+agent = "architect"
+owns = ["docs/adr/0003-*.md"]
+max_lines = 0
+goal = """
+Decide which crate owns each of these concerns, so that every concern has exactly one owner: epochs and time
+scales (TAI, TT, TDB, UTC, UT1) with leap seconds; planetary and lunar ephemerides from SPK kernels; inertial
+and body-fixed frame transformations (PCK, BPC, FK); Earth orientation (IERS EOP, needed in Phase 3); TEME for
+SGP4 (Phase 5). Read `docs/plan.md` (the dependency findings table first) and `deny.toml`.
+
+Candidates: `hifitime`, `anise` (pin 0.10; 1.0 is beta), `satkit`; add any maintained crate you find. Internal
+time is continuous; UTC appears only at input and output boundaries. Ephemerides are immutable and shared by
+`Arc`. Results must be deterministic.
+
+Prototype against the real crates under `/home/davidyoung/claude-scratch/apsis-T-0004/` (never `/tmp`; not
+merged; kernels download there too): check a UTC to TDB conversion across a leap second, the Earth to Moon
+state from DE440s at one epoch, and one ICRF to Earth body-fixed rotation, each against a SPICE or JPL Horizons
+reference value, and record the differences. Check that the chosen crates agree on one `hifitime` version.
+
+Write `docs/adr/0003-ephemeris-frames-time.md` from the `library-first` template. The Decision is a table:
+concern, owning crate, exact version, licence. Out of scope: crate layout (0001), ODE integration (0002),
+units and how a state carries its frame and epoch (0004).
+"""
+accept = [
+  "docs/adr/0003-ephemeris-frames-time.md exists, follows the template, and is at most one page",
+  "the Decision table gives exactly one owning crate, with exact version and licence, for each concern in the goal",
+  "Why states the three measured differences against SPICE or Horizons, with the reference source for each",
+  "every chosen licence passes deny.toml and the chosen crates resolve to a single hifitime version",
+  "cargo xtask verify passes on task/T-0004",
+]
