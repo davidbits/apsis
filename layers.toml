@@ -2,4 +2,4 @@
 # crates in strictly lower layers. Every workspace crate must be listed.
 # Format: one inner list per layer, e.g. [["apsis-core"], ["apsis-astro", "apsis-env"], ["apsis-sim"]].
 # Enforced by `cargo xtask check`; changed only by the lead, backed by an ADR.
-layers = [["apsis-core"]]
+layers = [["apsis-core"], ["apsis-sim"], ["apsis-io"], ["apsis-net"], ["apsis-cli", "apsis-viewer"]]
