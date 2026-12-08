@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["xtask", "crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Every third-party dependency is declared here once; crates inherit with `workspace = true`.
+[workspace.dependencies]
+anise = { version = "=0.10.6", default-features = false }
+approx = "=0.5.1"
+csv = "=1.4.0"
+differential-equations = { version = "=0.7.1", features = ["nalgebra"] }
+hifitime = "=4.3.2"
+nalgebra = { version = "=0.35.0", features = ["serde-serialize"] }
+proptest = "=1.12.0"
+serde = { version = "=1.0.229", features = ["derive"] }
+sha2 = "=0.10.9"
+thiserror = "=2.0.21"
+toml = "=1.2.3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+cognitive_complexity = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+# A typed error documents itself.
+missing_errors_doc = "allow"
+# Numerical code: f64 casts and short physics names are intended.
+cast_precision_loss = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+# Reference values are written digit for digit as their source prints them.
+unreadable_literal = "allow"
