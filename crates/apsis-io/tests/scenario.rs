@@ -35,12 +35,18 @@ fn with_state(state: &str) -> String {
     format!("{head}{state}\n{}", &tail[tail.find("maneuvers").expect("burns")..])
 }
 
-fn kepler(true_anomaly_deg: f64) -> Kepler {
+fn conic(a: f64, e: f64, nu: f64) -> String {
+    with_state(&format!(
+        "initial_state.keplerian = {{ semi_major_axis_m = {a:?}, eccentricity = {e:?}, inclination_deg = 51.6, raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = {nu:?} }}"
+    ))
+}
+
+fn kepler(a: f64, e: f64, true_anomaly_deg: f64) -> Kepler {
     let (inclination, raan) = (51.6_f64.to_radians(), 30.0_f64.to_radians());
     let true_anomaly = true_anomaly_deg.to_radians();
     Kepler {
-        semi_major_axis: 6_878_000.0,
-        eccentricity: 0.01,
+        semi_major_axis: a,
+        eccentricity: e,
         inclination,
         raan,
         arg_periapsis: 0.0,
@@ -61,7 +67,7 @@ fn kind_and_key(error: &ScenarioError) -> (&'static str, String) {
 fn fixture_fields_equal_the_adr_values() {
     let dop853 = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
     let expected = Scenario {
-        initial: to_cartesian(&kepler(0.0), MU, start(), FRAME),
+        initial: to_cartesian(&kepler(6_878_000.0, 0.01, 0.0), MU, start(), FRAME),
         mu: MU,
         forces: vec![Force::PointMass],
         integrator: Integrator { method: dop853, max_steps: 100_000 },
@@ -84,10 +90,11 @@ fn fixture_fields_equal_the_adr_values() {
 }
 
 #[test]
-fn ellipse_at_apoapsis_parses_to_the_core_state() {
-    let scenario =
-        parse(&edited(&[("true_anomaly_deg = 0.0", "true_anomaly_deg = 180.0")])).unwrap();
-    assert_eq!(scenario.initial, to_cartesian(&kepler(180.0), MU, start(), FRAME));
+fn valid_conics_near_the_anomaly_limit_parse_to_the_core_state() {
+    for (a, e, nu) in [(6_878_000.0, 0.01, 180.0), (-6_878_000.0, 1.5, 100.0)] {
+        let initial = parse(&conic(a, e, nu)).unwrap().initial;
+        assert_eq!(initial, to_cartesian(&kepler(a, e, nu), MU, start(), FRAME));
+    }
 }
 
 #[test]
@@ -166,11 +173,6 @@ fn bad_text_is_rejected_naming_the_key() {
         let velocity = "velocity_m_s = [0.0, 7500.0, 0.0]";
         with_state(&format!("initial_state.cartesian = {{ position_m = {p}, {velocity} }}"))
     };
-    let hyperbola = [
-        ("semi_major_axis_m = 6878000.0", "semi_major_axis_m = -6878000.0"),
-        ("eccentricity = 0.01", "eccentricity = 2.0"),
-        ("true_anomaly_deg = 0.0", "true_anomaly_deg = 150.0"),
-    ];
     let others = [
         (edited(&[("schema = 1", "schema = 1\nbogus = 1")]), "toml", "bogus"),
         (edited(&[("naif_id = 399", "naif_id = 399, colour = 1")]), "toml", "colour"),
@@ -183,7 +185,7 @@ fn bad_text_is_rejected_naming_the_key() {
         (cartesian("[nan, 0.0, 0.0]"), "invalid", "position_m"),
         (cartesian("[0.0, 0.0, 0.0]"), "invalid", "position_m"),
         (edited(&[("eccentricity = 0.01", "eccentricity = 1.5")]), "invalid", "semi_major_axis_m"),
-        (edited(&hyperbola), "invalid", "true_anomaly_deg"),
+        (conic(-6_878_000.0, 2.0, 150.0), "invalid", "true_anomaly_deg"),
         (edited(&[(BURN, "2025-06-01T11:59:59Z")]), "invalid", "maneuvers[0]"),
         (edited(&[(BURN, "2025-06-02T12:00:01Z")]), "invalid", "maneuvers[0]"),
     ];
