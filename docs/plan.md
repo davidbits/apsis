@@ -17,6 +17,9 @@ The lead keeps this file current: update it after every merge.
 - Tooling: workspace, `xtask` gate and merge train, hooks, agents, skills.
 - T-0001: `crates/apsis-core` scaffolded (empty lib, lowest layer in `layers.toml`); workspace members include
   `crates/*`. Dry run of the dispatch loop.
+- T-0002: ADR 0001 crate layout. Six crates: `apsis-core` (all physics, split by module), `apsis-sim`,
+  `apsis-io`, `apsis-net` (Phase 5), `apps/apsis-cli`, `apps/apsis-viewer` (Phase 7). `layers.toml` holds the
+  full layering. The lead declares modules in `apsis-core/src/lib.rs` before parallel tasks own them.
 
 ## Roadmap
 
@@ -24,8 +27,7 @@ The lead keeps this file current: update it after every merge.
 
 Decisions first, then the first vertical slice, then the rest of the core.
 
-- [ ] ADR: crate layout and layering (`architect`). Start from `BRIEF.md` sections 17, 18 and 20; adopt it only
-      if nothing simpler scales. The lead then fills in `layers.toml`.
+- [x] ADR: crate layout and layering: ADR 0001.
 - [ ] ADR: ODE integration (`architect`). Needs RK4, adaptive Dormand-Prince, dense output and event detection
       (eclipse, burn start and stop, sphere-of-influence change). Prototype candidates on a Kepler orbit.
 - [ ] ADR: ephemeris, frames and time (`architect`). Boundary between `anise`, `hifitime` and `satkit`; one
