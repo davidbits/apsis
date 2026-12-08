@@ -1,4 +1,5 @@
-//! Numerical propagation behind one interface (ADR 0006) on `differential-equations` (ADR 0002).
+//! Numerical propagation behind one interface (ADR 0006) on `differential-equations` (ADR 0002), with
+//! state-event location (ADR 0011).
 //!
 //! The crate's `step` never stops at the end time, so [`Propagator::step`] cuts the last step as Hairer's DOP853
 //! does: a step that would end within 1 % of `dt` goes to `dt` instead. The crate then sets its time to
@@ -70,12 +71,18 @@ pub enum PropagationError {
     /// The step shrank below what f64 can advance, or the state became non-finite.
     #[error("step size underflow")]
     StepSizeUnderflow,
-    /// Dense output asked outside the last accepted step, or before any.
+    /// Dense output or an event asked outside the last accepted step, or before any.
     #[error("time outside the last accepted step")]
     OutsideStep,
 }
 
 type Res<T> = Result<T, PropagationError>;
+
+/// A scalar function of time and state whose sign change is an event.
+pub trait EventFunction: Send + Sync {
+    /// Value at `s.epoch + t` s for y = [r; v] in `s.frame`.
+    fn value(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> f64;
+}
 
 /// State `dt` seconds after `state` (negative goes backwards), in its frame, under the summed `forces`.
 pub fn propagate(
@@ -144,6 +151,8 @@ pub struct Propagator<'a> {
     end: f64,
     /// The crate's state, except that `t` is exactly `end` after the last step.
     at: Checkpoint,
+    /// `at` before the last accepted step; `None` before the first.
+    start: Option<Checkpoint>,
     steps_left: usize,
 }
 
@@ -191,7 +200,7 @@ impl<'a> Propagator<'a> {
         if rem != 0.0 {
             at.h = method.init(&rhs, at.t, dt, &at.y)?;
         }
-        Ok(Self { rhs, method, end: dt, at, steps_left: integrator.max_steps })
+        Ok(Self { rhs, method, end: dt, at, start: None, steps_left: integrator.max_steps })
     }
 
     /// Takes one accepted step; `true` once the segment has reached `dt`, exactly.
@@ -216,6 +225,7 @@ impl<'a> Propagator<'a> {
                     return Err(E::StepSizeUnderflow);
                 }
                 self.steps_left -= 1;
+                self.start = Some(self.at);
                 self.at = Checkpoint { t: if last { self.end } else { at.t }, ..at };
                 return Ok(last);
             }
@@ -226,6 +236,37 @@ impl<'a> Propagator<'a> {
     /// `[r; v]` at `t` seconds since the segment epoch, within the last accepted step.
     pub fn interpolate(&mut self, t: f64) -> Res<Vector6<f64>> {
         self.method.interpolate(t, self.at.t)
+    }
+
+    /// Time, s since the segment epoch, at which `g` changes sign within the last accepted step, located
+    /// by bisection on the dense output to f64 resolution: the first time in the direction of propagation
+    /// at which `g` is zero or has the sign it has at the step end. `None` without a sign change, which
+    /// includes `g` zero at the step start, an even number of crossings inside the step, and a NaN value.
+    #[expect(clippy::float_cmp, reason = "zero values and adjacent f64 are bit-exact conditions")]
+    pub fn locate(&mut self, g: &dyn EventFunction) -> Res<Option<f64>> {
+        let (start, s) = (self.start.ok_or(E::OutsideStep)?, self.rhs.segment);
+        let g0 = g.value(&s, start.t, &start.y);
+        // NaN is never on the far side, so a NaN inside the bracket counts as the near side.
+        let far = |v: f64| v == 0.0 || v.signum() == -g0.signum();
+        let g1 = g.value(&s, self.at.t, &self.at.y);
+        if g0 == 0.0 || g0.is_nan() || !far(g1) {
+            return Ok(None);
+        }
+        if g1 == 0.0 {
+            return Ok(Some(self.at.t));
+        }
+        let (mut near_t, mut far_t) = (start.t, self.at.t);
+        loop {
+            let mid = f64::midpoint(near_t, far_t);
+            if mid == near_t || mid == far_t {
+                return Ok(Some(far_t));
+            }
+            if far(g.value(&s, mid, &self.interpolate(mid)?)) {
+                far_t = mid;
+            } else {
+                near_t = mid;
+            }
+        }
     }
 
     /// The (t, y, h) to [`Propagator::restore`] from.
@@ -259,6 +300,14 @@ mod tests {
         fn accelerate(&self, _: &Segment, _: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
             let r = y.fixed_rows::<3>(0);
             *a += r * (self.0 * r.norm_squared());
+        }
+    }
+
+    /// `g(t)` from a plain function of time.
+    struct OfT(fn(f64) -> f64);
+    impl EventFunction for OfT {
+        fn value(&self, _: &Segment, t: f64, _: &Vector6<f64>) -> f64 {
+            self.0(t)
         }
     }
 
@@ -298,6 +347,21 @@ mod tests {
             [(100.5, Ok(())), (1.01 * 100.0, Err(E::MaxSteps)), (-1.01 * 100.0, Err(E::MaxSteps))]
         {
             assert_eq!(propagate(&leo(), &[], &i, dt).map(drop), want, "dt = {dt}");
+        }
+    }
+
+    #[test]
+    fn zero_at_the_step_end_is_the_step_end_unless_g0_is_nan() {
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
+        // On the one step [0, 10]: a crossing at 5 before the zero at 10 must not be returned.
+        let cases = [
+            (OfT(|t| (t - 5.0) * (t - 10.0)), Some(10.0)),
+            (OfT(|t| if t < 5.0 { f64::NAN } else { t - 10.0 }), None),
+        ];
+        for (g, want) in cases {
+            let mut p = Propagator::new(&leo(), &[], &i, 10.0).unwrap();
+            assert!(p.step().unwrap());
+            assert_eq!(p.locate(&g), Ok(want));
         }
     }
 
