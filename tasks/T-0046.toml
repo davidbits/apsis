@@ -1,0 +1,49 @@
+title = "Reference tests for state-event location"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/event.rs"]
+max_lines = 220
+goal = """
+Write the tests that define correct for state-dependent events (ADR 0011), which task T-0047 will add to
+`crates/apsis-core/src/propagator.rs`: the trait `EventFunction` and `Propagator::locate`. The exact API is the
+stub `tasks/T-0047.stub/crates/apsis-core/src/propagator.rs`; `cargo xtask verify` compiles and lints your test
+against it, and the tests cannot run until T-0047 exists. Read `docs/adr/0011-clock-scheduler-events.md`,
+`docs/adr/0002-ode-integration.md` (measured event-time accuracy per tolerance), the current
+`crates/apsis-core/src/propagator.rs`, and `crates/apsis-core/tests/{propagator,kepler}.rs` for house style and
+helpers. Test crates: `apsis-core`, `hifitime`, `nalgebra`, `approx`, `proptest`. The file needs a `//!` line.
+
+Semantics, decided (t is seconds since the segment epoch; the last accepted step runs from t0 to t1, in the
+direction of propagation, which may be backwards):
+- `locate(g)` looks at the last accepted step only. g0 and g1 are `g` at the step's start and end states as
+  the integrator accepted them, not interpolated, so the end value of one step is bit-identical to the start
+  value of the next.
+- An event exists when g0 is not zero and either g1 is zero or g1 has the opposite sign. g0 == 0 is never an
+  event (the previous step reported it). A NaN g0 or g1 is no event: `Ok(None)`.
+- The root is found by bisection of `g` on `Propagator::interpolate` until the bracket is two adjacent f64.
+  The value returned is the bracket end on the far side: the first f64 time, going from t0 towards t1, at
+  which `g` is zero or has the sign of g1 (a NaN inside the bracket counts as the near side). When g1 == 0
+  the result is t1.
+- An even number of crossings inside one step is not seen (`Ok(None)`); an odd number returns one of them.
+  This is a documented limit: the caller bounds the step.
+- Before any accepted step (after `new` or `restore`, or with `dt == 0`) it is `Err(OutsideStep)`. After the
+  step that reaches `dt` it still answers for that step.
+- `locate` does not change the propagation: stepping on afterwards gives a bit-identical trajectory.
+
+References, independent of the propagator: a function of time alone, whose root is known exactly; and on a
+Kepler orbit the times from Kepler's equation (Vallado 4e, section 2.2, time of flight from eccentric anomaly):
+apsis passages for g = r . v, and the crossing of a given radius for g = |r| - R. Compute them in the test from
+the elements with `f64` and say in a comment why the reference error is far below the tolerance. Forces are
+`vec![Box::new(PointMass { mu })]`, Earth mu = 3.986004418e14 m^3/s^2. Take each tolerance from the ADR 0002
+measurements, stated beside the assertion, with a margin of one order of magnitude and no more. Property tests
+run with a fixed seed, so put every hard case in an explicit table too.
+"""
+accept = [
+  "exact root: for g = t - c with c strictly inside a step, at a table of c values and for Rk4, Dopri5 and Dop853, locate returns exactly c (==); the same propagating backwards",
+  "step boundary: with c equal to checkpoint().t after a step, locate on that step returns Some(c) and on the next step None; walking a whole segment, the crossing is reported exactly once",
+  "apsides: on an orbit with a = 7000 km, e = 0.1 started away from an apsis, stepping Dop853 at rtol = atol = 1e-13 over 3 periods and calling locate with g = r . v after every step finds exactly 6 events, alternating periapsis and apoapsis, each within the stated tolerance of the Kepler's-equation time",
+  "radius crossing: g = |r| - R on an e = 0.3 orbit, upward and downward crossings each within the stated tolerance of the Kepler's-equation time; and for Rk4 with step 10 s within a tolerance derived from its ADR 0002 accuracy",
+  "the state from interpolate at a located apsis satisfies |r . v| / (|r| |v|) below a stated bound",
+  "no event: a step without a sign change, g0 == 0 with g1 != 0, a g that returns NaN, and g = (t - a)(t - b) with a and b inside one Rk4 step all give Ok(None)",
+  "errors: locate before the first step, after restore before a step, and with dt = 0 is Err(OutsideStep)",
+  "determinism: the located times of the apsis run are bit-identical on a second run, and on a run restored from the checkpoint taken after 5 steps; a run that calls locate after every step ends in a state == to one that never calls it",
+  "cargo xtask verify passes on task/T-0046",
+]

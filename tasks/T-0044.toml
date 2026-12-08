@@ -1,0 +1,43 @@
+title = "ADR 0013: entity and component model"
+agent = "architect"
+owns = ["docs/adr/0013-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how `apsis-sim` holds the world, that is the spacecraft (later launch vehicles, ground
+stations) and their data. Read `BRIEF.md` (the entity and component model, world state, snapshot, prediction
+branches, the note that Bevy's ECS stays separate from the authoritative engine), ADR 0001 (`apsis-sim` owns
+the world; `postcard` for checkpoints), ADRs 0004, 0006 and 0011, `crates/apsis-sim/src/run.rs` (`Plan`, `Run`,
+`RunCheckpoint`: today one spacecraft is a `CartesianState`) and the Phase 2 to Phase 6 items in `docs/plan.md`.
+
+Candidates: a maintained ECS (`hecs`, `bevy_ecs`) against plain structs (for example a `Vec` of spacecraft
+indexed by a stable id). Judge them on what the later phases need:
+1. Determinism (binding rule 2): iteration order and entity ids identical on every run and after snapshot and
+   restore.
+2. Snapshot and restore: the whole mutable world serialises with `serde` to `postcard` and restores
+   bit-identically; what a candidate needs for that (registries, per-component code).
+3. Prediction branches (Phase 4): hundreds of forks from one immutable snapshot, each mutable, run in parallel
+   under `rayon`; cost of a fork in time and memory; the immutable part (vehicle configuration, environment)
+   shared by `Arc`, never copied.
+4. Immutable vehicle configuration separate from mutable state, in types, so a branch cannot change a
+   configuration by accident.
+5. Growth: Phase 6 adds subsystems (power, thermal, attitude) per vehicle; say how a new kind of data is added.
+6. Dependency weight, licence (`deny.toml`), release activity, compile cost.
+
+Decide, with exact Rust signatures in a code block: the world type, the entity id, the spacecraft's immutable
+configuration and mutable state for Phase 2 (translation only: state, dry and propellant mass), and how a
+`Run` reaches them. Prototype under `/home/davidyoung/claude-scratch/apsis-T-0044/` (never `/tmp`; start each
+command with `cd` to the absolute path; path dependency on `/home/davidyoung/projects/apsis/crates/apsis-core`):
+for each serious candidate a world of 1000 spacecraft, snapshot to `postcard` and restore, then compare bytes
+of a second snapshot; iteration order over two runs; time and bytes for 500 forks. Report the numbers.
+Write the ADR from the `library-first` template, at most 60 lines. Converge: decide, prototype once, then write.
+Out of scope, each a later ADR or task: propulsion and how mass enters the integrated state, the checkpoint
+file format and version header, mission event types, the viewer.
+"""
+accept = [
+  "docs/adr/0013-*.md exists, follows the template and is at most 60 lines",
+  "a code block gives the world type, the entity id, the spacecraft configuration and state types, and how a Run reaches them",
+  "the ADR records, per prototyped candidate, snapshot and restore byte identity, iteration-order stability, and time and bytes for 500 forks of a 1000-spacecraft world",
+  "the ADR states how immutable configuration is kept apart from mutable state and shared across forks",
+  "each rejected candidate has one stated reason; a chosen dependency has its exact version, licence and features",
+  "cargo xtask verify passes on task/T-0044",
+]
