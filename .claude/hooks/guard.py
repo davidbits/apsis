@@ -13,7 +13,11 @@ COMMAND = r"(?:^|[;&|(]|--)\s*"
 
 BASH_RULES = [
     (r"git\s+add\s+(-A|--all|\.)(\s|$)", "Stage files by exact path: git add <path>..."),
-    (r"git\s+commit\b[^;&|\n]*(--no-verify|\s-n\b)", "Git hooks are part of the gate. Fix what they report."),
+    (
+        # Quoted arguments are skipped whole, so a message or `$(sed -n ...)` inside one is not read as a flag.
+        r"git\s+commit\b(?:[^;&|\n\"']|\"[^\"]*\"|'[^']*')*?\s(--no-v\w*|-[a-zA-Z]*n[a-zA-Z]*)(\s|$)",
+        "Git hooks are part of the gate. Fix what they report.",
+    ),
     (r"git\s+push\b", "This repo is local-only. The lead merges with `cargo xtask merge <id>`."),
     (
         r"cargo\s+(build|check|clippy|test|nextest)\b",
