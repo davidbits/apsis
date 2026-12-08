@@ -14,21 +14,23 @@ layers = [["apsis-core"], ["apsis-sim"], ["apsis-io"], ["apsis-net"], ["apsis-cl
 | Crate | Owns | Created |
 |---|---|---|
 | `crates/apsis-core` | All physics as pure functions over immutable data: units, time, frames, states and elements, ephemerides, integrators, propagators (two-body, numerical, SGP4), force models, Earth and space environment, maneuvers and Lambert, STM and covariance, measurement models and filters, 6-DOF, vehicle and subsystem models, ascent guidance. No async, network, rendering or file-format crate. | exists |
-| `crates/apsis-sim` | Authoritative mutable state: world and entities, clock, event scheduler, mission events, snapshot and restore, replay, branching prediction, Monte Carlo and sensitivity (`rayon`, `rand_chacha`), reconciliation of the live estimate, constraints, fidelity profiles, optimisation. | Phase 1 |
-| `crates/apsis-io` | Files, synchronous only: scenario schema (TOML, JSON, YAML), trajectory export (CSV, binary), checkpoint format, dataset manifests and SHA-256 checks, CCSDS messages, data files Apsis parses itself. | Phase 1 |
+| `crates/apsis-sim` | Authoritative mutable state: world and entities, clock, event scheduler, mission events, snapshot, restore and their checkpoint serialisation (`postcard`), replay, branching prediction, Monte Carlo and sensitivity (`rayon`, `rand_chacha`), reconciliation of the live estimate, constraints, fidelity profiles, optimisation. | Phase 1 |
+| `crates/apsis-io` | Files, synchronous only: scenario schema (TOML, JSON, YAML), trajectory export (CSV, binary), dataset manifests and SHA-256 checks, CCSDS messages, data files Apsis parses itself. | Phase 1 |
 | `crates/apsis-net` | The only async and network crate (`tokio`, `reqwest`, `tonic`, `prost`): telemetry ingestion, catalogue download, gRPC service. | Phase 5 |
 | `apps/apsis-cli` | The `apsis` binary (`run`, `validate`, `predict`, `monte-carlo`, `serve`) and end-to-end tests. | Phase 1 |
 | `apps/apsis-viewer` | Bevy and `egui` viewer, a separate binary so the CLI never builds Bevy. | Phase 7 |
 
 Sibling ADRs decide how, not where: ODE integration (0002), ephemeris, frames and time (0003), units and state
 representation (0004) all live in `apsis-core`. Reference tests, fixtures and Criterion benchmarks live in the
-crate of the code they test. `xtask` downloads datasets using `apsis-io` manifests. The first crate in `apps/`
-adds `apps/*` to the workspace members.
+crate of the code they test. The first crate in `apps/` adds `apps/*` to the workspace members.
 
-Phase 1 items: core types, time, frames, two-body, numerical integration, force models, impulsive maneuver,
-ephemerides, N-body and propagation benchmarks go to `apsis-core`; clock and scheduler to `apsis-sim`; scenario
-loading, trajectory export and dataset management to `apsis-io`; headless CLI and the first vertical slice to
-`apsis-cli`.
+Phase 1 items, one crate each:
+- `apsis-core`: core types, time, frames, two-body, numerical integration, force models, impulsive maneuver,
+  ephemerides, N-body, and the Criterion propagation benchmarks (in `apsis-core/benches`).
+- `apsis-sim`: simulation clock and event scheduler.
+- `apsis-io`: scenario loading, trajectory export, dataset management (the `cargo xtask` download only
+  consumes `apsis-io` manifests; it owns nothing).
+- `apsis-cli`: headless CLI, and the first vertical slice, delivered as its end-to-end test.
 
 ## Why
 
