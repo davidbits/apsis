@@ -1,4 +1,4 @@
 # Crate layering, lowest layer first. A crate may depend only on workspace
 # crates in strictly lower layers. Every workspace crate must be listed.
 # Enforced by `cargo xtask check`; changed only by the lead, backed by an ADR.
-layers = []
+layers = [["apsis-core"]]
