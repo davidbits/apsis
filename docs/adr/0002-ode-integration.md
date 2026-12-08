@@ -29,28 +29,32 @@ against the analytical periapsis time. Wall times: release build, one desktop co
 | `ode_solvers` DOP853 | 3.3e-4 / 3.5e-3 | 2.7e-11 / 2.6e-10 | 8.51, 1.00 if f(t) | no events | 2 / 3 |
 | `diffsol` 0.20.3 Tsit5(4) | 2.1e-3 / 5.1e-3 | 1.8e-10 / 3.8e-10 | 4.86 | 1.6e-9 / 3.8e-10 | 15 / 20 |
 
-Event errors above 1e-9 s come from the trajectory's own phase error at 1e-12 tolerance, not root location:
-Apsis bisection on the DOPRI5 and DOP853 dense output agrees with the crate's root to 1.8e-12 s. The crate's
-built-in `Event` takes one scalar function and stops Brent at max(1e-14, 1e-12 |t|) s, a hard-coded tolerance
-that drifts 1.5e-9 s on RK4 at t = 5.4e3 s and grows with t; hence the Apsis event loop.
+The event error has two parts. Root location on the dense output is within 1e-9 s: bisection to f64 resolution
+on the DOPRI5 and DOP853 interpolant agrees with the crate's root to 1.8e-12 s. The absolute event time is then
+bounded by the trajectory's phase error at the chosen tolerance, which is what misses 1e-9 s at 1e-12. Tighter
+tolerances shrink it (Apsis bisection, error against analytical periapsis time, e = 0.1 / e = 0.7):
+
+| Method | rtol = atol = 1e-13 | rtol = atol = 1e-14 |
+|---|---|---|
+| DOPRI5 | 1.3e-9 / 7.3e-11 s | 1.1e-10 / 4.5e-12 s |
+| DOP853 | 6.4e-10 / 1.2e-10 s | 4.0e-11 / 8.2e-12 s |
+
+The crate's built-in `Event` takes one scalar function and stops Brent at max(1e-14, 1e-12 |t|) s, a hard-coded
+tolerance that misses by 1.5e-9 s on RK4 at t = 5.4e3 s and grows with t; hence the Apsis event loop.
 
 Requirements for the chosen crate:
 - Fixed-step RK4 - met (order 4.11). DOPRI5 5(4) and DOP853 8(5,3) - met (4.75 and 8.50; DOP853 keeps 8.50 on
   the time-dependent y' = y cos t).
 - Dense output - met: `Interpolation` over the last step (DOP853 7th-order, DOPRI5 4th-order, RK4 cubic Hermite).
-- Event detection with root location - met by the Apsis event loop on that dense output (1.8e-12 s); the
-  built-in `Event` alone is unmet (one function, tolerance 1e-12 |t|).
-- `f64` state with `nalgebra` - met: `SVector<f64, 6>`, `nalgebra` 0.35.
-- Bit-identical results on one platform - met: reruns of all three methods are bit-identical.
+- Event root location to 1e-9 s on the dense output - met by the Apsis event loop (1.8e-12 s). Absolute event
+  time to 1e-9 s - met for DOP853 at rtol = atol <= 1e-13 and DOPRI5 at 1e-14, unmet at 1e-12 (up to 1.4e-8 s);
+  a scenario's tolerance sets it. The built-in `Event` alone is unmet (one function, tolerance 1e-12 |t|).
+- `f64` state with `nalgebra` (`SVector<f64, 6>`, 0.35) - met. Bit-identical reruns on one platform - met.
 - Snapshot and restore mid-propagation - met: a fresh method started from (t, y, h) at mid-run ends
   bit-identical to the uninterrupted run for RK4, DOPRI5 and DOP853; the method is also `Clone`.
-- No allocation per step - met: 0 allocations in 2e6 RK4 steps, 1 per adaptive run. `max_steps` defaults to
-  10000 and must be set explicitly.
+- No allocation per step - met: 0 in 2e6 RK4 steps, 1 per adaptive run. Set `max_steps` (default 10000).
 
 ## Rejected
-- `ode_solvers` 0.6.2: DOP853 drops to first order on time-dependent systems (measured 1.00, open issue #44),
-  and every force model with an ephemeris depends on t. It also has no events and no step API, and RK4 overshoots
-  the end time by one step (2.2 s here).
-- `diffsol` 0.20.3: no RK4 or Dormand-Prince tableau, and its heap `DVector` state runs 1.9x slower than
-  DOPRI5 at a similar step count. Its multi-root events and checkpoints work (bit-identical restore).
+- `ode_solvers` 0.6.2: DOP853 drops to first order on time-dependent equations (measured 1.00, issue #44).
+- `diffsol` 0.20.3: no RK4 or Dormand-Prince tableau.
 - Hand-rolling the integrators: `differential-equations` meets every requirement except the event loop.
