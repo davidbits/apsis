@@ -53,8 +53,12 @@ impl ThirdBody {
 
 impl ForceModel for ThirdBody {
     fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
-        let epoch = s.epoch + Duration::from_seconds(t);
-        let Ok(state) = self.ephemeris.state(self.body, s.frame, epoch) else {
+        // `Duration::from_seconds` panics on a non-finite `t`, which an adaptive step reaches after a NaN.
+        let state = t
+            .is_finite()
+            .then(|| self.ephemeris.state(self.body, s.frame, s.epoch + Duration::from_seconds(t)))
+            .and_then(Result::ok);
+        let Some(state) = state else {
             *a += Vector3::repeat(f64::NAN);
             return;
         };
