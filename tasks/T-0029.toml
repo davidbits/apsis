@@ -1,0 +1,27 @@
+title = "Pin the DE440 GM kernel in the dataset manifest"
+agent = "mechanic"
+owns = ["crates/apsis-io/datasets.toml", "crates/apsis-io/src/dataset.rs"]
+max_lines = 5
+goal = """
+ADR 0008 takes every gravitational parameter from NAIF's `gm_de440.tpc`. Add it to
+`crates/apsis-io/datasets.toml` as a third entry, in the format of the two existing ones, after `[de440s]`:
+
+    [gm_de440]
+    url = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/gm_de440.tpc"
+    version = "gm_de440.tpc, DE440 mass parameters"
+    retrieved = 2026-12-08T15:13:45Z
+    sha256 = "924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140"
+    size_bytes = 12406
+    licence = (the same text as the other two entries)
+
+It has no validity bounds. In `crates/apsis-io/src/dataset.rs` change only the unit test
+`manifest_parses_with_the_two_pinned_datasets`: it lists the manifest keys, which become `de440s`, `gm_de440`,
+`naif0012`; rename it to say three. `cargo xtask verify` runs `cargo xtask fetch` first, which downloads the file
+and checks it against this pin: if the size or hash does not match, report `BLOCKED` with the fetch output and do
+not change the pin.
+"""
+accept = [
+  "cargo xtask fetch prints ok for de440s, gm_de440 and naif0012",
+  "the manifest unit test lists the three keys",
+  "cargo xtask verify passes on task/T-0029",
+]
