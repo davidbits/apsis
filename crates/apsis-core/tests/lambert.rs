@@ -148,12 +148,12 @@ fn period(r1: Vector3<f64>, r2: Vector3<f64>) -> f64 {
     TAU * (r1.norm().midpoint(r2.norm()).powi(3) / MU).sqrt()
 }
 
-/// Parabolic time of flight on the short way, Euler's equation `sqrt(2/mu) (s^1.5 - (s - c)^1.5) / 3` for
-/// chord `c` and semi-perimeter `s`.
-fn parabolic_time(r1: Vector3<f64>, r2: Vector3<f64>) -> f64 {
+/// Parabolic time of flight, Euler's equation `sqrt(2/mu) (s^1.5 -+ (s - c)^1.5) / 3` for chord `c` and
+/// semi-perimeter `s`: minus on the short way, plus on the long way.
+fn parabolic_time(r1: Vector3<f64>, r2: Vector3<f64>, long: bool) -> f64 {
     let c = (r2 - r1).norm();
     let s = (r1.norm() + r2.norm() + c) / 2.0;
-    (2.0 / MU).sqrt() / 3.0 * (s.powf(1.5) - (s - c).powf(1.5))
+    (2.0 / MU).sqrt() / 3.0 * (s.powf(1.5) - if long { -1.0 } else { 1.0 } * (s - c).powf(1.5))
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn hard_regions_round_trip() {
         }
     }
     let (r1, r2) = pair(PI / 3.0, 40.0 / 7.0, 0.5);
-    let tp = parabolic_time(r1, r2);
+    let tp = parabolic_time(r1, r2, false);
     // Hyperbolic, near-parabolic on both sides, then radii ratio 6.4, then retrograde the long and the short way.
     for f in [0.5, 1.0 - 1e-6, 1.0 + 1e-6] {
         round_trip(r1, r2, f * tp, (MU, PRO, M0), 1e-8);
@@ -177,18 +177,23 @@ fn hard_regions_round_trip() {
     for incl in [0.5, -0.5] {
         go(pair(2.0, 1.5, incl), 0.5, RETRO, 1e-8);
     }
+    // 3200 periods at r1: T = 0.5 n tof = 1e4 at lambda near 0 (angle 0.01 rad under 180 degrees, s = 2 r).
+    go(pair(PI - 0.01, 1.0, 0.5), 3200.0, PRO, 1e-8);
 }
 
 #[test]
 fn parabolic_time_gives_zero_energy_and_shorter_is_hyperbolic() {
     let (r1, r2) = pair(PI / 3.0, 40.0 / 7.0, 0.5);
-    let tp = parabolic_time(r1, r2);
+    let tp = parabolic_time(r1, r2, false);
     let energy = |tof: f64| {
         solve(r1, r2, tof, MU, PRO, M0).unwrap().v1.norm_squared() / 2.0 - MU / r1.norm()
     };
     // ADR 0014: |energy| <= 6e-8 m^2/s^2 at the parabolic time.
     assert!(energy(tp).abs() <= 6e-8, "energy {}", energy(tp));
     assert!(energy(0.5 * tp) > 0.0 && energy(1.5 * tp) < 0.0);
+    // ADR 0017 rule 3: the long way (retrograde on a positive-z plane, 300 degrees), same bound.
+    let long = solve(r1, r2, parabolic_time(r1, r2, true), MU, RETRO, M0).unwrap().v1;
+    assert!((long.norm_squared() / 2.0 - MU / r1.norm()).abs() <= 6e-8);
 }
 
 #[test]
@@ -256,5 +261,70 @@ proptest! {
     ) {
         let (r1, r2) = (a * u, b * w);
         round_trip(r1, r2, f * period(r1, r2), (MU, motion, M0), 1e-8);
+    }
+}
+
+/// `r2` `degrees` behind `r1` at equal radii 7000 km: prograde is the long way, lambda near -1.
+fn behind(degrees: f64) -> (Vector3<f64>, Vector3<f64>) {
+    let d = degrees.to_radians();
+    (v3([7e6, 0.0, 0.0]), 7e6 * v3([d.cos(), -d.sin(), 0.0]))
+}
+
+#[rustfmt::skip]
+fn minimum(r1: Vector3<f64>, r2: Vector3<f64>, revolutions: Revolutions) -> f64 {
+    let Err(LambertError::BelowMinimumTime { minimum }) = solve(r1, r2, 1.0, MU, PRO, revolutions) else { panic!("{revolutions:?}") };
+    minimum
+}
+
+fn branches(m: u32) -> [Revolutions; 2] {
+    let m = NonZeroU32::new(m).expect("m >= 1");
+    [Revolutions::LongPeriod(m), Revolutions::ShortPeriod(m)]
+}
+
+/// ADR 0017 rule 1. Tmin for M = 2 at 0.2 degrees is 5991.22 s (validator's golden-section search, 0.01 s).
+#[test]
+fn co_orbital_phasing_keeps_each_branch_on_its_side() {
+    for (m, degrees) in [(1, 0.05), (2, 0.2), (3, 0.05)] {
+        let (r1, r2) = behind(degrees);
+        let [long, short] = branches(m);
+        let tmin = minimum(r1, r2, long);
+        assert_eq!(tmin, minimum(r1, r2, short));
+        assert!(m != 2 || (tmin - 5991.22).abs() <= 0.01, "minimum {tmin}");
+        let [l, s] = [long, short].map(|n| round_trip(r1, r2, 1.005 * tmin, (MU, PRO, n), 1e-11));
+        assert!(l != s && l.v1.norm() > s.v1.norm(), "M = {m}");
+    }
+}
+
+/// ADR 0017 rule 2. Tmin from `tmin.py` in the scratch dir apsis-T-0051: golden-section search on Lancaster's
+/// T(x) (Izzo 2015 eq. 17-18); the validator's 3824.6 s agrees. Tolerance 1e-7 relative: the search is limited
+/// by `acos` near +-1, sqrt(eps) = 1.5e-8. Below is 0.9 Tmin, solvable 1.01 Tmin.
+#[test]
+#[rustfmt::skip]
+fn minimum_time_is_right_across_the_failing_band() {
+    let rows = [
+        (1, 1.0, 3824.6179227245093), (1, 0.3, 3822.7348387952757), (1, 0.05, 3822.5524913189447),
+        (2, 1.0, 5998.624429476307), (2, 0.3, 5991.621027853197), (2, 0.05, 5990.9213268493095),
+        (3, 1.0, 8119.085964547872), (3, 0.3, 8103.044167821507), (3, 0.05, 8101.329094015001),
+        (5, 1.0, 12319.825230038603), (5, 0.3, 12276.546788847349), (5, 0.05, 12270.859515753014),
+    ];
+    for (m, degrees, tmin) in rows {
+        let (r1, r2) = behind(degrees);
+        for n in branches(m) {
+            assert!((minimum(r1, r2, n) - tmin).abs() <= 1e-7 * tmin, "{n:?} {degrees}");
+            assert!(matches!(solve(r1, r2, 0.9 * tmin, MU, PRO, n), Err(LambertError::BelowMinimumTime { .. })));
+            round_trip(r1, r2, 1.01 * tmin, (MU, PRO, n), 1e-11);
+        }
+    }
+    let (r1, r2) = behind(1.0);
+    assert!(branches(1).iter().all(|&n| matches!(solve(r1, r2, 3442.0, MU, PRO, n), Err(LambertError::BelowMinimumTime { .. }))));
+}
+
+/// ADR 0017 rule 2: a call at the reported minimum solves; 1e-6 |r2| is the ADR's tolerance there.
+#[test]
+fn time_equal_to_the_minimum_solves() {
+    for (r1, r2) in [der_1(), behind(1.0)] {
+        for n in branches(1) {
+            round_trip(r1, r2, minimum(r1, r2, n), (MU, PRO, n), 1e-6);
+        }
     }
 }
