@@ -2,7 +2,7 @@
 
 use approx::assert_abs_diff_eq;
 use apsis_core::time::{TimeError, format_utc, parse_utc};
-use hifitime::TimeScale;
+use hifitime::{TimeScale, TimeUnits};
 use proptest::prelude::*;
 
 #[test]
@@ -46,6 +46,82 @@ fn malformed_text_is_invalid() {
 fn format_writes_nine_fraction_digits() {
     let epoch = parse_utc("2000-01-01T12:00:00.5Z").unwrap();
     assert_eq!(format_utc(epoch), "2000-01-01T12:00:00.500000000Z");
+}
+
+// Positive leap seconds ending these days (TAI-UTC +1 s): IERS Bulletin C 52 (2016) and C 49 (2015);
+// 1972-06-30 is the first, per the IERS/IETF leap-seconds.list.
+// An epoch holds whole ET nanoseconds and hifitime truncates the sub-nanosecond scale offset, so
+// instants built by arithmetic are exact only to 1 ns; whole-second labels are compared as text.
+const LEAPS: [(&str, &str); 3] =
+    [("2016-12-31", "2017-01-01"), ("2015-06-30", "2015-07-01"), ("1972-06-30", "1972-07-01")];
+
+#[test]
+fn format_reproduces_whole_second_labels_around_the_leap_second() {
+    for (day, next) in LEAPS {
+        for text in [
+            format!("{day}T23:59:00.000000000Z"),
+            format!("{day}T23:59:20.000000000Z"),
+            format!("{day}T23:59:30.000000000Z"),
+            format!("{day}T23:59:58.000000000Z"),
+            format!("{day}T23:59:59.000000000Z"),
+            format!("{next}T00:00:00.000000000Z"),
+            format!("{next}T00:00:01.000000000Z"),
+        ] {
+            assert_eq!(format_utc(parse_utc(&text).unwrap()), text);
+        }
+    }
+}
+
+#[test]
+fn format_labels_inside_the_leap_second() {
+    for (day, next) in LEAPS {
+        let base = parse_utc(&format!("{day}T23:59:59Z")).unwrap();
+        for (dt, second, nanos) in [
+            (1.25, format!("{day}T23:59:60"), 250_000_000),
+            (1.5, format!("{day}T23:59:60"), 500_000_000),
+            (2.5, format!("{next}T00:00:00"), 500_000_000),
+        ] {
+            let label = format_utc(base + dt.seconds());
+            let fraction: u64 = label[20..29].parse().unwrap();
+            assert_eq!(&label[..19], second, "{label}");
+            assert!(fraction.abs_diff(nanos) <= 1, "{label}");
+        }
+        assert_eq!(parse_utc(&format!("{day}T23:59:60Z")), Err(TimeError::LeapSecond));
+    }
+}
+
+#[test]
+fn format_round_trips_around_the_leap_second() {
+    for (day, _) in LEAPS {
+        let base = parse_utc(&format!("{day}T23:59:59Z")).unwrap();
+        for e in [base - 1.days(), base + 0.3.seconds(), base + 2.3.seconds(), base + 1.days()] {
+            let back = parse_utc(&format_utc(e)).unwrap();
+            assert!((back - e).abs() <= 1.nanoseconds(), "{day}: {e}");
+        }
+    }
+}
+
+// Before 1972-01-01 labels follow hifitime's IERS-only table, not rubber-second UTC (0.108 s off).
+#[test]
+fn format_before_the_1972_step_follows_hifitime() {
+    let start = parse_utc("1972-01-01T00:00:00Z").unwrap();
+    for (k, second) in [(0.5, 59), (4.5, 55), (9.5, 50)] {
+        let label = format_utc(start - k.seconds());
+        let fraction: u64 = label[20..29].parse().unwrap();
+        assert_eq!(&label[..17], "1971-12-31T23:59:", "{label}");
+        assert_eq!(label[17..19].parse::<u32>().unwrap(), second, "{label}");
+        // 5 ns: the pre-1972 scale offset is truncated by hifitime (seen: 3 ns at 9.5 s before the step).
+        assert!(fraction.abs_diff(500_000_000) <= 5, "{label}");
+    }
+    for text in ["1972-01-01T00:00:00.000000000Z", "1972-01-01T00:00:01.000000000Z"] {
+        assert_eq!(format_utc(parse_utc(text).unwrap()), text);
+    }
+}
+
+#[test]
+fn format_is_plain_away_from_leap_seconds() {
+    let epoch = parse_utc("2025-03-14T01:02:03.123456789Z").unwrap();
+    assert_eq!(format_utc(epoch), "2025-03-14T01:02:03.123456789Z");
 }
 
 proptest! {
