@@ -50,8 +50,10 @@ fn format_writes_nine_fraction_digits() {
 
 // Positive leap seconds ending these days (TAI-UTC +1 s): IERS Bulletin C 52 (2016) and C 49 (2015);
 // 1972-06-30 is the first, per the IERS/IETF leap-seconds.list.
-// An epoch holds whole ET nanoseconds and hifitime truncates the sub-nanosecond scale offset, so
-// instants built by arithmetic are exact only to 1 ns; whole-second labels are compared as text.
+// `base + dt` adds ET (TDB) seconds; the periodic TDB-TT term (about 1.657 ms amplitude) makes the ET
+// rate differ from TAI by up to 3.35e-10, i.e. 0.84 ns over 2.5 s, plus truncation to whole
+// nanoseconds. Instants built by arithmetic are so exact only to 1 ns (about 0.16 ns spare);
+// whole-second labels are compared as text.
 const LEAPS: [(&str, &str); 3] =
     [("2016-12-31", "2017-01-01"), ("2015-06-30", "2015-07-01"), ("1972-06-30", "1972-07-01")];
 
@@ -110,7 +112,8 @@ fn format_before_the_1972_step_follows_hifitime() {
         let fraction: u64 = label[20..29].parse().unwrap();
         assert_eq!(&label[..17], "1971-12-31T23:59:", "{label}");
         assert_eq!(label[17..19].parse::<u32>().unwrap(), second, "{label}");
-        // 5 ns: the pre-1972 scale offset is truncated by hifitime (seen: 3 ns at 9.5 s before the step).
+        // 5 ns: the ET-TAI rate difference, 3.35e-10 x 9.5 s = 3.19 ns (3 ns seen); the pre-1972
+        // offset is a whole 10 s, so truncation cannot cause it.
         assert!(fraction.abs_diff(500_000_000) <= 5, "{label}");
     }
     for text in ["1972-01-01T00:00:00.000000000Z", "1972-01-01T00:00:01.000000000Z"] {
