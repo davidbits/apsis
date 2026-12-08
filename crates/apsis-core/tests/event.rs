@@ -308,7 +308,7 @@ fn a_nan_at_an_interior_sample_voids_only_the_parts_touching_it() {
 fn max_check_finds_a_crossing_pair_inside_one_600_s_step() {
     let (e, delta_c) = (0.3_f64, 0.08_f64);
     // r = a (1 - e cos E) is `radius` at E = pi -+ delta_c, 193 s apart around apoapsis; the start E0 = pi -
-    // 0.25 is 347 s before it. M = E - e sin E. Inverse of Vallado 4e, section 2.2, for nu0.
+    // 0.25 is 301 s before it. M = E - e sin E. Inverse of Vallado 4e, section 2.2, for nu0.
     let half = (PI - 0.25) / 2.0;
     let nu0 = 2.0 * ((1.0 + e).sqrt() * half.sin()).atan2((1.0 - e).sqrt() * half.cos());
     let (radius, dm) = (A * (1.0 + e * delta_c.cos()), delta_c + e * delta_c.sin());
@@ -319,8 +319,9 @@ fn max_check_finds_a_crossing_pair_inside_one_600_s_step() {
         found(&walk_orbit(&s, Method::Rk4 { step: 600.0 }, 600.0, &g))
     };
     assert_eq!(run(f64::INFINITY), []);
-    // Cubic Hermite dense output errs h^4 / 384 max|y''''| ~ r (w h)^4 / 384 = 420 m (w h = 0.37 at apoapsis),
-    // over the radial speed 140 m/s: 3 s; RK4's step error is far smaller. Ten s is a sixth of the 60 s sampling.
+    // Cubic Hermite dense output errs h^4 / 384 max|y''''| ~ r (w h)^4 / 384 = 425 m (w h = 0.37 at apoapsis),
+    // over the radial speed 139 m/s: 3 s (2.1 s measured);
+    // RK4's step error is far smaller. Ten s is a sixth of the 60 s sampling.
     assert_times(&run(60.0), &want[..1], 10.0);
 }
 
