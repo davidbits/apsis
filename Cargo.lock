@@ -100,6 +100,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "apsis-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "apsis-core",
+ "apsis-io",
+ "apsis-sim",
+ "clap",
+ "hifitime",
+]
+
+[[package]]
 name = "apsis-core"
 version = "0.1.0"
 dependencies = [
