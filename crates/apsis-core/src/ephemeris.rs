@@ -1,4 +1,4 @@
-//! Planetary ephemerides and gravitational parameters through `anise` (ADR 0008).
+//! Planetary ephemerides, gravitational parameters and body radii through `anise` (ADR 0008, 0018).
 
 use crate::{frame::FrameId, state::CartesianState};
 use anise::almanac::Almanac;
@@ -16,6 +16,8 @@ pub struct Ephemeris {
     almanac: Almanac,
     /// NAIF id to gravitational parameter, m^3/s^2.
     gm: BTreeMap<i32, f64>,
+    /// NAIF id to equatorial radius, m.
+    radii: BTreeMap<i32, f64>,
 }
 
 /// Why an ephemeris cannot be loaded or queried.
@@ -37,6 +39,17 @@ pub enum EphemerisError {
         /// The parser's error.
         source: Box<DataSetError>,
     },
+    /// The planetary constants kernel could not be parsed.
+    #[error("planetary constants kernel {path}")]
+    PckKernel {
+        /// The planetary constants kernel file.
+        path: PathBuf,
+        /// The parser's error.
+        source: Box<DataSetError>,
+    },
+    /// The planetary constants kernel has no radii for this body.
+    #[error("no radius for NAIF body {0}")]
+    NoRadius(i32),
     /// The GM kernel has no value for this body.
     #[error("no GM for NAIF body {0}")]
     NoGm(i32),
@@ -53,8 +66,9 @@ fn anise_frame(frame: FrameId) -> Frame {
 }
 
 impl Ephemeris {
-    /// Loads the SPK `kernels` and the text GM kernel `gm` (NAIF `gm_de440.tpc`).
-    pub fn load(kernels: &[&Path], gm: &Path) -> Result<Self, EphemerisError> {
+    /// Loads the SPK `kernels`, the text GM kernel `gm` (NAIF `gm_de440.tpc`) and the text planetary
+    /// constants kernel `pck` (NAIF `pck00011.tpc`), of which only the radii are read.
+    pub fn load(kernels: &[&Path], gm: &Path, pck: &Path) -> Result<Self, EphemerisError> {
         let almanac = kernels.iter().try_fold(Almanac::default(), |almanac, path| {
             almanac.load(&path.to_string_lossy()).map_err(|e| EphemerisError::Kernel {
                 path: path.to_path_buf(),
@@ -72,12 +86,34 @@ impl Ephemeris {
                 _ => None,
             })
             .collect();
-        Ok(Self { almanac, gm })
+        let radii: BTreeMap<_, _> = parse_file::<_, TPCItem>(pck, false)
+            .map_err(|e| EphemerisError::PckKernel {
+                path: pck.to_path_buf(),
+                source: Box::new(e),
+            })?
+            .into_iter()
+            .filter_map(|(id, item)| match item.data.get(&Parameter::Radii) {
+                Some(KPLValue::Matrix(km)) => Some((id, km.first()? * KM)),
+                _ => None,
+            })
+            .collect();
+        // anise reads a binary kernel as an empty text one.
+        let action = format!("no radii in {}", pck.display());
+        let source = Box::new(DataSetError::Conversion { action });
+        if radii.is_empty() {
+            return Err(EphemerisError::PckKernel { path: pck.to_path_buf(), source });
+        }
+        Ok(Self { almanac, gm, radii })
     }
 
     /// Gravitational parameter of NAIF `body`, m^3/s^2.
     pub fn gm(&self, body: i32) -> Result<f64, EphemerisError> {
         self.gm.get(&body).copied().ok_or(EphemerisError::NoGm(body))
+    }
+
+    /// Equatorial radius of NAIF `body`, m: the first value of its `RADII` in the planetary constants kernel.
+    pub fn radius(&self, body: i32) -> Result<f64, EphemerisError> {
+        self.radii.get(&body).copied().ok_or(EphemerisError::NoRadius(body))
     }
 
     /// Geometric state of NAIF `body` relative to `frame.centre` in `frame.orientation` axes, m and m/s.
