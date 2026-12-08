@@ -187,7 +187,8 @@ impl IntegratorSpec {
                 (Method::Dop853 { rtol, atol }, max_steps, [("rtol", rtol), ("atol", atol)])
             }
         };
-        let bad = controls.iter().find(|c| !positive(c.1)).map_or("max_steps", |c| c.0);
+        let last = if matches!(method, Method::Rk4 { .. }) { "step_s" } else { "max_steps" };
+        let bad = controls.iter().find(|c| !positive(c.1)).map_or(last, |c| c.0);
         (Integrator { method, max_steps }, bad)
     }
 }
@@ -202,7 +203,6 @@ fn positive(x: f64) -> bool {
     x.is_finite() && x > 0.0
 }
 
-// A norm is finite exactly when every component is, short of squares overflowing near 1e154.
 fn initial(s: InitialState, mu: f64, epoch: Epoch, frame: FrameId) -> Res<CartesianState> {
     let bad = |key: &str, ok, why| check(ok, &format!("initial_state.{key}"), why);
     let (position, velocity) = match s {
@@ -229,6 +229,7 @@ fn initial(s: InitialState, mu: f64, epoch: Epoch, frame: FrameId) -> Res<Cartes
             return Ok(to_cartesian(&elements, mu, epoch, frame));
         }
     };
+    // A norm is finite exactly when every component is, short of squares overflowing near 1e154.
     bad("cartesian.position_m", positive(position.norm()), "must be finite, nonzero")?;
     bad("cartesian.velocity_m_s", velocity.norm().is_finite(), "must be finite")?;
     Ok(CartesianState { epoch, frame, position, velocity })
@@ -263,11 +264,14 @@ pub fn parse(text: &str) -> Result<Scenario, ScenarioError> {
     let repeated = f.forces.iter().enumerate().any(|(i, x)| f.forces[..i].contains(x));
     check(!repeated, "forces", "must not repeat a force")?;
     let duration = Duration::from_seconds(duration_s);
+    for (i, m) in f.maneuvers.iter().enumerate() {
+        let finite = m.delta_v_m_s.norm().is_finite();
+        check(finite, &format!("maneuvers[{i}].delta_v_m_s"), "must be finite")?;
+    }
+    let window = initial.epoch..=initial.epoch + duration;
     let maneuvers = (f.maneuvers.into_iter().zip(burns).enumerate())
         .map(|(i, (m, epoch))| {
-            let finite = m.delta_v_m_s.norm().is_finite();
-            check(finite, &format!("maneuvers[{i}].delta_v_m_s"), "must be finite")?;
-            let inside = (initial.epoch..=initial.epoch + duration).contains(&epoch);
+            let inside = window.contains(&epoch);
             check(inside, &format!("maneuvers[{i}].epoch_utc"), "is outside the run")?;
             Ok(ImpulsiveManeuver { epoch, delta_v: m.delta_v_m_s, axes: m.axes })
         })
