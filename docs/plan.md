@@ -39,25 +39,26 @@ The lead keeps this file current: update it after every merge.
 - T-0008 and T-0009: `elements::KeplerianElements`, `to_keplerian`, `to_cartesian`, validated against Vallado
   examples 2-5 and 2-6. Equatorial means sin(i) below 1e-11; on equatorial orbits angles are measured from x
   about the angular momentum, so retrograde orbits round-trip. First stacked merge.
+- T-0010 and T-0011: `kepler::propagate(state, mu, dt)` by universal variables with a bracketed Newton
+  iteration and nearest-period reduction; ellipses and hyperbolas. Validated against Vallado example 2-4 and an
+  independent Kepler's-equation reference over 4e5 orbits per class: no wrong state, energy to 5e-13. The
+  first implementation failed validation twice; the two-value Newton bounce is covered only by unit tests in
+  `kepler.rs`, not by the reference tests.
+- Tooling: property tests run with a fixed seed (`PROPTEST_RNG_SEED=0` in `.cargo/config.toml`).
 - Tooling: stacked test and model tasks (`tests = "<id>"` in the model contract); the first task to use a
   dependency adds it to the workspace, because the gate rejects unused ones.
 
 ## In progress
 
-- T-0010 (`test-author`) and T-0011 (`tests = "T-0010"`): analytical two-body propagation, `kepler::propagate`.
-  The first model (`implementer`) failed `numerics-validator` twice: Newton ran to its iteration cap on some
-  hyperbolas and near-whole-period ellipses, and the fixed-seed property tests never drew those orbits. T-0011
-  is re-dispatched to `numerics-engineer` on the existing branch (findings are in its contract), and T-0010 is
-  adding explicit hard cases and a hyperbolic Kepler's-equation property. When both report: rebase
-  `task/T-0011` onto `task/T-0010`, run the gate and mutants there, then `reviewer` and `numerics-validator`,
-  then `cargo xtask merge T-0011`.
+- T-0012 (`architect`): ADR 0006, the propagator and force-model interface in `apsis-core`.
+- T-0013 (`architect`): ADR 0007, dataset manifests and download.
 
 ## Next
 
-- Numerical integration as a stacked pair (`numerics-engineer`), after T-0011 because both add a module to
-  `apsis-core/src/lib.rs`. It adds `differential-equations` =0.7.1 (ADR 0002).
-- Dataset management starts `crates/apsis-io` and can run beside the `apsis-core` tasks. Reference frames and
-  ephemerides wait for it: they need pinned kernels.
+- After ADR 0006: numerical integration (RK4, DOPRI5, DOP853) with point-mass gravity as a stacked pair
+  (`numerics-engineer`); it adds `differential-equations` =0.7.1. Then the impulsive maneuver pair.
+- After ADR 0007: scaffold `crates/apsis-io` with dataset manifests; then ephemerides and reference frames
+  through `anise`, which need the pinned kernels.
 
 ## Lessons for contracts
 
@@ -90,7 +91,7 @@ Decisions first, then the first vertical slice, then the rest of the core.
       SPICE leap-second data. Per ADR 0003: epochs in `TimeScale::ET`, never hifitime `TDB` (6.9 us off SPICE);
       the boundary parser rejects second 60 (hifitime reads it as 59); no arithmetic on UTC-scale epochs.
 - [ ] Reference frames: barycentric, body-centred inertial, body-fixed, orbital (RTN, LVLH). Reference: SPICE.
-- [ ] Analytical two-body propagation. Reference: analytical Kepler solution; energy and momentum conservation.
+- [x] Analytical two-body propagation (T-0010, T-0011).
 - [ ] Numerical integration: fixed-step RK4 and adaptive Dormand-Prince behind one propagator interface.
       Reference: convergence order against the Kepler solution.
 - [ ] Composable force models as traits; point-mass gravity first.
