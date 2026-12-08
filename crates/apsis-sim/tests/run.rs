@@ -17,6 +17,11 @@ const POSITION_TOL: f64 = 1e-4;
 /// The prototype measured at most 1.5e-7 m/s at the looser rtol = atol = 1e-12; 1e-6 m/s leaves a factor of 6.
 const VELOCITY_TOL: f64 = 1e-6;
 
+/// Prototype position tolerances, m: ADR 0011's LEO figure for spacecraft 0 and 1; 1e-3 for spacecraft 2
+/// (e = 0.69), ten times the 1.015e-4 the T-0057 worker measured on it over 24 h (DOP853 truncation at
+/// rtol = atol = 1e-13, bit-identical to its run alone). Velocity keeps its tolerance: the orbit gives no scaling.
+const PROTOTYPE_POSITION_TOL: [f64; 3] = [POSITION_TOL, POSITION_TOL, 1e-3];
+
 fn secs(n: i64) -> Duration {
     n * Unit::Second
 }
@@ -134,9 +139,9 @@ fn bits(states: &[WorldState], i: usize) -> Vec<(Epoch, Vec<u64>)> {
     states.iter().map(|w| (w.spacecraft[i].orbit.epoch, words(&w.spacecraft[i]))).collect()
 }
 
-/// [`bits`] of every spacecraft.
-fn all_bits(states: &[WorldState]) -> Vec<Vec<(Epoch, Vec<u64>)>> {
-    (0..states[0].spacecraft.len()).map(|i| bits(states, i)).collect()
+/// [`bits`] of spacecraft `0..n`; `n` is explicit so that an empty `states` is valid.
+fn all_bits(states: &[WorldState], n: usize) -> Vec<Vec<(Epoch, Vec<u64>)>> {
+    (0..n).map(|i| bits(states, i)).collect()
 }
 
 /// Spacecraft 0's samples and final orbit of a one-spacecraft world.
@@ -158,14 +163,14 @@ fn reference(from: &State, burns: &[Burn], epoch: Epoch) -> State {
     coast(&s, epoch)
 }
 
-fn fits(s: &State, from: &State, burns: &[Burn]) -> bool {
+fn fits(s: &State, from: &State, burns: &[Burn], position_tol: f64) -> bool {
     let want = reference(from, burns, s.epoch);
-    (s.position - want.position).norm() < POSITION_TOL
+    (s.position - want.position).norm() < position_tol
         && (s.velocity - want.velocity).norm() < VELOCITY_TOL
 }
 
 fn matches(s: &State, burns: &[Burn]) -> bool {
-    fits(s, &initial(), burns)
+    fits(s, &initial(), burns, POSITION_TOL)
 }
 
 /// The 11th sample of a 20 min run, which is at 10 min.
@@ -229,15 +234,16 @@ fn two_inertial_burns_at_one_epoch_equal_one_burn_of_their_sum() {
 #[test]
 fn final_state_is_bit_identical_at_any_output_rate() {
     let [a, b, c] =
-        [7, 60, 3600].map(|n| all_bits(&[run_world(day_plan(secs(n))).1.state().clone()]));
+        [7, 60, 3600].map(|n| all_bits(from_ref(run_world(day_plan(secs(n))).1.state()), 1));
     assert!(a == b && b == c);
 }
 
 /// A run resumed from the checkpoint after every sample gives the straight run's later samples and end.
 fn assert_resumes_identically(p: &Plan) {
-    let f = forces(p.world.state().spacecraft.len());
+    let n = p.world.state().spacecraft.len();
+    let f = forces(n);
     let (samples, last) = run_world(p.clone());
-    assert_eq!(all_bits(&run_world(p.clone()).0), all_bits(&samples), "a fresh run differs");
+    assert_eq!(all_bits(&run_world(p.clone()).0, n), all_bits(&samples, n), "a fresh run differs");
     let mut run = Run::new(p.clone(), &f).expect("valid plan");
     let mut at = vec![run.checkpoint()];
     while let Some(s) = run.next_sample().expect("propagates").cloned() {
@@ -249,10 +255,10 @@ fn assert_resumes_identically(p: &Plan) {
         let copy = cp.clone();
         assert_eq!((&copy, copy.spacecraft.len()), (&cp, f.len()), "clone {k}");
         let (rest, end) = drain(Run::resume(p.clone(), &f, cp).expect("valid checkpoint"));
-        let (got, want) = (all_bits(&rest), all_bits(&samples[k..]));
+        let (got, want) = (all_bits(&rest, n), all_bits(&samples[k..], n));
         assert_eq!(
-            (got, all_bits(from_ref(end.state()))),
-            (want, all_bits(from_ref(last.state()))),
+            (got, all_bits(from_ref(end.state()), n)),
+            (want, all_bits(from_ref(last.state()), n)),
             "{k}"
         );
     }
@@ -276,13 +282,16 @@ fn prototype_world_matches_each_spacecrafts_chained_solution_at_every_sample_in_
     for (k, s) in (0..).zip(&samples) {
         for (i, sc) in s.spacecraft.iter().enumerate() {
             assert_eq!(sc.orbit.epoch, start() + secs(60) * k);
-            assert!(fits(&sc.orbit, &three()[i], &burns_of(i)), "sample {k} of {i}");
+            assert!(
+                fits(&sc.orbit, &three()[i], &burns_of(i), PROTOTYPE_POSITION_TOL[i]),
+                "sample {k} of {i}"
+            );
         }
     }
     for (i, sc) in last.state().spacecraft.iter().enumerate() {
         assert!(
             sc.orbit.epoch == start() + 24 * Unit::Hour
-                && fits(&sc.orbit, &three()[i], &burns_of(i))
+                && fits(&sc.orbit, &three()[i], &burns_of(i), PROTOTYPE_POSITION_TOL[i])
         );
     }
 }
@@ -305,7 +314,8 @@ fn same_epoch_burns_on_one_spacecraft_apply_in_input_order() {
     let (end, init) = (&last.state().spacecraft[2].orbit, &three()[2]);
     let mut swapped = burns_of(2);
     swapped.swap(1, 2);
-    assert!(fits(end, init, &burns_of(2)) && !fits(end, init, &swapped));
+    let tol = PROTOTYPE_POSITION_TOL[2];
+    assert!(fits(end, init, &burns_of(2), tol) && !fits(end, init, &swapped, tol));
 }
 
 #[test]
@@ -324,9 +334,12 @@ fn world_is_the_plans_before_a_sample_then_that_sample_and_finish_keeps_configur
     let (p, f) = (prototype(secs(600), &burns()), forces(3));
     let mut run = Run::new(p.clone(), &f).expect("valid plan");
     assert_eq!(run.world().state(), p.world.state());
-    let first = run.next_sample().expect("propagates").cloned();
-    assert_eq!(first.as_ref(), Some(run.world().state()));
-    assert_ne!(first.as_ref(), Some(p.world.state()));
+    // Sample 0 is at the start epoch, so it is the plan's state; sample 1 is not.
+    let zero = run.next_sample().expect("propagates").cloned();
+    assert_eq!((zero.as_ref(), run.world().state()), (Some(p.world.state()), p.world.state()));
+    let one = run.next_sample().expect("propagates").cloned();
+    assert_eq!(one.as_ref(), Some(run.world().state()));
+    assert_ne!(one.as_ref(), Some(p.world.state()));
     let end = run.finish().expect("propagates");
     assert!(Arc::ptr_eq(end.config(), p.world.config()));
     for (was, now) in p.world.state().spacecraft.iter().zip(&end.state().spacecraft) {
