@@ -245,3 +245,66 @@ impl<'a> Propagator<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::FrameId;
+    use approx::assert_relative_eq;
+    use hifitime::Epoch;
+
+    /// Adds `k |r|^2 r`: non-finite for a non-finite `k`, blowing up in finite time for `k > 0`.
+    struct Wild(f64);
+    impl ForceModel for Wild {
+        fn accelerate(&self, _: &Segment, _: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
+            let r = y.fixed_rows::<3>(0);
+            *a += r * (self.0 * r.norm_squared());
+        }
+    }
+
+    fn leo() -> CartesianState {
+        let (position, velocity) = (Vector3::new(7e6, 0.0, 0.0), Vector3::new(0.0, 7.5e3, 0.0));
+        CartesianState {
+            epoch: Epoch::from_et_seconds(0.0),
+            frame: FrameId::EARTH_J2000,
+            position,
+            velocity,
+        }
+    }
+
+    #[test]
+    fn last_step_lands_on_dt_where_the_crate_misses_by_an_ulp() {
+        let (s, i) = (leo(), Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 });
+        for sign in [1.0, -1.0] {
+            let (t0, dt) = (sign * 1.356820360829086, sign * 7.078345356144619);
+            assert_ne!(t0 + (dt - t0), dt);
+            let at = Checkpoint { t: t0, y: s.to_vector(), h: 0.0 };
+            let segment = Segment { epoch: s.epoch, frame: s.frame };
+            let mut p = Propagator::restore(segment, &[], &i, dt, at).unwrap();
+            assert!(p.step().unwrap());
+            assert_eq!(p.state().epoch, s.epoch + dt * Unit::Second);
+            // Free motion is linear, so RK4 is exact up to rounding.
+            let want = at.y + Vector6::new(0.0, 7.5e3, 0.0, 0.0, 0.0, 0.0) * (dt - t0);
+            assert_relative_eq!(p.interpolate(dt).unwrap(), want, max_relative = 1e-15);
+            assert_relative_eq!(p.checkpoint().y, want, max_relative = 1e-15);
+        }
+    }
+
+    #[test]
+    fn collapsing_step_is_an_underflow_error() {
+        let (rtol, atol) = (1e-9, 1e-9);
+        let methods = [
+            Method::Rk4 { step: 1.0 },
+            Method::Dopri5 { rtol, atol },
+            Method::Dop853 { rtol, atol },
+        ];
+        // k = 1e-12 m^-2 s^-2 gives r'' = 49 r at r0 = 7e6 m: the solution blows up within 10 s.
+        for k in [f64::NAN, f64::INFINITY, 1e-12] {
+            let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Wild(k))];
+            for method in methods {
+                let got = propagate(&leo(), &f, &Integrator { method, max_steps: 1_000_000 }, 10.0);
+                assert_eq!(got, Err(E::StepSizeUnderflow), "{method:?}, k = {k}");
+            }
+        }
+    }
+}
