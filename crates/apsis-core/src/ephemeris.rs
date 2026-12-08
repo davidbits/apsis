@@ -98,9 +98,9 @@ impl Ephemeris {
             })
             .collect();
         // anise reads a binary kernel as an empty text one.
-        let action = format!("no radii in {}", pck.display());
-        let source = Box::new(DataSetError::Conversion { action });
         if radii.is_empty() {
+            let action = "no radii".into();
+            let source = Box::new(DataSetError::Conversion { action });
             return Err(EphemerisError::PckKernel { path: pck.to_path_buf(), source });
         }
         Ok(Self { almanac, gm, radii })
