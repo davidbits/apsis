@@ -282,11 +282,22 @@ mod tests {
             let segment = Segment { epoch: s.epoch, frame: s.frame };
             let mut p = Propagator::restore(segment, &[], &i, dt, at).unwrap();
             assert!(p.step().unwrap());
-            assert_eq!(p.state().epoch, s.epoch + dt * Unit::Second);
+            assert_eq!(p.checkpoint().t, dt);
             // Free motion is linear, so RK4 is exact up to rounding.
             let want = at.y + Vector6::new(0.0, 7.5e3, 0.0, 0.0, 0.0, 0.0) * (dt - t0);
             assert_relative_eq!(p.interpolate(dt).unwrap(), want, max_relative = 1e-15);
             assert_relative_eq!(p.checkpoint().y, want, max_relative = 1e-15);
+        }
+    }
+
+    #[test]
+    fn only_a_step_ending_strictly_within_one_percent_of_dt_goes_to_dt() {
+        let i = Integrator { method: Method::Rk4 { step: 100.0 }, max_steps: 1 };
+        // A budget of one step succeeds only if the first step goes to dt. At 1.01 h exactly it does not.
+        for (dt, want) in
+            [(100.5, Ok(())), (1.01 * 100.0, Err(E::MaxSteps)), (-1.01 * 100.0, Err(E::MaxSteps))]
+        {
+            assert_eq!(propagate(&leo(), &[], &i, dt).map(drop), want, "dt = {dt}");
         }
     }
 
