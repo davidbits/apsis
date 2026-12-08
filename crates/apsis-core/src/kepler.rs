@@ -1,17 +1,18 @@
 //! Analytical two-body propagation by universal variables: Vallado 4e, algorithm 8 (KEPLER).
 //!
 //! One code path serves ellipses and hyperbolas through the Stumpff functions. Parabolas and rectilinear
-//! orbits are not supported.
+//! orbits are not supported. Kepler's equation `F(chi) = sqrt(mu) dt` is solved by a safeguarded Newton
+//! iteration: `F(0) = 0` and `dF/dchi = r >= r_p`, so the root lies between 0 and `sqrt(mu) dt / r_p`, and
+//! every evaluation narrows that bracket. A step that leaves the bracket, or that fails to halve once the
+//! last two iterates straddle the root, bisects instead, so the steps shrink until `chi` stops changing.
 
 use crate::state::CartesianState;
 use hifitime::Unit;
+use nalgebra::Vector3;
 
-/// Newton iteration cap; convergence takes a handful of steps from the initial guess.
+/// Iteration cap; over 4e5 random orbits per class in the reference-test ranges the solve took at most 25
+/// iterations, and at most 36 from a guess with its arithmetic corrupted.
 const MAX_ITERATIONS: usize = 100;
-
-/// Newton stopping tolerance in units of `EPSILON * |chi|`: rounding in the residual leaves final steps
-/// of up to about 4 of these, so a tighter bound is never met and the loop runs to the cap.
-const STEP_TOLERANCE: f64 = 8.0;
 
 /// Stumpff functions `(c2, c3)`; below `|z|` of 1e-2 a series avoids the cancellation in the closed forms.
 fn stumpff(z: f64) -> (f64, f64) {
@@ -33,53 +34,102 @@ fn stumpff(z: f64) -> (f64, f64) {
 /// gravitational parameter `mu`, m^3/s^2, at the frame origin. Keeps the frame; the epoch advances by `dt`.
 #[must_use]
 pub fn propagate(state: &CartesianState, mu: f64, dt: f64) -> CartesianState {
-    solve(state, mu, dt).0
-}
-
-/// [`propagate`] and the number of Newton iterations used.
-fn solve(state: &CartesianState, mu: f64, dt: f64) -> (CartesianState, usize) {
-    let (r0, v0) = (state.position, state.velocity);
-    let (rn0, sqrt_mu) = (r0.norm(), mu.sqrt());
-    let rv = r0.dot(&v0) / sqrt_mu;
-    let alpha = 2.0 / rn0 - v0.norm_squared() / mu;
-    let mut chi = if alpha > 0.0 {
-        sqrt_mu * dt * alpha
-    } else {
-        let a = alpha.recip();
-        let log = dt.signum()
-            * (-a).sqrt()
-            * (-2.0 * mu * alpha * dt
-                / (r0.dot(&v0) + dt.signum() * (-mu * a).sqrt() * (1.0 - rn0 * alpha)))
-                .ln();
-        // The log guess is -inf or NaN as dt vanishes; the first-order guess is then the smaller one.
-        let linear = sqrt_mu * dt / rn0;
-        if log.abs() < linear.abs() { log } else { linear }
-    };
-    let (mut z, mut c2, mut c3, mut r) = (0.0, 0.0, 0.0, 0.0);
-    let mut iterations = 0;
-    while iterations < MAX_ITERATIONS {
-        iterations += 1;
-        z = alpha * chi * chi;
-        (c2, c3) = stumpff(z);
-        r = chi * chi * c2 + rv * chi * (1.0 - z * c3) + rn0 * (1.0 - z * c2);
-        let time = rv * chi * chi * c2 + (1.0 - alpha * rn0) * chi.powi(3) * c3 + rn0 * chi;
-        let step = (time - sqrt_mu * dt) / r;
-        if step.abs() <= STEP_TOLERANCE * f64::EPSILON * chi.abs() {
-            break;
-        }
-        chi -= step;
-    }
+    let arc = Arc::new(state, mu, dt);
+    let chi = arc.solve(arc.guess()).0;
+    let (c2, c3, r, _) = arc.at(chi);
+    let (r0, v0, rn0, sqrt_mu) = (arc.r0, arc.v0, arc.r0.norm(), mu.sqrt());
     let f = 1.0 - chi * chi * c2 / rn0;
-    let g = dt - chi.powi(3) * c3 / sqrt_mu;
-    let f_dot = sqrt_mu * chi * (z * c3 - 1.0) / (r * rn0);
+    let g = arc.t - chi.powi(3) * c3 / sqrt_mu;
+    let f_dot = sqrt_mu * chi * (arc.alpha * chi * chi * c3 - 1.0) / (r * rn0);
     let g_dot = 1.0 - chi * chi * c2 / r;
-    let after = CartesianState {
+    CartesianState {
         epoch: state.epoch + dt * Unit::Second,
         position: f * r0 + g * v0,
         velocity: f_dot * r0 + g_dot * v0,
         ..*state
-    };
-    (after, iterations)
+    }
+}
+
+/// Arc of `t` seconds from `r0`, m, and `v0`, m/s, about `mu`, m^3/s^2; `alpha` is 1 / a, 1/m.
+struct Arc {
+    r0: Vector3<f64>,
+    v0: Vector3<f64>,
+    mu: f64,
+    alpha: f64,
+    t: f64,
+}
+
+impl Arc {
+    fn new(state: &CartesianState, mu: f64, dt: f64) -> Self {
+        let (r0, v0) = (state.position, state.velocity);
+        let alpha = 2.0 / r0.norm() - v0.norm_squared() / mu;
+        let t = dt;
+        Self { r0, v0, mu, alpha, t }
+    }
+
+    /// Starting chi, sqrt(m): Vallado's guess, or on a hyperbola the first-order `sqrt(mu) t / r0` where
+    /// that is smaller than the logarithmic guess, which is infinite or NaN as `t` vanishes.
+    fn guess(&self) -> f64 {
+        let (mu, alpha, t, rn0) = (self.mu, self.alpha, self.t, self.r0.norm());
+        if alpha > 0.0 {
+            return mu.sqrt() * t * alpha;
+        }
+        let a = alpha.recip();
+        let log = t.signum()
+            * (-a).sqrt()
+            * (-2.0 * mu * alpha * t
+                / (self.r0.dot(&self.v0) + t.signum() * (-mu * a).sqrt() * (1.0 - rn0 * alpha)))
+                .ln();
+        let linear = mu.sqrt() * t / rn0;
+        if log.abs() < linear.abs() { log } else { linear }
+    }
+
+    /// Stumpff `c2`, `c3`, radius `r`, m, and Kepler residual `F(chi) - sqrt(mu) t`, m, at `chi`, sqrt(m).
+    fn at(&self, chi: f64) -> (f64, f64, f64, f64) {
+        let (alpha, rn0, sqrt_mu) = (self.alpha, self.r0.norm(), self.mu.sqrt());
+        let rv = self.r0.dot(&self.v0) / sqrt_mu;
+        let z = alpha * chi * chi;
+        let (c2, c3) = stumpff(z);
+        let r = chi * chi * c2 + rv * chi * (1.0 - z * c3) + rn0 * (1.0 - z * c2);
+        let time = rv * chi * chi * c2 + (1.0 - alpha * rn0) * chi.powi(3) * c3 + rn0 * chi;
+        (c2, c3, r, time - sqrt_mu * self.t)
+    }
+
+    /// Root chi, sqrt(m), of Kepler's equation from `start`, and the iterations used.
+    fn solve(&self, start: f64) -> (f64, usize) {
+        let p = self.r0.cross(&self.v0).norm_squared() / self.mu;
+        let periapsis = p / (1.0 + (1.0 - p * self.alpha).max(0.0).sqrt());
+        let (mut near, mut far) = (0.0, self.mu.sqrt() * self.t / periapsis);
+        let mut chi = start.max(far.min(near)).min(far.max(near));
+        let (mut previous, mut last, mut boost) = (f64::NAN, f64::INFINITY, 1.0);
+        for iterations in 1..=MAX_ITERATIONS {
+            let (_, _, r, residual) = self.at(chi);
+            let straddled = residual * previous <= 0.0;
+            previous = residual;
+            // Overflow far from the root gives NaN, which lands on the far side.
+            if residual * self.t < 0.0 {
+                near = chi;
+            } else {
+                far = chi;
+            }
+            let newton = residual / r;
+            // Monotone Newton steps that fail to halve, as far out on a hyperbola, double until they cross.
+            let slow = 2.0 * boost * newton.abs() > last;
+            boost = if straddled || !slow { 1.0 } else { 2.0 * boost };
+            let next = chi - boost * newton;
+            let next = if (next - near) * (next - far) <= 0.0 && !(straddled && slow) {
+                next
+            } else {
+                f64::midpoint(near, far)
+            };
+            last = (next - chi).abs();
+            if last == 0.0 {
+                return (chi, iterations);
+            }
+            chi = next;
+        }
+        (chi, MAX_ITERATIONS)
+    }
 }
 
 #[cfg(test)]
@@ -91,6 +141,7 @@ mod tests {
     };
     use approx::assert_relative_eq;
     use hifitime::Epoch;
+    use std::f64::consts::TAU;
 
     const MU: f64 = 3.986e14;
 
@@ -131,16 +182,26 @@ mod tests {
     }
 
     #[test]
-    fn newton_converges_before_the_cap() {
-        let orbits = [
-            orbit(7e6, 0.1, 0.3),
-            orbit(7e6, 0.9, 4.0),
-            orbit(-7e6, 1.5, 0.3),
-            orbit(-2e7, 3.0, -1.0),
+    fn newton_converges_from_any_start_before_the_cap() {
+        let period = TAU * (2e7_f64.powi(3) / MU).sqrt();
+        let near_periods = [-2.0, -1.0, 1.0, 2.0]
+            .into_iter()
+            .flat_map(|k| [-0.02, -0.005, 0.005, 0.02].map(|d| (2e7, 0.9, 2.0, (k + d) * period)));
+        let cases = [
+            (-3.376279895489961e7, 1.234, 2.216, -1.2965410340300508e4),
+            (-7.290053720083912e6, 1.744, 0.633, -9.275605693595848e4),
+            (4.8177101446271114e7, 0.5035745189541002, 6.055987750102675, -1.6069996716857702e5),
+            (-2e7, 3.0, -1.0, 1e5),
         ];
-        for s in orbits {
-            for dt in [1.0, 60.0, 3000.0, -5000.0, 12_000.0, 1e5, -1e5] {
-                assert!(solve(&s, MU, dt).1 < 20, "{s:?} {dt}");
+        for (a, e, nu, dt) in cases.into_iter().chain(near_periods) {
+            let arc = Arc::new(&orbit(a, e, nu), MU, dt);
+            let (chi, iterations) = arc.solve(arc.guess());
+            assert!(iterations < MAX_ITERATIONS, "{a} {e} {nu} {dt}");
+            for start in [0.0, -chi, 0.01 * chi, 100.0 * chi] {
+                let (got, iterations) = arc.solve(start);
+                assert!(iterations < MAX_ITERATIONS, "{a} {e} {nu} {dt} {start}");
+                // F carries rounding of about 100 eps of its largest term.
+                assert_relative_eq!(got, chi, max_relative = 1e-12);
             }
         }
     }
