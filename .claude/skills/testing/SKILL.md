@@ -1,0 +1,34 @@
+---
+name: testing
+description: How tests are organised and what makes a test worth having. Apply when writing or reviewing any test.
+---
+# Testing
+
+A test exists to fail when behaviour is wrong. Before keeping one, name the bug it would catch.
+
+## Layout
+
+- Unit tests: `#[cfg(test)] mod tests` at the bottom of the file they test; may use private items.
+- Reference, property and end-to-end tests: `crates/<crate>/tests/*.rs`, through the public API only.
+- Shared helpers: `tests/common/mod.rs`. Data: `tests/fixtures/` (see `numerics-validation`).
+- Commit `proptest-regressions/` files. Binaries keep logic in a library so it can be tested.
+
+## Never
+
+- **Tautologies**: asserting a value equals itself, only that it is non-null or finite, or only that nothing panicked.
+- **Copied expectations**: an expected value taken from the code's own output. Expected values come from the
+  reference in the contract, with the source cited beside them.
+- **Re-implementation**: computing the expected value with the same formula as the code under test.
+- **Snapshot tests (`insta`) of physical values**: a snapshot is a copied expectation. Snapshots are for CLI
+  output and file formats only.
+- Tests of a dependency's behaviour, of trivial accessors, or two tests that fail for the same reason.
+- Weakening a test or tolerance to make it pass. If the test is wrong, report it; do not edit it.
+
+## Always
+
+- One behaviour per test, named for it: `apoapsis_radius_matches_vallado_2_1`.
+- Table-driven cases over copy-pasted tests. The `simplify` skill applies to tests too.
+- Floating-point comparison through `approx` with an explicit relative tolerance.
+- Deterministic: fixed seeds, no wall clock, no network, no dependence on test order.
+- Run `cargo xtask mutants` before reporting `DONE` on any task that adds logic. A missed mutant is a bug no
+  test would catch: add the missing assertion, or say in your report why the mutant is equivalent.
