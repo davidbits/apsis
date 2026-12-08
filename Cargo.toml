@@ -34,3 +34,5 @@ missing_errors_doc = "allow"
 cast_precision_loss = "allow"
 many_single_char_names = "allow"
 similar_names = "allow"
+# Reference values are written digit for digit as their source prints them.
+unreadable_literal = "allow"
