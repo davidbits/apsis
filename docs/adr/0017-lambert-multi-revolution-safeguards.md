@@ -4,7 +4,7 @@ Status: accepted (amends 0014)
 Date: 2026-12-08
 
 ## Decision
-ADR 0014 stands except where its iteration was found unsafe. Four rules replace its text:
+ADR 0014 stands except where its iteration was found unsafe. Five rules replace its text:
 1. **Branch.** At M >= 1 the time of flight T(x) has one minimum, at x_min. `LongPeriod` returns the root with
    x >= x_min and `ShortPeriod` the root with x <= x_min, always. The iteration keeps a bracket on its side of
    x_min, narrowed at every step by the sign of T(x) - tof, and bisects the bracket when a Householder step
