@@ -1,0 +1,32 @@
+title = "Reference tests for the impulsive maneuver"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/maneuver.rs"]
+max_lines = 150
+goal = """
+Write the tests that define correct for the impulsive maneuver that task T-0019 will implement. The exact API,
+with its doc comments, is the stub `tasks/T-0019.stub/crates/apsis-core/src/maneuver.rs`: read it first.
+`cargo xtask verify` compiles and lints your file against that stub, so a wrong name or a clippy error fails
+there; the tests cannot run until T-0019 exists, so no value is checked yet.
+
+Read `crates/apsis-core/src/state.rs`, `elements.rs` and `kepler.rs` (`to_keplerian`, `to_cartesian` and
+`kepler::propagate` are validated; use them), and `crates/apsis-core/tests/kepler.rs` for the house style. The
+file needs a `//!` line; no `unwrap` outside `#[test]` functions; reference literals as printed.
+
+Reference: Vallado, Fundamentals of Astrodynamics and Applications, 4th edition, Example 6-1 (Hohmann
+transfer), mu = 398600.4418 km^3/s^2, Earth radius 6378.137 km. The lead recalls these values; recompute them
+from vis-viva before trusting them and report any figure you cannot reconcile rather than adjusting it.
+Initial circular altitude 191.34411 km, final circular altitude 35781.34857 km: delta-v 2.457038 km/s at
+departure, 1.478187 km/s at arrival, total 3.935224 km/s, transfer time 315.4027 min.
+Take each tolerance from the digits the book prints and from how a delta-v error of half a printed digit
+propagates to the checked quantity; state it beside the assertion.
+"""
+accept = [
+  "Hohmann, Vallado 6-1: from the initial circular orbit, apply the first delta-v along +T (Axes::Rtn), propagate half the transfer period with kepler::propagate, and the radius is the final radius; apply the second along +T and to_keplerian gives the final radius as semi-major axis and an eccentricity of zero, each within its stated tolerance",
+  "the transfer time pi sqrt(a_t^3 / mu) matches the printed 315.4027 min to the printed digits",
+  "rtn_to_inertial: for r along +x and v along +y it is the identity; proptest over elliptical states: columns are orthonormal with determinant +1, column R is r/|r| and column N is (r x v)/|r x v|, to 1e-12",
+  "Axes::Inertial adds delta_v to the velocity exactly and leaves position, epoch and frame unchanged",
+  "a normal (+N) burn dv on a circular orbit of speed v gives speed sqrt(v^2 + dv^2) and changes inclination by atan(dv / v), to 1e-12 relative",
+  "a prograde burn dv at speed v changes the specific energy by v dv + dv^2 / 2, to 1e-12 relative (proptest)",
+  "errors: a state one nanosecond from the maneuver epoch is Err(EpochMismatch) for both axes; a rectilinear state (v parallel to r) is Err(DegenerateOrbit) with Axes::Rtn and Ok with Axes::Inertial",
+  "cargo xtask verify passes on task/T-0018",
+]

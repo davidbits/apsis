@@ -1,0 +1,24 @@
+title = "Impulsive maneuver in apsis-core"
+agent = "implementer"
+owns = ["crates/apsis-core/src/maneuver.rs", "crates/apsis-core/src/lib.rs"]
+max_lines = 100
+tests = "T-0018"
+goal = """
+Implement the impulsive maneuver in a new module `crates/apsis-core/src/maneuver.rs` against the reference
+tests in `crates/apsis-core/tests/maneuver.rs`, which task T-0018 wrote and you cannot edit. Start your branch
+on those tests as the `worker-report` skill says. The public API is exactly the stub
+`tasks/T-0019.stub/crates/apsis-core/src/maneuver.rs`: keep every item, derive and doc comment, drop its
+`#![allow(..)]` line and stub wording, and replace the `unimplemented!()` bodies. In `lib.rs` add only
+`pub mod maneuver;`, keeping the list sorted.
+
+Decided: R = r/|r|, N = (r x v)/|r x v|, T = N x R; the matrix columns are R, T, N. `apply` requires
+`state.epoch == self.epoch` exactly, checked before anything else; it returns `DegenerateOrbit` only for
+`Axes::Rtn` when r x v is exactly zero. Mass, finite burns and scheduling are later tasks: add nothing else.
+If a reference test looks wrong, report `BLOCKED` with the test name and your evidence.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/maneuver.rs passes, unmodified",
+  "the public API equals the stub item for item, and lib.rs gains exactly one line",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0019",
+]
