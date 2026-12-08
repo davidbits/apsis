@@ -14,7 +14,8 @@ description: The lead's build loop - choose the next task, route it to the right
    Independent tasks go out in one message so they run in parallel.
 5. When a worker reports `DONE`, run `simplifier`, then `reviewer`, plus `numerics-validator` for any physical
    model, each with the prompt `Task <id>. Worktree <absolute path>.` and nothing else.
-   Skip `simplifier` when the branch adds no Rust (an ADR or other docs-only task).
+   Run `simplifier` only when the branch adds more than 150 Rust lines or needed its `max_lines` raised: on
+   smaller branches written to a tight limit it found one line in six runs.
    Send `CHANGES` or `INVALID` findings back to the original worker with SendMessage.
 6. Merge (`merge-train`), update `docs/plan.md`, commit it, and go to 1.
 
