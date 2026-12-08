@@ -1,0 +1,43 @@
+title = "Add the UTC boundary parser and formatter to apsis-core"
+agent = "implementer"
+owns = ["Cargo.toml", "crates/apsis-core/Cargo.toml", "crates/apsis-core/src/time.rs", "crates/apsis-core/tests/time.rs"]
+max_lines = 130
+goal = """
+UTC enters and leaves Apsis only as text at a boundary; inside, every epoch is a `hifitime::Epoch` in
+`TimeScale::ET` (NAIF's TDB). Build that boundary in `crates/apsis-core/src/time.rs`. Read
+`docs/adr/0003-ephemeris-frames-time.md` (the traps in its Why section) and `docs/adr/0005-support-crates.md`.
+
+Root `Cargo.toml`: add exactly these lines to `[workspace.dependencies]`, keeping the list sorted:
+
+    approx = "=0.5.1"
+    proptest = "=1.12.0"
+    thiserror = "=2.0.21"
+
+`crates/apsis-core/Cargo.toml`: `thiserror` under `[dependencies]`; `approx` and `proptest` under
+`[dev-dependencies]`; all with `workspace = true`.
+
+Public API, exactly:
+
+    pub enum TimeError { LeapSecond, Invalid(String) }      // derives Debug, PartialEq, thiserror::Error
+    pub fn parse_utc(text: &str) -> Result<Epoch, TimeError>
+    pub fn format_utc(epoch: Epoch) -> String
+
+The one text format, in and out, is `YYYY-MM-DDThh:mm:ss[.fraction]Z`; `format_utc` always writes nine
+fractional digits. `parse_utc` returns an epoch in `TimeScale::ET`; it returns `LeapSecond` when the seconds
+field is 60 (hifitime would silently read it as 59) and `Invalid` for anything else that is not the format,
+including a missing `Z`. Never subtract UTC-scale epochs and never use hifitime `TimeScale::TDB` (6.9 us off
+SPICE). Add nothing else: no re-exports, no UT1, no other scales.
+
+Reference values for `tests/time.rs` are SPICE `str2et` with `naif0012.tls` (CSPICE N0067, recorded by the
+ADR 0003 prototype): cite that beside them. The file needs a `//!` line: the gate checks docs in test crates.
+"""
+accept = [
+  "parse_utc(\"2000-01-01T12:00:00Z\") has to_et_seconds() = 64.183927285 within 1e-8 s",
+  "parse_utc(\"2016-12-31T23:59:59Z\") = 536500867.183929801 and parse_utc(\"2017-01-01T00:00:00Z\") = 536500869.183929801 ET seconds, each within 1e-6 s (f64 spacing there is 6e-8 s): two seconds apart across the leap second",
+  "parse_utc(\"2016-12-31T23:59:60Z\") is Err(TimeError::LeapSecond)",
+  "parse_utc without the trailing Z, with a UTC offset, or with garbage is Err(TimeError::Invalid(_)), as one table-driven test",
+  "every epoch parse_utc returns has time_scale == TimeScale::ET",
+  "proptest over UTC dates from 1972 to 2100 with millisecond fractions and seconds 0 to 59: parsing format_utc(parse_utc(s)) gives an epoch within 1 ns of parse_utc(s)",
+  "cargo xtask mutants reports no missed mutant, or the report names each equivalent one",
+  "cargo xtask verify passes on task/T-0007",
+]
