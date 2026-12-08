@@ -53,20 +53,19 @@ The lead keeps this file current: update it after every merge.
   `$APSIS_DATA_DIR`, else the XDG cache; `dataset::locate` verifies on every call and never downloads; only
   `cargo xtask fetch` uses the network; data tests are `#[ignore = "dataset: <name>"]` and read
   `APSIS_DATASET_<NAME>`, which the gate sets.
+- T-0014: `force::{Segment, ForceModel, PointMass}` and the `propagator` module stub.
 - Tooling: stacked test and model tasks (`tests = "<id>"` in the model contract); the first task to use a
   dependency adds it to the workspace, because the gate rejects unused ones.
 
 ## In progress
 
-- T-0014 (`implementer`): `force` module from ADR 0006 (`Segment`, `ForceModel`, `PointMass`), and the
-  `propagator` module stub.
 - T-0015 (`implementer`): start `crates/apsis-io` with `datasets.toml` and `dataset::locate` (ADR 0007). It owns
   the root `Cargo.toml`: the numerical integration model, which adds `differential-equations`, starts after it
   merges (two branches changing `Cargo.lock` cannot both rebase).
 
 ## Next
 
-- After T-0014: numerical integration (`propagator` module of ADR 0006: RK4, DOPRI5, DOP853, `Propagator`,
+- Numerical integration (`propagator` module of ADR 0006: RK4, DOPRI5, DOP853, `Propagator`,
   checkpoint, dense output) as a stacked pair (`test-author`, then `numerics-engineer`); it adds
   `differential-equations` =0.7.1 with feature `nalgebra`. The contract must cover: the last step cut to land on
   `dt`, `max_steps`, backward propagation, restore bit-identical to an uninterrupted run. Then the impulsive
@@ -112,7 +111,7 @@ Decisions first, then the first vertical slice, then the rest of the core.
 - [x] Analytical two-body propagation (T-0010, T-0011).
 - [ ] Numerical integration: fixed-step RK4 and adaptive Dormand-Prince behind one propagator interface.
       Reference: convergence order against the Kepler solution.
-- [ ] Composable force models as traits; point-mass gravity first (ADR 0006; T-0014).
+- [x] Composable force models as traits; point-mass gravity first (ADR 0006; T-0014).
 - [ ] Impulsive maneuver. Reference: Hohmann transfer delta-v, Vallado.
 - [ ] Scenario loading from TOML with a versioned schema.
 - [ ] Trajectory export: CSV and a versioned binary format.
