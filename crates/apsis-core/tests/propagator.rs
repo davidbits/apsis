@@ -50,7 +50,7 @@ fn period(a: f64) -> f64 {
 }
 
 fn run(s: &CartesianState, method: Method, dt: f64) -> CartesianState {
-    propagate(s, &forces(MU), &integrator(method), dt).unwrap()
+    propagate(s, &forces(MU), &integrator(method), dt).expect("valid configuration")
 }
 
 fn miss(got: &CartesianState, want: &CartesianState) -> f64 {
@@ -70,7 +70,7 @@ fn energy(s: &CartesianState) -> f64 {
 }
 
 fn finish(mut p: Propagator<'_>) -> CartesianState {
-    while !p.step().unwrap() {}
+    while !p.step().expect("within max_steps") {}
     p.state()
 }
 
@@ -175,8 +175,8 @@ fn dop853_dense_output_matches_kepler_and_rejects_outside_times() {
         let t0 = p.checkpoint().t;
         let done = p.step().unwrap();
         let t1 = p.checkpoint().t;
-        let mid = p.interpolate((t0 + t1) / 2.0).unwrap();
-        let want = kepler::propagate(&s, MU, (t0 + t1) / 2.0).to_vector();
+        let mid = p.interpolate(f64::midpoint(t0, t1)).unwrap();
+        let want = kepler::propagate(&s, MU, f64::midpoint(t0, t1)).to_vector();
         // 1e-3 m: the contract's bound for the 7th-order interpolant at 1e-12.
         assert!((mid - want).fixed_rows::<3>(0).norm() < 1e-3, "step ending at {t1}");
         assert_eq!(p.interpolate(t1 + 1.0), Err(PropagationError::OutsideStep));
