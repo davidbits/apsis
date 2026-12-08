@@ -60,22 +60,20 @@ The lead keeps this file current: update it after every merge.
 ## In progress
 
 - T-0015 (`implementer`): start `crates/apsis-io` with `datasets.toml` and `dataset::locate` (ADR 0007). It owns
-  the root `Cargo.toml`: the numerical integration model, which adds `differential-equations`, starts after it
-  merges (two branches changing `Cargo.lock` cannot both rebase).
+  the root `Cargo.toml`.
+- T-0016 (`test-author`) then T-0017 (`numerics-engineer`, `tests = "T-0016"`): the `propagator` module of ADR
+  0006 (RK4, DOPRI5, DOP853, `Propagator`, checkpoint, dense output). T-0017 adds `differential-equations` and
+  so starts only after T-0015 has merged (two branches changing `Cargo.lock` cannot both rebase); rebase
+  `task/T-0016` onto `main` first. Merge with `cargo xtask merge T-0017`.
 
 ## Next
 
-- Numerical integration (`propagator` module of ADR 0006: RK4, DOPRI5, DOP853, `Propagator`,
-  checkpoint, dense output) as a stacked pair (`test-author`, then `numerics-engineer`); it adds
-  `differential-equations` =0.7.1 with feature `nalgebra`. The contract must cover: the last step cut to land on
-  `dt`, `max_steps`, backward propagation, restore bit-identical to an uninterrupted run. Then the impulsive
-  maneuver pair.
-- Dataset management per ADR 0007, in order: (1) `mechanic`/`implementer`: scaffold `crates/apsis-io` with
-  `datasets.toml` and `dataset::locate` (adds `sha2` =0.10.9, `toml`); (2) the lead, in `xtask`: `cargo xtask
-  fetch` (`ureq` =3.6.0 without defaults, `rustls` =0.23.48 with `ring`, `rustls-native-certs` =0.8.5), the test
-  step sets `APSIS_DATASET_<NAME>` and runs ignored tests when every dataset verifies, `verify` and `merge` fetch
-  first. Then ephemerides and reference frames through `anise`; their first test re-checks Earth to Moon
-  against SPICE with the pinned `de440s.bsp`, because the ADR 0003 scratch directory also held a truncated copy.
+- The lead, in `xtask`, after T-0015 (ADR 0007): `cargo xtask fetch` (`ureq` =3.6.0 without defaults, `rustls`
+  =0.23.48 with `ring`, `rustls-native-certs` =0.8.5); the test step sets `APSIS_DATASET_<NAME>` and runs ignored
+  tests when every dataset verifies; `verify` and `merge` fetch first.
+- Then ephemerides and reference frames through `anise`; their first test re-checks Earth to Moon against
+  SPICE with the pinned `de440s.bsp`, because the ADR 0003 scratch directory also held a truncated copy.
+- Impulsive maneuver pair (Hohmann delta-v, Vallado), after T-0017.
 
 ## Lessons for contracts
 
