@@ -5,8 +5,10 @@ description: The lead's build loop - choose the next task, route it to the right
 # Dispatch loop
 
 1. Read `docs/plan.md`. Pick every unblocked item whose owned paths are disjoint from the others.
-2. Prepare `main` so workers need no shared files: add dependencies to `[workspace.dependencies]`,
-   place new crates in `layers.toml`, then commit. Dependencies need an ADR (`library-first`).
+2. Prepare `main` so workers need no shared files: place new crates in `layers.toml`, then commit.
+   A new dependency needs an ADR (`library-first`). Do not add it on `main`: the gate rejects a workspace
+   dependency no crate uses. The first task that uses it owns the root `Cargo.toml` as well, and its contract
+   gives the exact `[workspace.dependencies]` lines to add.
 3. Write and commit one contract per task (`task-contract`).
 4. Spawn the contract's agent with the prompt `Task <id>. Read tasks/<id>.toml and carry it out.` and nothing else.
    Independent tasks go out in one message so they run in parallel.
@@ -38,7 +40,8 @@ on a decision, make the decision, amend the contract and resume it; if it failed
   alone: `cargo xtask merge <model id>` lands both.
 - If the model worker reports a reference test as wrong, send it to the test worker, never to the model worker.
 - Never run two tasks whose `owns` overlap. Never let a worker edit `layers.toml` or tooling.
-- The root `Cargo.toml` is yours, with one exception: the first crate under a new top-level directory
-  (such as `apps/`) owns it too, to add the `members` glob, because the glob fails until the directory exists.
+- The root `Cargo.toml` is yours, with two exceptions, each spelled out line by line in the contract: the first
+  task to use a new dependency adds it, and the first crate under a new top-level directory (such as `apps/`)
+  adds the `members` glob, because the glob fails until the directory exists. One open task at a time owns it.
 - Read `.claude/ledger.jsonl` after each task. A task that cost far more than its peers was specified badly: fix the contract style, not the agent.
 - When an agent makes a mistake a check could have caught, apply `retro` before continuing.

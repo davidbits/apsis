@@ -12,8 +12,9 @@ Before writing a non-trivial algorithm, parser or data structure:
 3. Licence must pass `deny.toml`: MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0. GPL, LGPL and AGPL are out.
 4. Prove the candidate with a prototype against a reference value before committing to it.
 
-Workers never add a dependency themselves: report `BLOCKED` with the candidate. The lead adds it to
-`[workspace.dependencies]` with an exact version once an ADR exists.
+Workers never choose a dependency themselves: report `BLOCKED` with the candidate. Once an ADR exists, the
+lead writes the exact `[workspace.dependencies]` line, with an exact version, into the contract of the first
+task that uses it.
 
 ## ADR template
 
