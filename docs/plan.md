@@ -56,16 +56,17 @@ The lead keeps this file current: update it after every merge.
 - T-0014: `force::{Segment, ForceModel, PointMass}` and the `propagator` module stub.
 - T-0015: `crates/apsis-io` with `datasets.toml` (`de440s`, `naif0012`) and `dataset::{manifest, cache_dir,
   locate}`; `sha2` and `toml` pinned. No network code; the download is `xtask` work, still open.
+- T-0016 and T-0017: `propagator::{propagate, Propagator, Method, Integrator, Checkpoint, PropagationError}` on
+  `differential-equations` =0.7.1: RK4, DOPRI5, DOP853, dense output over the last step, checkpoint and
+  bit-identical restore, the last step landing on `dt` exactly. Validated against `kepler::propagate`. Known
+  limits: every crate error, including its stiffness abort, maps to `StepSizeUnderflow`; `restore` starts a
+  fresh `max_steps` budget, because `Checkpoint` (t, y, h) carries no step count.
 - Tooling: stacked test and model tasks (`tests = "<id>"` in the model contract); the first task to use a
   dependency adds it to the workspace, because the gate rejects unused ones.
 
 ## In progress
 
-- T-0016 (`test-author`, reviewed) and T-0017 (`numerics-engineer`, `tests = "T-0016"`, running): the
-  `propagator` module of ADR 0006. T-0017 adds `differential-equations`. When it reports: rebase `task/T-0017`
-  onto `task/T-0016`, run the gate and `cargo xtask mutants` in its worktree, then `reviewer` and
-  `numerics-validator` (ask it to rule on every missed mutant and on the test author's own Rk4 step estimates),
-  then `cargo xtask merge T-0017`.
+Nothing is dispatched. Start with the first item under Next.
 
 ## Next
 
@@ -74,7 +75,7 @@ The lead keeps this file current: update it after every merge.
   tests when every dataset verifies; `verify` and `merge` fetch first.
 - Then ephemerides and reference frames through `anise`; their first test re-checks Earth to Moon against
   SPICE with the pinned `de440s.bsp`, because the ADR 0003 scratch directory also held a truncated copy.
-- Impulsive maneuver pair (Hohmann delta-v, Vallado), after T-0017.
+- Impulsive maneuver pair (Hohmann delta-v, Vallado): unblocked, in `apsis-core`.
 
 ## Lessons for contracts
 
@@ -84,6 +85,10 @@ The lead keeps this file current: update it after every merge.
   mutants that need a new reference test go to the test worker.
 - State singular-case and threshold conventions in both contracts; the T-0009 worker had to invent one.
 - One concern per dependency ADR: T-0004 covered five and hit the turn limit.
+- Tell test authors, who cannot run clippy: no `unwrap` outside `#[test]` functions (use `expect` in helpers),
+  `f64::midpoint` for midpoints, reference literals as printed.
+- `simplifier` once deleted an acceptance assertion from a stacked task's reference tests; its definition now
+  forbids that and ends with `cargo xtask verify`. Still check its diff touches only the model's files.
 - Size `max_lines` from the public API, not the logic: every public field and function needs a doc line, and
   each acceptance test is about ten lines. Three contracts in a row were set too low and had to be raised.
 - Iterative solvers go to `numerics-engineer`, not `implementer`. Their contracts name the hard regions (near
@@ -110,8 +115,7 @@ Decisions first, then the first vertical slice, then the rest of the core.
       the boundary parser rejects second 60 (hifitime reads it as 59); no arithmetic on UTC-scale epochs.
 - [ ] Reference frames: barycentric, body-centred inertial, body-fixed, orbital (RTN, LVLH). Reference: SPICE.
 - [x] Analytical two-body propagation (T-0010, T-0011).
-- [ ] Numerical integration: fixed-step RK4 and adaptive Dormand-Prince behind one propagator interface.
-      Reference: convergence order against the Kepler solution.
+- [x] Numerical integration: RK4, DOPRI5 and DOP853 behind one propagator interface (T-0016, T-0017).
 - [x] Composable force models as traits; point-mass gravity first (ADR 0006; T-0014).
 - [ ] Impulsive maneuver. Reference: Hohmann transfer delta-v, Vallado.
 - [ ] Scenario loading from TOML with a versioned schema.
