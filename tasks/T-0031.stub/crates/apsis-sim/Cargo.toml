@@ -1,0 +1,18 @@
+[package]
+name = "apsis-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+apsis-core = { path = "../apsis-core" }
+hifitime.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+nalgebra.workspace = true
