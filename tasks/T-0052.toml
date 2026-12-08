@@ -1,0 +1,29 @@
+title = "Lambert solver in apsis-core"
+agent = "numerics-engineer"
+owns = ["crates/apsis-core/src/lambert.rs", "crates/apsis-core/src/lib.rs"]
+max_lines = 270
+tests = "T-0051"
+goal = """
+Implement the Lambert solver of ADR 0014 as the new module `crates/apsis-core/src/lambert.rs`, against the
+reference tests in `crates/apsis-core/tests/lambert.rs`, which task T-0051 wrote and you cannot edit. Start
+your branch on those tests as the `worker-report` skill says. Read `docs/adr/0014-lambert-targeting.md`: its
+Decision paragraph (Izzo 2015 with the stated departures: lambda and sigma from the transfer angle, the
+raised initial guess, the guarded Householder steps, the stopping rule and the 15-iteration cap, Battin's series
+only at zero revolutions) and its rules paragraph are the specification, to the letter. The public API is
+exactly the stub `tasks/T-0052.stub/crates/apsis-core/src/lambert.rs`, with its doc comments and derives; in
+`lib.rs` add only `pub mod lambert;`, keeping the list sorted.
+
+Everything is SI (ADR 0004). The architect's prototype of this solver is at
+`/home/davidyoung/claude-scratch/apsis-T-0045/proto/` (not merged, not reviewed): read it for the departures
+from the paper, then write the module to house style rather than copying it. Hard regions the ADR measured,
+which the tests cover: within 1e-12 rad of 0 and 180 degrees, the exact parabolic time, near-coincident
+points, fast hyperbolas. Unit tests in the file cover only what the reference tests cannot reach (private
+helpers such as the time-of-flight function and its derivatives). If a reference test looks wrong, report
+`BLOCKED` with the test name and your evidence.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/lambert.rs passes, unmodified",
+  "the public API is exactly the stub's, and lib.rs gains exactly one line",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0052",
+]

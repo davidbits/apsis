@@ -1,0 +1,42 @@
+title = "Reference tests for Lambert targeting"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/lambert.rs"]
+max_lines = 260
+goal = """
+Write the tests that define correct for the Lambert solver that task T-0052 will add as
+`crates/apsis-core/src/lambert.rs`. The specification is `docs/adr/0014-lambert-targeting.md` (the rules
+paragraph and the measured accuracies with the tolerances it derives); the exact API is the stub
+`tasks/T-0052.stub/crates/apsis-core/src/lambert.rs`. `cargo xtask verify` compiles and lints your test against
+the stub; the tests cannot run until T-0052 exists. Read `crates/apsis-core/src/kepler.rs` and
+`crates/apsis-core/tests/kepler.rs` for house style. Test crates: `apsis-core`, `hifitime`, `nalgebra`, `approx`,
+`proptest`. The file needs a `//!` line; write reference literals as printed, no digit-group underscores.
+
+References, all independent of the solver:
+1. Published cases, one table: Vallado 4e Example 7-5, Curtis 3e Example 5.2, Battin Example 7.12, the GMAT
+   hyperbolic case (retrograde only: ADR 0014 found the prograde one inconsistent), Der Astrodynamics 102 I and
+   II, Der 2011 Examples 1 and 2a at 0, 1 and 2 revolutions on both branches. The lamberthub test files that
+   collect them (`tests/test_all_solvers.py`, `test_multirev_solvers.py`, `test_robust_solvers.py`) are cloned at
+   `/home/davidyoung/claude-scratch/apsis-T-0045/lamberthub/`; take every number from there or from the book,
+   never from the prototype beside it, and name the source of each row. Mind units: the sources are in km and
+   km/s, Apsis is SI. Tolerances per ADR 0014: Der velocities 1e-8 relative (2e-6 for the two cases it names),
+   textbook cases at their printed precision, each stated in the row.
+2. Round trip: `kepler::propagate` from (r1, v1) over `tof` arrives at r2 and with v2, for every published
+   case and for a property test over random geometry. Tolerance 1e-8 |r2| at zero revolutions (the limit is
+   `kepler::propagate` on fast hyperbolas, ADR 0014) and 1e-11 |r2| at one or more.
+Decided conventions to test, from the ADR's rules: `Prograde` gives (r1 x v1).z >= 0 and `Retrograde` < 0;
+`LongPeriod` has the larger |v1| of the two branches; `tof` <= 0 or NaN is `NonPositiveTime`; the collinear
+threshold `|r1 x r2| <= 1e-15 |r1| |r2|` is `Collinear`, as are a zero and a NaN position; `tof` below the
+minimum for the revolution count is `BelowMinimumTime` with the ADR's Der value (5 h geometry, M = 1:
+28755.16 s, to its printed precision). Property tests run with a fixed seed, so every hard region is an
+explicit row too: 1e-3, 1e-8 and 1e-12 rad from 0 and from 180 degrees, a hyperbolic and a near-parabolic
+transfer, a retrograde transfer, radii ratio above 6.
+"""
+accept = [
+  "published cases: one table with a source per row, v1 and v2 within the row's stated tolerance, covering every case listed in the goal including both branches at 1 and 2 revolutions",
+  "round trip through kepler::propagate for every published row and the hard-region rows: position within 1e-8 |r2| at zero revolutions and 1e-11 |r2| otherwise, and velocity equal to v2 to a stated tolerance",
+  "property test: random r1, r2 (radii 6600 to 42000 km, any plane), tof 0.01 to 1 period, both motions, round trip within 1e-8 |r2|; the sign of (r1 x v1).z matches the motion",
+  "branches: at 1 revolution on the Der 2011 geometry, LongPeriod has the larger |v1|, and both round-trip",
+  "errors, one table: tof 0, negative and NaN; parallel, antiparallel, zero and NaN positions; tof below the minimum at M = 1 gives BelowMinimumTime with minimum within 0.01 s of 28755.16",
+  "determinism: the same call twice returns == transfers",
+  "cargo xtask verify passes on task/T-0051",
+]
