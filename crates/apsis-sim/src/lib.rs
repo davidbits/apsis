@@ -1,4 +1,4 @@
-//! Simulation clock, event schedule and world (ADR 0011, 0013).
+//! Simulation clock, event schedule, world, run and run snapshots (ADR 0011, 0013, 0015, 0019).
 //! ```
 //! assert!(apsis_sim::schedule::Schedule::new(vec![]).events().is_empty());
 //! ```
