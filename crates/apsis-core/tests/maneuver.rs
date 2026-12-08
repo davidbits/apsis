@@ -49,8 +49,9 @@ fn hohmann_matches_vallado_6_1() {
     assert_relative_eq!(apoapsis.position.norm(), r2, max_relative = 7.3e-7);
     let end = burn(&apoapsis, Vector3::new(0.0, dv2, 0.0), Axes::Rtn);
     let k = to_keplerian(&end, MU);
-    // The coast ends at apoapsis, so there is no radial term. The apoapsis speed moves 1.1e-3 m/s with the 31 m error above, so the arrival speed error is at most
-    // 1.6e-3 m/s: da = 2 r2^2 v dv / mu = 2.74e4 m per m/s gives 44 m (1.05e-6 of r2), and e = dv / v is 5.2e-7.
+    // The coast ends at apoapsis, so there is no radial term. The apoapsis speed moves 1.1e-3 m/s with the 31 m
+    // error above, so the arrival speed error is at most 1.6e-3 m/s: da = 2 r2^2 v dv / mu = 2.74e4 m per m/s
+    // gives 44 m (1.05e-6 of r2), and e = dv / v is 5.2e-7.
     assert_relative_eq!(k.semi_major_axis, r2, max_relative = 1.1e-6);
     assert_abs_diff_eq!(k.eccentricity, 0.0, epsilon = 5.2e-7);
 }
