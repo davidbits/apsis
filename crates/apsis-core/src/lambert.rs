@@ -85,9 +85,9 @@ pub fn solve(
     let lambda = sign * (r1n * r2n).sqrt() * half.cos() / s;
     let sigma = 2.0 * (r1n * r2n).sqrt() * half.sin() / c;
     let ih = sign * h.normalize();
-    // Non-dimensional time T = sqrt(2 mu / s^3) tof; ADR 0014 caps the iterations at 15.
+    // Non-dimensional time T = sqrt(2 mu / s^3) tof.
     let scale = (2.0 * mu / s.powi(3)).sqrt();
-    let x = find_x(lambda, scale * tof, revolutions, 15).map_err(|e| match e {
+    let x = find_x(lambda, scale * tof, revolutions, revolutions.cap()).map_err(|e| match e {
         Some(t_min) => LambertError::BelowMinimumTime { minimum: t_min / scale },
         None => LambertError::NoConvergence,
     })?;
@@ -104,21 +104,73 @@ pub fn solve(
     })
 }
 
-/// Root of `T(x) = t` in `cap` iterations, Izzo section 3. Errs with `Some(least T)` below it, else `None`.
+impl Revolutions {
+    fn count(self) -> u32 {
+        match self {
+            Self::Zero => 0,
+            Self::LongPeriod(m) | Self::ShortPeriod(m) => m.get(),
+        }
+    }
+
+    /// Iteration cap: ADR 0014's at M = 0; at M = 1 to 5, lambda in (-1, 1), the iteration took at most 18.
+    fn cap(self) -> u32 {
+        if self == Self::Zero { 15 } else { 30 }
+    }
+}
+
+/// Root of `T(x) = t` on its branch's side of `x_min` (ADR 0017); errs `Some(T_min)` below it, else `None`.
 fn find_x(lambda: f64, t: f64, revolutions: Revolutions, cap: u32) -> Result<f64, Option<f64>> {
-    let m = match revolutions {
-        Revolutions::Zero => 0,
-        Revolutions::LongPeriod(m) | Revolutions::ShortPeriod(m) => m.get(),
-    };
-    let t00 = lambda.acos() + lambda * (1.0 - lambda * lambda).sqrt();
-    let t1 = 2.0 / 3.0 * (1.0 - lambda.powi(3));
-    let t_min = if m == 0 { 0.0 } else { minimum_time(lambda, m) };
-    if t < t_min {
+    let m = revolutions.count();
+    let (x_min, t_min) = if m == 0 { (0.0, 0.0) } else { minimum_time(lambda, m) };
+    // 2 eps: tof equal to the reported minimum comes back through two roundings by the time scale.
+    if t < t_min * (1.0 - 2.0 * f64::EPSILON) {
         return Err(Some(t_min));
     }
-    // Initial guesses, Izzo 2015 eqs. 30 and 31; eq. 31's (k^(2/3) - 1) / (k^(2/3) + 1) is tanh(ln(k) / 3).
+    // A bracket on the root, narrowed by the sign of T(x) - t: T rises with x on the long branch only.
+    let rising = matches!(revolutions, Revolutions::LongPeriod(_));
+    let (mut lo, mut hi) = match revolutions {
+        Revolutions::Zero => (-1.0, f64::INFINITY),
+        Revolutions::LongPeriod(_) => (x_min, 1.0),
+        Revolutions::ShortPeriod(_) => (-1.0, x_min),
+    };
+    let x0 = guess(lambda, t, revolutions);
+    let mut x = if lo < x0 && x0 < hi { x0 } else { lo.midpoint(hi) };
+    // Izzo 2015 section 5: 1e-5 suffices at zero revolutions, 1e-8 above.
+    let tol = if m == 0 { 1e-5 } else { 1e-8 };
+    for _ in 0..cap {
+        let [tx, d1, d2, d3] = time_and_derivatives(x, lambda, m);
+        let delta = tx - t;
+        let step = delta * (d1 * d1 - delta * d2 / 2.0)
+            / (d1 * (d1 * d1 - delta * d2) + d3 * delta * delta / 6.0);
+        // At x = 1 the derivatives are 0/0; T falls as x grows. The move off is not a converged step.
+        if !step.is_finite() {
+            x += 1e-9 * delta.signum();
+            continue;
+        }
+        (lo, hi) = if (delta > 0.0) == rising { (lo, x) } else { (x, hi) };
+        // Relative to 1 + x: near x = -1 (a >> s) a small absolute step can still be far from the root.
+        let small = tol * (1.0 + x).min(1.0);
+        // A larger step out of the bracket bisects it instead (ADR 0017), or doubles 1 + x while unbounded.
+        let next = match x - step {
+            n if (lo <= n && n <= hi) || (n - x).abs() < small => n,
+            _ if hi.is_finite() => lo.midpoint(hi),
+            _ => 2.0 * x + 1.0,
+        };
+        if (next - x).abs() < small {
+            return Ok(next.clamp(lo, hi));
+        }
+        x = next;
+    }
+    Err(None)
+}
+
+/// Izzo 2015 initial guesses, eqs. 30 and 31; eq. 31's (k^(2/3) - 1) / (k^(2/3) + 1) is tanh(ln(k) / 3).
+fn guess(lambda: f64, t: f64, revolutions: Revolutions) -> f64 {
+    let m = f64::from(revolutions.count());
+    let t00 = lambda.acos() + lambda * (1.0 - lambda * lambda).sqrt();
+    let t1 = 2.0 / 3.0 * (1.0 - lambda.powi(3));
     let multi = |k: f64| (k.ln() / 3.0).tanh();
-    let mut x = match revolutions {
+    match revolutions {
         Revolutions::Zero if t >= t00 => {
             let izzo = (t00 / t).powf(2.0 / 3.0) - 1.0;
             // T(x) <= pi (1 - x^2)^-1.5 for lambda >= 0 puts the root left of x_a.
@@ -127,48 +179,28 @@ fn find_x(lambda: f64, t: f64, revolutions: Revolutions, cap: u32) -> Result<f64
         }
         Revolutions::Zero if t < t1 => 2.5 * t1 * (t1 - t) / (t * (1.0 - lambda.powi(5))) + 1.0,
         Revolutions::Zero => (t / t00).powf(LN_2 / (t1 / t00).ln()) - 1.0,
-        Revolutions::LongPeriod(_) => multi(8.0 * t / (f64::from(m) * PI)),
-        Revolutions::ShortPeriod(_) => multi((f64::from(m) + 1.0) * PI / (8.0 * t)),
-    };
-    // Izzo 2015 section 5: 1e-5 suffices at zero revolutions, 1e-8 above.
-    let tol = if m == 0 { 1e-5 } else { 1e-8 };
-    for _ in 0..cap {
-        let [tx, d1, d2, d3] = time_and_derivatives(x, lambda, m);
-        let delta = tx - t;
-        let step = delta * (d1 * d1 - delta * d2 / 2.0)
-            / (d1 * (d1 * d1 - delta * d2) + d3 * delta * delta / 6.0);
-        // At x = 1 the derivatives are 0/0. T falls as x grows; the move off is no Householder step, so it
-        // does not count towards the stopping rule.
-        if !step.is_finite() {
-            x += 1e-9 * delta.signum();
-            continue;
-        }
-        let next = match x - step {
-            n if n <= -1.0 => x.midpoint(-1.0),
-            n if m > 0 && n >= 1.0 => x.midpoint(1.0),
-            n => n,
-        };
-        // Relative to 1 + x: near x = -1 (a >> s) a small absolute step can still be far from the root.
-        if (next - x).abs() < tol * (1.0 + x).min(1.0) {
-            return Ok(next);
-        }
-        x = next;
+        Revolutions::LongPeriod(_) => multi(8.0 * t / (m * PI)),
+        Revolutions::ShortPeriod(_) => multi((m + 1.0) * PI / (8.0 * t)),
     }
-    Err(None)
 }
 
-/// Least `T` at `m >= 1` revolutions: Halley iteration on `dT/dx = 0` from `x = 0`, Izzo 2015 section 3.
-fn minimum_time(lambda: f64, m: u32) -> f64 {
-    let mut x = 0.0_f64;
-    for _ in 0..12 {
+/// `(x_min, T_min)` at `m >= 1`, where `dT/dx = 0`: Halley from `x = 0` (Izzo 2015 section 3) in a bracket on
+/// the sign of `dT/dx`, bisecting when a step leaves it (ADR 0017); 44 bisections of (-1, 1) reach 1e-13.
+fn minimum_time(lambda: f64, m: u32) -> (f64, f64) {
+    let (mut lo, mut hi, mut x) = (-1.0_f64, 1.0_f64, 0.0_f64);
+    for _ in 0..100 {
         let [_, d1, d2, d3] = time_and_derivatives(x, lambda, m);
-        let step = d1 * d2 / (d2 * d2 - d1 * d3 / 2.0);
-        x -= step;
-        if step.abs() < 1e-13 {
+        (lo, hi) = if d1 < 0.0 { (x, hi) } else { (lo, x) };
+        let previous = x;
+        x = match x - d1 * d2 / (d2 * d2 - d1 * d3 / 2.0) {
+            n if lo < n && n < hi => n,
+            _ => lo.midpoint(hi),
+        };
+        if (x - previous).abs() < 1e-13 {
             break;
         }
     }
-    tof(x, lambda, m)
+    (x, tof(x, lambda, m))
 }
 
 /// Non-dimensional time of flight at `x` after `m` revolutions: Battin's series within 0.01 of the parabola
@@ -188,7 +220,7 @@ fn tof(x: f64, lambda: f64, m: u32) -> f64 {
 }
 
 /// Gauss hypergeometric `2F1(3, 1; 5/2; z)` by its series in Horner form. Within 0.01 of the parabola
-/// `|z| <= (1 - lambda)^2 / 200 <= 0.02`, so 12 terms leave under 1e-21.
+/// `|z| <= 0.0201` (reached at lambda = -1), so 12 terms leave a tail under 1e-21.
 fn hypergeometric(z: f64) -> f64 {
     (0..12).rev().map(f64::from).fold(1.0, |sum, j| 1.0 + (3.0 + j) / (2.5 + j) * z * sum)
 }
@@ -242,7 +274,7 @@ mod tests {
     fn guesses_converge_within_the_measured_iterations() {
         let n = NonZeroU32::MIN;
         for lambda in LAMBDAS {
-            let t_min = minimum_time(lambda, 1);
+            let t_min = minimum_time(lambda, 1).1;
             let zero = [1e-3, 0.05, 0.6, tof(1.0, lambda, 0), 1.5, 3.0, 1e3].map(|t| (Zero, t, 3));
             let multi = [1.0001, 1.5, 10.0].map(|f| f * t_min);
             let [long, short] = [LongPeriod(n), ShortPeriod(n)].map(|r| multi.map(|t| (r, t, 7)));
@@ -264,6 +296,54 @@ mod tests {
                     assert_relative_eq!(mid[k + 1], central, max_relative = 1e-6);
                 }
             }
+        }
+    }
+
+    /// `T_min` against a golden-section search on T alone, 200 steps: T is flat at `x_min`, so 1e-12 is rounding.
+    #[test]
+    fn minimum_time_matches_a_golden_section_search() {
+        let g = (5.0_f64.sqrt() - 1.0) / 2.0;
+        let lambdas =
+            [-0.9999, -0.9992, -0.9981, -0.9962, -0.9886, -0.945, -0.5, 0.0, 0.5, 0.99, 0.9999];
+        for lambda in lambdas {
+            for m in 1..=5 {
+                let (mut a, mut b) = (-1.0 + 1e-12, 1.0 - 1e-12_f64);
+                for _ in 0..200 {
+                    let (c, d) = (b - g * (b - a), a + g * (b - a));
+                    (a, b) = if tof(c, lambda, m) < tof(d, lambda, m) { (a, d) } else { (c, b) };
+                }
+                let golden = tof(a.midpoint(b), lambda, m);
+                assert_relative_eq!(minimum_time(lambda, m).1, golden, max_relative = 1e-12);
+            }
+        }
+    }
+
+    /// Rows where the T-0052 review showed a mutated guess, stop rule, bracket or minimum time fails: each root
+    /// solves T(x) = t to 1e-12 relative, rounding in T, and at M >= 1 lies on its branch's side of `x_min`.
+    #[test]
+    fn hard_roots_solve_t_on_their_branch() {
+        let (long, short) = (LongPeriod(NonZeroU32::MIN), ShortPeriod(NonZeroU32::MIN));
+        let t_min = |lambda| minimum_time(lambda, 1).1;
+        let rows = [
+            (0.55, 10f64.powf(-0.25), Zero),
+            (-0.95, 1.53993, Zero),
+            (0.99, 0.42170, Zero),
+            (0.0, t_min(0.0), long),
+            (0.5, t_min(0.5), short),
+            (0.85, 1000.0, Zero),
+            (0.99944, 10.0, Zero),
+            (0.96838, 4.8697e-4, Zero),
+            (0.99684, 1e-4, Zero),
+            (0.99982, 1.0001 * t_min(0.99982), short),
+            (-0.99438, 1.0001 * t_min(-0.99438), short),
+            (-0.95, 2.0 / 3.0 * (1.0 + 0.95_f64.powi(3)), Zero),
+            (0.99, 10f64.sqrt(), Zero),
+            (0.0, 1e4, Zero),
+        ];
+        for (lambda, t, r) in rows {
+            let x = find_x(lambda, t, r, r.cap()).unwrap_or_else(|e| panic!("{t} {r:?}: {e:?}"));
+            assert_relative_eq!(tof(x, lambda, r.count()), t, max_relative = 1e-12);
+            assert!(r == Zero || (x >= minimum_time(lambda, 1).0) == (r == long), "{t} {r:?}: {x}");
         }
     }
 }
