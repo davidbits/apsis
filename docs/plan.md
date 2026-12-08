@@ -76,23 +76,34 @@ The lead keeps this file current: update it after every merge.
   pair built against a stub: the one test defect (a tolerance that omitted the coast-timing term) surfaced when
   the model ran, not before.
 
+- ADRs 0008 to 0011 (T-0020 to T-0023): ephemeris and frame API (`Ephemeris`, GM from the pinned `gm_de440.tpc`,
+  `ThirdBody`, J2000 axes only until the Phase 3 BPC; `anise` is bit-identical to CSPICE on the full pinned
+  `de440s.bsp`, which settles the truncated-kernel doubt), scenario schema 1, trajectory formats (`csv` =1.4.0;
+  binary with `std`, not `postcard`), clock, schedule and run loop.
+- T-0024: `apsis-sim` crate with `clock::ClockMode::release_at` and `schedule::{Event, Schedule}`.
+- T-0027, T-0028: `apsis-io::trajectory`, CSV and binary write and read, bit-exact round trip.
+- T-0029: `gm_de440` pinned in the manifest and fetched.
+
 ## In progress
 
-- T-0020 to T-0023, architect, ADRs 0008 to 0011: ephemeris and frame API, scenario schema, trajectory export
-  formats, simulation clock with scheduler and events.
+- T-0025, T-0026 (stub `tasks/T-0026.stub/`): `time::format_utc` labelled the last 36 s before each leap second
+  one second early, a `hifitime` 4.3.2 defect (leap table keyed by UTC, looked up with TAI). Second round: the
+  validator found the fix printed second 60 at the 10 s step of 1972-01-01; tests now cover it.
+- T-0030, T-0031: run loop `apsis-sim::run` (tests written; model with `numerics-engineer`).
+- T-0032, T-0033: `apsis-core::ephemeris` through `anise` (owns the root `Cargo.toml`).
+- T-0034, T-0035: `apsis-io::scenario` and `scenarios/leo-24h.toml`.
 
 ## Next
 
-Each waits on its ADR. Only one open task may own the root `Cargo.toml`, so the dependency-adding tasks
-(`anise`, the export crates, `clap`, `criterion`) go out one at a time.
+Only one open task may own the root `Cargo.toml`: the dependency-adding tasks (`clap`, `criterion`) go out one
+at a time, after T-0033.
 
-- Ephemeris pair in `apsis-core` (ADR 0008, adds `anise`); its first test re-checks Earth to Moon against SPICE
-  with the pinned `de440s.bsp`, because the ADR 0003 scratch directory also held a truncated copy. Then the
-  third-body force and the N-body pair, then frame changes.
-- `apsis-sim` scaffold (mechanic), then clock, scheduler and run loop (ADR 0011).
-- Scenario loading (ADR 0009) and trajectory export (ADR 0010) in `apsis-io`.
-- Lead writes the CLI ADR (`clap`, `criterion`); `apps/apsis-cli` scaffold; `apsis run` and `apsis validate`.
+- Third-body force (`force::ThirdBody`, ADR 0008) and the N-body reference pair, after T-0033. Reference: an
+  independent propagation (GMAT or Orekit) or SPICE-derived trajectory; decide in the test contract.
+- Lead writes the CLI ADR (`clap`, `criterion`); `apps/apsis-cli` with `apsis run` and `apsis validate`, after the
+  run loop and scenario loading.
 - First vertical slice as the CLI's end-to-end test; Criterion benchmarks in `apsis-core/benches`.
+- LVLH beside RTN (ADR 0008) when its first consumer needs it; ecliptic and body-fixed axes are Phase 3.
 
 ## Lessons for contracts
 
@@ -111,6 +122,11 @@ Each waits on its ADR. Only one open task may own the root `Cargo.toml`, so the 
   not. Ask the validator to judge each one.
 - proptest writes regressions beside the test file (`tests/<name>.proptest-regressions`), not in
   `proptest-regressions/`; with the fixed seed, pin a found failure as an explicit case instead.
+
+- Before touching a worker's worktree, confirm the worker has reported and `git status` there is clean: a lead
+  `git reset --hard` discarded a fix the worker had just re-applied.
+- Exact equality on epochs built by ET arithmetic cannot hold across a scale change: an epoch is whole
+  nanoseconds and the scale offset is not. Time tests assert text-to-text identity, or 1 ns.
 
 ## Roadmap
 
@@ -270,7 +286,7 @@ continuously predicts its future state.
 | `differential-equations` | Chosen in ADR 0002, pinned =0.7.1, Apache-2.0. Built-in events are too coarse. |
 | `ode_solvers` | Rejected: DOP853 is first order on time-dependent equations (issue #44); no events. |
 | `anise` | Chosen in ADR 0003, pinned =0.10.6, MPL-2.0, no default features. Re-evaluate 1.0 on release. |
-| `hifitime` | Chosen in ADR 0003, pinned =4.3.2, MPL-2.0. |
+| `hifitime` | Chosen in ADR 0003, pinned =4.3.2, MPL-2.0. Defect: TAI to UTC applies each leap second about 36 s early; worked around in `time::format_utc`. Re-check on upgrade. |
 | `satkit` | Rejected as an owner in ADR 0003 (own time type, implicit downloads). Still a candidate for
   NRLMSISE-00 and SGP4; gravity to degree and order 70 only. |
 | `nyx-space` | AGPL-3.0: banned in `deny.toml`. |
