@@ -1,0 +1,42 @@
+title = "The run over a world"
+agent = "implementer"
+owns = [
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/schedule.rs",
+  "apps/apsis-cli/src/lib.rs",
+]
+max_lines = 230
+tests = "T-0056"
+goal = """
+Make `apsis_sim::run` advance a `World` of several spacecraft, as ADR 0015 decides
+(`docs/adr/0015-run-over-a-world.md`: read it and ADR 0011), against the reference tests in
+`crates/apsis-sim/tests/run.rs`, which task T-0056 rewrote and you cannot edit. Start your branch on those
+tests as the `worker-report` skill says. The public API is exactly the stubs
+`tasks/T-0057.stub/crates/apsis-sim/src/{run,schedule}.rs`, with their doc comments and derives.
+
+Decided, beyond the ADR text:
+- One private `Track` per spacecraft holds today's per-run state (propagator, its `SpacecraftCheckpoint`, its
+  own events in schedule order). Keep today's segment, landing and sample logic per track unchanged, so a
+  one-spacecraft world is bit-identical to today's run: `apps/apsis-cli/tests/slice.rs` passes untouched.
+- A track's segment ends only at its own spacecraft's next event epoch or at `end`. Tracks advance serially in
+  id order.
+- Each segment's propagator gets `mass = dry_mass + propellant_mass` and `thrust = None`; nothing writes
+  `propellant_mass` or the configuration. Finite burns (`Event::Burn`, ADR 0016) are the next task: add
+  nothing for them.
+- `next_sample` writes each orbit into the run's `World` and lends its `WorldState`; `finish` consumes the run
+  and returns the `World` at `end`.
+- `InvalidPlan` cases are those in the stub's doc comment.
+- The CLI (`fn run` in `apps/apsis-cli/src/lib.rs`): the stub `tasks/T-0057.stub/apps/apsis-cli/src/lib.rs` is
+  the intended call site (one spacecraft named by the scenario file stem, `dry_mass` 1.0 kg until the schema
+  carries masses, `propellant_mass` 0.0, spacecraft 0's orbit written as today); use it, simplified where you
+  can. The CLI's output and the trajectory formats do not change. Update the unit tests in `schedule.rs` for
+  the new `Event`.
+If a reference test looks wrong, report `BLOCKED` with the test name and your evidence.
+"""
+accept = [
+  "every test in crates/apsis-sim/tests/run.rs passes, unmodified",
+  "apps/apsis-cli/tests/slice.rs and the CLI unit and doc tests pass untouched",
+  "the public API of run.rs and schedule.rs is exactly the stubs'",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0057",
+]
