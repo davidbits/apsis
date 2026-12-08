@@ -236,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn newton_converges_from_any_start_before_the_cap() {
+    fn newton_converges_within_20_iterations_from_any_start() {
         let period = TAU * (2e7_f64.powi(3) / MU).sqrt();
         let near_periods = [-2.0, -1.0, 1.0, 2.0]
             .into_iter()
@@ -249,11 +249,11 @@ mod tests {
         ];
         for (a, e, nu, dt) in cases.into_iter().chain(near_periods) {
             let arc = Arc::new(&orbit(a, e, nu), MU, dt);
-            let (chi, iterations) = arc.solve(arc.guess());
-            assert!(iterations < MAX_ITERATIONS, "{a} {e} {nu} {dt}");
-            for start in [0.0, -chi, 0.01 * chi, 100.0 * chi] {
+            let chi = arc.solve(arc.guess()).0;
+            for start in [arc.guess(), 0.0, -chi, 0.01 * chi, 100.0 * chi] {
                 let (got, iterations) = arc.solve(start);
-                assert!(iterations < MAX_ITERATIONS, "{a} {e} {nu} {dt} {start}");
+                // Newton does the work: bisection alone needs about 50 halvings to reach f64 precision.
+                assert!(iterations <= 20, "{a} {e} {nu} {dt} {start}");
                 // F carries rounding of about 100 eps of its largest term.
                 assert_relative_eq!(got, chi, max_relative = 1e-12);
             }
