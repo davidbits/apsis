@@ -5,6 +5,7 @@
 
 use crate::state::CartesianState;
 use hifitime::Unit;
+use std::f64::consts::TAU;
 
 /// Newton iteration cap; convergence takes a handful of steps from the initial guess.
 const MAX_ITERATIONS: usize = 100;
@@ -33,6 +34,9 @@ pub fn propagate(state: &CartesianState, mu: f64, dt: f64) -> CartesianState {
     let (rn0, sqrt_mu) = (r0.norm(), mu.sqrt());
     let rv = r0.dot(&v0) / sqrt_mu;
     let alpha = 2.0 / rn0 - v0.norm_squared() / mu;
+    let epoch = state.epoch + dt * Unit::Second;
+    // On an ellipse whole periods change nothing; dropping them keeps chi small and the sums accurate.
+    let dt = if alpha > 0.0 { dt % (TAU / (sqrt_mu * alpha.powf(1.5))) } else { dt };
     let mut chi = if alpha > 0.0 {
         sqrt_mu * dt * alpha
     } else {
@@ -59,12 +63,7 @@ pub fn propagate(state: &CartesianState, mu: f64, dt: f64) -> CartesianState {
     let g = dt - chi.powi(3) * c3 / sqrt_mu;
     let f_dot = sqrt_mu * chi * (z * c3 - 1.0) / (r * rn0);
     let g_dot = 1.0 - chi * chi * c2 / r;
-    CartesianState {
-        epoch: state.epoch + dt * Unit::Second,
-        position: f * r0 + g * v0,
-        velocity: f_dot * r0 + g_dot * v0,
-        ..*state
-    }
+    CartesianState { epoch, position: f * r0 + g * v0, velocity: f_dot * r0 + g_dot * v0, ..*state }
 }
 
 #[cfg(test)]
