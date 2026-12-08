@@ -7,7 +7,7 @@
 use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftId, World, WorldState};
 use apsis_core::force::{ForceModel, Segment};
-use apsis_core::maneuver::ManeuverError;
+use apsis_core::maneuver::{ManeuverError, Thrust};
 use apsis_core::propagator::{Checkpoint, Integrator, PropagationError, Propagator};
 use apsis_core::state::CartesianState;
 use hifitime::{Duration, Epoch};
@@ -33,18 +33,22 @@ pub struct Plan {
 pub struct SpacecraftCheckpoint {
     /// The current integration segment.
     pub segment: Segment,
-    /// Where the current segment ends: this spacecraft's next event epoch or the plan's end.
+    /// Where the current segment ends: this spacecraft's next event epoch, the stop of its active burn or
+    /// the plan's end, whichever is first.
     pub segment_end: Epoch,
     /// The propagator checkpoint from before its current step; `resume` retakes that step.
     pub step_start: Checkpoint,
     /// Index, among this spacecraft's own events in schedule order, of the next to apply.
     pub next_event: usize,
+    /// When the active burn stops, fixed when it started; `None` while coasting.
+    pub burn_stop: Option<Epoch>,
 }
 
 /// Where a run is: enough, with its `Plan`, to continue bit-identically.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunCheckpoint {
-    /// The world state at the last sample, or the plan's before any.
+    /// The world state at the last sample, or the plan's before any. Propellant is as of the end of each
+    /// spacecraft's last thrusting segment, not of the sample.
     pub world: WorldState,
     /// One track per spacecraft, in id order.
     pub spacecraft: Vec<SpacecraftCheckpoint>,
@@ -56,8 +60,9 @@ pub struct RunCheckpoint {
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum RunError {
     /// The end is before the start, the output interval is not positive, an event is outside the run or
-    /// names a spacecraft not in the world, the world is empty, its orbit epochs differ, or the forces or a
-    /// resumed checkpoint do not have one entry per spacecraft.
+    /// names a spacecraft not in the world, the world is empty, its orbit epochs differ, the forces or a
+    /// resumed checkpoint do not have one entry per spacecraft, two burns of one spacecraft overlap, or a
+    /// burn names a spacecraft whose dry mass is not positive.
     #[error("invalid plan")]
     InvalidPlan,
     /// The propagator failed.
@@ -91,13 +96,16 @@ fn segment_at(
     end: Epoch,
     s: &CartesianState,
     mass: f64,
+    burn: Option<(Thrust, Epoch)>,
     next_event: usize,
 ) -> SpacecraftCheckpoint {
+    let burn_stop = burn.map(|b| b.1);
     SpacecraftCheckpoint {
-        segment: Segment { epoch: s.epoch, frame: s.frame, mass, thrust: None },
-        segment_end: events.get(next_event).map_or(end, Event::epoch),
+        segment: Segment { epoch: s.epoch, frame: s.frame, mass, thrust: burn.map(|b| b.0) },
+        segment_end: events.get(next_event).map_or(end, Event::epoch).min(burn_stop.unwrap_or(end)),
         step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 },
         next_event,
+        burn_stop,
     }
 }
 
@@ -112,17 +120,42 @@ fn restore<'a>(
 
 impl Track<'_> {
     /// The state at `epoch`, after the events at or before it; `epoch` is at or after every earlier request.
-    fn state_at(&mut self, plan: &Plan, epoch: Epoch) -> Result<CartesianState, RunError> {
-        // A pending event is at `segment_end`, which it ends; without one the segment runs to `plan.end`.
-        while epoch >= self.at.segment_end && self.at.next_event < self.events.len() {
+    /// `propellant` is the spacecraft's, written at the end of each thrusting segment.
+    fn state_at(
+        &mut self,
+        plan: &Plan,
+        epoch: Epoch,
+        dry_mass: f64,
+        propellant: &mut f64,
+    ) -> Result<CartesianState, RunError> {
+        // A boundary is a pending event or the end of a thrusting segment of positive length.
+        while epoch >= self.at.segment_end
+            && (self.at.next_event < self.events.len()
+                || (self.at.segment.thrust.is_some()
+                    && self.at.segment.epoch < self.at.segment_end))
+        {
             let mut s = self.in_segment(self.at.segment_end)?;
+            let seg = self.at.segment;
+            if let Some(t) = seg.thrust {
+                let dt = (self.at.segment_end - seg.epoch).to_seconds();
+                *propellant = (*propellant - t.mass_flow() * dt).max(0.0);
+            }
+            let mut burn =
+                (self.at.burn_stop.filter(|&e| e > s.epoch)).zip(seg.thrust).map(|(e, t)| (t, e));
             while let Some(e) = self.events.get(self.at.next_event).filter(|e| e.epoch() == s.epoch)
             {
-                s = e.apply(&s)?;
+                match e {
+                    Event::Maneuver(_, m) => s = m.apply(&s)?,
+                    Event::Burn(_, b) => {
+                        burn = Some(b.stop(*propellant))
+                            .filter(|&e| e > s.epoch)
+                            .map(|e| (b.thrust, e));
+                    }
+                }
                 self.at.next_event += 1;
             }
-            let mass = self.at.segment.mass;
-            self.at = segment_at(&self.events, plan.end, &s, mass, self.at.next_event);
+            let mass = dry_mass + *propellant;
+            self.at = segment_at(&self.events, plan.end, &s, mass, burn, self.at.next_event);
             self.propagator = restore(plan, self.forces, &self.at)?;
         }
         self.in_segment(epoch)
@@ -192,10 +225,17 @@ impl<'a> Run<'a> {
                     .filter(|e| e.spacecraft().0 as usize == i)
                     .copied()
                     .collect();
+                let burns: Vec<_> = (events.iter())
+                    .filter_map(|e| if let Event::Burn(_, b) = e { Some(b) } else { None })
+                    .collect();
+                let overlap = burns.windows(2).any(|w| w[1].start < w[0].start + w[0].duration);
+                if overlap || (!burns.is_empty() && config[i].dry_mass <= 0.0) {
+                    return Err(RunError::InvalidPlan);
+                }
                 let at = tracked.as_ref().map_or_else(
                     || {
                         let mass = config[i].dry_mass + orbits[i].propellant_mass;
-                        segment_at(&events, plan.end, &orbits[i].orbit, mass, 0)
+                        segment_at(&events, plan.end, &orbits[i].orbit, mass, None, 0)
                     },
                     |t| t[i],
                 );
@@ -244,9 +284,9 @@ impl<'a> Run<'a> {
     /// Writes every spacecraft's orbit at `epoch` into the world, tracks in id order.
     fn advance(&mut self, epoch: Epoch) -> Result<(), RunError> {
         for (id, track) in (0..).map(SpacecraftId).zip(&mut self.tracks) {
-            let orbit = track.state_at(&self.plan, epoch)?;
+            let dry_mass = self.world.config()[id.0 as usize].dry_mass;
             if let Some(s) = self.world.spacecraft_mut(id) {
-                s.orbit = orbit;
+                s.orbit = track.state_at(&self.plan, epoch, dry_mass, &mut s.propellant_mass)?;
             }
         }
         Ok(())

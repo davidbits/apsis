@@ -1,8 +1,7 @@
 //! Time-ordered events applied to a run (ADR 0011), each naming its spacecraft (ADR 0015).
 
 use crate::world::SpacecraftId;
-use apsis_core::maneuver::{ImpulsiveManeuver, ManeuverError};
-use apsis_core::state::CartesianState;
+use apsis_core::maneuver::{FiniteBurn, ImpulsiveManeuver};
 use hifitime::Epoch;
 use serde::{Deserialize, Serialize};
 
@@ -11,27 +10,25 @@ use serde::{Deserialize, Serialize};
 pub enum Event {
     /// An impulsive burn of that spacecraft.
     Maneuver(SpacecraftId, ImpulsiveManeuver),
+    /// A finite burn of that spacecraft, starting at its `start`.
+    Burn(SpacecraftId, FiniteBurn),
 }
 
 impl Event {
-    /// When the event happens.
+    /// When the event happens: a maneuver's epoch, a burn's start.
     #[must_use]
     pub fn epoch(&self) -> Epoch {
-        let Self::Maneuver(_, m) = self;
-        m.epoch
+        match self {
+            Self::Maneuver(_, m) => m.epoch,
+            Self::Burn(_, b) => b.start,
+        }
     }
 
     /// The spacecraft the event happens to.
     #[must_use]
     pub fn spacecraft(&self) -> SpacecraftId {
-        let Self::Maneuver(id, _) = self;
+        let (Self::Maneuver(id, _) | Self::Burn(id, _)) = self;
         *id
-    }
-
-    /// The state just after the event; `s` must be at its epoch.
-    pub fn apply(&self, s: &CartesianState) -> Result<CartesianState, ManeuverError> {
-        let Self::Maneuver(_, m) = self;
-        m.apply(s)
     }
 }
 
@@ -56,18 +53,13 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apsis_core::{frame::FrameId, maneuver::Axes};
+    use apsis_core::maneuver::{Axes, Thrust};
+    use hifitime::Unit;
 
     fn burn(t: f64, dv: f64) -> Event {
         let (epoch, delta_v) = (Epoch::from_et_seconds(t), [dv, 0.0, 0.0].into());
         let m = ImpulsiveManeuver { epoch, delta_v, axes: Axes::Inertial };
         Event::Maneuver(SpacecraftId(0), m)
-    }
-
-    fn state(t: f64, vx: f64) -> CartesianState {
-        let (epoch, frame) = (Epoch::from_et_seconds(t), FrameId::EARTH_J2000);
-        let (position, velocity) = ([7.0e6, 0.0, 0.0], [vx, 7.5e3, 0.0]);
-        CartesianState { epoch, frame, position: position.into(), velocity: velocity.into() }
     }
 
     #[test]
@@ -77,11 +69,12 @@ mod tests {
     }
 
     #[test]
-    fn apply_and_epoch_forward_to_the_maneuver() {
+    fn epoch_and_spacecraft_forward_to_the_maneuver_and_the_burn() {
         let e = burn(10.0, 2.0);
-        assert_eq!(e.epoch(), Epoch::from_et_seconds(10.0));
-        assert_eq!(e.spacecraft(), SpacecraftId(0));
-        assert_eq!(e.apply(&state(10.0, 0.0)), Ok(state(10.0, 2.0)));
-        assert_eq!(e.apply(&state(11.0, 0.0)), Err(ManeuverError::EpochMismatch));
+        assert_eq!((e.epoch(), e.spacecraft()), (Epoch::from_et_seconds(10.0), SpacecraftId(0)));
+        let thrust = Thrust { force: [1.0, 0.0, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
+        let (start, duration) = (Epoch::from_et_seconds(30.0), 5 * Unit::Second);
+        let b = Event::Burn(SpacecraftId(3), FiniteBurn { start, duration, thrust });
+        assert_eq!((b.epoch(), b.spacecraft()), (start, SpacecraftId(3)));
     }
 }
