@@ -2,7 +2,7 @@
 //!
 //! UTC exists only as text at the boundary; inside, every epoch is a [`TimeScale::ET`] epoch (ADR 0003).
 
-use hifitime::{Epoch, TimeScale};
+use hifitime::{Duration, Epoch, TimeScale, TimeUnits};
 
 /// Why a UTC string was refused.
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -43,9 +43,28 @@ pub fn parse_utc(text: &str) -> Result<Epoch, TimeError> {
         .map_err(|_| invalid())
 }
 
-/// Formats an epoch as UTC `YYYY-MM-DDThh:mm:ss.nnnnnnnnnZ`.
+/// Formats an epoch as UTC `YYYY-MM-DDThh:mm:ss.nnnnnnnnnZ`; an inserted leap second prints as second 60.
+///
+/// Labels before 1972-01-01T00:00:00 UTC follow `hifitime`'s IERS-only table and are not true UTC (up to
+/// about 9.9 s off; the last 10 s of 1971 repeat).
 #[must_use]
 pub fn format_utc(epoch: Epoch) -> String {
-    let (y, mo, d, h, mi, s, ns) = epoch.to_gregorian_utc();
-    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{ns:09}Z")
+    let offset = |t: Duration| {
+        Epoch::from_duration(t, TimeScale::TAI).leap_seconds(true).map(Duration::from_seconds)
+    };
+    // hifitime 4.3.2 looks its UTC-keyed leap table up with the TAI value, so TAI to UTC
+    // switches early; look up again at `tai - offset`.
+    let tai = epoch.to_duration_in_time_scale(TimeScale::TAI);
+    let (utc, leap) = match offset(tai).and_then(|o| offset(tai - o)) {
+        // A UTC label that already crosses into an offset one second larger is the inserted second.
+        Some(true_offset) => {
+            let utc = tai - true_offset;
+            (utc, offset(utc) == Some(true_offset + 1.seconds()))
+        }
+        None => (epoch.to_duration_in_time_scale(TimeScale::UTC), false),
+    };
+    let (y, mo, d, h, mi, s, ns) =
+        Epoch::from_duration(if leap { utc - 1.seconds() } else { utc }, TimeScale::UTC)
+            .to_gregorian_utc();
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{:02}.{ns:09}Z", u8::from(leap) + s)
 }
