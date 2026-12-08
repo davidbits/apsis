@@ -28,7 +28,8 @@ fn write_scenario(name: &str, text: &str) -> anyhow::Result<PathBuf> {
 
 /// Runs `apsis run <scenario> --out <out> [extra]` in process; returns what it printed.
 fn run(scenario: &Path, out: &Path, extra: &[&str]) -> anyhow::Result<Vec<u8>> {
-    let mut args: Vec<OsString> = vec!["apsis".into(), "run".into(), scenario.into(), "--out".into(), out.into()];
+    let mut args: Vec<OsString> =
+        vec!["apsis".into(), "run".into(), scenario.into(), "--out".into(), out.into()];
     args.extend(extra.iter().map(OsString::from));
     let mut stdout = vec![];
     apsis_cli::execute(args, &mut stdout)?;
@@ -42,7 +43,8 @@ fn reference(s: &scenario::Scenario, epoch: Epoch) -> anyhow::Result<State> {
         ..kepler::propagate(from, s.mu, (to - from.epoch).to_seconds())
     };
     let burn = s.maneuvers[0];
-    let before = if epoch >= burn.epoch { burn.apply(&coast(&s.initial, burn.epoch))? } else { s.initial };
+    let before =
+        if epoch >= burn.epoch { burn.apply(&coast(&s.initial, burn.epoch))? } else { s.initial };
     Ok(coast(&before, epoch))
 }
 
@@ -60,20 +62,28 @@ fn binary(args: &[&str]) -> anyhow::Result<std::process::Output> {
 }
 
 #[test]
-fn csv_run_matches_the_chained_kepler_reference_and_the_burn_is_in_its_sample() -> anyhow::Result<()> {
+fn csv_run_matches_the_chained_kepler_reference_and_the_burn_is_in_its_sample() -> anyhow::Result<()>
+{
     let (path, out) = (Path::new(SCENARIO), tmp("csv_run.csv"));
     run(path, &out, &[])?;
     let (s, got) = (scenario::load(path)?, samples(&out)?);
     assert_eq!(got.len(), 1441);
     for (k, g) in (0..).zip(&got) {
-        assert_eq!((g.epoch, g.frame.centre, g.frame.orientation), (s.initial.epoch + 60 * k * Unit::Second, 399, 1));
+        assert_eq!(
+            (g.epoch, g.frame.centre, g.frame.orientation),
+            (s.initial.epoch + 60 * k * Unit::Second, 399, 1)
+        );
         let want = reference(&s, g.epoch)?;
         assert!((g.position - want.position).norm() < POSITION_TOL, "position {k}");
         assert!((g.velocity - want.velocity).norm() < VELOCITY_TOL, "velocity {k}");
     }
-    // The burn is at 18:00:00, sample 360: the 10 m/s is already in it, with no coast for gravity to bend it.
-    assert_eq!(got[360].epoch, s.maneuvers[0].epoch);
-    let unburnt = kepler::propagate(&s.initial, s.mu, 360.0 * 60.0);
+    // ADR 0009: the UTC burn lands 5.9 us before sample 360, so that sample already holds the 10 m/s,
+    // and gravity bends it by only n^2 dv t = 6e-11 m/s over the coast.
+    let burn = s.maneuvers[0].epoch;
+    assert!(got[359].epoch < burn && burn < got[360].epoch);
+    assert!(got[360].epoch - burn < 10 * Unit::Microsecond);
+    let unburnt =
+        kepler::propagate(&s.initial, s.mu, (got[360].epoch - s.initial.epoch).to_seconds());
     assert!(((got[360].velocity - unburnt.velocity).norm() - 10.0).abs() < VELOCITY_TOL);
     Ok(())
 }
@@ -101,7 +111,8 @@ fn two_runs_give_identical_files_and_stdout_that_names_the_sample_count() -> any
 fn pacing_does_not_change_the_output() -> anyhow::Result<()> {
     let short = write_scenario("short_pacing.toml", SHORT)?;
     let [fast, paced] = ["pace_fast", "pace_slow"].map(|n| tmp(&format!("{n}.csv")));
-    let (out_fast, out_paced) = (run(&short, &fast, &[])?, run(&short, &paced, &["--speed", "1000"])?);
+    let (out_fast, out_paced) =
+        (run(&short, &fast, &[])?, run(&short, &paced, &["--speed", "1000"])?);
     assert_eq!(fs::read(fast)?, fs::read(paced)?);
     assert_eq!(out_fast, out_paced);
     Ok(())
