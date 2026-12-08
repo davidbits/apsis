@@ -66,3 +66,23 @@ pub fn propagate(state: &CartesianState, mu: f64, dt: f64) -> CartesianState {
         ..*state
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_relative_eq;
+
+    #[test]
+    fn stumpff_series_matches_closed_forms_near_zero() {
+        // Closed forms of Vallado 4e eq. 2-37 evaluated at z = +-0.005 (error ~1e-14 from cancellation).
+        for (z, c2, c3) in [
+            (0.0, 0.5, 1.0 / 6.0),
+            (0.005, 0.499_791_701_385_8, 0.166_625_004_959_98),
+            (-0.005, 0.500_208_368_058_66, 0.166_708_338_293_98),
+        ] {
+            let (got2, got3) = stumpff(z);
+            assert_relative_eq!(got2, c2, max_relative = 1e-11);
+            assert_relative_eq!(got3, c3, max_relative = 1e-11);
+        }
+    }
+}
