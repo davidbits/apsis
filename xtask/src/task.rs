@@ -27,15 +27,66 @@ fn load(dir: &Path, id: &str) -> Result<Task> {
     Ok(toml::from_str(&text)?)
 }
 
-/// Whether an open model task is stacked on `id`: until it is done, the tests of `id` cannot compile.
-fn awaits_model(dir: &Path, id: &str) -> Result<bool> {
+/// The open model task stacked on `id`, if any: until it is done, the tests of `id` cannot run.
+fn model_of(dir: &Path, id: &str) -> Result<Option<String>> {
     for entry in fs::read_dir(dir.join("tasks"))? {
-        let task: Task = toml::from_str(&fs::read_to_string(entry?.path())?)?;
-        if task.tests.as_deref() == Some(id) {
-            return Ok(true);
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "toml") {
+            let task: Task = toml::from_str(&fs::read_to_string(&path)?)?;
+            if task.tests.as_deref() == Some(id) {
+                return Ok(path.file_stem().map(|stem| stem.to_string_lossy().into_owned()));
+            }
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// Fails if any of the `changed` files is outside the paths the task owns.
+fn in_scope(id: &str, task: &Task, changed: &str) -> Result<()> {
+    let mut owns = GlobSetBuilder::new();
+    for pattern in &task.owns {
+        owns.add(Glob::new(pattern)?);
+    }
+    let owns = owns.build()?;
+    let stray: Vec<&str> =
+        changed.lines().filter(|f| *f != "Cargo.lock" && !owns.is_match(f)).collect();
+    ensure!(
+        stray.is_empty(),
+        "FAIL scope: outside the paths owned by task {id} ({:?}): {stray:?}. \
+         Revert those changes and report the need to the lead.",
+        task.owns
+    );
+    Ok(())
+}
+
+/// Lints tests whose model is not written yet, against the model's stub: the files under
+/// `tasks/<model>.stub/` are laid over the tree for the clippy run and then taken away again.
+fn lint_against_stub(dir: &Path, model: &str) -> Result<()> {
+    let stub = format!("tasks/{model}.stub/");
+    let files = git(dir, &["ls-files", &stub])?;
+    ensure!(
+        !files.is_empty(),
+        "FAIL stub: {stub} is missing. The lead commits the model's signatures there so these tests can be linted."
+    );
+    let overlaid: Vec<&str> = files.lines().filter_map(|f| f.strip_prefix(&stub)).collect();
+    for file in &overlaid {
+        let target = dir.join(file);
+        fs::create_dir_all(target.parent().context("stub file has no parent")?)?;
+        fs::copy(dir.join(&stub).join(file), target)?;
+    }
+    let lint = check::step(
+        dir,
+        "clippy",
+        &["cargo", "clippy", "--all-targets", "--workspace", "--", "-D", "warnings"],
+    );
+    for file in overlaid.iter().copied().chain(["Cargo.lock"]) {
+        if git(dir, &["checkout", "HEAD", "--", file]).is_err() {
+            fs::remove_file(dir.join(file))?;
+        }
+    }
+    lint?;
+    println!("ok   clippy (tests against the stub of {model})");
+    Ok(())
 }
 
 /// Sums the Rust lines added by a `git diff --numstat` selection.
@@ -50,6 +101,10 @@ pub fn staged(root: &Path) -> Result<()> {
         added <= MAX_COMMIT_LINES,
         "FAIL size: commit adds {added} Rust lines (limit {MAX_COMMIT_LINES}). Split it into atomic commits."
     );
+    // A commit is the one place every edit passes through, whichever tool made it.
+    if let Some(id) = git(root, &["branch", "--show-current"])?.strip_prefix("task/") {
+        in_scope(id, &load(root, id)?, &git(root, &["diff", "--cached", "--name-only"])?)?;
+    }
     Ok(())
 }
 
@@ -65,20 +120,7 @@ pub fn verify(dir: &Path) -> Result<()> {
     let dirty = git(dir, &["status", "--porcelain"])?;
     ensure!(dirty.is_empty(), "FAIL clean: commit or discard these changes:\n{dirty}");
 
-    let mut owns = GlobSetBuilder::new();
-    for pattern in &task.owns {
-        owns.add(Glob::new(pattern)?);
-    }
-    let owns = owns.build()?;
-    let changed = git(dir, &["diff", "--name-only", &format!("{base}...HEAD")])?;
-    let stray: Vec<&str> =
-        changed.lines().filter(|f| *f != "Cargo.lock" && !owns.is_match(f)).collect();
-    ensure!(
-        stray.is_empty(),
-        "FAIL scope: outside the paths owned by task {id} ({:?}): {stray:?}. \
-         Revert those changes and report the need to the lead.",
-        task.owns
-    );
+    in_scope(id, &task, &git(dir, &["diff", "--name-only", &format!("{base}...HEAD")])?)?;
 
     let added = added_rust_lines(dir, &[&format!("{base}...HEAD")])?;
     ensure!(
@@ -90,7 +132,13 @@ pub fn verify(dir: &Path) -> Result<()> {
     let lint = Command::new("committed").arg(format!("{base}..HEAD")).current_dir(dir).output()?;
     ensure!(lint.status.success(), "FAIL commits:\n{}", String::from_utf8_lossy(&lint.stdout));
 
-    check::run(dir, None, !awaits_model(dir, id)?)
+    match model_of(dir, id)? {
+        None => check::run(dir, None, true),
+        Some(model) => {
+            check::run(dir, None, false)?;
+            lint_against_stub(dir, &model)
+        }
+    }
 }
 
 /// Mutates the Rust code this branch changed; fails if the tests miss a mutant.
@@ -141,6 +189,7 @@ pub fn merge(root: &Path, id: &str) -> Result<()> {
         git(root, &["worktree", "remove", worktree])?;
         git(root, &["branch", "-d", &format!("task/{id}")])?;
         git(root, &["rm", "--quiet", &format!("tasks/{id}.toml")])?;
+        git(root, &["rm", "-r", "--quiet", "--ignore-unmatch", &format!("tasks/{id}.stub")])?;
     }
     // Claude Code leaves one `worktree-agent-*` branch per subagent worktree.
     for stale in git(root, &["branch", "--merged", "main", "--list", "worktree-agent-*"])?.lines() {

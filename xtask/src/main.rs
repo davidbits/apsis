@@ -18,7 +18,7 @@ enum Cli {
         #[arg(short, long)]
         package: Option<String>,
     },
-    /// Reject a staged commit that adds too many Rust lines.
+    /// Reject a staged commit that adds too many Rust lines or leaves the task's owned paths.
     Staged,
     /// Verify the current task branch: scope, size, commit messages, clean tree, gate.
     Verify,
