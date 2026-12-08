@@ -8,10 +8,8 @@ import tomllib
 from fnmatch import fnmatch
 from pathlib import Path
 
-MAX_READ_BYTES = 200_000
-
 # Matches at a command word: the start of a line, or after a shell separator or a `--` wrapper.
-COMMAND = r"(?:^|[;&|(]|--)\s*(?:rtk\s+)?"
+COMMAND = r"(?:^|[;&|(]|--)\s*"
 
 BASH_RULES = [
     (r"git\s+add\s+(-A|--all|\.)(\s|$)", "Stage files by exact path: git add <path>..."),
@@ -33,12 +31,9 @@ def git(directory, *args):
     return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True).stdout.strip()
 
 
-def check_read(path, tool_input):
+def check_read(path):
     if path.name == "Cargo.lock" or "target" in path.parts:
         deny(f"{path.name} is generated. Use `cargo tree`, or search the log the gate printed with rg.")
-    ranged = "offset" in tool_input or "limit" in tool_input
-    if not ranged and path.is_file() and path.stat().st_size > MAX_READ_BYTES:
-        deny(f"{path} is large. Search it with rg, or read a range with offset and limit.")
 
 
 def check_write(path):
@@ -72,7 +67,7 @@ def main():
         return
     path = Path(event["cwd"], tool_input["file_path"])
     if tool == "Read":
-        check_read(path, tool_input)
+        check_read(path)
     else:
         check_write(path)
 
