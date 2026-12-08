@@ -1,0 +1,33 @@
+title = "Reference tests for event sampling inside a step"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/event.rs"]
+max_lines = 90
+goal = """
+ADR 0018 (`docs/adr/0018-eclipse-detection.md`) amends ADR 0011: `EventFunction` gains a provided method
+`max_check` (default infinite), and `Propagator::locate` samples the dense output at most that far apart, so
+that an eclipse shorter than an integrator step is not missed. Add tests for it to
+`crates/apsis-core/tests/event.rs`, changing no existing test (their event functions keep the default, so their
+behaviour must not change). Task T-0065 implements it; the exact API and the doc comment of `locate` are in the
+stub `tasks/T-0065.stub/crates/apsis-core/src/propagator.rs`. `cargo xtask verify` compiles and lints against
+the stub; the tests cannot run until T-0065 exists.
+
+Semantics, decided (t0 to t1 is the last accepted step, in the direction of propagation):
+- n = 1 when `max_check` is infinite, NaN, zero or negative; otherwise the smallest n with |t1 - t0| / n <=
+  max_check. The sample times are t0 + k (t1 - t0) / n for k = 0..=n, with k = 0 and k = n the accepted step
+  ends themselves (their `g` from the accepted states, as today), the others from `interpolate`.
+- The parts are examined in order from t0. A part has an event when `g` at its start is not zero and `g` at its
+  end is zero or of the opposite sign; a NaN at either end is no event in that part. The first such part is
+  bisected exactly as today and its far-side time returned. Later parts are not examined.
+- With n = 1 the result is bit-identical to today's.
+
+Reference: functions of time alone, whose roots are exact, and the radius crossings the file already uses.
+"""
+accept = [
+  "two roots in one step: for g = (t - a)(t - b) with a < b inside one Rk4 step of 100 s and b - a = 30 s, the default max_check gives Ok(None) (as the existing test shows) and max_check = 10 s gives exactly a (==); propagating backwards it gives exactly b",
+  "only the first: with three roots a < b < c in one step and max_check below their spacing, locate returns a; a step with one root returns the same f64 with max_check 10 s as with the default",
+  "max_check NaN, 0.0, negative and infinite all behave as the default on a step with two roots (Ok(None)) and on a step with one (the same f64)",
+  "a root exactly on an interior sample time (g zero there) is returned as that time, once; a g that is NaN only at an interior sample gives no event in the two parts that touch it and still finds a root in a later part",
+  "orbit: on the file's e = 0.3 orbit with Rk4 step 600 s and g = |r| - R, where R is crossed upward and downward 200 s apart inside one step near apoapsis or periapsis, max_check = 60 s finds the first crossing within the file's Rk4 tolerance scaled for the 600 s step (derive and state it), and the default finds none",
+  "determinism: locate with max_check set does not change the trajectory (final state == to a run that never calls it)",
+  "cargo xtask verify passes on task/T-0064",
+]
