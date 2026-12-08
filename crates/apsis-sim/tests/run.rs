@@ -9,7 +9,7 @@ use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::Vector3;
-use std::sync::Arc;
+use std::{slice::from_ref, sync::Arc};
 
 const MU: f64 = 3.986004418e14;
 /// The ADR 0011 prototype measured at most 1.2e-5 m at rtol = atol = 1e-13; 1e-4 m leaves a factor of 8.
@@ -125,6 +125,20 @@ fn track(samples: &[WorldState], i: usize) -> Vec<State> {
     samples.iter().map(|s| s.spacecraft[i].orbit).collect()
 }
 
+/// Epoch, orbit and propellant bit patterns of spacecraft `i` in each state: `==` would equate -0.0 and 0.0.
+fn bits(states: &[WorldState], i: usize) -> Vec<(Epoch, Vec<u64>)> {
+    let words = |s: &SpacecraftState| {
+        let (o, m) = (&s.orbit, s.propellant_mass);
+        o.position.iter().chain(&o.velocity).chain([&m]).map(|x| x.to_bits()).collect()
+    };
+    states.iter().map(|w| (w.spacecraft[i].orbit.epoch, words(&w.spacecraft[i]))).collect()
+}
+
+/// [`bits`] of every spacecraft.
+fn all_bits(states: &[WorldState]) -> Vec<Vec<(Epoch, Vec<u64>)>> {
+    (0..states[0].spacecraft.len()).map(|i| bits(states, i)).collect()
+}
+
 /// Spacecraft 0's samples and final orbit of a one-spacecraft world.
 fn pull(plan: Plan) -> (Vec<State>, State) {
     let (samples, last) = run_world(plan);
@@ -214,7 +228,8 @@ fn two_inertial_burns_at_one_epoch_equal_one_burn_of_their_sum() {
 
 #[test]
 fn final_state_is_bit_identical_at_any_output_rate() {
-    let [a, b, c] = [7, 60, 3600].map(|n| pull(day_plan(secs(n))).1);
+    let [a, b, c] =
+        [7, 60, 3600].map(|n| all_bits(&[run_world(day_plan(secs(n))).1.state().clone()]));
     assert!(a == b && b == c);
 }
 
@@ -222,7 +237,7 @@ fn final_state_is_bit_identical_at_any_output_rate() {
 fn assert_resumes_identically(p: &Plan) {
     let f = forces(p.world.state().spacecraft.len());
     let (samples, last) = run_world(p.clone());
-    assert_eq!(run_world(p.clone()).0, samples, "a fresh run differs");
+    assert_eq!(all_bits(&run_world(p.clone()).0), all_bits(&samples), "a fresh run differs");
     let mut run = Run::new(p.clone(), &f).expect("valid plan");
     let mut at = vec![run.checkpoint()];
     while let Some(s) = run.next_sample().expect("propagates").cloned() {
@@ -234,7 +249,12 @@ fn assert_resumes_identically(p: &Plan) {
         let copy = cp.clone();
         assert_eq!((&copy, copy.spacecraft.len()), (&cp, f.len()), "clone {k}");
         let (rest, end) = drain(Run::resume(p.clone(), &f, cp).expect("valid checkpoint"));
-        assert_eq!((&rest[..], end.state()), (&samples[k..], last.state()), "{k}");
+        let (got, want) = (all_bits(&rest), all_bits(&samples[k..]));
+        assert_eq!(
+            (got, all_bits(from_ref(end.state()))),
+            (want, all_bits(from_ref(last.state()))),
+            "{k}"
+        );
     }
 }
 
@@ -274,26 +294,28 @@ fn each_spacecraft_is_bit_identical_to_the_same_spacecraft_run_alone() {
         let own: Vec<_> =
             burns().into_iter().filter(|b| b.0 as usize == i).map(|b| (0, b.1)).collect();
         let (alone, end) = run_world(world_plan(&[*orbit], secs(60), 24 * Unit::Hour, &own));
-        assert!(track(&samples, i) == track(&alone, 0), "samples of {i}");
-        assert_eq!(last.state().spacecraft[i], end.state().spacecraft[0], "end of {i}");
+        assert_eq!(bits(&samples, i), bits(&alone, 0), "samples of {i}");
+        assert_eq!(bits(from_ref(last.state()), i), bits(from_ref(end.state()), 0), "end of {i}");
     }
 }
 
 #[test]
-fn same_epoch_burns_on_one_spacecraft_keep_input_order_and_another_spacecrafts_burn_there_changes_nothing()
- {
-    let (samples, last) = run_world(prototype(secs(60), &burns()));
+fn same_epoch_burns_on_one_spacecraft_apply_in_input_order() {
+    let (_, last) = run_world(prototype(secs(60), &burns()));
     let (end, init) = (&last.state().spacecraft[2].orbit, &three()[2]);
     let mut swapped = burns_of(2);
     swapped.swap(1, 2);
     assert!(fits(end, init, &burns_of(2)) && !fits(end, init, &swapped));
+}
+
+#[test]
+fn a_burn_on_another_spacecraft_at_the_same_epoch_leaves_spacecraft_2_unchanged() {
+    let (samples, last) = run_world(prototype(secs(60), &burns()));
     let without_burn_on_zero: Vec<_> =
         burns().into_iter().enumerate().filter(|b| b.0 != 2).map(|b| b.1).collect();
     let (rest, rest_last) = run_world(prototype(secs(60), &without_burn_on_zero));
-    assert!(
-        track(&samples, 2) == track(&rest, 2)
-            && last.state().spacecraft[2] == rest_last.state().spacecraft[2]
-    );
+    assert_eq!(bits(&samples, 2), bits(&rest, 2));
+    assert_eq!(bits(from_ref(last.state()), 2), bits(from_ref(rest_last.state()), 2));
 }
 
 #[test]
