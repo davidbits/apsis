@@ -1,6 +1,6 @@
 # 0009. Scenario schema
 
-Status: accepted
+Status: accepted; schema version and contents amended by 0020
 Date: 2026-12-08
 
 ## Decision
