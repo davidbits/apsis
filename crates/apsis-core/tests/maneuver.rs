@@ -40,13 +40,16 @@ fn hohmann_matches_vallado_6_1() {
     let (dv1, dv2) = (2.457038e3, 1.478187e3);
     let start = orbit(r1, 0.0, 0.7, [0.5, 1.0, 2.0]);
     let transfer = burn(&start, Vector3::new(0.0, dv1, 0.0), Axes::Rtn);
-    let apoapsis = propagate(&transfer, MU, PI * (r1.midpoint(r2).powi(3) / MU).sqrt());
+    // Coast half the period of the burned orbit, not of the ideal transfer: the rounded dv1 puts a 13 m above
+    // the midpoint, and a half period of the ideal orbit would miss apoapsis by 0.016 s (2.6e-3 m/s radial).
+    let a = to_keplerian(&transfer, MU).semi_major_axis;
+    let apoapsis = propagate(&transfer, MU, PI * (a.powi(3) / MU).sqrt());
     // Each dv is printed to 1e-6 km/s, so it is off by at most 5e-4 m/s. Energy gives da = 2 a_t^2 v dv / mu,
     // about 3.05e4 m per m/s at the departure speed, so dr_a = 2 da <= 31 m: 7.3e-7 of r2.
     assert_relative_eq!(apoapsis.position.norm(), r2, max_relative = 7.3e-7);
     let end = burn(&apoapsis, Vector3::new(0.0, dv2, 0.0), Axes::Rtn);
     let k = to_keplerian(&end, MU);
-    // The apoapsis speed moves 1.1e-3 m/s with the 31 m error above, so the arrival speed error is at most
+    // The coast ends at apoapsis, so there is no radial term. The apoapsis speed moves 1.1e-3 m/s with the 31 m error above, so the arrival speed error is at most
     // 1.6e-3 m/s: da = 2 r2^2 v dv / mu = 2.74e4 m per m/s gives 44 m (1.05e-6 of r2), and e = dv / v is 5.2e-7.
     assert_relative_eq!(k.semi_major_axis, r2, max_relative = 1.1e-6);
     assert_abs_diff_eq!(k.eccentricity, 0.0, epsilon = 5.2e-7);
