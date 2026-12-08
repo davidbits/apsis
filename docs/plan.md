@@ -31,6 +31,20 @@ The lead keeps this file current: update it after every merge.
   (`default-features = false`) owns SPK, frames, Earth orientation and TEME. Epoch is `hifitime::Epoch` in
   `TimeScale::ET`; `FrameId` is a `Copy` pair of NAIF ids. One `Arc<Almanac>` from pinned kernels.
 
+## In progress
+
+- T-0006 (`implementer`): `FrameId`, `CartesianState`, the `apsis-core` module list and its first three
+  dependencies. Everything below waits for it.
+
+## Next, once T-0006 merges
+
+Disjoint files in `apsis-core`, so these run together:
+
+- Time (`src/time.rs`): boundary UTC parser and ET conversions, with the three guards listed in the Phase 1 item.
+- Keplerian elements as a stacked pair: reference tests from Vallado (`test-author`, `tests/elements.rs`), then
+  the conversions (`implementer`, `src/elements.rs`, contract with `tests = "<test task>"`). This is the first
+  use of the stacked flow in the `dispatch` skill.
+
 ## Roadmap
 
 ### Phase 1 - Simulation core
