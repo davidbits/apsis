@@ -1,0 +1,51 @@
+title = "ADR 0018: eclipse detection"
+agent = "architect"
+owns = ["docs/adr/0018-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how `apsis-core` detects when a spacecraft enters and leaves a body's umbra and penumbra, as
+state events on the propagator. The machinery exists: `propagator::EventFunction` (a scalar of segment, time
+and state whose sign change is an event) and `Propagator::locate` (ADR 0011; an even number of crossings in
+one step is not seen). Read `BRIEF.md` (eclipses), ADRs 0003, 0007, 0008 and 0011,
+`crates/apsis-core/src/{propagator,ephemeris,force}.rs`, `crates/apsis-io/datasets.toml` and
+`crates/apsis-core/tests/event.rs`.
+
+Decide, with exact Rust signatures in a code block:
+1. The shadow geometry: conical umbra and penumbra of a spherical occulting body lit by a spherical Sun, as
+   signed scalar functions that change sign at the shadow boundaries (cite the formulation: Montenbruck and
+   Gill 3.4.2, or Vallado's shadow algorithm), and a shadow fraction in [0, 1] for the Phase 3 radiation
+   pressure. Say whether the Sun's position is geometric or corrected for light time and aberration, and what
+   that costs in eclipse time (state the size in seconds for LEO and GEO).
+2. The event functions, in a new module `apsis_core::event`: what they hold (the shared `Arc<Ephemeris>`, the
+   occulting body, radii), and what happens when the frame centre is not the occulting body.
+3. Where the radii of the Sun and the occulting bodies come from. Candidates, at most three: a NAIF text PCK
+   pinned in the dataset manifest (ADR 0007) and read through `anise` as `gm_de440.tpc` is; constants passed
+   by the caller from the scenario; constants in the crate with their source. `Ephemeris` has no radii today.
+4. The step bound that makes "an even number of crossings is not seen" safe: the shortest eclipse for the
+   orbits Apsis supports against the integrator's largest step, and whether the event function or the caller
+   enforces it.
+5. The reference for the test task. GMAT and Orekit are not installed. Candidates, at most two: CSPICE's
+   geometry finder (`gfoclt` through `spiceypy`, with the spacecraft trajectory written to an SPK from an
+   independent propagation) and a closed-form check on a circular orbit (cylindrical-shadow limit and the
+   cone corrections). Prototype the one you choose and state how far it can be trusted, in seconds.
+
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0060/` (never `/tmp`; start each command with `cd` to
+the absolute path; path dependency on `/home/davidyoung/projects/apsis/crates/apsis-core`; the pinned kernels are
+in `$HOME/.cache/apsis/`, and a Python environment with `mpmath` is at
+`/home/davidyoung/claude-scratch/apsis-T-0050/venv`): a LEO (6878 km, i = 51.6 deg) and a geostationary orbit
+near an equinox, 24 h each, DOP853 rtol = atol = 1e-13, `locate` after every step; report the umbra and
+penumbra entry and exit times against the reference and the largest difference. One prototype, the cases
+named here, no more candidates than listed: then decide and write.
+Write the ADR from the `library-first` template, at most 60 lines.
+Out of scope: how the run loop reacts to a located event (carried work in `docs/plan.md`), radiation pressure
+itself, oblate bodies, atmospheric refraction, eclipses by more than one body at once.
+"""
+accept = [
+  "docs/adr/0018-*.md exists, follows the template and is at most 60 lines",
+  "a code block gives the event functions, their constructor and the shadow-fraction function, with units",
+  "the ADR states the geometry with its source, the Sun-position convention and its cost in seconds, and where each radius comes from with its value and source",
+  "the ADR states the step bound and who enforces it",
+  "the ADR records the prototype result: entry and exit times of umbra and penumbra for the LEO and the GEO case against the named reference, with the largest difference in seconds and how far the reference is trusted",
+  "a new dataset or dependency is given as the exact manifest entry or [workspace.dependencies] line",
+  "cargo xtask verify passes on task/T-0060",
+]
