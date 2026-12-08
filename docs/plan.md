@@ -135,9 +135,6 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- Lead: sizing `Plan.world` and a multi-spacecraft `Run` (ADR 0013 gives no signatures for samples, events
-  naming a `SpacecraftId`, or the checkpoint). Then propulsion (its own ADR: how mass enters the integrated
-  state), mission events, snapshot (`postcard`, first use adds the dependency) and replay.
 - T-0049 (architect): ADR 0015 the run over a world. T-0050 (architect): ADR 0016 propulsion and mass in the
   integrated state.
 - T-0051 (test-author), then T-0052 (numerics-engineer): Lambert solver per ADR 0014; T-0052 owns `lib.rs`.
@@ -145,11 +142,11 @@ extended-precision reference on the pinned DE440 kernel.
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time. Open or queued:
-  - Lambert targeting pair (new module; Vallado and Izzo cases);
   - eclipse detection on the state events (done, T-0047). Needs an ADR first: shadow geometry (conical umbra
     and penumbra), where body radii come from (no radii dataset is pinned), and a reference, since GMAT and
     Orekit are not installed. Its model task needs `apsis-core/src/lib.rs`, which T-0052 owns until it merges.
-- After the world types (T-0048, done): `Plan.world` in the run, propulsion ADR, mission events, snapshot and restore, replay.
+- After ADRs 0015 and 0016: `Plan.world` in the run (one task: `run.rs`, its tests and the CLI call site), the
+  propulsion pair, mission events, snapshot and restore (`postcard`, first use adds the dependency), replay.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
     consumer;
