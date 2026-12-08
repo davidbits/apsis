@@ -84,6 +84,12 @@ type Res<T> = Result<T, PropagationError>;
 pub trait EventFunction: Send + Sync {
     /// Value at `s.epoch + t` s for y = [r; v] in `s.frame`.
     fn value(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> f64;
+
+    /// Longest interval, s, over which one sign change of the value can be trusted; [`Propagator::locate`]
+    /// samples the dense output at most this far apart. Infinite by default: the step ends only.
+    fn max_check(&self) -> f64 {
+        f64::INFINITY
+    }
 }
 
 /// State `dt` seconds after `state` (negative goes backwards), in its frame, under the summed `forces`.
@@ -261,24 +267,43 @@ impl<'a> Propagator<'a> {
         self.method.interpolate(t, self.at.t)
     }
 
-    /// Time, s since the segment epoch, at which `g` changes sign within the last accepted step, located
-    /// by bisection on the dense output to f64 resolution: the first time in the direction of propagation
-    /// at which `g` is zero or has the sign it has at the step end. `None` without a sign change, which
-    /// includes `g` zero at the step start, an even number of crossings inside the step, and a NaN value.
-    #[expect(clippy::float_cmp, reason = "zero values and adjacent f64 are bit-exact conditions")]
+    /// Time, s since the segment epoch, of the first sign change of `g` within the last accepted step, in
+    /// the direction of propagation. The step is cut into equal parts no longer than `g.max_check()`, `g`
+    /// is read at their ends (the step ends as accepted, the others from the dense output), and the first
+    /// part with a sign change is bisected to f64 resolution: the result is the first time at which `g` is
+    /// zero or has the sign it has at that part's end. `None` without a sign change, which includes `g` zero
+    /// at a part's start, an even number of crossings inside one part, and a NaN value at either end of it.
+    /// Later sign changes in the same step are not reported: restart the segment at the root (ADR 0011).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
     pub fn locate(&mut self, g: &dyn EventFunction) -> Res<Option<f64>> {
-        let (start, s) = (self.start.ok_or(E::OutsideStep)?, self.rhs.segment);
-        let g0 = g.value(&s, start.t, &start.y);
+        let (start, s, c) = (self.start.ok_or(E::OutsideStep)?, self.rhs.segment, g.max_check());
+        let (t0, t1) = (start.t, self.at.t);
+        let n = if c > 0.0 { ((t1 - t0).abs() / c).ceil() as usize } else { 1 }.max(1);
+        let mut near = (t0, g.value(&s, t0, &start.y));
+        for k in 1..=n {
+            let t = if k == n { t1 } else { t0 + k as f64 * (t1 - t0) / n as f64 };
+            let y = if k == n { self.at.y } else { self.interpolate(t)? };
+            let far = (t, g.value(&s, t, &y));
+            if let Some(root) = self.bisect(g, [near, far])? {
+                return Ok(Some(root));
+            }
+            near = far;
+        }
+        Ok(None)
+    }
+
+    /// [`Propagator::locate`] on one part from (t, g) at its start to (t, g) at its end.
+    #[expect(clippy::float_cmp, reason = "zero values and adjacent f64 are bit-exact conditions")]
+    fn bisect(&mut self, g: &dyn EventFunction, ends: [(f64, f64); 2]) -> Res<Option<f64>> {
+        let ([(mut near_t, g0), (mut far_t, g1)], s) = (ends, self.rhs.segment);
         // NaN is never on the far side, so a NaN inside the bracket counts as the near side.
         let far = |v: f64| v == 0.0 || v.signum() == -g0.signum();
-        let g1 = g.value(&s, self.at.t, &self.at.y);
         if g0 == 0.0 || g0.is_nan() || !far(g1) {
             return Ok(None);
         }
         if g1 == 0.0 {
-            return Ok(Some(self.at.t));
+            return Ok(Some(far_t));
         }
-        let (mut near_t, mut far_t) = (start.t, self.at.t);
         loop {
             let mid = f64::midpoint(near_t, far_t);
             if mid == near_t || mid == far_t {
