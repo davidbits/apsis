@@ -36,16 +36,33 @@ The lead keeps this file current: update it after every merge.
   and `proptest` for tests.
 - T-0007: `time::parse_utc` and `time::format_utc`, the only UTC boundary (`YYYY-MM-DDThh:mm:ss[.f]Z`), returning
   epochs in `TimeScale::ET`; second 60 is rejected. Checked against SPICE `str2et`.
+- T-0008 and T-0009: `elements::KeplerianElements`, `to_keplerian`, `to_cartesian`, validated against Vallado
+  examples 2-5 and 2-6. Equatorial means sin(i) below 1e-11; on equatorial orbits angles are measured from x
+  about the angular momentum, so retrograde orbits round-trip. First stacked merge.
 - Tooling: stacked test and model tasks (`tests = "<id>"` in the model contract); the first task to use a
   dependency adds it to the workspace, because the gate rejects unused ones.
 
 ## In progress
 
-- T-0008 (`test-author`) then T-0009 (`implementer`, `tests = "T-0008"`): Keplerian elements, the first stacked
-  pair. T-0008 is back with its worker after review. Before dispatching T-0009, rebase `task/T-0008` onto
-  `main` (it needs the dev-dependencies T-0007 added). Run `numerics-validator` on T-0009: the Vallado values
-  in the contract are from the lead's memory and agree with an independent recomputation only to about the
-  printed digits. Merge with `cargo xtask merge T-0009`.
+- T-0010 (`test-author`) then T-0011 (`implementer`, `tests = "T-0010"`): analytical two-body propagation,
+  `kepler::propagate`, against Vallado example 2-4 (values from the lead's memory: have `numerics-validator`
+  confirm them). Merge with `cargo xtask merge T-0011`.
+
+## Next
+
+- Numerical integration as a stacked pair (`numerics-engineer`), after T-0011 because both add a module to
+  `apsis-core/src/lib.rs`. It adds `differential-equations` =0.7.1 (ADR 0002).
+- Dataset management starts `crates/apsis-io` and can run beside the `apsis-core` tasks. Reference frames and
+  ephemerides wait for it: they need pinned kernels.
+
+## Lessons for contracts
+
+- A test task cannot be compiled or linted until its model exists. Tell the test author: a `//!` line, reference
+  literals as printed with no underscores. After the model worker commits, the lead rebases `task/<model>` onto
+  `task/<tests>` and runs `cargo xtask check -p <crate>` and `cargo xtask mutants` in the model worktree; missed
+  mutants that need a new reference test go to the test worker.
+- State singular-case and threshold conventions in both contracts; the T-0009 worker had to invent one.
+- One concern per dependency ADR: T-0004 covered five and hit the turn limit.
 
 ## Roadmap
 
@@ -57,8 +74,7 @@ Decisions first, then the first vertical slice, then the rest of the core.
 - [x] ADR: ODE integration: ADR 0002.
 - [x] ADR: ephemeris, frames and time: ADR 0003.
 - [x] ADR: units and state representation: ADR 0004.
-- [ ] Core types: Cartesian state, Keplerian elements and conversions. Reference: Vallado worked examples;
-      round-trip property tests.
+- [x] Core types: Cartesian state, Keplerian elements and conversions (T-0006, T-0008, T-0009).
 - [x] Time (T-0007; UT1 waits for Phase 3): epochs and time scales, continuous internal time, UTC only at boundaries. Reference: `hifitime` and
       SPICE leap-second data. Per ADR 0003: epochs in `TimeScale::ET`, never hifitime `TDB` (6.9 us off SPICE);
       the boundary parser rejects second 60 (hifitime reads it as 59); no arithmetic on UTC-scale epochs.
