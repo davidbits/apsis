@@ -27,6 +27,9 @@ The lead keeps this file current: update it after every merge.
   DOP853 with dense output; Apsis hand-rolls only the event loop. Checkpoint is (t, y, h). Integrate in seconds
   since the segment epoch. Absolute event time reaches 1e-9 s only at tolerance 1e-13 or tighter. Set
   `max_steps` explicitly (default 10000).
+- T-0004: ADR 0003 ephemeris, frames and time. `hifitime` =4.3.2 owns time; `anise` =0.10.6
+  (`default-features = false`) owns SPK, frames, Earth orientation and TEME. Epoch is `hifitime::Epoch` in
+  `TimeScale::ET`; `FrameId` is a `Copy` pair of NAIF ids. One `Arc<Almanac>` from pinned kernels.
 
 ## Roadmap
 
@@ -36,13 +39,13 @@ Decisions first, then the first vertical slice, then the rest of the core.
 
 - [x] ADR: crate layout and layering: ADR 0001.
 - [x] ADR: ODE integration: ADR 0002.
-- [ ] ADR: ephemeris, frames and time (`architect`). Boundary between `anise`, `hifitime` and `satkit`; one
-      owner per concern.
+- [x] ADR: ephemeris, frames and time: ADR 0003.
 - [x] ADR: units and state representation: ADR 0004.
 - [ ] Core types: Cartesian state, Keplerian elements and conversions. Reference: Vallado worked examples;
       round-trip property tests.
 - [ ] Time: epochs and time scales, continuous internal time, UTC only at boundaries. Reference: `hifitime` and
-      SPICE leap-second data.
+      SPICE leap-second data. Per ADR 0003: epochs in `TimeScale::ET`, never hifitime `TDB` (6.9 us off SPICE);
+      the boundary parser rejects second 60 (hifitime reads it as 59); no arithmetic on UTC-scale epochs.
 - [ ] Reference frames: barycentric, body-centred inertial, body-fixed, orbital (RTN, LVLH). Reference: SPICE.
 - [ ] Analytical two-body propagation. Reference: analytical Kepler solution; energy and momentum conservation.
 - [ ] Numerical integration: fixed-step RK4 and adaptive Dormand-Prince behind one propagator interface.
@@ -86,8 +89,10 @@ checkpoint.
 
 ### Phase 3 - High-fidelity environment
 
-- [ ] IERS Earth orientation: polar motion, UT1-UTC, length of day; Bulletin A and B ingestion. Reference: IERS
-      data and SPICE frame transformations.
+- [ ] Earth orientation from a pinned, dated JPL Earth BPC through the dataset manifest (ADR 0003), not Bulletin
+      A and B parsing. UT1 through `hifitime` with an explicit range check: its lookup does not interpolate and
+      returns zero outside the table. The BPC is 8.2 mas (0.25 m at the equator) from the IERS 2010 rotation:
+      check that against the Phase 3 tolerance first. Reference: SPICE frame transformations.
 - [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008.
       Reference: EGM reference cases; GMAT or Orekit.
 - [ ] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion (F10.7,
@@ -185,9 +190,10 @@ continuously predicts its future state.
 |---|---|
 | `differential-equations` | Chosen in ADR 0002, pinned =0.7.1, Apache-2.0. Built-in events are too coarse. |
 | `ode_solvers` | Rejected: DOP853 is first order on time-dependent equations (issue #44); no events. |
-| `anise` | SPK, BPC, PCK, FK; MPL-2.0. 0.10 is stable, 1.0 is beta: pin 0.10. |
-| `hifitime` | Active, MPL-2.0. |
-| `satkit` | MIT/Apache. SGP4, NRLMSISE-00, IERS EOP, frames; gravity to degree and order 70 only. |
+| `anise` | Chosen in ADR 0003, pinned =0.10.6, MPL-2.0, no default features. Re-evaluate 1.0 on release. |
+| `hifitime` | Chosen in ADR 0003, pinned =4.3.2, MPL-2.0. |
+| `satkit` | Rejected as an owner in ADR 0003 (own time type, implicit downloads). Still a candidate for
+  NRLMSISE-00 and SGP4; gravity to degree and order 70 only. |
 | `nyx-space` | AGPL-3.0: banned in `deny.toml`. |
 | `bincode` | Discontinued: banned. Use `postcard` with a version header for checkpoints. |
 | `rand` | No cross-version stream guarantee: pin `rand_chacha` exactly and name the generator. |
