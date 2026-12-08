@@ -1,4 +1,4 @@
-//! The run loop (ADR 0011) against `kepler::propagate` chained through each burn.
+//! The run over a world (ADRs 0011, 0015) against `kepler::propagate` chained through each spacecraft's burns.
 
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver as Burn};
@@ -6,8 +6,10 @@ use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, kepler, state::CartesianState as State};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::Vector3;
+use std::sync::Arc;
 
 const MU: f64 = 3.986004418e14;
 /// The ADR 0011 prototype measured at most 1.2e-5 m at rtol = atol = 1e-13; 1e-4 m leaves a factor of 8.
@@ -23,16 +25,31 @@ fn start() -> Epoch {
     Epoch::from_et_seconds(1e8)
 }
 
-/// r = 6878 km at 1.005 times circular speed, i = 51.6 deg.
-fn initial() -> State {
-    let (r, i) = (6.878e6, 51.6_f64.to_radians());
-    let v = 1.005 * (MU / r).sqrt();
+/// Radius `r` m at `k` times circular speed, inclination `deg`, velocity perpendicular to the radius.
+fn orbit(r: f64, k: f64, deg: f64) -> State {
+    let (v, i) = (k * (MU / r).sqrt(), deg.to_radians());
     let velocity = Vector3::new(0.0, v * i.cos(), v * i.sin());
     State { epoch: start(), frame: FrameId::EARTH_J2000, position: Vector3::x() * r, velocity }
 }
 
-fn forces() -> Vec<Box<dyn ForceModel>> {
-    vec![Box::new(PointMass { mu: MU })]
+fn initial() -> State {
+    orbit(6.878e6, 1.005, 51.6)
+}
+
+fn three() -> [State; 3] {
+    [initial(), orbit(26.56e6, 1.0, 55.0), orbit(7e6, 1.3, 63.4)]
+}
+
+/// Dry mass 1 kg, no propellant: point-mass gravity ignores mass, the propagator wants it positive.
+fn world(orbits: &[State]) -> World {
+    let config: Arc<[_]> =
+        orbits.iter().map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 1.0 }).collect();
+    let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: 0.0 });
+    World::new(config, WorldState { spacecraft: spacecraft.collect() }).expect("equal lengths")
+}
+
+fn forces(n: usize) -> Vec<Vec<Box<dyn ForceModel>>> {
+    (0..n).map(|_| vec![Box::new(PointMass { mu: MU }) as Box<dyn ForceModel>]).collect()
 }
 
 fn burn(at: Duration, axes: Axes, dv: [f64; 3]) -> Burn {
@@ -45,67 +62,108 @@ fn prototype_burn() -> Burn {
     burn(at, Axes::Rtn, [0.0, 10.0, 0.0])
 }
 
-fn plan(output: Duration, end: Duration, burns: &[Burn]) -> Plan {
+fn world_plan(orbits: &[State], output: Duration, end: Duration, burns: &[(u32, Burn)]) -> Plan {
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
+    let events = burns.iter().map(|&(id, b)| Event::Maneuver(SpacecraftId(id), b));
     Plan {
-        initial: initial(),
+        world: world(orbits),
         end: start() + end,
         output,
         integrator: Integrator { method, max_steps: 1_000_000 },
-        schedule: Schedule::new(burns.iter().copied().map(Event::Maneuver).collect()),
+        schedule: Schedule::new(events.collect()),
     }
+}
+
+fn plan(output: Duration, end: Duration, burns: &[Burn]) -> Plan {
+    world_plan(&[initial()], output, end, &burns.iter().map(|&b| (0, b)).collect::<Vec<_>>())
 }
 
 fn day_plan(output: Duration) -> Plan {
     plan(output, 24 * Unit::Hour, &[prototype_burn()])
 }
 
-fn pull(plan: Plan, forces: &[Box<dyn ForceModel>]) -> (Vec<State>, State) {
-    drain(Run::new(plan, forces).expect("valid plan"))
+/// Six burns, interleaved and not in epoch order: off the grid on 0 and 2, one on the 3 h sample, and
+/// at 9:41:20.5 one on 0 between two on 2.
+fn burns() -> [(u32, Burn); 6] {
+    let shared = 9 * Unit::Hour + 41 * Unit::Minute + secs(20) + 500 * Unit::Millisecond;
+    let rtn = |at, dv| burn(at, Axes::Rtn, dv);
+    [
+        (0, prototype_burn()),
+        (2, rtn(shared, [0.0, 10.0, 0.0])),
+        (0, rtn(shared, [2.0, 0.0, 3.0])),
+        (2, rtn(Unit::Hour + secs(437) + 250 * Unit::Millisecond, [1.0, 5.0, -4.0])),
+        (2, rtn(shared, [0.0, 0.0, 10.0])),
+        (0, burn(3 * Unit::Hour, Axes::Inertial, [3.0, 0.0, 4.0])),
+    ]
 }
 
-fn drain(mut run: Run) -> (Vec<State>, State) {
+/// Spacecraft `id`'s burns in epoch order, same-epoch ones in input order.
+fn burns_of(id: u32) -> Vec<Burn> {
+    let mut own: Vec<_> = burns().into_iter().filter(|b| b.0 == id).map(|b| b.1).collect();
+    own.sort_by_key(|b| b.epoch);
+    own
+}
+
+fn prototype(output: Duration, burns: &[(u32, Burn)]) -> Plan {
+    world_plan(&three(), output, 24 * Unit::Hour, burns)
+}
+
+fn drain(mut run: Run) -> (Vec<WorldState>, World) {
     let mut samples = vec![];
     while let Some(s) = run.next_sample().expect("propagates") {
-        samples.push(s);
+        samples.push(s.clone());
     }
     (samples, run.finish().expect("propagates"))
 }
 
-/// The analytical state at `epoch`, with each burn at or before it applied to the coasting state.
-fn reference(burns: &[Burn], epoch: Epoch) -> State {
+fn run_world(plan: Plan) -> (Vec<WorldState>, World) {
+    let f = forces(plan.world.state().spacecraft.len());
+    drain(Run::new(plan, &f).expect("valid plan"))
+}
+
+fn track(samples: &[WorldState], i: usize) -> Vec<State> {
+    samples.iter().map(|s| s.spacecraft[i].orbit).collect()
+}
+
+/// Spacecraft 0's samples and final orbit of a one-spacecraft world.
+fn pull(plan: Plan) -> (Vec<State>, State) {
+    let (samples, last) = run_world(plan);
+    (track(&samples, 0), last.state().spacecraft[0].orbit)
+}
+
+/// The analytical state at `epoch` from `from`, with each burn at or before it applied to the coasting state.
+fn reference(from: &State, burns: &[Burn], epoch: Epoch) -> State {
     let coast = |s: &State, to: Epoch| State {
         epoch: to,
         ..kepler::propagate(s, MU, (to - s.epoch).to_seconds())
     };
-    let mut s = initial();
+    let mut s = *from;
     for b in burns.iter().filter(|b| b.epoch <= epoch) {
         s = b.apply(&coast(&s, b.epoch)).expect("burn at its epoch");
     }
     coast(&s, epoch)
 }
 
-fn matches(s: &State, burns: &[Burn]) -> bool {
-    let want = reference(burns, s.epoch);
+fn fits(s: &State, from: &State, burns: &[Burn]) -> bool {
+    let want = reference(from, burns, s.epoch);
     (s.position - want.position).norm() < POSITION_TOL
         && (s.velocity - want.velocity).norm() < VELOCITY_TOL
 }
 
-fn bits(states: &[State]) -> Vec<(Epoch, Vec<u64>)> {
-    let words = |s: &State| s.position.iter().chain(&s.velocity).map(|x| x.to_bits()).collect();
-    states.iter().map(|s| (s.epoch, words(s))).collect()
+fn matches(s: &State, burns: &[Burn]) -> bool {
+    fits(s, &initial(), burns)
 }
 
 /// The 11th sample of a 20 min run, which is at 10 min.
 fn at_10(burns: &[Burn]) -> State {
-    pull(plan(secs(60), secs(1200), burns), &forces()).0[10]
+    pull(plan(secs(60), secs(1200), burns)).0[10]
 }
 
 #[test]
 fn samples_sit_on_the_grid_in_the_plan_frame_and_the_last_ends_at_or_before_end() {
     let burns = [prototype_burn()];
     for end in [24 * Unit::Hour, 24 * Unit::Hour + secs(17)] {
-        let (samples, last) = pull(plan(secs(60), end, &burns), &forces());
+        let (samples, last) = pull(plan(secs(60), end, &burns));
         assert_eq!(samples.len(), 1441);
         for (k, s) in (0..).zip(&samples) {
             assert_eq!((s.epoch, s.frame), (start() + secs(60) * k, initial().frame));
@@ -116,11 +174,12 @@ fn samples_sit_on_the_grid_in_the_plan_frame_and_the_last_ends_at_or_before_end(
 
 #[test]
 fn every_sample_matches_the_chained_solution_and_the_burn_shows_in_the_later_one() {
-    let (samples, last) = pull(day_plan(secs(60)), &forces());
+    let (samples, last) = pull(day_plan(secs(60)));
     assert!(samples.iter().chain([&last]).all(|s| matches(s, &[prototype_burn()])));
     assert!(matches(&samples[433], &[]));
     // Over the 23 s coast gravity (n^2 = 1.2e-6 /s^2) shifts the 10 m/s by n^2 dv t^2 / 2 = 3e-3 m/s.
-    let dv = (samples[434].velocity - reference(&[], samples[434].epoch).velocity).norm();
+    let dv =
+        (samples[434].velocity - reference(&initial(), &[], samples[434].epoch).velocity).norm();
     assert!((dv - 10.0).abs() < 1e-2, "{dv}");
 }
 
@@ -128,7 +187,7 @@ fn every_sample_matches_the_chained_solution_and_the_burn_shows_in_the_later_one
 fn burn_on_a_sample_epoch_is_in_that_sample_and_not_the_one_before() {
     for (k, at) in [(0, 0), (10, 600), (20, 1200)] {
         let b = burn(secs(at), Axes::Inertial, [3.0, 0.0, 4.0]);
-        let (samples, last) = pull(plan(secs(60), secs(1200), &[b]), &forces());
+        let (samples, last) = pull(plan(secs(60), secs(1200), &[b]));
         assert!(k == 0 || matches(&samples[k - 1], &[]), "before {at}");
         assert!(matches(&samples[k], &[b]) && matches(&last, &[b]), "at {at}");
     }
@@ -155,40 +214,139 @@ fn two_inertial_burns_at_one_epoch_equal_one_burn_of_their_sum() {
 
 #[test]
 fn final_state_is_bit_identical_at_any_output_rate() {
-    let [a, b, c] = [7, 60, 3600].map(|n| bits(&[pull(day_plan(secs(n)), &forces()).1]));
+    let [a, b, c] = [7, 60, 3600].map(|n| pull(day_plan(secs(n))).1);
     assert!(a == b && b == c);
+}
+
+/// A run resumed from the checkpoint after every sample gives the straight run's later samples and end.
+fn assert_resumes_identically(p: Plan) {
+    let f = forces(p.world.state().spacecraft.len());
+    let (samples, last) = run_world(p.clone());
+    assert_eq!(run_world(p.clone()).0, samples, "a fresh run differs");
+    let mut run = Run::new(p.clone(), &f).expect("valid plan");
+    let mut at = vec![run.checkpoint()];
+    while let Some(s) = run.next_sample().expect("propagates").cloned() {
+        at.push(run.checkpoint());
+        assert_eq!(at.last().map(|cp| &cp.world), Some(&s));
+    }
+    assert_eq!(at.len(), samples.len() + 1);
+    for (k, cp) in at.into_iter().enumerate() {
+        assert_eq!((cp.clone(), cp.spacecraft.len()), (cp, f.len()), "clone {k}");
+        let (rest, end) = drain(Run::resume(p.clone(), &f, cp).expect("valid checkpoint"));
+        assert_eq!((&rest[..], end.state()), (&samples[k..], last.state()), "{k}");
+    }
 }
 
 #[test]
 fn resume_from_a_checkpoint_after_every_sample_is_bit_identical() {
-    let (p, f) = (day_plan(secs(600)), forces());
-    let (samples, last) = pull(p.clone(), &f);
-    assert_eq!(bits(&pull(p.clone(), &f).0), bits(&samples), "a fresh run differs");
     // The burn at 7:13:37 lies between samples 43 and 44, so this resumes before, just before and after it.
-    let mut run = Run::new(p.clone(), &f).expect("valid plan");
-    let mut at = vec![run.checkpoint()];
-    while run.next_sample().expect("propagates").is_some() {
-        at.push(run.checkpoint());
+    assert_resumes_identically(day_plan(secs(600)));
+}
+
+#[test]
+fn resume_of_the_prototype_world_is_bit_identical() {
+    assert_resumes_identically(prototype(secs(600), &burns()));
+}
+
+#[test]
+fn prototype_world_matches_each_spacecrafts_chained_solution_at_every_sample_in_id_order() {
+    let (samples, last) = run_world(prototype(secs(60), &burns()));
+    assert_eq!(samples.len(), 1441);
+    for (k, s) in (0..).zip(&samples) {
+        for (i, sc) in s.spacecraft.iter().enumerate() {
+            assert_eq!(sc.orbit.epoch, start() + secs(60) * k);
+            assert!(fits(&sc.orbit, &three()[i], &burns_of(i as u32)), "sample {k} of {i}");
+        }
     }
-    assert_eq!(at.len(), samples.len() + 1);
-    for (k, cp) in at.into_iter().enumerate() {
-        let (rest, end) = drain(Run::resume(p.clone(), &f, cp).expect("valid checkpoint"));
-        assert_eq!((bits(&rest), bits(&[end])), (bits(&samples[k..]), bits(&[last])), "{k}");
+    for (i, sc) in last.state().spacecraft.iter().enumerate() {
+        assert!(
+            sc.orbit.epoch == start() + 24 * Unit::Hour
+                && fits(&sc.orbit, &three()[i], &burns_of(i as u32))
+        );
+    }
+}
+
+#[test]
+fn each_spacecraft_is_bit_identical_to_the_same_spacecraft_run_alone() {
+    let (samples, last) = run_world(prototype(secs(60), &burns()));
+    for (i, orbit) in three().iter().enumerate() {
+        let own: Vec<_> =
+            burns().into_iter().filter(|b| b.0 == i as u32).map(|b| (0, b.1)).collect();
+        let (alone, end) = run_world(world_plan(&[*orbit], secs(60), 24 * Unit::Hour, &own));
+        assert!(track(&samples, i) == track(&alone, 0), "samples of {i}");
+        assert_eq!(last.state().spacecraft[i], end.state().spacecraft[0], "end of {i}");
+    }
+}
+
+#[test]
+fn same_epoch_burns_on_one_spacecraft_keep_input_order_and_another_spacecrafts_burn_there_changes_nothing()
+ {
+    let (samples, last) = run_world(prototype(secs(60), &burns()));
+    let (end, init) = (&last.state().spacecraft[2].orbit, &three()[2]);
+    let mut swapped = burns_of(2);
+    swapped.swap(1, 2);
+    assert!(fits(end, init, &burns_of(2)) && !fits(end, init, &swapped));
+    let without_burn_on_zero: Vec<_> =
+        burns().into_iter().enumerate().filter(|b| b.0 != 2).map(|b| b.1).collect();
+    let (rest, rest_last) = run_world(prototype(secs(60), &without_burn_on_zero));
+    assert!(
+        track(&samples, 2) == track(&rest, 2)
+            && last.state().spacecraft[2] == rest_last.state().spacecraft[2]
+    );
+}
+
+#[test]
+fn world_is_the_plans_before_a_sample_then_that_sample_and_finish_keeps_configuration_and_propellant()
+ {
+    let (p, f) = (prototype(secs(600), &burns()), forces(3));
+    let mut run = Run::new(p.clone(), &f).expect("valid plan");
+    assert_eq!(run.world().state(), p.world.state());
+    let first = run.next_sample().expect("propagates").cloned();
+    assert_eq!(first.as_ref(), Some(run.world().state()));
+    assert_ne!(first.as_ref(), Some(p.world.state()));
+    let end = run.finish().expect("propagates");
+    assert!(Arc::ptr_eq(end.config(), p.world.config()));
+    for (was, now) in p.world.state().spacecraft.iter().zip(&end.state().spacecraft) {
+        assert_eq!((now.orbit.epoch, now.propellant_mass), (p.end, was.propellant_mass));
     }
 }
 
 #[test]
 fn invalid_plans_are_rejected() {
-    let inertial = |at| burn(at, Axes::Inertial, [1.0, 0.0, 0.0]);
+    let inertial = |at| (0, burn(at, Axes::Inertial, [1.0, 0.0, 0.0]));
+    let late = start() + Unit::Nanosecond;
+    let mut skewed = three();
+    skewed[1].epoch = late;
+    let day = 24 * Unit::Hour;
+    let at_3 = (3, burn(secs(60), Axes::Inertial, [1.0, 0.0, 0.0]));
     let cases = [
-        plan(secs(60), secs(-1), &[]),
-        plan(secs(0), secs(120), &[]),
-        plan(secs(-60), secs(120), &[]),
-        plan(secs(60), secs(120), &[inertial(-1 * Unit::Nanosecond)]),
-        plan(secs(60), secs(120), &[inertial(secs(120) + Unit::Nanosecond)]),
+        (plan(secs(60), secs(-1), &[]), 1),
+        (plan(secs(0), secs(120), &[]), 1),
+        (plan(secs(-60), secs(120), &[]), 1),
+        (world_plan(&[initial()], secs(60), secs(120), &[inertial(-1 * Unit::Nanosecond)]), 1),
+        (
+            world_plan(
+                &[initial()],
+                secs(60),
+                secs(120),
+                &[inertial(secs(120) + Unit::Nanosecond)],
+            ),
+            1,
+        ),
+        (world_plan(&[], secs(60), day, &[]), 0),
+        (world_plan(&skewed, secs(60), day, &[]), 3),
+        (world_plan(&three(), secs(60), day, &[at_3]), 3),
+        (world_plan(&three(), secs(60), day, &[]), 2),
+        (world_plan(&three(), secs(60), day, &[]), 4),
     ];
-    for (k, p) in cases.into_iter().enumerate() {
-        assert_eq!(Run::new(p, &forces()).err(), Some(RunError::InvalidPlan), "case {k}");
+    let mut errors: Vec<_> =
+        cases.into_iter().map(|(p, n)| Run::new(p, &forces(n)).err()).collect();
+    let (p, f) = (prototype(secs(60), &[]), forces(3));
+    let mut cp = Run::new(p.clone(), &f).expect("valid plan").checkpoint();
+    cp.spacecraft.pop();
+    errors.push(Run::resume(p, &f, cp).err());
+    for (k, e) in errors.into_iter().enumerate() {
+        assert_eq!(e, Some(RunError::InvalidPlan), "case {k}");
     }
 }
 
@@ -196,5 +354,5 @@ fn invalid_plans_are_rejected() {
 fn zero_step_is_a_propagation_error() {
     let mut p = plan(secs(60), secs(120), &[]);
     p.integrator.method = Method::Rk4 { step: 0.0 };
-    assert!(matches!(Run::new(p, &forces()).and_then(Run::finish), Err(RunError::Propagation(_))));
+    assert!(matches!(Run::new(p, &forces(1)).and_then(Run::finish), Err(RunError::Propagation(_))));
 }
