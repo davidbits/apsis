@@ -60,6 +60,9 @@ The lead keeps this file current: update it after every merge.
 
 - T-0014 (`implementer`): `force` module from ADR 0006 (`Segment`, `ForceModel`, `PointMass`), and the
   `propagator` module stub.
+- T-0015 (`implementer`): start `crates/apsis-io` with `datasets.toml` and `dataset::locate` (ADR 0007). It owns
+  the root `Cargo.toml`: the numerical integration model, which adds `differential-equations`, starts after it
+  merges (two branches changing `Cargo.lock` cannot both rebase).
 
 ## Next
 
