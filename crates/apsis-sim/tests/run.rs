@@ -387,6 +387,19 @@ fn invalid_plans_are_rejected() {
 }
 
 #[test]
+fn propellant_is_unchanged_and_does_not_change_point_mass_samples() {
+    let light = plan(secs(60), secs(1200), &[]);
+    let mut heavy = light.clone();
+    heavy.world.spacecraft_mut(SpacecraftId(0)).expect("in world").propellant_mass = 2.0;
+    let (mut got, end) = run_world(heavy);
+    let (mut want, last) = run_world(light);
+    got.push(end.state().clone());
+    want.push(last.state().clone());
+    want.iter_mut().for_each(|w| w.spacecraft[0].propellant_mass = 2.0);
+    assert_eq!(bits(&got, 0), bits(&want, 0));
+}
+
+#[test]
 fn zero_step_is_a_propagation_error() {
     let mut p = plan(secs(60), secs(120), &[]);
     p.integrator.method = Method::Rk4 { step: 0.0 };
