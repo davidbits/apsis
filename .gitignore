@@ -1,0 +1,4 @@
+target/
+.claude/worktrees/
+.claude/ledger.jsonl
+.claude/settings.local.json

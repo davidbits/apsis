@@ -1,0 +1,111 @@
+//! Task branches: scope and size verification, and the merge train.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail, ensure};
+use globset::{Glob, GlobSetBuilder};
+use serde::Deserialize;
+
+use crate::{check, git};
+
+const MAX_COMMIT_LINES: usize = 300;
+
+/// The machine-checked part of a task contract in `tasks/<id>.toml`.
+#[derive(Deserialize)]
+struct Task {
+    owns: Vec<String>,
+    max_lines: usize,
+}
+
+/// Sums the Rust lines added by a `git diff --numstat` selection.
+fn added_rust_lines(dir: &Path, selection: &[&str]) -> Result<usize> {
+    let numstat = git(dir, &[&["diff", "--numstat"], selection, &["--", "*.rs"]].concat())?;
+    Ok(numstat.lines().filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok()).sum())
+}
+
+pub fn staged(root: &Path) -> Result<()> {
+    let added = added_rust_lines(root, &["--cached"])?;
+    ensure!(
+        added <= MAX_COMMIT_LINES,
+        "FAIL size: commit adds {added} Rust lines (limit {MAX_COMMIT_LINES}). Split it into atomic commits."
+    );
+    Ok(())
+}
+
+pub fn verify(dir: &Path) -> Result<()> {
+    let branch = git(dir, &["branch", "--show-current"])?;
+    let id = branch
+        .strip_prefix("task/")
+        .with_context(|| format!("`{branch}` is not a task/<id> branch"))?;
+    let path = dir.join(format!("tasks/{id}.toml"));
+    let task: Task = toml::from_str(
+        &fs::read_to_string(&path).with_context(|| format!("no {}", path.display()))?,
+    )?;
+
+    let dirty = git(dir, &["status", "--porcelain"])?;
+    ensure!(dirty.is_empty(), "FAIL clean: commit or discard these changes:\n{dirty}");
+
+    let mut owns = GlobSetBuilder::new();
+    for pattern in &task.owns {
+        owns.add(Glob::new(pattern)?);
+    }
+    let owns = owns.build()?;
+    let changed = git(dir, &["diff", "--name-only", "main...HEAD"])?;
+    let stray: Vec<&str> =
+        changed.lines().filter(|f| *f != "Cargo.lock" && !owns.is_match(f)).collect();
+    ensure!(
+        stray.is_empty(),
+        "FAIL scope: outside the paths owned by task {id} ({:?}): {stray:?}. \
+         Revert those changes and report the need to the lead.",
+        task.owns
+    );
+
+    let added = added_rust_lines(dir, &["main...HEAD"])?;
+    ensure!(
+        added <= task.max_lines,
+        "FAIL size: branch adds {added} Rust lines (task limit {}). Simplify, or ask the lead to split the task.",
+        task.max_lines
+    );
+
+    let lint = Command::new("committed").arg("main..HEAD").current_dir(dir).output()?;
+    ensure!(lint.status.success(), "FAIL commits:\n{}", String::from_utf8_lossy(&lint.stdout));
+
+    check::run(dir, None)
+}
+
+pub fn merge(root: &Path, id: &str) -> Result<()> {
+    let branch = format!("task/{id}");
+    ensure!(
+        git(root, &["branch", "--show-current"])? == "main",
+        "run merge from the main checkout"
+    );
+    let worktree = worktree_of(root, &branch)?;
+
+    if let Err(conflict) = git(&worktree, &["rebase", "main"]) {
+        git(&worktree, &["rebase", "--abort"])?;
+        bail!("FAIL rebase: {conflict}\nSend {branch} back to its worker to rebase onto main.");
+    }
+    verify(&worktree)?;
+    git(root, &["merge", "--ff-only", &branch])?;
+
+    let worktree = worktree.to_str().context("worktree path is not UTF-8")?;
+    let _ = git(root, &["worktree", "unlock", worktree]);
+    git(root, &["worktree", "remove", worktree])?;
+    git(root, &["branch", "-d", &branch])?;
+    git(root, &["rm", "--quiet", &format!("tasks/{id}.toml")])?;
+    git(root, &["commit", "--quiet", "-m", &format!("chore(tasks): close {id}")])?;
+    println!("merged {branch}");
+    Ok(())
+}
+
+/// Finds the worktree that has `branch` checked out.
+fn worktree_of(root: &Path, branch: &str) -> Result<PathBuf> {
+    let list = git(root, &["worktree", "list", "--porcelain"])?;
+    list.split("\n\n")
+        .find(|entry| entry.lines().any(|l| l.strip_prefix("branch refs/heads/") == Some(branch)))
+        .and_then(|entry| entry.lines().next()?.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .with_context(|| format!("no worktree has {branch} checked out"))
+}

@@ -1,0 +1,50 @@
+//! Development automation: the verification gate and the task merge train.
+
+mod arch;
+mod check;
+mod task;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use clap::Parser;
+
+#[derive(Parser)]
+enum Cli {
+    /// Run the gate. Prints one line per step; full logs go to target/xtask/.
+    Check {
+        /// Limit clippy and tests to one crate.
+        #[arg(short, long)]
+        package: Option<String>,
+    },
+    /// Reject a staged commit that adds too many Rust lines.
+    Staged,
+    /// Verify the current task branch: scope, size, commit messages, clean tree, gate.
+    Verify,
+    /// Rebase a task branch onto main, verify it, fast-forward main and clean up.
+    Merge { id: String },
+}
+
+fn main() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().context("xtask has no parent")?;
+    match Cli::parse() {
+        Cli::Check { package } => check::run(root, package.as_deref()),
+        Cli::Staged => task::staged(root),
+        Cli::Verify => task::verify(root),
+        Cli::Merge { id } => task::merge(root, &id),
+    }
+}
+
+/// Runs `git` in `dir` and returns its trimmed stdout.
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git").current_dir(dir).args(args).output()?;
+    if !out.status.success() {
+        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+fn log_dir(root: &Path) -> PathBuf {
+    root.join("target/xtask")
+}

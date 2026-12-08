@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Every third-party dependency is declared here once; crates inherit with `workspace = true`.
+[workspace.dependencies]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+cognitive_complexity = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+# Numerical code: f64 casts and short physics names are intended.
+cast_precision_loss = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
