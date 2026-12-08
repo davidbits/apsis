@@ -18,6 +18,13 @@ The lead keeps this file current: update it after every merge.
 4. **First vertical slice** (`BRIEF.md` section 20): load a scenario, propagate 24 h, execute a scheduled
    maneuver, export the trajectory, validate against a reference, benchmark. Reference tests come before each model.
 
+## Open tooling decisions
+
+- **Mutation testing as a gate.** `cargo xtask mutants` is advisory today: workers run it before `DONE`. A trial
+  on a weak test caught it (9 arithmetic mutants missed) and also flagged one equivalent mutant (`>` against
+  `>=` on a tie). After the first numerical task, decide whether to move it into `cargo xtask verify`, with
+  equivalent mutants excluded in `.cargo/mutants.toml`.
+
 ## Dependency findings (checked 2026-12-08; inputs to the ADRs)
 
 | Crate | Finding |
