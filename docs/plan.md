@@ -5,6 +5,7 @@ The lead keeps this file current: update it after every merge.
 ## Done
 
 - Tooling: workspace, `xtask` gate and merge train, hooks, agents, skills.
+- T-0001: `crates/apsis-core` scaffolded (empty lib, lowest layer in `layers.toml`); workspace members include `crates/*`. Dry run of the dispatch loop.
 
 ## Next
 
