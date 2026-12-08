@@ -122,6 +122,12 @@ Nothing is dispatched. Start with the first item under Next.
 ## Next
 
 - Phase 2 starts with its ADR: entity and component model (`hecs`, `bevy_ecs` or plain structs), architect.
+- Independent of that ADR, so dispatch alongside it (disjoint paths in `apsis-core`; only one open task may own
+  `lib.rs` or the root `Cargo.toml` at a time):
+  - Lambert targeting pair (new module; Vallado and Izzo cases);
+  - state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) as a pair in `propagator.rs`, then
+    eclipse detection on top of them.
+- Waiting on the entity ADR: spacecraft entity, propulsion, mission events, snapshot and restore, replay.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
     consumer;
@@ -213,9 +219,11 @@ solutions, in the gate.
 - [ ] Propulsion: finite-duration burns, thrust and specific impulse, mass depletion. Reference: rocket equation;
       GMAT finite burn.
 - [ ] Mission events driven by the scheduler: maneuvers, mode changes, commands.
-- [ ] Eclipse detection (umbra and penumbra) as integrator events. Reference: GMAT or Orekit eclipse times.
+- [ ] Eclipse detection (umbra and penumbra) as integrator events. Builds the state-dependent event machinery
+      first (`EventFunction`, `Propagator::locate`, ADR 0011). Reference: GMAT or Orekit eclipse times.
 - [ ] Ground tracks, line of sight and ground-station access windows. Reference: Orekit access intervals.
-- [ ] Scenario definitions for LEO, GEO, lunar and interplanetary cases; JSON alongside TOML.
+- [ ] Scenario definitions for LEO, GEO, lunar and interplanetary cases; JSON alongside TOML. Includes third
+      bodies and datasets in the schema (a schema bump, ADR 0009), so the CLI can run N-body scenarios.
 - [ ] World-state snapshot and restore; versioned checkpoint format (`postcard` with a version header).
 - [ ] Replay of a recorded run. Reference: bit-identical output on one platform.
 - [ ] Lambert targeting. Reference: published Lambert test cases (Vallado, Izzo).
