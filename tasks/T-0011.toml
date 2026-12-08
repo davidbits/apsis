@@ -1,7 +1,7 @@
 title = "Analytical two-body propagation in apsis-core"
 agent = "implementer"
 owns = ["crates/apsis-core/src/kepler.rs", "crates/apsis-core/src/lib.rs"]
-max_lines = 90
+max_lines = 150
 tests = "T-0010"
 goal = """
 Implement analytical two-body propagation in a new module `crates/apsis-core/src/kepler.rs` against the
