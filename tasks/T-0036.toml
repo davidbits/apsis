@@ -1,0 +1,42 @@
+title = "Reference tests for third-body gravity and N-body propagation"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/nbody.rs", "crates/apsis-core/tests/data/nbody*"]
+max_lines = 200
+goal = """
+Write the tests that define correct for the third-body force that task T-0037 will add to
+`crates/apsis-core/src/force.rs`, and for N-body propagation with it. The specification is
+`docs/adr/0008-ephemeris-and-frame-api.md` (the `ThirdBody` formula, the barycentre case, GM from
+`Ephemeris::gm`); the exact API is the stub `tasks/T-0037.stub/crates/apsis-core/src/force.rs` (`ThirdBody::new`
+and its `ForceModel` impl). `cargo xtask verify` compiles and lints your test against the stub; the tests cannot
+run until T-0037 exists. Read `crates/apsis-core/src/{ephemeris,force,propagator}.rs` and
+`crates/apsis-core/tests/ephemeris.rs` for the data-test pattern (ADR 0007: `#[ignore = "dataset: de440s"]`,
+paths from `APSIS_DATASET_DE440S` and `APSIS_DATASET_GM_DE440`, fail when unset) and house style. Test crates:
+`apsis-core`, `hifitime`, `nalgebra`, `approx`, `proptest`.
+
+Two levels of reference, both independent of Apsis and of `anise`:
+1. Force level, CSPICE: body positions from `spkezr` (J2000, NONE) and GM from the text of `gm_de440.tpc`; the
+   expected acceleration computed in Python with exact rational or extended precision (`mpmath` or
+   `fractions`), since the direct and indirect terms cancel to about 1e-7 of their size near Earth.
+2. Trajectory level: an independent propagation of the same initial state under the same point masses. Prefer
+   an established astrodynamics tool with DE440 support if you can run one from Python here (Java 21 is
+   installed; `orekit-jpype` is a candidate; GMAT is not installed). If none can be made to use the pinned
+   `de440s.bsp` and the `gm_de440.tpc` values, generate the reference with `spiceypy` positions and a high-order
+   integrator in extended precision (`mpmath.odefun` or a Taylor or Gauss-Legendre scheme at two step sizes that
+   agree to well below the test tolerance), and say in the report which you used and why. The reference must
+   be converged independently of the test tolerance: state the convergence evidence in a comment.
+Work under `/home/davidyoung/claude-scratch/apsis-T-0036/` (never `/tmp`); the pinned kernels are at
+`$HOME/.cache/apsis/c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2/de440s.bsp` and
+`$HOME/.cache/apsis/924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140/gm_de440.tpc`. Commit the
+generating script as `crates/apsis-core/tests/data/nbody_reference.py` and its output as
+`crates/apsis-core/tests/data/nbody_*.csv` (a `#` header line naming tool versions, kernels and the command),
+read with `include_str!`. Derive each trajectory tolerance from the reference's convergence and the Apsis
+integrator tolerance (DOP853, rtol = atol = 1e-13), and state it beside the assertion.
+"""
+accept = [
+  "force: ThirdBody for the Moon (301) and the Sun (10) on an Earth-centred state at LEO and at GEO radius, and for Jupiter barycentre (5) on a Sun-centred state at 1 au, matches the extended-precision value to a stated relative tolerance that accounts for the cancellation; with centre 0 (barycentre) the acceleration is the direct term only",
+  "force: accelerate adds into the accumulator (a non-zero starting value is preserved), and ThirdBody::new for a body without a GM is Err(NoGm)",
+  "Earth orbit: a geostationary-radius orbit under Earth PointMass plus Sun and Moon ThirdBody for 7 days matches the independent reference at daily samples within the stated tolerance, and differs from the two-body result by more than 100 times that tolerance",
+  "interplanetary: a Sun-centred state near 1 au, away from Earth, under Sun PointMass plus ThirdBody for Earth-Moon barycentre (3), Mars barycentre (4) and Jupiter barycentre (5) for 200 days matches the independent reference at 20-day samples within the stated tolerance, and differs from two-body by more than 100 times that tolerance",
+  "determinism: the same propagation twice is bit-identical",
+  "cargo xtask verify passes on task/T-0036",
+]

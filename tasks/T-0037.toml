@@ -1,0 +1,26 @@
+title = "Third-body gravity force"
+agent = "implementer"
+owns = ["crates/apsis-core/src/force.rs"]
+max_lines = 50
+tests = "T-0036"
+goal = """
+Add the third-body force of ADR 0008 to `crates/apsis-core/src/force.rs`, against the reference tests in
+`crates/apsis-core/tests/nbody.rs`, which task T-0036 wrote and you cannot edit. Start your branch on those tests
+as the `worker-report` skill says. Read `docs/adr/0008-ephemeris-and-frame-api.md` and
+`crates/apsis-core/src/ephemeris.rs`. The public API is exactly what the stub
+`tasks/T-0037.stub/crates/apsis-core/src/force.rs` adds to the current file: `ThirdBody`, `ThirdBody::new` and
+its `ForceModel` impl, with their doc comments; change nothing else in the file.
+
+Decided by the ADR: with s the body's position relative to `segment.frame.centre` at `segment.epoch + t` (from
+`Ephemeris::state` in `segment.frame`) and r the spacecraft position, add mu ((s - r)/|s - r|^3 - s/|s|^3);
+when the centre is the solar system barycentre (NAIF 0) add the direct term only; a failed lookup adds NaN (the
+trait cannot return an error). `mu` is read once in `new` from `Ephemeris::gm`. Build the epoch as
+`segment.epoch + t` seconds with `hifitime`. No cache. If a reference test looks wrong, report `BLOCKED` with
+the test name and your evidence.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/nbody.rs passes, unmodified, and the gate output has no `skip data` line",
+  "force.rs changes only by the additions of the stub",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0037",
+]
