@@ -94,6 +94,10 @@ pub fn merge(root: &Path, id: &str) -> Result<()> {
     let _ = git(root, &["worktree", "unlock", worktree]);
     git(root, &["worktree", "remove", worktree])?;
     git(root, &["branch", "-d", &branch])?;
+    // Claude Code leaves one `worktree-agent-*` branch per subagent worktree.
+    for stale in git(root, &["branch", "--merged", "main", "--list", "worktree-agent-*"])?.lines() {
+        git(root, &["branch", "-d", stale.trim()])?;
+    }
     git(root, &["rm", "--quiet", &format!("tasks/{id}.toml")])?;
     git(root, &["commit", "--quiet", "-m", &format!("chore(tasks): close {id}")])?;
     println!("merged {branch}");
