@@ -35,6 +35,19 @@ fn with_state(state: &str) -> String {
     format!("{head}{state}\n{}", &tail[tail.find("maneuvers").expect("burns")..])
 }
 
+fn kepler(true_anomaly_deg: f64) -> Kepler {
+    let (inclination, raan) = (51.6_f64.to_radians(), 30.0_f64.to_radians());
+    let true_anomaly = true_anomaly_deg.to_radians();
+    Kepler {
+        semi_major_axis: 6_878_000.0,
+        eccentricity: 0.01,
+        inclination,
+        raan,
+        arg_periapsis: 0.0,
+        true_anomaly,
+    }
+}
+
 fn kind_and_key(error: &ScenarioError) -> (&'static str, String) {
     match error {
         ScenarioError::Toml(e) => ("toml", e.to_string()),
@@ -46,17 +59,9 @@ fn kind_and_key(error: &ScenarioError) -> (&'static str, String) {
 
 #[test]
 fn fixture_fields_equal_the_adr_values() {
-    let kepler = Kepler {
-        semi_major_axis: 6_878_000.0,
-        eccentricity: 0.01,
-        inclination: 51.6_f64.to_radians(),
-        raan: 30.0_f64.to_radians(),
-        arg_periapsis: 0.0,
-        true_anomaly: 0.0,
-    };
     let dop853 = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
     let expected = Scenario {
-        initial: to_cartesian(&kepler, MU, start(), FRAME),
+        initial: to_cartesian(&kepler(0.0), MU, start(), FRAME),
         mu: MU,
         forces: vec![Force::PointMass],
         integrator: Integrator { method: dop853, max_steps: 100_000 },
@@ -76,6 +81,13 @@ fn fixture_fields_equal_the_adr_values() {
     assert!((scenario.initial.velocity.norm() / 7689.195 - 1.0).abs() < 1e-7);
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/leo-24h.toml");
     assert_eq!(load(&path).unwrap(), scenario);
+}
+
+#[test]
+fn ellipse_at_apoapsis_parses_to_the_core_state() {
+    let scenario =
+        parse(&edited(&[("true_anomaly_deg = 0.0", "true_anomaly_deg = 180.0")])).unwrap();
+    assert_eq!(scenario.initial, to_cartesian(&kepler(180.0), MU, start(), FRAME));
 }
 
 #[test]
@@ -140,6 +152,7 @@ fn bad_text_is_rejected_naming_the_key() {
         ("eccentricity = 0.01", "-0.1", "invalid"),
         ("eccentricity = 0.01", "1.0", "invalid"),
         ("semi_major_axis_m = 6878000.0", "-6878000.0", "invalid"),
+        ("semi_major_axis_m = 6878000.0", "0.0", "invalid"),
         ("inclination_deg = 51.6", "181.0", "invalid"),
         ("rtol = 1e-12", "0.0", "invalid"),
         ("forces = [\"point_mass\"]", "[\"point_mass\", \"point_mass\"]", "invalid"),
