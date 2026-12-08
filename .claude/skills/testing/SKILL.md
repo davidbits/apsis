@@ -11,7 +11,9 @@ A test exists to fail when behaviour is wrong. Before keeping one, name the bug 
 - Unit tests: `#[cfg(test)] mod tests` at the bottom of the file they test; may use private items.
 - Reference, property and end-to-end tests: `crates/<crate>/tests/*.rs`, through the public API only.
 - Shared helpers: `tests/common/mod.rs`. Data: `tests/fixtures/` (see `numerics-validation`).
-- Commit `proptest-regressions/` files. Binaries keep logic in a library so it can be tested.
+- Property tests run with a fixed seed (`PROPTEST_RNG_SEED` in `.cargo/config.toml`). A failure found with another
+  seed becomes an explicit, named test case with its input written out; do not rely on a regressions file.
+- Binaries keep logic in a library so it can be tested.
 
 ## Never
 

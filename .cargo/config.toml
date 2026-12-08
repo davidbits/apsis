@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Property tests draw the same cases on every run, so the gate is deterministic. Explore with another seed:
+# `PROPTEST_RNG_SEED=<n> cargo xtask check`. A failure found that way becomes an explicit test case.
+[env]
+PROPTEST_RNG_SEED = "0"
