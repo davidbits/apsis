@@ -1,7 +1,7 @@
 title = "Reference tests for state-event location"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/event.rs"]
-max_lines = 220
+max_lines = 250
 goal = """
 Write the tests that define correct for state-dependent events (ADR 0011), which task T-0047 will add to
 `crates/apsis-core/src/propagator.rs`: the trait `EventFunction` and `Propagator::locate`. The exact API is the
