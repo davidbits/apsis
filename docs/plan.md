@@ -66,18 +66,30 @@ The lead keeps this file current: update it after every merge.
 - Tooling: stacked test and model tasks (`tests = "<id>"` in the model contract); the first task to use a
   dependency adds it to the workspace, because the gate rejects unused ones.
 
+- Lead, `xtask` (ADR 0007): `cargo xtask fetch` downloads and verifies the pinned datasets (`ureq`, `rustls` with
+  `ring`, OS trust store); the gate's test step sets `APSIS_DATASET_<NAME>` and runs the ignored data tests when
+  every dataset verifies, else prints `skip data`; `verify` (and so `merge`) fetches first. Both kernels are in
+  the cache on this machine.
+
 ## In progress
 
-Nothing is dispatched. Start with the first item under Next.
+- T-0018 and T-0019, impulsive maneuver pair (stub in `tasks/T-0019.stub/`): model written; the Hohmann test's
+  eccentricity budget omitted the coast-timing term and is back with the test author.
+- T-0020 to T-0023, architect, ADRs 0008 to 0011: ephemeris and frame API, scenario schema, trajectory export
+  formats, simulation clock with scheduler and events.
 
 ## Next
 
-- The lead, in `xtask` (ADR 0007; `apsis-io` is ready): `cargo xtask fetch` (`ureq` =3.6.0 without defaults, `rustls`
-  =0.23.48 with `ring`, `rustls-native-certs` =0.8.5); the test step sets `APSIS_DATASET_<NAME>` and runs ignored
-  tests when every dataset verifies; `verify` and `merge` fetch first.
-- Then ephemerides and reference frames through `anise`; their first test re-checks Earth to Moon against
-  SPICE with the pinned `de440s.bsp`, because the ADR 0003 scratch directory also held a truncated copy.
-- Impulsive maneuver pair (Hohmann delta-v, Vallado): unblocked, in `apsis-core`.
+Each waits on its ADR. Only one open task may own the root `Cargo.toml`, so the dependency-adding tasks
+(`anise`, the export crates, `clap`, `criterion`) go out one at a time.
+
+- Ephemeris pair in `apsis-core` (ADR 0008, adds `anise`); its first test re-checks Earth to Moon against SPICE
+  with the pinned `de440s.bsp`, because the ADR 0003 scratch directory also held a truncated copy. Then the
+  third-body force and the N-body pair, then frame changes.
+- `apsis-sim` scaffold (mechanic), then clock, scheduler and run loop (ADR 0011).
+- Scenario loading (ADR 0009) and trajectory export (ADR 0010) in `apsis-io`.
+- Lead writes the CLI ADR (`clap`, `criterion`); `apps/apsis-cli` scaffold; `apsis run` and `apsis validate`.
+- First vertical slice as the CLI's end-to-end test; Criterion benchmarks in `apsis-core/benches`.
 
 ## Lessons for contracts
 
@@ -121,7 +133,7 @@ Decisions first, then the first vertical slice, then the rest of the core.
 - [ ] Headless CLI: `apsis run` and `apsis validate`.
 - [ ] **First vertical slice** (`BRIEF.md` section 20): load a scenario, propagate 24 h, execute a scheduled
       maneuver, export the trajectory, validate against a reference, benchmark.
-- [ ] Dataset management (ADR 0007 decided; implementation open): manifests with source, version, retrieval
+- [x] Dataset management (ADR 0007; T-0015, `cargo xtask fetch`): manifests with source, version, retrieval
       time, validity, SHA-256 and licence; `cargo xtask fetch` with pinned, cached, offline use.
 - [ ] Ephemerides through `anise`: Sun, planets, major moons; immutable and shared by `Arc`. Reference: SPICE.
 - [ ] N-body propagation with third-body gravity. Reference: published reference trajectories, GMAT or Orekit.
