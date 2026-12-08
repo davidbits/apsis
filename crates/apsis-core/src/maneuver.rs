@@ -62,7 +62,7 @@ impl FiniteBurn {
     }
 }
 
-/// An instantaneous change of velocity at one epoch.
+/// An instantaneous change of velocity at one epoch. It uses no propellant.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImpulsiveManeuver {
     /// When the burn happens; `apply` accepts only a state at exactly this epoch.
