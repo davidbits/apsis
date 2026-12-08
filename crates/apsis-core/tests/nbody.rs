@@ -19,8 +19,12 @@ fn ephemeris() -> Arc<Ephemeris> {
         |name| env::var(name).unwrap_or_else(|_| panic!("{name} is unset: run through the gate"));
     let spk = var("APSIS_DATASET_DE440S");
     Arc::new(
-        Ephemeris::load(&[Path::new(&spk)], Path::new(&var("APSIS_DATASET_GM_DE440")))
-            .expect("kernels load"),
+        Ephemeris::load(
+            &[Path::new(&spk)],
+            Path::new(&var("APSIS_DATASET_GM_DE440")),
+            Path::new(&var("APSIS_DATASET_PCK00011")),
+        )
+        .expect("kernels load"),
     )
 }
 

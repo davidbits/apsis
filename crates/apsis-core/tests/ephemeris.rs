@@ -14,12 +14,17 @@ fn var(name: &str) -> String {
     env::var(name).unwrap_or_else(|_| panic!("{name} is unset: run through the gate"))
 }
 
-fn load(spk: &str, gm: &str) -> Result<Ephemeris, EphemerisError> {
-    Ephemeris::load(&[Path::new(spk)], Path::new(gm))
+fn load(spk: &str, gm: &str, pck: &str) -> Result<Ephemeris, EphemerisError> {
+    Ephemeris::load(&[Path::new(spk)], Path::new(gm), Path::new(pck))
+}
+
+fn paths() -> [String; 3] {
+    ["DE440S", "GM_DE440", "PCK00011"].map(|n| var(&format!("APSIS_DATASET_{n}")))
 }
 
 fn ephemeris() -> Ephemeris {
-    load(&var("APSIS_DATASET_DE440S"), &var("APSIS_DATASET_GM_DE440")).expect("kernels load")
+    let [spk, gm, pck] = paths();
+    load(&spk, &gm, &pck).expect("kernels load")
 }
 
 fn frame(centre: i32) -> FrameId {
@@ -143,10 +148,35 @@ fn lookups_outside_the_kernels_fail() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn missing_kernel_files_fail_with_their_error() {
-    let (spk, gm) = (var("APSIS_DATASET_DE440S"), var("APSIS_DATASET_GM_DE440"));
+    let [spk, gm, pck] = paths();
     let absent = "/nonexistent/apsis-T-0032";
-    assert!(matches!(load(absent, &gm), Err(EphemerisError::Kernel { .. })));
-    assert!(matches!(load(&spk, absent), Err(EphemerisError::GmKernel { .. })));
+    assert!(matches!(load(absent, &gm, &pck), Err(EphemerisError::Kernel { .. })));
+    assert!(matches!(load(&spk, absent, &pck), Err(EphemerisError::GmKernel { .. })));
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn missing_or_bad_pck_files_fail_naming_the_path() {
+    let [spk, gm, _] = paths();
+    // The binary SPK is not a text kernel.
+    for bad in ["/nonexistent/apsis-T-0068", spk.as_str()] {
+        let Err(EphemerisError::PckKernel { path, .. }) = load(&spk, &gm, bad) else {
+            panic!("{bad}")
+        };
+        assert_eq!(path, Path::new(bad));
+    }
+}
+
+// pck00011.tpc BODY<id>_RADII first value in km as printed (Sun 695700., Mars 3396.19), times 1e3 to m.
+#[test]
+#[ignore = "dataset: de440s"]
+fn radius_matches_pck00011_tpc_and_barycentre_has_none() {
+    let ephemeris = ephemeris();
+    for (body, km) in [(10, 695700.0), (399, 6378.1366), (301, 1737.4), (499, 3396.19)] {
+        assert_ulps_eq!(ephemeris.radius(body).expect("in kernel"), km * 1e3, max_ulps = 1);
+    }
+    assert!(matches!(ephemeris.radius(3), Err(EphemerisError::NoRadius(3))));
+    assert!(ephemeris.gm(3).is_ok());
 }
 
 #[test]

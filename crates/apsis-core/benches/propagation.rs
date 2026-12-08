@@ -47,10 +47,13 @@ fn bench(c: &mut Criterion) {
             });
         });
     }
-    let (spk, gm) = (env::var("APSIS_DATASET_DE440S"), env::var("APSIS_DATASET_GM_DE440"));
-    if let (Ok(spk), Ok(gm)) = (spk, gm) {
-        let ephemeris =
-            Arc::new(Ephemeris::load(&[Path::new(&spk)], Path::new(&gm)).expect("kernels load"));
+    let [spk, gm, pck] =
+        ["DE440S", "GM_DE440", "PCK00011"].map(|n| env::var(format!("APSIS_DATASET_{n}")));
+    if let (Ok(spk), Ok(gm), Ok(pck)) = (spk, gm, pck) {
+        let ephemeris = Arc::new(
+            Ephemeris::load(&[Path::new(&spk)], Path::new(&gm), Path::new(&pck))
+                .expect("kernels load"),
+        );
         let earth = ephemeris.gm(399).expect("Earth GM");
         let mut forces: Vec<Box<dyn ForceModel>> = vec![Box::new(PointMass { mu: earth })];
         for body in [10, 301] {
@@ -64,7 +67,7 @@ fn bench(c: &mut Criterion) {
         });
     } else {
         eprintln!(
-            "skipping dop853_1e-12_sun_moon: APSIS_DATASET_DE440S and APSIS_DATASET_GM_DE440 must be set"
+            "skipping dop853_1e-12_sun_moon: APSIS_DATASET_DE440S, APSIS_DATASET_GM_DE440 and APSIS_DATASET_PCK00011 must be set"
         );
     }
     group.finish();
