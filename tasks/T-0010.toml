@@ -1,7 +1,7 @@
 title = "Reference tests for analytical two-body propagation"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/kepler.rs", "crates/apsis-core/proptest-regressions/*"]
-max_lines = 120
+max_lines = 170
 goal = """
 Write the tests that define correct for the analytical two-body propagator that task T-0011 will implement.
 The code does not exist yet, so this file cannot compile and `cargo xtask verify` runs only fmt, typos and
