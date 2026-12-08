@@ -120,7 +120,7 @@ fn chain(b: &FiniteBurn, impulse: Option<Impulse>, to: Epoch) -> (State, f64) {
 fn checked(events: Vec<Event>, end: f64, samples: usize) -> (Option<Epoch>, SpacecraftState) {
     let f = forces(1);
     let mut run = Run::new(plan(&[orbit(LEO)], DRY, PROP, end, events), &f).expect("valid plan");
-    (0..samples).for_each(|_| drop(run.next_sample().expect("propagates")));
+    (0..samples).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
     let stop = run.checkpoint().spacecraft[0].burn_stop;
     (stop, run.finish().expect("propagates").state().spacecraft[0])
 }
