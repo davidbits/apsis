@@ -1,9 +1,9 @@
 //! Lambert targeting by Izzo's method: Izzo, "Revisiting Lambert's problem", CMDA 121, 2015 (ADR 0014).
 //!
-//! Householder iteration solves the non-dimensional time of flight `T(x) = t` for `x`, `x^2 = 1 - s / 2a`
-//! with `s` the semi-perimeter of r1, r2 and the origin. Departures from the paper, all in ADR 0014: `lambda`
-//! and `sigma` come from the transfer angle, not the chord, keeping every digit near 0 and 180 degrees; the
-//! guess at zero revolutions is raised to a bound on the root; steps out of the domain halve towards its edge.
+//! Householder iteration solves the non-dimensional time of flight `T(x) = t` for `x`, `x^2 = 1 - s / 2a`, with
+//! `s` the semi-perimeter of r1, r2 and the origin. Departures from the paper (ADRs 0014 and 0017): `lambda` and
+//! `sigma` come from the transfer angle, not the chord; the zero-revolution guess is raised to a bound on the
+//! root; root and minimum time are bracketed, and a step leaving the bracket bisects it (doubles 1 + x unbounded).
 
 use nalgebra::Vector3;
 use serde::{Deserialize, Serialize};
@@ -326,8 +326,8 @@ mod tests {
         }
     }
 
-    /// Rows where the T-0052 review showed a mutated guess, stop rule, bracket or minimum time fails: each root
-    /// solves T(x) = t to 1e-12 relative, rounding in T, and at M >= 1 lies on its branch's side of `x_min`.
+    /// The guess, stopping, bracket and minimum-time regions of ADR 0017 rules 1, 2 and 5: each root solves
+    /// T(x) = t to 1e-12 relative, rounding in T, and at M >= 1 lies on its branch's side of `x_min`.
     #[test]
     fn hard_roots_solve_t_on_their_branch() {
         let (long, short) = (LongPeriod(NonZeroU32::MIN), ShortPeriod(NonZeroU32::MIN));
@@ -357,7 +357,8 @@ mod tests {
                 "{t} {r:?}: {x}"
             );
         }
-        // Near-coincident points at M = 0, ADR 0014's one NoConvergence, reached through the unbounded fallback.
+        // Pins the reachable unbounded fallback, not a property: near-coincident points at M = 0, ADR 0014's one
+        // NoConvergence. Change this row if the solver ever converges there.
         assert_eq!(find_x(0.9999999437658674, 1.3335214334363725e-7, Zero, 15), Err(None));
     }
 }
