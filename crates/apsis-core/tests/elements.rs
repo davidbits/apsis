@@ -8,7 +8,7 @@ use nalgebra::Vector3;
 use proptest::prelude::*;
 use std::f64::consts::TAU;
 
-const MU_VALLADO: f64 = 398_600.4418e9;
+const MU_VALLADO: f64 = 398600.4418e9;
 const MU: f64 = 3.986e14;
 const FRAME: FrameId = FrameId::EARTH_J2000;
 
@@ -46,7 +46,7 @@ fn rv2coe_matches_vallado_2_5() {
     // Tolerances: the book prints angles to 0.001 deg (2e-3 covers its 7-digit input rounding)
     // but arg_periapsis to 0.01 deg (half-unit 5e-3), and e to 6 decimals; a is reproducible
     // from the printed inputs only to 5e-7 relative.
-    assert_abs_diff_eq!(k.semi_major_axis / 36_127.343e3, 1.0, epsilon = 5e-7);
+    assert_abs_diff_eq!(k.semi_major_axis / 36127.343e3, 1.0, epsilon = 5e-7);
     assert_abs_diff_eq!(k.eccentricity, 0.832853, epsilon = 1e-6);
     let angles = [k.inclination, k.raan, k.arg_periapsis, k.true_anomaly];
     let printed = [(87.870, 2e-3), (227.898, 2e-3), (53.38, 5e-3), (92.335, 2e-3)];
@@ -59,7 +59,7 @@ fn rv2coe_matches_vallado_2_5() {
 fn coe2rv_matches_vallado_2_6() {
     let e = 0.83285;
     let [i, raan, w, nu] = [87.87_f64, 227.89, 53.38, 92.335].map(f64::to_radians);
-    let k = kep(11_067.790e3 / (1.0 - e * e), e, i, raan, w, nu);
+    let k = kep(11067.790e3 / (1.0 - e * e), e, i, raan, w, nu);
     let s = to_cartesian(&k, MU_VALLADO, epoch(), FRAME);
     // Tolerance: the book's angles are rounded to 0.01 deg and e to 5 digits, moving the
     // printed vectors by up to ~4e-6 relative; allow 1e-5 of the vector norm.
