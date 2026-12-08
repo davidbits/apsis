@@ -44,9 +44,13 @@ The lead keeps this file current: update it after every merge.
 
 ## In progress
 
-- T-0010 (`test-author`) then T-0011 (`implementer`, `tests = "T-0010"`): analytical two-body propagation,
-  `kepler::propagate`, against Vallado example 2-4 (values from the lead's memory: have `numerics-validator`
-  confirm them). Merge with `cargo xtask merge T-0011`.
+- T-0010 (`test-author`) and T-0011 (`tests = "T-0010"`): analytical two-body propagation, `kepler::propagate`.
+  The first model (`implementer`) failed `numerics-validator` twice: Newton ran to its iteration cap on some
+  hyperbolas and near-whole-period ellipses, and the fixed-seed property tests never drew those orbits. T-0011
+  is re-dispatched to `numerics-engineer` on the existing branch (findings are in its contract), and T-0010 is
+  adding explicit hard cases and a hyperbolic Kepler's-equation property. When both report: rebase
+  `task/T-0011` onto `task/T-0010`, run the gate and mutants there, then `reviewer` and `numerics-validator`,
+  then `cargo xtask merge T-0011`.
 
 ## Next
 
@@ -63,6 +67,13 @@ The lead keeps this file current: update it after every merge.
   mutants that need a new reference test go to the test worker.
 - State singular-case and threshold conventions in both contracts; the T-0009 worker had to invent one.
 - One concern per dependency ADR: T-0004 covered five and hit the turn limit.
+- Iterative solvers go to `numerics-engineer`, not `implementer`. Their contracts name the hard regions (near
+  singular, near periodic, extreme eccentricity) and require explicit test cases there: property tests run with
+  a fixed seed (`PROPTEST_RNG_SEED=0`) and sample too few orbits to find a failure rate of one in 10^4.
+- A worker's claim that a missed mutant is equivalent is a claim: `numerics-validator` found four of ten were
+  not. Ask the validator to judge each one.
+- proptest writes regressions beside the test file (`tests/<name>.proptest-regressions`), not in
+  `proptest-regressions/`; with the fixed seed, pin a found failure as an explicit case instead.
 
 ## Roadmap
 
