@@ -118,6 +118,10 @@ The lead keeps this file current: update it after every merge.
   `Plan.initial` becomes `Plan.world` (changes ADR 0011's `Run`).
 - T-0048: `apsis-sim::world` (`SpacecraftId`, `SpacecraftConfig`, `SpacecraftState`, `WorldState`, `World`,
   `WorldError`), exactly ADR 0013 up to `impl World`. `Plan` and `Run` are unchanged so far.
+- T-0045: ADR 0014 Lambert targeting. Hand-written Izzo solver in `apsis-core::lambert` (about 190 lines), no new
+  dependency: seven crates prototyped, none correct near 0 and 180 degrees (`lambert_izzo` 2.0.0 misses by
+  7.6e-8 |r2| and swaps the multi-revolution branches). Finding: `kepler::propagate` misses by 5.4 cm (2.8e-9
+  relative) on a fast hyperbola; Lambert round-trip tolerances allow for it.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -128,8 +132,9 @@ extended-precision reference on the pinned DE440 kernel.
 - Lead: sizing `Plan.world` and a multi-spacecraft `Run` (ADR 0013 gives no signatures for samples, events
   naming a `SpacecraftId`, or the checkpoint). Then propulsion (its own ADR: how mass enters the integrated
   state), mission events, snapshot (`postcard`, first use adds the dependency) and replay.
-- T-0045 (architect): ADR 0014 Lambert targeting, crate or hand-written (`library-first`); the test and model
-  pair follows it, and its model task owns `lib.rs`.
+- T-0049 (architect): ADR 0015 the run over a world. T-0050 (architect): ADR 0016 propulsion and mass in the
+  integrated state.
+- T-0051 (test-author), then T-0052 (numerics-engineer): Lambert solver per ADR 0014; T-0052 owns `lib.rs`.
 - T-0046 (test-author), then T-0047 (numerics-engineer): `EventFunction` and `Propagator::locate`. Lead decision:
   the trait lives in `propagator.rs`, so no task needs `lib.rs`; event functions such as eclipses go in
   `apsis_core::event` later. Sign-change and far-side conventions are in both contracts.
@@ -147,6 +152,7 @@ extended-precision reference on the pinned DE440 kernel.
   - third bodies and datasets in the scenario schema, with the Phase 2 scenario set (the CLI runs point-mass
     scenarios only today; N-body is reachable through the library);
   - state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) with the Phase 2 eclipses;
+  - `kepler::propagate` accuracy on fast hyperbolas (5.4 cm on a 661 s arc, ADR 0014): find the cause;
   - a run-wide `max_steps` budget (today per segment and per resume);
   - a cross-check of the N-body reference against Orekit or GMAT (neither was usable on this machine);
   - the propagator maps every integrator failure to `StepSizeUnderflow`.
@@ -166,6 +172,10 @@ extended-precision reference on the pinned DE440 kernel.
   a fixed seed (`PROPTEST_RNG_SEED=0`) and sample too few orbits to find a failure rate of one in 10^4.
 - A worker's claim that a missed mutant is equivalent is a claim: `numerics-validator` found four of ten were
   not. Ask the validator to judge each one.
+- An ADR contract that says "prototype every serious candidate" has no bound: the Lambert ADR prototyped seven
+  crates and its own solver and hit the 80-turn limit. Cap the candidates (three) and name the cases.
+- A tolerance copied from an ADR holds only for that ADR's orbit and span. T-0046 needed four rounds: state in
+  the contract which measurement applies to the test's own orbit, or have the validator measure it.
 - proptest writes regressions beside the test file (`tests/<name>.proptest-regressions`), not in
   `proptest-regressions/`; with the fixed seed, pin a found failure as an explicit case instead.
 
