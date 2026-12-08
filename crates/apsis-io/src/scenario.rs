@@ -195,7 +195,7 @@ impl IntegratorSpec {
 type Res<T> = Result<T, ScenarioError>;
 
 fn check(ok: bool, key: &str, reason: &'static str) -> Res<()> {
-    ok.then_some(()).ok_or_else(|| ScenarioError::Invalid { key: key.to_owned(), reason })
+    if ok { Ok(()) } else { Err(ScenarioError::Invalid { key: key.to_owned(), reason }) }
 }
 
 fn positive(x: f64) -> bool {
@@ -275,14 +275,13 @@ pub fn parse(text: &str) -> Result<Scenario, ScenarioError> {
     let datasets = (f.datasets.into_iter())
         .map(|name| dataset::locate(&name).map(|path| (name, path)))
         .collect::<Result<_, _>>()?;
-    let output_step = Duration::from_seconds(step_s);
     Ok(Scenario {
         initial,
         mu,
         forces: f.forces,
         integrator,
         duration,
-        output_step,
+        output_step: Duration::from_seconds(step_s),
         maneuvers,
         datasets,
     })
