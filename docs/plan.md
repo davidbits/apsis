@@ -111,13 +111,21 @@ The lead keeps this file current: update it after every merge.
 - T-0043: Criterion benchmarks `crates/apsis-core/benches/propagation.rs`; results in `docs/benchmarks.md`
   (24 h LEO: DOP853 point mass 438 us, with Sun and Moon 23.7 ms, one core).
 
+- T-0044: ADR 0013 entity and component model. Plain structs in `apsis-sim::world`, no ECS: `World { config:
+  Arc<[SpacecraftConfig]>, state: WorldState }`, `SpacecraftId(u32)` an append-only index; a fork is a clone
+  (500 forks of 1000 spacecraft: 3.2 ms; `hecs` 95.8 ms, `bevy_ecs` 37.5 ms). Both ECS crates give a different
+  entity id after restore than the uninterrupted run, which breaks rule 2. A snapshot is `WorldState` alone.
+  `Plan.initial` becomes `Plan.world` (changes ADR 0011's `Run`).
+
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
 extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0044 (architect): ADR 0013 entity and component model.
+- T-0048 (implementer): `apsis-sim::world` types of ADR 0013. Next after it: `Plan.world` and `Run::world`
+  (touches `run.rs`, its tests and the CLI), then propulsion (needs its own ADR: how mass enters the integrated
+  state), mission events, snapshot (`postcard`, first use adds the dependency) and replay.
 - T-0045 (architect): ADR 0014 Lambert targeting, crate or hand-written (`library-first`); the test and model
   pair follows it, and its model task owns `lib.rs`.
 - T-0046 (test-author), then T-0047 (numerics-engineer): `EventFunction` and `Propagator::locate`. Lead decision:
@@ -126,13 +134,11 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## Next
 
-- Phase 2 starts with its ADR: entity and component model (`hecs`, `bevy_ecs` or plain structs), architect.
-- Independent of that ADR, so dispatch alongside it (disjoint paths in `apsis-core`; only one open task may own
-  `lib.rs` or the root `Cargo.toml` at a time):
+- Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time. Open or queued:
   - Lambert targeting pair (new module; Vallado and Izzo cases);
   - state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) as a pair in `propagator.rs`, then
     eclipse detection on top of them.
-- Waiting on the entity ADR: spacecraft entity, propulsion, mission events, snapshot and restore, replay.
+- After T-0048: `Plan.world` in the run, propulsion ADR, mission events, snapshot and restore, replay.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
     consumer;
@@ -218,8 +224,8 @@ solutions, in the gate.
 
 ### Phase 2 - Spacecraft and mission engine
 
-- [ ] ADR: entity and component model: a maintained ECS (`hecs`, `bevy_ecs`) against plain structs; immutable
-      vehicle configuration separate from mutable state.
+- [x] ADR: entity and component model: ADR 0013 (T-0044), plain structs; immutable vehicle configuration in an
+      `Arc` slice, separate from mutable `WorldState`.
 - [ ] Spacecraft entity with rigid body and mass properties (translation only).
 - [ ] Propulsion: finite-duration burns, thrust and specific impulse, mass depletion. Reference: rocket equation;
       GMAT finite burn.
