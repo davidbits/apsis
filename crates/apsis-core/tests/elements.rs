@@ -24,9 +24,15 @@ fn state(position: Vector3<f64>, velocity: Vector3<f64>) -> CartesianState {
     CartesianState { epoch: epoch(), frame: FRAME, position, velocity }
 }
 
-#[rustfmt::skip]
 fn kep(a: f64, e: f64, i: f64, raan: f64, w: f64, nu: f64) -> KeplerianElements {
-    KeplerianElements { semi_major_axis: a, eccentricity: e, inclination: i, raan, arg_periapsis: w, true_anomaly: nu }
+    KeplerianElements {
+        semi_major_axis: a,
+        eccentricity: e,
+        inclination: i,
+        raan,
+        arg_periapsis: w,
+        true_anomaly: nu,
+    }
 }
 
 fn assert_vec_close(got: Vector3<f64>, want: Vector3<f64>, rel: f64) {
@@ -37,13 +43,15 @@ fn assert_vec_close(got: Vector3<f64>, want: Vector3<f64>, rel: f64) {
 fn rv2coe_matches_vallado_2_5() {
     let s = state(km(6524.834, 6862.875, 6448.296), km(4.901327, 5.533756, -1.976341));
     let k = to_keplerian(&s, MU_VALLADO);
-    // Tolerances: book prints angles to 0.001 deg (2e-3 covers its 7-digit input rounding), e
-    // to 6 decimals; a is reproducible from the printed inputs only to 5e-7 relative.
+    // Tolerances: the book prints angles to 0.001 deg (2e-3 covers its 7-digit input rounding)
+    // but arg_periapsis to 0.01 deg (half-unit 5e-3), and e to 6 decimals; a is reproducible
+    // from the printed inputs only to 5e-7 relative.
     assert_abs_diff_eq!(k.semi_major_axis / 36_127.343e3, 1.0, epsilon = 5e-7);
     assert_abs_diff_eq!(k.eccentricity, 0.832853, epsilon = 1e-6);
     let angles = [k.inclination, k.raan, k.arg_periapsis, k.true_anomaly];
-    for (got, deg) in angles.into_iter().zip([87.870, 227.898, 53.38, 92.335]) {
-        assert_abs_diff_eq!(got.to_degrees(), deg, epsilon = 2e-3);
+    let printed = [(87.870, 2e-3), (227.898, 2e-3), (53.38, 5e-3), (92.335, 2e-3)];
+    for (got, (deg, tol)) in angles.into_iter().zip(printed) {
+        assert_abs_diff_eq!(got.to_degrees(), deg, epsilon = tol);
     }
 }
 
@@ -87,6 +95,9 @@ fn singular_cases_follow_vallado_conventions() {
         for (got, want) in got.into_iter().zip([e, i, raan, w, nu]) {
             assert_abs_diff_eq!(got, want, epsilon = 1e-9);
         }
+        // The conventions define these as exact zeros.
+        assert!(i != 0.0 || k.raan == 0.0, "equatorial raan");
+        assert!(e != 0.0 || k.arg_periapsis == 0.0, "circular arg_periapsis");
     }
 }
 
