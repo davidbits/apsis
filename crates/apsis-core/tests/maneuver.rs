@@ -40,7 +40,7 @@ fn hohmann_matches_vallado_6_1() {
     let (dv1, dv2) = (2.457038e3, 1.478187e3);
     let start = orbit(r1, 0.0, 0.7, [0.5, 1.0, 2.0]);
     let transfer = burn(&start, Vector3::new(0.0, dv1, 0.0), Axes::Rtn);
-    let apoapsis = propagate(&transfer, MU, PI * (((r1 + r2) / 2.0).powi(3) / MU).sqrt());
+    let apoapsis = propagate(&transfer, MU, PI * (r1.midpoint(r2).powi(3) / MU).sqrt());
     // Each dv is printed to 1e-6 km/s, so it is off by at most 5e-4 m/s. Energy gives da = 2 a_t^2 v dv / mu,
     // about 3.05e4 m per m/s at the departure speed, so dr_a = 2 da <= 31 m: 7.3e-7 of r2.
     assert_relative_eq!(apoapsis.position.norm(), r2, max_relative = 7.3e-7);
