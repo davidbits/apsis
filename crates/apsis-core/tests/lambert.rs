@@ -1,5 +1,6 @@
 //! Lambert targeting against published cases, the round trip through `kepler::propagate`, and ADR 0014's rules.
 
+use approx::{abs_diff_eq, assert_abs_diff_eq, assert_relative_eq};
 use apsis_core::lambert::{LambertError, Motion, Revolutions, Transfer, solve};
 use apsis_core::{frame::FrameId, kepler::propagate, state::CartesianState};
 use hifitime::Epoch;
@@ -26,7 +27,7 @@ fn v3(a: [f64; 3]) -> Vector3<f64> {
 
 fn near(name: &str, got: Vector3<f64>, want: Vector3<f64>, tol: f64) {
     let miss = (got - want).norm() / want.norm();
-    assert!(miss <= tol, "{name}: {miss} > {tol}");
+    assert!(abs_diff_eq!(miss, 0.0, epsilon = tol), "{name}: {miss} > {tol}");
 }
 
 fn der_1() -> (Vector3<f64>, Vector3<f64>) {
@@ -189,11 +190,11 @@ fn parabolic_time_gives_zero_energy_and_shorter_is_hyperbolic() {
         solve(r1, r2, tof, MU, PRO, M0).unwrap().v1.norm_squared() / 2.0 - MU / r1.norm()
     };
     // ADR 0014: |energy| <= 6e-8 m^2/s^2 at the parabolic time.
-    assert!(energy(tp).abs() <= 6e-8, "energy {}", energy(tp));
+    assert_abs_diff_eq!(energy(tp), 0.0, epsilon = 6e-8);
     assert!(energy(0.5 * tp) > 0.0 && energy(1.5 * tp) < 0.0);
     // ADR 0017 rule 3: the long way (retrograde on a positive-z plane, 300 degrees), same bound.
     let long = solve(r1, r2, parabolic_time(r1, r2, true), MU, RETRO, M0).unwrap().v1;
-    assert!((long.norm_squared() / 2.0 - MU / r1.norm()).abs() <= 6e-8);
+    assert_abs_diff_eq!(long.norm_squared() / 2.0 - MU / r1.norm(), 0.0, epsilon = 6e-8);
 }
 
 #[test]
@@ -233,7 +234,7 @@ fn below_the_minimum_time_reports_it() {
             panic!("{n:?} at 5 h did not report the minimum");
         };
         // Der 2011 example 1 geometry, M = 1: 28755.16 s, printed to 0.01 s.
-        assert!((minimum - 28755.16).abs() <= 0.01, "{n:?}: {minimum}");
+        assert_abs_diff_eq!(minimum, 28755.16, epsilon = 0.01);
     }
 }
 
@@ -281,15 +282,17 @@ fn branches(m: u32) -> [Revolutions; 2] {
     [Revolutions::LongPeriod(m), Revolutions::ShortPeriod(m)]
 }
 
-/// ADR 0017 rule 1. Tmin for M = 2 at 0.2 degrees is 5991.22 s (validator's golden-section search, 0.01 s).
+/// ADR 0017 rule 1. Tmin from `tmin.py` (M = 2 at 0.2 degrees is the validator's 5991.22 s), 1e-7 relative.
 #[test]
 fn co_orbital_phasing_keeps_each_branch_on_its_side() {
-    for (m, degrees) in [(1, 0.05), (2, 0.2), (3, 0.05)] {
+    for (m, degrees, reference) in
+        [(1, 0.05, 3822.5524913189447), (2, 0.2, 5991.2218288866425), (3, 0.05, 8101.329094015001)]
+    {
         let (r1, r2) = behind(degrees);
         let [long, short] = branches(m);
         let tmin = minimum(r1, r2, long);
         assert_eq!(tmin, minimum(r1, r2, short));
-        assert!(m != 2 || (tmin - 5991.22).abs() <= 0.01, "minimum {tmin}");
+        assert_relative_eq!(tmin, reference, max_relative = 1e-7);
         let [l, s] = [long, short].map(|n| round_trip(r1, r2, 1.005 * tmin, (MU, PRO, n), 1e-11));
         assert!(l != s && l.v1.norm() > s.v1.norm(), "M = {m}");
     }
@@ -310,7 +313,7 @@ fn minimum_time_is_right_across_the_failing_band() {
     for (m, degrees, tmin) in rows {
         let (r1, r2) = behind(degrees);
         for n in branches(m) {
-            assert!((minimum(r1, r2, n) - tmin).abs() <= 1e-7 * tmin, "{n:?} {degrees}");
+            assert_relative_eq!(minimum(r1, r2, n), tmin, max_relative = 1e-7);
             assert!(matches!(solve(r1, r2, 0.9 * tmin, MU, PRO, n), Err(LambertError::BelowMinimumTime { .. })));
             round_trip(r1, r2, 1.01 * tmin, (MU, PRO, n), 1e-11);
         }
