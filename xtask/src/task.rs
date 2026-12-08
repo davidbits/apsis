@@ -137,6 +137,15 @@ pub fn verify(dir: &Path) -> Result<()> {
         None => check::run(dir, None, true),
         Some(model) => {
             check::run(dir, None, false)?;
+            // `cargo fmt --all` skips a test file whose crate the model task has yet to create.
+            let changed =
+                git(dir, &["diff", "--name-only", &format!("{base}...HEAD"), "--", "*.rs"])?;
+            let rustfmt = ["rustfmt", "--check", "--edition", "2024"];
+            check::step(
+                dir,
+                "fmt",
+                &[&rustfmt[..], &changed.lines().collect::<Vec<_>>()].concat(),
+            )?;
             lint_against_stub(dir, &model)
         }
     }
