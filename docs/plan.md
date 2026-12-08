@@ -54,21 +54,22 @@ The lead keeps this file current: update it after every merge.
   `cargo xtask fetch` uses the network; data tests are `#[ignore = "dataset: <name>"]` and read
   `APSIS_DATASET_<NAME>`, which the gate sets.
 - T-0014: `force::{Segment, ForceModel, PointMass}` and the `propagator` module stub.
+- T-0015: `crates/apsis-io` with `datasets.toml` (`de440s`, `naif0012`) and `dataset::{manifest, cache_dir,
+  locate}`; `sha2` and `toml` pinned. No network code; the download is `xtask` work, still open.
 - Tooling: stacked test and model tasks (`tests = "<id>"` in the model contract); the first task to use a
   dependency adds it to the workspace, because the gate rejects unused ones.
 
 ## In progress
 
-- T-0015 (`implementer`): start `crates/apsis-io` with `datasets.toml` and `dataset::locate` (ADR 0007). It owns
-  the root `Cargo.toml`.
-- T-0016 (`test-author`) then T-0017 (`numerics-engineer`, `tests = "T-0016"`): the `propagator` module of ADR
-  0006 (RK4, DOPRI5, DOP853, `Propagator`, checkpoint, dense output). T-0017 adds `differential-equations` and
-  so starts only after T-0015 has merged (two branches changing `Cargo.lock` cannot both rebase); rebase
-  `task/T-0016` onto `main` first. Merge with `cargo xtask merge T-0017`.
+- T-0016 (`test-author`, reviewed) and T-0017 (`numerics-engineer`, `tests = "T-0016"`, running): the
+  `propagator` module of ADR 0006. T-0017 adds `differential-equations`. When it reports: rebase `task/T-0017`
+  onto `task/T-0016`, run the gate and `cargo xtask mutants` in its worktree, then `reviewer` and
+  `numerics-validator` (ask it to rule on every missed mutant and on the test author's own Rk4 step estimates),
+  then `cargo xtask merge T-0017`.
 
 ## Next
 
-- The lead, in `xtask`, after T-0015 (ADR 0007): `cargo xtask fetch` (`ureq` =3.6.0 without defaults, `rustls`
+- The lead, in `xtask` (ADR 0007; `apsis-io` is ready): `cargo xtask fetch` (`ureq` =3.6.0 without defaults, `rustls`
   =0.23.48 with `ring`, `rustls-native-certs` =0.8.5); the test step sets `APSIS_DATASET_<NAME>` and runs ignored
   tests when every dataset verifies; `verify` and `merge` fetch first.
 - Then ephemerides and reference frames through `anise`; their first test re-checks Earth to Moon against
@@ -83,6 +84,8 @@ The lead keeps this file current: update it after every merge.
   mutants that need a new reference test go to the test worker.
 - State singular-case and threshold conventions in both contracts; the T-0009 worker had to invent one.
 - One concern per dependency ADR: T-0004 covered five and hit the turn limit.
+- Size `max_lines` from the public API, not the logic: every public field and function needs a doc line, and
+  each acceptance test is about ten lines. Three contracts in a row were set too low and had to be raised.
 - Iterative solvers go to `numerics-engineer`, not `implementer`. Their contracts name the hard regions (near
   singular, near periodic, extreme eccentricity) and require explicit test cases there: property tests run with
   a fixed seed (`PROPTEST_RNG_SEED=0`) and sample too few orbits to find a failure rate of one in 10^4.
