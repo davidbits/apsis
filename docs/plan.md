@@ -182,6 +182,12 @@ The lead keeps this file current: update it after every merge.
   ADR 0011: `EventFunction::max_check`, and `locate` samples inside long steps (GEO steps reach 1363 s, longer
   than a short eclipse). Prototype against CSPICE `gfoclt` with a light-time-corrected Sun: 3.9e-7 s in LEO,
   4.4e-6 s in GEO; reference trusted to 1e-5 s.
+- T-0061: ADR 0019 snapshot file format. `apsis_sim::snapshot::{write, read}` hold one `RunCheckpoint`: magic,
+  `VERSION`, a SHA-256 of `postcard((plan, forces description))` (another plan or other forces give
+  `PlanMismatch`), the body, a SHA-256 trailer. Restore reloads the scenario for the plan and forces. Any change
+  to an encoded type bumps `VERSION`; nothing migrates; a pinned-bytes test enforces it. `postcard` =1.2.0,
+  serde gains `rc`. Prototype: 1442 of 1442 restores bit-identical, 705 to 782 bytes, every bit flip rejected.
+  hifitime encodes epochs as text, exact as measured: re-check on upgrade.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -197,7 +203,8 @@ extended-precision reference on the pinned DE440 kernel.
   - to write after those: `apsis_core::event` (`Discs`, `Shadow`, `Eclipse`), tests against `gfoclt` with the
     light-time-corrected Sun (scripts in `/home/davidyoung/claude-scratch/apsis-T-0060/ref`; `spiceypy` is in the
     T-0032 venv). Its model task owns `apsis-core/src/lib.rs`.
-- T-0061 (architect): ADR 0019 snapshot file format and restore (`postcard`, version header, plan mismatch).
+- T-0066 (test-author), then T-0067 (implementer): run snapshots per ADR 0019; T-0067 owns the root
+  `Cargo.toml` (adds `postcard`, serde `rc`) and `apsis-sim`'s `lib.rs`, `run.rs`, `world.rs`.
 - T-0062 (architect): ADR 0020 scenario schema 2 (several spacecraft, masses, finite burns, third bodies,
   datasets, JSON).
 
@@ -205,8 +212,6 @@ extended-precision reference on the pinned DE440 kernel.
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time. Open or queued:
 - Next to write, disjoint from the eclipse work (`apsis-sim`, `apsis-io`, the CLI):
-  - snapshot and restore: the whole `RunCheckpoint` (ADR 0015) through `postcard` with a version header; needs
-    a short ADR for the file format, and the first task to use `postcard` adds it to the workspace;
   - replay of a recorded run, on the snapshot;
   - scenario schema 2 (ADR 0009 bump): several spacecraft, masses, finite burns, third bodies and datasets;
     then the LEO, GEO, lunar and interplanetary scenario set and JSON;
