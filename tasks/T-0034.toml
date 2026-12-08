@@ -1,7 +1,7 @@
 title = "Reference tests and fixture for scenario loading"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/scenario.rs", "scenarios/leo-24h.toml"]
-max_lines = 190
+max_lines = 205
 goal = """
 Write the tests that define correct for the scenario loader that task T-0035 will implement in `apsis-io`, and
 the first scenario file. The specification is `docs/adr/0009-scenario-schema.md`: its Decision (schema, units,

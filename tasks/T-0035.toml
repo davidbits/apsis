@@ -1,7 +1,7 @@
 title = "Scenario loading in apsis-io"
 agent = "implementer"
 owns = ["crates/apsis-io/Cargo.toml", "crates/apsis-io/src/scenario.rs", "crates/apsis-io/src/lib.rs"]
-max_lines = 230
+max_lines = 300
 tests = "T-0034"
 goal = """
 Implement the versioned TOML scenario loader of ADR 0009 in a new module `crates/apsis-io/src/scenario.rs`,
