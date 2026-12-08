@@ -121,6 +121,10 @@ fn hard_cases_conserve_and_advance_the_anomaly() {
             }
         }
     }
+    // e = 0.874 rows that a defective solve near two periods failed on energy at 1e-11.
+    for (nu, f) in [(0.6981, -2.005), (0.6981, -2.01), (0.3491, -2.01), (5.5851, 2.005)] {
+        cases.push((orbit(2e7, 0.874, nu, angles), f * period(2e7)));
+    }
     for (s, dt) in cases {
         assert_conserved(&s, dt);
         assert_abs_diff_eq!(anomaly_miss(&s, dt), 0.0, epsilon = 1e-9);
