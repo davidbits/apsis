@@ -14,7 +14,7 @@ use hifitime::{Duration, Epoch};
 use serde::{Deserialize, Serialize};
 
 /// Everything that fixes a run's trajectories; the same plan is given to `Run::new` and `Run::resume`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Plan {
     /// The world at the start; the orbits' common epoch is the start of the run.
     pub world: World,

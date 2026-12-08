@@ -6,4 +6,5 @@
 pub mod clock;
 pub mod run;
 pub mod schedule;
+pub mod snapshot;
 pub mod world;

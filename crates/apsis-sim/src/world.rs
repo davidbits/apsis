@@ -42,7 +42,7 @@ pub enum WorldError {
 }
 
 /// Shared configuration and own state; `clone` is the fork.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct World {
     config: Arc<[SpacecraftConfig]>,
     state: WorldState,
