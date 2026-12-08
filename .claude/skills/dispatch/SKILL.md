@@ -32,7 +32,11 @@ on a decision, make the decision, amend the contract and resume it; if it failed
 
 ## Rules
 
-- A physical model gets two tasks: `test-author` writes the reference tests first, then the model is implemented against them.
+- A physical model gets two tasks: `test-author` writes the reference tests first, then the model is implemented
+  against them. Commit both contracts together, the model's with `tests = "<test task id>"`. Dispatch the test
+  task; when it reports `DONE`, have `reviewer` check it, then dispatch the model task. Never merge the test task
+  alone: `cargo xtask merge <model id>` lands both.
+- If the model worker reports a reference test as wrong, send it to the test worker, never to the model worker.
 - Never run two tasks whose `owns` overlap. Never let a worker edit `layers.toml` or tooling.
 - The root `Cargo.toml` is yours, with one exception: the first crate under a new top-level directory
   (such as `apps/`) owns it too, to add the `members` glob, because the glob fails until the directory exists.
