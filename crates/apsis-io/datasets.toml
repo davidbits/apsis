@@ -8,6 +8,14 @@ sha256 = "c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2"
 size_bytes = 32726016
 licence = "NAIF rules of use: free use, unmodified redistribution (naif.jpl.nasa.gov/naif/rules.html)"
 
+[gm_de440]
+url = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/gm_de440.tpc"
+version = "gm_de440.tpc, DE440 mass parameters"
+retrieved = 2026-12-08T15:13:45Z
+sha256 = "924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140"
+size_bytes = 12406
+licence = "NAIF rules of use: free use, unmodified redistribution (naif.jpl.nasa.gov/naif/rules.html)"
+
 [naif0012]
 url = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls"
 version = "naif0012, leap seconds through 2017-01-01"
