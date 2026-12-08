@@ -5,7 +5,6 @@
 
 use crate::state::CartesianState;
 use hifitime::Unit;
-use std::f64::consts::TAU;
 
 /// Newton iteration cap; convergence takes a handful of steps from the initial guess.
 const MAX_ITERATIONS: usize = 100;
@@ -44,8 +43,6 @@ fn solve(state: &CartesianState, mu: f64, dt: f64) -> (CartesianState, usize) {
     let rv = r0.dot(&v0) / sqrt_mu;
     let alpha = 2.0 / rn0 - v0.norm_squared() / mu;
     let epoch = state.epoch + dt * Unit::Second;
-    // On an ellipse whole periods change nothing; dropping them keeps chi small and the sums accurate.
-    let dt = if alpha > 0.0 { dt % (TAU / (sqrt_mu * alpha.powf(1.5))) } else { dt };
     let mut chi = if alpha > 0.0 {
         sqrt_mu * dt * alpha
     } else {
