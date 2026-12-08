@@ -1,0 +1,29 @@
+title = "Reference tests for trajectory export"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/trajectory.rs"]
+max_lines = 170
+goal = """
+Write the tests that define correct for the trajectory export that task T-0028 will implement in `apsis-io`.
+The specification is `docs/adr/0010-trajectory-export.md`: read its Decision closely (CSV header and row, the
+binary layout table, version policy, what errors mean). The exact API with doc comments is the stub
+`tasks/T-0028.stub/crates/apsis-io/src/trajectory.rs`; `cargo xtask verify` compiles and lints your file against
+the stub, and the tests cannot run until T-0028 exists. The stub's `crates/apsis-io/Cargo.toml` gives the test
+dependencies you have: `apsis-core`, `hifitime`, and dev-dependencies `nalgebra` and `proptest`; use both
+dev-dependencies (the gate rejects an unused one) and no other crate. Read `crates/apsis-core/src/state.rs` and
+`frame.rs`, and `crates/apsis-core/tests/kepler.rs` for house style: a `//!` line, no `unwrap` outside `#[test]`
+functions, literals as their source prints them.
+
+The byte-level expectations come from the ADR, not from running the code: build the expected CSV text and the
+expected binary bytes by hand from the ADR's layout for a two-sample trajectory with simple values. The epoch
+integer is ET nanoseconds since J2000 (`Epoch::to_et_duration`), so `Epoch::from_et_seconds(1.5)` is 1500000000.
+Compare floats by bits (`to_bits`), since -0.0 == 0.0 and NaN are otherwise invisible.
+"""
+accept = [
+  "write_csv of two hand-chosen samples in EARTH_J2000 equals an expected string written out in the test: the line `# apsis-trajectory 1 399 1`, the column line of the ADR, and two rows",
+  "write_binary of the same samples equals expected bytes assembled in the test from the ADR layout: magic APSISTRJ, u16 1, i32 399, i32 1, then per record i64 et_ns and six f64, all little-endian; the length is 18 + 56 * 2",
+  "round trip, both formats: every bit of epoch, frame, position and velocity is restored for a table holding 0.0, -0.0, 5e-324, the largest subnormal, f64::MIN_POSITIVE, f64::MAX, -f64::MAX and both infinities, and for proptest-generated arbitrary non-NaN bit patterns and epochs",
+  "an empty trajectory writes the header only in both formats and reads back as an empty Vec",
+  "determinism: writing the same samples twice gives identical bytes in both formats",
+  "errors: a sample in another frame is FrameMismatch with both frames; an epoch outside i64 ET nanoseconds is EpochOutOfRange; wrong magic or first line is NotTrajectory; version 2 in either format is UnsupportedVersion(2); a binary file cut inside a record is Io with kind UnexpectedEof; a CSV row with a non-numeric field is an error",
+  "cargo xtask verify passes on task/T-0027",
+]
