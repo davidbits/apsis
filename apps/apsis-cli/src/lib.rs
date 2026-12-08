@@ -108,18 +108,12 @@ fn run(
     }
     if let Some(last) = states.last() {
         let (y, mo, d, h, mi, sec, ns) = last.epoch.to_gregorian_utc();
-        let (p, v) = (last.position, last.velocity);
+        let (p, v) = (last.position.as_slice(), last.velocity.as_slice());
+        let label = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}.{ns:09}Z");
         writeln!(
             stdout,
-            "{} samples\nfinal {y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}.{ns:09}Z \
-             position {:.16e} {:.16e} {:.16e} velocity {:.16e} {:.16e} {:.16e}",
-            states.len(),
-            p.x,
-            p.y,
-            p.z,
-            v.x,
-            v.y,
-            v.z
+            "{} samples\nfinal {label} position {p:.16e?} velocity {v:.16e?}",
+            states.len()
         )?;
     }
     Ok(())
