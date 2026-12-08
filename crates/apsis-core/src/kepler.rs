@@ -164,6 +164,19 @@ mod tests {
         to_cartesian(&k, MU, Epoch::from_et_seconds(0.0), FrameId::EARTH_J2000)
     }
 
+    /// Arc from true anomaly `nu0` to `nu1` and its exact chi: sqrt(|a|) times the change in eccentric or
+    /// hyperbolic anomaly, with dt from Kepler's equation (Vallado 4e, sections 2.2 and 2.3).
+    fn arc(a: f64, e: f64, nu0: f64, nu1: f64) -> (Arc, f64) {
+        let anomaly = |nu: f64| {
+            let x = ((e - 1.0).abs() / (e + 1.0)).sqrt() * (nu / 2.0).tan();
+            let (big_e, h) = (2.0 * x.atan(), 2.0 * x.atanh());
+            if e < 1.0 { (big_e, big_e - e * big_e.sin()) } else { (h, e * h.sinh() - h) }
+        };
+        let ((x0, m0), (x1, m1)) = (anomaly(nu0), anomaly(nu1));
+        let dt = (m1 - m0) * (a.abs().powi(3) / MU).sqrt();
+        (Arc::new(&orbit(a, e, nu0), MU, dt), a.abs().sqrt() * (x1 - x0))
+    }
+
     #[test]
     fn stumpff_series_matches_exact_series() {
         // Exact rational sum of c2 = sum (-z)^k/(2k+2)!, c3 = sum (-z)^k/(2k+3)!, rounded to f64.
@@ -185,6 +198,22 @@ mod tests {
             let after = propagate(&s, MU, dt);
             assert_eq!(after.position, s.position);
             assert_eq!(after.velocity, s.velocity);
+        }
+    }
+
+    #[test]
+    fn guess_is_near_the_anomaly_solution() {
+        for (a, e, nu0, nu1, tolerance) in [
+            // Ellipse: |E - M| <= e, so sqrt(a) dM is within 2 e sqrt(a) of chi, 1% here.
+            (7e6, 0.01, 0.5, 2.5, 1e-2),
+            // Hyperbola, short arc: first order, relative error r0.v0 dt / (2 r0^2), about 1e-7 here.
+            (-7e6, 1.5, 0.3, 0.300_001, 1e-6),
+            // Hyperbola, dt about +-2e6 s: the logarithmic asymptote, error 1e-3 or less here.
+            (-7e6, 1.5, 0.3, 2.3, 1e-2),
+            (-7.290053720083912e6, 1.744, 0.633, -2.17, 1e-2),
+        ] {
+            let (arc, chi) = arc(a, e, nu0, nu1);
+            assert_relative_eq!(arc.guess(), chi, max_relative = tolerance);
         }
     }
 
