@@ -30,20 +30,20 @@ The lead keeps this file current: update it after every merge.
 - T-0004: ADR 0003 ephemeris, frames and time. `hifitime` =4.3.2 owns time; `anise` =0.10.6
   (`default-features = false`) owns SPK, frames, Earth orientation and TEME. Epoch is `hifitime::Epoch` in
   `TimeScale::ET`; `FrameId` is a `Copy` pair of NAIF ids. One `Arc<Almanac>` from pinned kernels.
+- T-0006: `FrameId` and `CartesianState` in `apsis-core`, with modules `elements`, `frame`, `state`, `time`
+  declared; `hifitime`, `nalgebra` and `serde` pinned in the workspace.
+- ADR 0005 (written by the lead): `thiserror` for library errors, `approx` 0.5.1 (the version `nalgebra` uses)
+  and `proptest` for tests.
+- Tooling: stacked test and model tasks (`tests = "<id>"` in the model contract); the first task to use a
+  dependency adds it to the workspace, because the gate rejects unused ones.
 
 ## In progress
 
-- T-0006 (`implementer`): `FrameId`, `CartesianState`, the `apsis-core` module list and its first three
-  dependencies. Everything below waits for it.
-
-## Next, once T-0006 merges
-
-Disjoint files in `apsis-core`, so these run together:
-
-- Time (`src/time.rs`): boundary UTC parser and ET conversions, with the three guards listed in the Phase 1 item.
-- Keplerian elements as a stacked pair: reference tests from Vallado (`test-author`, `tests/elements.rs`), then
-  the conversions (`implementer`, `src/elements.rs`, contract with `tests = "<test task>"`). This is the first
-  use of the stacked flow in the `dispatch` skill.
+- T-0007 (`implementer`): UTC boundary parser and formatter in `src/time.rs`; adds `thiserror`, `approx` and
+  `proptest` (ADR 0005).
+- T-0008 (`test-author`) then T-0009 (`implementer`, `tests = "T-0008"`): Keplerian elements, the first stacked
+  pair. Dispatch T-0009 only after T-0007 has merged and `task/T-0008` is rebased onto `main`, because the
+  tests need the dev-dependencies T-0007 adds. Merge with `cargo xtask merge T-0009`.
 
 ## Roadmap
 
