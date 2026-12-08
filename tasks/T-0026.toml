@@ -1,0 +1,24 @@
+title = "Fix format_utc at a leap second"
+agent = "implementer"
+owns = ["crates/apsis-core/src/time.rs"]
+max_lines = 40
+tests = "T-0025"
+goal = """
+Make `apsis_core::time::format_utc` print the true UTC label of every instant, against the reference tests task
+T-0025 added to `crates/apsis-core/tests/time.rs`, which you cannot edit. Start your branch on those tests as the
+`worker-report` skill says. Read `crates/apsis-core/src/time.rs` and ADR 0003.
+
+Today `format_utc` prints `hifitime`'s `to_gregorian_utc` fields, which label 2016-12-31T23:59:59 UTC as :58 and
+the inserted leap second as :59. Decided: the instant before a leap second prints :59, an instant inside an
+inserted leap second prints second 60, and everything else is unchanged. The signature, `parse_utc` and
+`TimeError` do not change; `parse_utc` still rejects second 60. Prefer what `hifitime` =4.3.2 already offers
+(its leap-second table and UTC conversions) over any table of your own: if the fix needs a hand-written
+leap-second list, report `BLOCKED` with what `hifitime` lacks. Find the cause before choosing the fix and state
+it in your report. If a reference test looks wrong, report `BLOCKED` with the test name and your evidence.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/time.rs passes, unmodified",
+  "no leap-second date or offset is written in time.rs",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0026",
+]
