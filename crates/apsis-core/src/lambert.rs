@@ -121,7 +121,7 @@ impl Revolutions {
 /// Root of `T(x) = t` on its branch's side of `x_min` (ADR 0017); errs `Some(T_min)` below it, else `None`.
 fn find_x(lambda: f64, t: f64, revolutions: Revolutions, cap: u32) -> Result<f64, Option<f64>> {
     let m = revolutions.count();
-    let (x_min, t_min) = if m == 0 { (0.0, 0.0) } else { minimum_time(lambda, m) };
+    let (x_min, t_min) = if m == 0 { (0.0, 0.0) } else { minimum_time(lambda, m, 100) };
     // 2 eps: tof equal to the reported minimum comes back through two roundings by the time scale.
     if t < t_min * (1.0 - 2.0 * f64::EPSILON) {
         return Err(Some(t_min));
@@ -150,14 +150,18 @@ fn find_x(lambda: f64, t: f64, revolutions: Revolutions, cap: u32) -> Result<f64
         (lo, hi) = if (delta > 0.0) == rising { (lo, x) } else { (x, hi) };
         // Relative to 1 + x: near x = -1 (a >> s) a small absolute step can still be far from the root.
         let small = tol * (1.0 + x).min(1.0);
-        // A larger step out of the bracket bisects it instead (ADR 0017), or doubles 1 + x while unbounded.
+        // A step out of the bracket bisects it, or doubles 1 + x while unbounded (ADR 0017). A tiny one ends at x
+        // only if T(x) - t is rounding, 64 eps (rule 5; measured under 1e-15 where reached, bar lambda > 0.9999).
         let next = match x - step {
-            n if (lo <= n && n <= hi) || (n - x).abs() < small => n,
+            n if lo <= n && n <= hi => n,
+            _ if step.abs() < small && delta.abs() <= 64.0 * f64::EPSILON * t => {
+                return Ok(x);
+            }
             _ if hi.is_finite() => lo.midpoint(hi),
             _ => 2.0 * x + 1.0,
         };
         if (next - x).abs() < small {
-            return Ok(next.clamp(lo, hi));
+            return Ok(next);
         }
         x = next;
     }
@@ -185,10 +189,11 @@ fn guess(lambda: f64, t: f64, revolutions: Revolutions) -> f64 {
 }
 
 /// `(x_min, T_min)` at `m >= 1`, where `dT/dx = 0`: Halley from `x = 0` (Izzo 2015 section 3) in a bracket on
-/// the sign of `dT/dx`, bisecting when a step leaves it (ADR 0017); 44 bisections of (-1, 1) reach 1e-13.
-fn minimum_time(lambda: f64, m: u32) -> (f64, f64) {
+/// the sign of `dT/dx`, bisecting when a step leaves it (ADR 0017), in at most `cap` steps (44 bisections reach
+/// 1e-13).
+fn minimum_time(lambda: f64, m: u32, cap: u32) -> (f64, f64) {
     let (mut lo, mut hi, mut x) = (-1.0_f64, 1.0_f64, 0.0_f64);
-    for _ in 0..100 {
+    for _ in 0..cap {
         let [_, d1, d2, d3] = time_and_derivatives(x, lambda, m);
         (lo, hi) = if d1 < 0.0 { (x, hi) } else { (lo, x) };
         let previous = x;
@@ -274,7 +279,7 @@ mod tests {
     fn guesses_converge_within_the_measured_iterations() {
         let n = NonZeroU32::MIN;
         for lambda in LAMBDAS {
-            let t_min = minimum_time(lambda, 1).1;
+            let t_min = minimum_time(lambda, 1, 100).1;
             let zero = [1e-3, 0.05, 0.6, tof(1.0, lambda, 0), 1.5, 3.0, 1e3].map(|t| (Zero, t, 3));
             let multi = [1.0001, 1.5, 10.0].map(|f| f * t_min);
             let [long, short] = [LongPeriod(n), ShortPeriod(n)].map(|r| multi.map(|t| (r, t, 7)));
@@ -300,11 +305,13 @@ mod tests {
     }
 
     /// `T_min` against a golden-section search on T alone, 200 steps: T is flat at `x_min`, so 1e-12 is rounding.
+    /// At |lambda| <= 0.9 and M <= 3 the Halley step must get there in 3 iterations (measured at most 3, median 2,
+    /// over lambda in steps of 0.01); bisection alone would still be 1/8 of (0, 1) away.
     #[test]
     fn minimum_time_matches_a_golden_section_search() {
         let g = (5.0_f64.sqrt() - 1.0) / 2.0;
         let lambdas =
-            [-0.9999, -0.9992, -0.9981, -0.9962, -0.9886, -0.945, -0.5, 0.0, 0.5, 0.99, 0.9999];
+            [-0.9999, -0.9992, -0.9981, -0.9962, -0.9886, -0.945, -0.9, 0.0, 0.5, 0.9, 0.9999];
         for lambda in lambdas {
             for m in 1..=5 {
                 let (mut a, mut b) = (-1.0 + 1e-12, 1.0 - 1e-12_f64);
@@ -313,7 +320,8 @@ mod tests {
                     (a, b) = if tof(c, lambda, m) < tof(d, lambda, m) { (a, d) } else { (c, b) };
                 }
                 let golden = tof(a.midpoint(b), lambda, m);
-                assert_relative_eq!(minimum_time(lambda, m).1, golden, max_relative = 1e-12);
+                let cap = if lambda.abs() <= 0.9 && m <= 3 { 3 } else { 100 };
+                assert_relative_eq!(minimum_time(lambda, m, cap).1, golden, max_relative = 1e-12);
             }
         }
     }
@@ -323,7 +331,7 @@ mod tests {
     #[test]
     fn hard_roots_solve_t_on_their_branch() {
         let (long, short) = (LongPeriod(NonZeroU32::MIN), ShortPeriod(NonZeroU32::MIN));
-        let t_min = |lambda| minimum_time(lambda, 1).1;
+        let t_min = |lambda| minimum_time(lambda, 1, 100).1;
         let rows = [
             (0.55, 10f64.powf(-0.25), Zero),
             (-0.95, 1.53993, Zero),
@@ -339,11 +347,17 @@ mod tests {
             (-0.95, 2.0 / 3.0 * (1.0 + 0.95_f64.powi(3)), Zero),
             (0.99, 10f64.sqrt(), Zero),
             (0.0, 1e4, Zero),
+            (0.9996837722339832, 4.869675251658631e-4, Zero),
         ];
         for (lambda, t, r) in rows {
             let x = find_x(lambda, t, r, r.cap()).unwrap_or_else(|e| panic!("{t} {r:?}: {e:?}"));
             assert_relative_eq!(tof(x, lambda, r.count()), t, max_relative = 1e-12);
-            assert!(r == Zero || (x >= minimum_time(lambda, 1).0) == (r == long), "{t} {r:?}: {x}");
+            assert!(
+                r == Zero || (x >= minimum_time(lambda, 1, 100).0) == (r == long),
+                "{t} {r:?}: {x}"
+            );
         }
+        // Near-coincident points at M = 0, ADR 0014's one NoConvergence, reached through the unbounded fallback.
+        assert_eq!(find_x(0.9999999437658674, 1.3335214334363725e-7, Zero, 15), Err(None));
     }
 }
