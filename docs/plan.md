@@ -99,20 +99,27 @@ The lead keeps this file current: update it after every merge.
   is installed and Orekit does not read the pinned SPK; cross-check against one of them is still open.
 - ADR 0012 (lead): CLI and benchmarks. `cargo xtask mutants` now runs the data tests.
 
+- T-0038, T-0039: `apps/apsis-cli`, the `apsis` binary with `run` and `validate` (ADR 0012). The first vertical
+  slice is its end-to-end test `apps/apsis-cli/tests/slice.rs`: `scenarios/leo-24h.toml`, 24 h, one scheduled
+  burn, CSV and binary export, every sample within 1e-3 m of the chained analytical reference, byte-identical
+  reruns. The burn (UTC text) falls 5.9 us before sample 360 (ET seconds), not on it.
+- T-0040 to T-0042: a failed third-body lookup adds NaN and the propagator returns `StepSizeUnderflow` for every
+  method; it used to panic in `hifitime::Duration::from_seconds(NaN)` under DOPRI5 and DOP853.
+- Tooling: `verify` format-checks a pending test branch's files by path (a test in a crate its model has yet to
+  create is not a workspace member, so `cargo fmt` skipped it).
+
 ## In progress
 
-- T-0038, T-0039 (stub `tasks/T-0039.stub/`): `apps/apsis-cli`, `apsis run` and `apsis validate`, with the first
-  vertical slice as its end-to-end test. T-0039 owns the root `Cargo.toml`.
-- T-0040: tests for the failed third-body lookup (NaN, then `StepSizeUnderflow`).
+- T-0043: Criterion benchmarks in `crates/apsis-core/benches` and `docs/benchmarks.md` (adds `criterion`).
 
 ## Next
 
-- Criterion benchmarks in `crates/apsis-core/benches` (ADR 0012; adds `criterion` =0.8.2, so after T-0039), with
-  the numbers recorded in `docs/benchmarks.md`.
-- Then close Phase 1: check the milestone against the gate and tick the roadmap.
-- Deferred by decision, not forgotten: body-fixed and ecliptic axes (Phase 3 Earth BPC, ADR 0008); LVLH beside
-  RTN with its first consumer (ADR 0008); third bodies in the scenario schema with the Phase 2 scenario set;
-  state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) with Phase 2 eclipses.
+- Close Phase 1 when T-0043 merges: tick the benchmark item and re-read the milestone against the gate.
+- Phase 2 starts with its ADR (entity and component model). Carried into it or later, by decision:
+  body-fixed and ecliptic axes (Phase 3 Earth BPC, ADR 0008); LVLH beside RTN with its first consumer;
+  third bodies and datasets in the scenario schema with the Phase 2 scenario set (the CLI runs point-mass
+  scenarios only today); state-dependent events (`EventFunction`, `Propagator::locate`, ADR 0011) with eclipses;
+  a run-wide `max_steps` budget; a cross-check of the N-body reference against Orekit or GMAT.
 
 ## Lessons for contracts
 
@@ -142,6 +149,13 @@ The lead keeps this file current: update it after every merge.
 - Size a model's `max_lines` from its stub: the stub's line count plus the logic. Scenario loading needed 300
   where the contract allowed 230 and the stub alone was 104.
 
+- A stub's manifest lists only what the library itself will name; crates only the tests need go under
+  `[dev-dependencies]`. The CLI worker added dummy type annotations to keep two such crates "used".
+- State times in a contract from the ADR, not from memory: durations are ET seconds and burn epochs UTC text, so
+  "the burn falls on a sample" was false by 5.9 us and cost a round trip.
+- `tasks/` disappears when its last contract merges: `mkdir -p tasks` before writing the next one, and never
+  dispatch in the same message as the commit that creates the contract.
+
 ## Roadmap
 
 ### Phase 1 - Simulation core
@@ -164,14 +178,15 @@ Decisions first, then the first vertical slice, then the rest of the core.
 - [x] Impulsive maneuver (T-0018, T-0019). Reference: Hohmann transfer delta-v, Vallado.
 - [x] Scenario loading from TOML with a versioned schema (ADR 0009; T-0034, T-0035).
 - [x] Trajectory export: CSV and a versioned binary format (ADR 0010; T-0027, T-0028).
-- [ ] Headless CLI: `apsis run` and `apsis validate`.
-- [ ] **First vertical slice** (`BRIEF.md` section 20): load a scenario, propagate 24 h, execute a scheduled
+- [x] Headless CLI: `apsis run` and `apsis validate` (ADR 0012; T-0039).
+- [x] **First vertical slice** (T-0038, T-0039; benchmark in T-0043) (`BRIEF.md` section 20): load a scenario, propagate 24 h, execute a scheduled
       maneuver, export the trajectory, validate against a reference, benchmark.
 - [x] Dataset management (ADR 0007; T-0015, `cargo xtask fetch`): manifests with source, version, retrieval
       time, validity, SHA-256 and licence; `cargo xtask fetch` with pinned, cached, offline use.
 - [x] Ephemerides through `anise` (ADR 0008; T-0032, T-0033): Sun, planets, major moons; immutable and shared by `Arc`. Reference: SPICE.
 - [x] N-body propagation with third-body gravity (T-0036, T-0037). Reference: published reference trajectories, GMAT or Orekit.
-- [ ] Simulation clock (`Realtime`, `Accelerated`, `Unbounded`) and deterministic event scheduler; simulation
+- [x] Simulation clock (`Realtime`, `Accelerated`, `Unbounded`) and deterministic event scheduler (ADR 0011;
+      T-0024, T-0030, T-0031); simulation
       time, wall time, step size and output rate independent. Reference: deterministic replay.
 - [ ] Criterion benchmarks for propagation, reporting simulated seconds per wall second with hardware, scenario,
       models and tolerances stated.
