@@ -107,18 +107,24 @@ impl Dataset {
         let mut hasher = Sha256::new();
         io::copy(&mut File::open(file)?, &mut hasher)?;
         let hash = format!("{:x}", hasher.finalize());
-        (hash == self.sha256)
-            .then_some(())
-            .ok_or_else(|| mismatch(format!("{size} bytes, sha256 {hash}")))
+        if hash != self.sha256 {
+            return Err(mismatch(format!("{size} bytes, sha256 {hash}")));
+        }
+        Ok(())
     }
 }
 
 /// Verified cache path of the named dataset; never downloads.
 pub fn locate(name: &str) -> Result<PathBuf, DatasetError> {
-    locate_in(name, &cache_dir())
+    locate_in(manifest(), name, &cache_dir())
 }
-fn locate_in(name: &str, cache: &Path) -> Result<PathBuf, DatasetError> {
-    let dataset = manifest().remove(name).ok_or_else(|| DatasetError::Unknown(name.to_owned()))?;
+
+fn locate_in(
+    mut manifest: BTreeMap<String, Dataset>,
+    name: &str,
+    cache: &Path,
+) -> Result<PathBuf, DatasetError> {
+    let dataset = manifest.remove(name).ok_or_else(|| DatasetError::Unknown(name.to_owned()))?;
     let path = dataset.path_in(cache);
     if !path.exists() {
         return Err(DatasetError::Missing { name: name.to_owned(), path });
@@ -130,6 +136,7 @@ fn locate_in(name: &str, cache: &Path) -> Result<PathBuf, DatasetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn manifest_parses_with_the_two_pinned_datasets() {
@@ -155,9 +162,32 @@ mod tests {
         }
     }
 
+    // FIPS 180-2 appendix B.1: SHA-256("abc").
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
     #[test]
-    fn locate_reports_missing_with_the_fetch_hint() {
-        let err = locate_in("de440s", Path::new("no-such-cache")).unwrap_err();
+    fn path_is_root_sha256_file_name() {
+        let de440s = &manifest()["de440s"];
+        let expected = format!("/r/{}/de440s.bsp", de440s.sha256);
+        assert_eq!(de440s.path_in(Path::new("/r")), Path::new(&expected));
+        assert!(!cache_dir().as_os_str().is_empty());
+    }
+
+    #[test]
+    fn locate_in_checks_presence_then_verifies() {
+        let abc =
+            Dataset { sha256: ABC.to_owned(), size_bytes: 3, ..manifest()["naif0012"].clone() };
+        let pins = || BTreeMap::from([("abc".to_owned(), abc.clone())]);
+        let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/apsis-io-test-cache");
+        let file = abc.path_in(&cache);
+        let _ = fs::remove_dir_all(&cache);
+        let err = locate_in(pins(), "abc", &cache).unwrap_err();
+        assert!(matches!(err, DatasetError::Missing { .. }));
         assert!(err.to_string().contains("cargo xtask fetch"));
+        fs::create_dir_all(file.parent().expect("has parent")).expect("create cache");
+        fs::write(&file, b"abc").expect("write fixture");
+        assert_eq!(locate_in(pins(), "abc", &cache).expect("verifies"), file);
+        fs::write(&file, b"xyz").expect("write fixture");
+        assert!(matches!(locate_in(pins(), "abc", &cache), Err(DatasetError::Mismatch { .. })));
     }
 }
