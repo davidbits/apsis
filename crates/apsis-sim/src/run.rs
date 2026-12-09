@@ -39,12 +39,12 @@ pub struct SpacecraftCheckpoint {
     pub segment_end: Epoch,
     /// The propagator checkpoint from before its current step; `resume` retakes that step.
     pub step_start: Checkpoint,
-    /// Propellant mass at the start of the current segment, kg.
-    pub propellant: f64,
     /// Index, among this spacecraft's own events in schedule order, of the next to apply.
     pub next_event: usize,
     /// When the active burn stops, fixed when it started; `None` while coasting.
     pub burn_stop: Option<Epoch>,
+    /// Propellant mass at the start of the current segment, kg.
+    pub propellant: f64,
 }
 
 /// Where a run is: enough, with its `Plan`, to continue bit-identically.
