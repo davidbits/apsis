@@ -6,7 +6,7 @@ owns = [
   "apps/apsis-cli/tests/slice.rs",
   "apps/apsis-cli/tests/scenarios.rs",
 ]
-max_lines = 330
+max_lines = 360
 goal = """
 Write the tests that define correct for the command-line part of ADR 0024
 (`docs/adr/0024-state-events-and-mass-in-output.md`: read all of it; the Decision's sentences from "`apsis run`
