@@ -1,7 +1,7 @@
 title = "Reference tests for the space-weather reader"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/space_weather.rs"]
-max_lines = 260
+max_lines = 320
 goal = """
 Write the tests that define correct for the space-weather reader of ADR 0029
 (`docs/adr/0029-nrlmsise00-and-space-weather.md`: read all of it; the Decision and the `SpaceWeather`,
