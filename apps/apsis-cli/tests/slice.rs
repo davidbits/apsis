@@ -2,7 +2,7 @@
 
 use apsis_core::{kepler, maneuver::ImpulsiveManeuver, state::CartesianState as State};
 use apsis_io::{scenario, trajectory};
-use apsis_sim::{run::Run, schedule::Event};
+use apsis_sim::{run::Run, schedule::Event, world::SpacecraftState};
 use hifitime::{Epoch, Unit};
 use std::{ffi::OsString, fs, path::Path, path::PathBuf, process::Command};
 
@@ -64,13 +64,16 @@ fn reference(s: &scenario::Scenario, epoch: Epoch) -> anyhow::Result<State> {
     Ok(coast(&before, epoch))
 }
 
-fn samples(out: &Path) -> anyhow::Result<Vec<State>> {
+fn samples(out: &Path) -> anyhow::Result<Vec<SpacecraftState>> {
     Ok(trajectory::read_csv(fs::File::open(named(out, "leo"))?)?)
 }
 
-fn bits(states: &[State]) -> Vec<(Epoch, Vec<u64>)> {
-    let words = |s: &State| s.position.iter().chain(&s.velocity).map(|x| x.to_bits()).collect();
-    states.iter().map(|s| (s.epoch, words(s))).collect()
+fn bits(states: &[SpacecraftState]) -> Vec<(Epoch, Vec<u64>)> {
+    let words = |s: &SpacecraftState| {
+        let (p, v) = (s.orbit.position.iter(), s.orbit.velocity.iter());
+        p.chain(v).chain([&s.propellant_mass]).map(|x| x.to_bits()).collect()
+    };
+    states.iter().map(|s| (s.orbit.epoch, words(s))).collect()
 }
 
 fn binary(args: &[&str]) -> anyhow::Result<std::process::Output> {
@@ -88,7 +91,7 @@ fn csv_run_matches_the_chained_kepler_reference_and_the_burn_is_in_its_sample() 
     let (initial, burn) = initial_and_burn(&s)?;
     let start = initial.epoch;
     assert_eq!(got.len(), 1441);
-    for (k, g) in (0..).zip(&got) {
+    for (k, g) in (0..).zip(got.iter().map(|g| g.orbit)) {
         assert_eq!(
             (g.epoch, g.frame.centre, g.frame.orientation),
             (start + 60 * k * Unit::Second, 399, 1)
@@ -100,10 +103,11 @@ fn csv_run_matches_the_chained_kepler_reference_and_the_burn_is_in_its_sample() 
     // ADR 0009: the UTC burn lands 5.9 us before sample 360, so that sample already holds the 10 m/s,
     // and gravity bends it by only n^2 dv t = 6e-11 m/s over the coast.
     let burn = burn.epoch;
-    assert!(got[359].epoch < burn && burn < got[360].epoch);
-    assert!(got[360].epoch - burn < 10 * Unit::Microsecond);
-    let unburnt = kepler::propagate(&initial, MU, (got[360].epoch - start).to_seconds());
-    assert!(((got[360].velocity - unburnt.velocity).norm() - 10.0).abs() < VELOCITY_TOL);
+    let (before, after) = (got[359].orbit, got[360].orbit);
+    assert!(before.epoch < burn && burn < after.epoch);
+    assert!(after.epoch - burn < 10 * Unit::Microsecond);
+    let unburnt = kepler::propagate(&initial, MU, (after.epoch - start).to_seconds());
+    assert!(((after.velocity - unburnt.velocity).norm() - 10.0).abs() < VELOCITY_TOL);
     Ok(())
 }
 
@@ -188,13 +192,74 @@ fn geo_pair_validates_and_writes_one_file_per_spacecraft_equal_to_the_library_ru
     let (mut run, mut want) = (Run::new(s.plan.clone(), &s.forces, &[])?, vec![vec![], vec![]]);
     while let Some(sample) = run.next_sample()? {
         for (w, sc) in want.iter_mut().zip(&sample.spacecraft) {
-            w.push(sc.orbit);
+            w.push(*sc);
         }
     }
     for (name, want) in ["geo-a", "geo-b"].into_iter().zip(want) {
         let got = trajectory::read_binary(fs::File::open(named(&out, name))?)?;
         assert_eq!(bits(&got), bits(&want), "{name}");
     }
+    Ok(())
+}
+
+#[test]
+fn every_sample_carries_the_scenarios_constant_propellant() -> anyhow::Result<()> {
+    // leo-24h has none and its maneuver is impulsive; the edited short scenario has 12.5 kg and no burn.
+    let heavy = SHORT.replace("propellant_mass_kg = 0.0", "propellant_mass_kg = 12.5");
+    let heavy = write_scenario("propellant_heavy.toml", &heavy)?;
+    let (leo, short) = (tmp("propellant_leo.csv"), tmp("propellant_short.csv"));
+    run(Path::new(SCENARIO), &leo, &[])?;
+    run(&heavy, &short, &[])?;
+    let short = trajectory::read_csv(fs::File::open(named(&short, "s"))?)?;
+    for (track, kg) in [(samples(&leo)?, 0.0), (short, 12.5)] {
+        assert!(track.len() > 2);
+        assert!(track.iter().all(|s| s.propellant_mass.to_bits() == f64::to_bits(kg)), "{kg}");
+    }
+    Ok(())
+}
+
+/// Total mass of geo-a, kg, at 1024 <= m < 2048: one ulp is 2^-52 * 1024.
+const ULP_1800: f64 = f64::EPSILON * 1024.0;
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn geo_pair_propellant_follows_the_finite_burn() -> anyhow::Result<()> {
+    // geo-a: dry 1500 kg, propellant 300 kg, 10 N at isp 300 s for 1200 s; mdot = F / (isp g0).
+    let (dry, p0, mdot) = (1500.0, 300.0, 10.0 / (300.0 * 9.80665));
+    let text = fs::read_to_string(format!("{SCENARIOS}/geo-pair.toml"))?
+        .replace("duration_s = 604800.0", "duration_s = 172800.0")
+        .replace("output_step_s = 600.0", "output_step_s = 60.0");
+    let (path, out) = (write_scenario("geo_burn.toml", &text)?, tmp("geo_burn.csv"));
+    run(&path, &out, &[])?;
+    let s = scenario::load(&path)?;
+    let Some(Event::Burn(_, burn)) =
+        s.plan.schedule.events().iter().copied().find(|e| matches!(e, Event::Burn(..)))
+    else {
+        anyhow::bail!("no burn")
+    };
+    let end = burn.start + burn.duration;
+    let on_the_line =
+        |kg: f64, seconds: f64| ((dry + kg) - (dry + p0 - mdot * seconds)).abs() <= 2.0 * ULP_1800;
+    let track = trajectory::read_csv(fs::File::open(named(&out, "geo-a"))?)?;
+    let (mut inside, mut previous, mut after) = (0, p0, vec![]);
+    for s in &track {
+        let (t, kg) = (s.orbit.epoch, s.propellant_mass);
+        if t <= burn.start {
+            assert_eq!(kg.to_bits(), p0.to_bits(), "before the burn");
+        } else if t < end {
+            inside += 1;
+            assert!(on_the_line(kg, (t - burn.start).to_seconds()), "{t}: {kg}");
+            assert!(kg < previous, "{t}: not decreasing");
+            previous = kg;
+        } else {
+            after.push(kg);
+        }
+    }
+    assert!(inside >= 18 && after.len() > 100, "{inside} inside, {} after", after.len());
+    assert!(after.iter().all(|k| k.to_bits() == after[0].to_bits()));
+    assert!(on_the_line(after[0], burn.duration.to_seconds()));
+    let b = trajectory::read_csv(fs::File::open(named(&out, "geo-b"))?)?;
+    assert!(b.iter().all(|s| s.propellant_mass.to_bits() == 0.0_f64.to_bits()));
     Ok(())
 }
 

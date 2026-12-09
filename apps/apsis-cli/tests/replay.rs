@@ -1,7 +1,7 @@
 //! Snapshot, resume and replay from the command line (ADR 0022): every output equals the uninterrupted run's, byte for byte.
 
-use apsis_core::state::CartesianState as State;
 use apsis_io::trajectory;
+use apsis_sim::world::SpacecraftState as State;
 use std::{collections::BTreeMap, ffi::OsString, fs, path::Path, path::PathBuf, process::Command};
 
 const SCENARIOS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios");
@@ -179,9 +179,30 @@ fn replay_reports_identical_reads_only_and_finds_the_first_changed_sample() -> a
         }
         let mut states = read(&file);
         for i in [45, 30] {
-            let x = &mut states[i].position.x;
+            let x = &mut states[i].orbit.position.x;
             *x = f64::from_bits(x.to_bits() + 1);
         }
+        write(&file, &states);
+        let before = files(&d);
+        for from in [None, Some(snp(&out, 21))] {
+            let o = cli(&replay_words(&scenario, &out, from.as_deref()));
+            let want = format!("{} differs from sample 30", file.display());
+            assert_eq!(o.status.code(), Some(1), "{ext} {from:?}");
+            assert!(String::from_utf8(o.stderr)?.contains(&want), "{ext} {from:?}");
+            assert!(files(&d) == before, "{ext} {from:?}: replay wrote");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn replay_finds_a_record_changed_only_in_propellant() -> anyhow::Result<()> {
+    for ext in ["csv", "bin"] {
+        let (d, scenario, out, _) = recorded(&format!("replay_propellant_{ext}"), ext)?;
+        let file = named(&out, "leo");
+        let mut states = read(&file);
+        let p = &mut states[30].propellant_mass;
+        *p = f64::from_bits(p.to_bits() + 1);
         write(&file, &states);
         let before = files(&d);
         for from in [None, Some(snp(&out, 21))] {
@@ -280,6 +301,11 @@ fn geo_pair_resumes_mid_burn_in_a_second_process_and_is_refused_without_the_moon
         for (n, w) in names.iter().zip(&want) {
             assert_eq!(&fs::read(named(&out, n))?, w, "{ext} {n}");
         }
+        // Sample 217 (130200 s) is mid-burn, sample 219 after it: 300 - mdot * 1200 s, mdot = 10 / (300 g0).
+        let track = read(&named(&out, "geo-a"));
+        assert!(track[217].propellant_mass < 299.0, "{ext}: mid-burn mass");
+        let burnt = 300.0 - 10.0 / (300.0 * 9.80665) * 1200.0;
+        assert!((track[219].propellant_mass - burnt).abs() < 1e-9, "{ext}: mass after the burn");
         let replay = cli(&replay_words(&geo, &out, Some(&from)));
         let lines = names.map(|n| format!("identical {} 1009 samples\n", named(&out, n).display()));
         assert_eq!(String::from_utf8(replay.stdout)?, lines.concat(), "{ext}");
