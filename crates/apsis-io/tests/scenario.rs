@@ -8,8 +8,8 @@ use apsis_core::force::{ForceModel, PointMass, Segment, ThirdBody};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState, time::parse_utc};
-use apsis_io::dataset::{DatasetError, locate};
-use apsis_io::scenario::{Format, Scenario, ScenarioError, load, parse};
+use apsis_io::dataset::{DatasetError, locate, manifest};
+use apsis_io::scenario::{ForceTerm, Format, Physics, Scenario, ScenarioError, load, parse};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
@@ -478,4 +478,71 @@ fn load_reports_the_extension_and_the_missing_file() {
     }
     let missing = Path::new("/nonexistent/apsis/scenario.toml");
     assert!(matches!(load(missing), Err(ScenarioError::Io { path, .. }) if path == missing));
+}
+
+// A failure of a pinned text means the snapshot digest changed: bump `apsis_sim::snapshot::VERSION` with the literal.
+const LEO_PHYSICS: &str = r#"{"forces":[{"PointMass":{"mu":398600441800000.0}}],"datasets":[]}"#;
+// GM values: `gm_de440.tpc` BODY399/10/301_GM in km^3/s^2, times 1e9, as `serde_json` prints them.
+const GEO_PHYSICS: &str = concat!(
+    r#"{"forces":[{"PointMass":{"mu":398600435507022.7}},{"ThirdBody":{"body":10,"gm":1.3271244004127942e+20}},"#,
+    r#"{"ThirdBody":{"body":301,"gm":4902800118457.55}}],"datasets":["#,
+    r#""c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2","#,
+    r#""924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140","#,
+    r#""3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"]}"#
+);
+
+fn physics(s: &Scenario) -> Physics {
+    assert!(s.forces.iter().all(|f| f.len() == s.physics.forces.len()));
+    s.physics.clone()
+}
+
+#[test]
+fn leo_physics_is_the_point_mass_without_datasets_and_pins_its_text() {
+    let leo = physics(&ok(TEXT));
+    assert_eq!(leo, Physics { forces: vec![ForceTerm::PointMass { mu: MU }], datasets: vec![] });
+    assert_eq!(serde_json::to_string(&leo).unwrap(), LEO_PHYSICS);
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn geo_pair_physics_names_the_ephemeris_gms_and_manifest_hashes_in_both_formats() {
+    let (toml, json) = (physics(&ok(GEO_TOML)), physics(&parse(GEO_JSON, Format::Json).unwrap()));
+    let e = ephemeris();
+    let forces = vec![
+        ForceTerm::PointMass { mu: e.gm(399).unwrap() },
+        ForceTerm::ThirdBody { body: 10, gm: e.gm(10).unwrap() },
+        ForceTerm::ThirdBody { body: 301, gm: e.gm(301).unwrap() },
+    ];
+    let datasets = ["de440s", "gm_de440", "pck00011"].map(|n| manifest()[n].sha256.clone());
+    assert_eq!(toml, Physics { forces, datasets: datasets.to_vec() });
+    assert_eq!(json, toml);
+    assert_eq!(serde_json::to_string(&toml).unwrap(), GEO_PHYSICS);
+}
+
+#[test]
+fn physics_ignores_everything_but_the_forces_and_the_central_body_mu() {
+    let leo = physics(&ok(TEXT));
+    let same = [
+        format!("{TEXT}# a comment\n"),
+        edited(&[("\"leo\"", "\"other\"")]),
+        edited(&[("dry_mass_kg = 500.0", "dry_mass_kg = 600.0")]),
+        edited(&[("[0.0, 10.0, 0.0]", "[0.0, 20.0, 0.0]")]),
+        edited(&[("duration_s = 86400.0", "duration_s = 3600.0")]),
+    ];
+    assert!(same.iter().all(|text| physics(&ok(text)) == leo));
+    let other_mu = edited(&[("mu_m3_s2 = 3.986004418e14", "mu_m3_s2 = 3.9e14")]);
+    assert_ne!(physics(&ok(&other_mu)), leo);
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn physics_changes_when_forces_are_reordered_or_a_third_body_is_removed() {
+    let geo = physics(&ok(GEO_TOML));
+    let forces = r#"forces = ["point_mass", { third_body = 10 }, { third_body = 301 }]"#;
+    for new in [
+        r#"forces = ["point_mass", { third_body = 301 }, { third_body = 10 }]"#,
+        r#"forces = ["point_mass", { third_body = 10 }]"#,
+    ] {
+        assert_ne!(physics(&ok(&GEO_TOML.replace(forces, new))), geo, "{new}");
+    }
 }
