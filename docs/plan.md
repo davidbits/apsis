@@ -497,7 +497,14 @@ extended-precision reference on the pinned DE440 kernel.
   In flight when paused, each on its own branch and worktree: T-0153 (profiles in the scenario: complete
   and green at 508 lines, limit 520; mutants, five hand probes and the final verify outstanding; then
   simplifier, reviewer, merge, `VERSION` 8) and T-0155 (minor bodies in the ephemeris, on T-0154's approved
-  tests; then reviewer and numerics-validator, merge). T-0155 reported DONE while paused (verify green; 7 mutants, none missed), with one
+  tests; then reviewer and numerics-validator, merge). T-0153 reported DONE while paused (verify green on a second run, 508 lines; 96 mutants: one
+  survivor at scenario.rs:972 argued equivalent; all five probes fail named tests). To do on resume:
+  simplifier, reviewer, merge. **Look into first:** its first verify failed two `apsis-cli` replay tests
+  with "a file changed" and passed on a rerun with nothing changed, while its own mutants and probe runs
+  were going in the same worktree: find out whether that was the shared `target/` or scratch output being
+  overwritten, or a real nondeterminism in replay (rule 2), before merging. Also: mixed-file test (b) uses
+  one orbit for all spacecraft, so a swap of two spacecraft shows only through their forces.
+  T-0155 reported DONE while paused (verify green; 7 mutants, none missed), with one
   gap to send to the T-0154 test worker first: no test loads a type 13 segment, so a wrongly refused type
   13 passes (add a type 13 fixture that must load and be evaluated). On resume, in order: finish those two; the
   NRLMSISE-00 scenario keys and a shipped scenario; the milestone arc tests on T-0156's fixtures; minor
