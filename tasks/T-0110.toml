@@ -1,0 +1,43 @@
+title = "Reference tests for ground-station access"
+agent = "test-author"
+owns = [
+  "crates/apsis-core/tests/access.rs",
+  "crates/apsis-core/tests/data/access_reference.py",
+  "crates/apsis-core/tests/data/access_*.csv",
+]
+max_lines = 260
+goal = """
+Write the tests that define correct for ground-station access (ADR 0026,
+`docs/adr/0026-ground-stations-and-access.md`: read all of it; the Decision and the `apsis_core` lines of its
+Rust block are the specification, and the Why records the prototype you reproduce), which task T-0111 will
+implement in `crates/apsis-core/src/{access,frame}.rs`. The exact API is the stubs
+`tasks/T-0111.stub/crates/apsis-core/src/{access,frame}.rs`: `Geodetic::itrf93` (and `Geodetic: Serialize`),
+`Station { location, min_elevation }`, `Access::new`, and its `EventFunction` (`value`: geometric elevation
+minus the mask, rad, positive while visible; `max_check` 60 s). `cargo xtask verify` compiles and lints your
+tests against the stubs; they cannot run until T-0111 exists. Read ADRs 0018, 0021 and 0023,
+`crates/apsis-core/tests/{earth,eclipse,event}.rs` for the house style, how event tests drive
+`Propagator::locate`, the dataset environment variables and the `#[ignore]` pattern (these tests need
+`de440s`, `gm_de440`, `pck00011` and `earth_bpc`; build epochs exactly, as `earth.rs` does).
+
+Reference: CSPICE through `spiceypy` (venv under `/home/davidyoung/claude-scratch/apsis-T-0032/`): `georec`
+for `itrf93`; for passes, `gfposc` with aberration NONE on LATITUDE in a topocentric frame on ITRF93, as the
+ADR author's script `/home/davidyoung/claude-scratch/apsis-T-0107/ref/ref.py` does (read it and the prototype
+beside it, then write your own committed generator `tests/data/access_reference.py`, stating how to run it,
+and its fixtures `tests/data/access_*.csv`; do not copy results blindly). The orbit must be one both sides
+propagate identically: a Kepler orbit (`kepler::propagate` on the Apsis side or a two-body `Propagator` run
+at tight tolerance, an SPK type 5 or equivalent two-body states on the SPICE side, as the prototype did).
+Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0110/`, never `/tmp`.
+Tolerances: the ADR's 1e-6 s on pass start and end (one ulp of ET seconds in 2025 is 1.2e-7 s); for
+`itrf93`, a bound derived from the prototype's 1.3e-9 m; state the measured difference beside each.
+A commit may add at most 300 Rust lines.
+"""
+accept = [
+  "itrf93: 30 or more geodetic points (both poles, the equator at longitudes 0, pi and -pi side, heights from -400 m to GEO) match georec within a stated tolerance; geodetic(g.itrf93()) returns g within stated bounds (longitude compared modulo 2 pi at the date line; not at the poles)",
+  "elevation value: at 20 or more epochs along the orbit, Access::value equals the fixture's geometric elevation (CSPICE, no aberration) minus the mask within a stated bound, for two stations (mid latitude, and high latitude south) and two masks (5 deg and 0 deg); the sign is positive while visible",
+  "passes (ignored without data): over 24 h for the ADR's station (45 N, 7.5 E, 300 m, mask 5 deg) the rising and falling events found through Propagator::locate (or a Run with a Detector) match the gfposc windows: the same count, each start and end within 1e-6 s, rising at acquisition; the same holds with the mask at 0 deg and at 20 deg, where the count differs",
+  "max_check is 60.0; a pass check with the sampling at the default interval does not miss the shortest pass in the fixture",
+  "outside the Earth kernel's coverage and for a non-finite t the value is NaN and no event is reported",
+  "an off-centre segment (frame centre 301 or the solar-system barycentre, same physical orbit) gives the same value within a stated bound, since the detector takes the spacecraft from the Earth's centre",
+  "Station and Geodetic serialise (serde_json text pinned for one Station)",
+  "cargo xtask verify passes on task/T-0110",
+]
