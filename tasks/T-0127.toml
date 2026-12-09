@@ -1,7 +1,7 @@
 title = "Tests for steps that end on a force's edges"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/edges.rs"]
-max_lines = 330
+max_lines = 410
 goal = """
 Write the tests that define correct for the propagator part of the amended ADR 0028
 (`docs/adr/0028-solar-radiation-pressure.md`: read all of it; "A step ends on each shadow edge", the
