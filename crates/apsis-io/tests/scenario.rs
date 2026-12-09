@@ -109,7 +109,9 @@ fn rejected(text: &str, kind: &str, leaf: &str) {
         ScenarioError::Dataset(DatasetError::Unknown(name)) => ("unknown", name.clone()),
         _ => ("other", format!("{error:?}")),
     };
-    assert_eq!((got, key.contains(leaf)), (kind, true), "{leaf}: {error:?}\n{text}");
+    let (kind, found) =
+        if kind == "key" { ("invalid", key == leaf) } else { (kind, key.contains(leaf)) };
+    assert_eq!((got, found), (kind, true), "{leaf}: {error:?}\n{text}");
 }
 
 fn assert_same_plan(a: &Scenario, b: &Scenario) {
@@ -163,6 +165,46 @@ fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
         (0..400).map(|_| run.next_sample().unwrap().unwrap().clone()).collect::<Vec<_>>()
     };
     assert_eq!(first(s.plan.clone(), &s.forces), first(by_hand, &hand_forces));
+}
+
+#[test]
+fn valid_conics_near_the_anomaly_limit_parse_to_the_core_state() {
+    for (a, e, nu) in [(6_878_000.0, 0.01, 180.0), (-6_878_000.0, 1.5, 100.0)] {
+        let elements = Kepler { true_anomaly: f64::to_radians(nu), ..kepler(a, e, 51.6, 30.0) };
+        let state = format!(
+            "initial_state.keplerian = {{ semi_major_axis_m = {a:?}, eccentricity = {e:?}, inclination_deg = 51.6, raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = {nu:?} }}"
+        );
+        let want = to_cartesian(&elements, MU, epoch("2025-06-01T12:00:00Z"), FRAME);
+        assert_eq!(orbit(&ok(&with_state(&state)), 0), want);
+    }
+}
+
+#[test]
+fn cartesian_state_is_taken_as_written() {
+    let text = with_state(
+        "initial_state.cartesian = { position_m = [7.0e6, 1.0, -2.0], velocity_m_s = [0.5, 7500.0, 1000.0] }",
+    );
+    let got = orbit(&ok(&text), 0);
+    assert_eq!(got.position, Vector3::new(7.0e6, 1.0, -2.0));
+    assert_eq!(got.velocity, Vector3::new(0.5, 7500.0, 1000.0));
+}
+
+#[test]
+fn integrator_alternatives_map_to_their_methods() {
+    let dop853 = "integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }";
+    let integrator = |text| ok(&edited(&[(dop853, text)])).plan.integrator;
+    let method = Method::Dopri5 { rtol: 1e-9, atol: 1e-6 };
+    let dopri5 = integrator("integrator.dopri5 = { rtol = 1e-9, atol = 1e-6, max_steps = 500 }");
+    assert_eq!(dopri5, Integrator { method, max_steps: 500 });
+    assert_eq!(integrator("integrator.rk4 = { step_s = 10.0 }").method, Method::Rk4 { step: 10.0 });
+}
+
+#[test]
+fn inertial_axes_parse_and_absent_maneuvers_and_burns_default_to_none() {
+    let inertial = ok(&edited(&[("\"rtn\"", "\"inertial\"")]));
+    let Event::Maneuver(_, m) = inertial.plan.schedule.events()[0] else { panic!("maneuver") };
+    assert_eq!(m.axes, Axes::Inertial);
+    assert_eq!(ok(&TEXT[..TEXT.find("maneuvers").unwrap()]).plan.schedule.events(), []);
 }
 
 #[test]
@@ -315,6 +357,9 @@ fn bad_structure_and_burns_are_rejected_naming_kind_and_key() {
     let cases = [
         (burning(&burn_text("2025-06-01T13:00:60Z")), "time", "burns[0].start_utc"),
         (edited(&[("12:00:00Z", "12:00:60Z")]), "time", "epoch_utc"),
+        (edited(&[("duration_s = 86400.0", "")]), "toml", "duration_s"),
+        (edited(&[("axes = \"rtn\", ", "")]), "toml", "axes"),
+        (edited(&[("\"point_mass\"]", "\"point_mass\", \"point_mass\"]")]), "key", "forces"),
         (edited(&[("18:00:00Z", "11:59:59Z")]), "invalid", "maneuvers[0]"),
         (edited(&[("06-01T18:00:00Z", "06-02T12:00:01Z")]), "invalid", "maneuvers[0]"),
         (edited(&[(TABLE, "bogus = 1\n[[spacecraft]]")]), "toml", "bogus"),
@@ -331,8 +376,8 @@ fn bad_structure_and_burns_are_rejected_naming_kind_and_key() {
             "invalid",
             "forces[1]",
         ),
-        (no_gm.clone(), "invalid", "spacecraft[0]"),
-        (no_gm.replace("[]", "[\"point_mass\"]"), "invalid", "forces[0]"),
+        (no_gm.clone(), "key", "spacecraft[0].initial_state.keplerian"),
+        (no_gm.replace("[]", "[\"point_mass\"]"), "key", "forces[0]"),
         (edited(&[(CENTRE, &format!("{CENTRE}\n{pck}"))]), "toml", "pck"),
     ];
     for (text, kind, leaf) in cases {
@@ -356,7 +401,11 @@ fn ephemeris_scenarios_reject_what_the_cache_cannot_serve() {
         |edits: &[(&str, &str)]| edited(&[&[(CENTRE, centre.as_str()), moon], edits].concat());
     let old = ("2025-06-01T1", "1840-01-01T1");
     let cases = [
-        (edited(&[(CENTRE, &eph(&format!(", mu_m3_s2 = {MU:e}")))]), "invalid", "mu_m3_s2"),
+        (
+            edited(&[(CENTRE, &eph(&format!(", mu_m3_s2 = {MU:e}")))]),
+            "key",
+            "central_body.mu_m3_s2",
+        ),
         (with(&[("301", "399")]), "invalid", "forces[1]"),
         (with(&[("86400.0", "5.0e9")]), "invalid", "forces[1]"),
         (with(&[old, old]), "invalid", "forces[1]"),
