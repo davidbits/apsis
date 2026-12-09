@@ -1,5 +1,5 @@
 //! Numerical propagation behind one interface (ADR 0006) on `differential-equations` (ADR 0002), with
-//! state-event location (ADR 0011, 0021).
+//! state-event location (ADR 0011, 0021) and steps that end on a force's edges (ADR 0028).
 //!
 //! The crate's `step` never stops at the end time, so [`Propagator::step`] cuts the last step as Hairer's DOP853
 //! does: a step that would end within 1 % of `dt` goes to `dt` instead. The crate then sets its time to
@@ -10,7 +10,7 @@ use crate::maneuver::{Axes, Thrust, rtn_columns};
 use crate::state::CartesianState;
 use PropagationError as E;
 use differential_equations::interpolate::Interpolation;
-use differential_equations::methods::ExplicitRungeKutta as Erk;
+use differential_equations::methods::{ExplicitRungeKutta as Erk, Ordinary};
 use differential_equations::ode::{ODE, OrdinaryNumericalMethod as Ode};
 use hifitime::Unit;
 use nalgebra::{Vector3, Vector6};
@@ -135,16 +135,24 @@ impl ODE<f64, Vector6<f64>> for Rhs<'_> {
 /// The crate's step API with the ODE fixed, so the three methods share one `dyn` type. Configuration is
 /// validated before `init`, so every crate error is numerical.
 trait Stepper {
-    /// Starts at (t0, y0) towards `tf`; the first step size.
-    fn init(&mut self, rhs: &Rhs, t0: f64, tf: f64, y0: &Vector6<f64>) -> Res<f64>;
+    /// Starts at (t0, y0) towards `tf` with a first step `|h|`, cut to `|tf - t0|`, or one the crate
+    /// chooses for 0; the first step size.
+    fn init(&mut self, rhs: &Rhs, t0: f64, tf: f64, y0: &Vector6<f64>, h: f64) -> Res<f64>;
     /// One attempt with step `h`; (t, y, next h) after it, `t` unchanged if rejected.
     fn step(&mut self, rhs: &Rhs, h: f64) -> Res<Checkpoint>;
     /// Dense output over the last step, which the caller says ends at `t1`.
     fn interpolate(&mut self, t: f64, t1: f64) -> Res<Vector6<f64>>;
 }
 
-impl<M: Ode<f64, Vector6<f64>> + Interpolation<f64, Vector6<f64>>> Stepper for M {
-    fn init(&mut self, rhs: &Rhs, t0: f64, tf: f64, y0: &Vector6<f64>) -> Res<f64> {
+impl<F, const O: usize, const S: usize, const I: usize> Stepper
+    for Erk<Ordinary, F, f64, Vector6<f64>, O, S, I>
+where
+    Self: Ode<f64, Vector6<f64>> + Interpolation<f64, Vector6<f64>>,
+{
+    fn init(&mut self, rhs: &Rhs, t0: f64, tf: f64, y0: &Vector6<f64>, h: f64) -> Res<f64> {
+        // The crate starts with its stored `h0` and rejects one longer than the interval, so a restart
+        // late in a segment sets it from the checkpoint, never from an earlier start.
+        self.h0 = h.abs().min((tf - t0).abs()).copysign(tf - t0);
         Ode::init(self, rhs, t0, tf, y0).map_err(|_| E::StepSizeUnderflow)?;
         Ok(self.h())
     }
@@ -169,12 +177,17 @@ pub struct Propagator<'a> {
     rhs: Rhs<'a>,
     method: Box<dyn Stepper>,
     end: f64,
-    /// The crate's state, except that `t` is exactly `end` after the last step.
+    /// The crate's state, except that `t` is exactly `end` after the last step and `h` after an edge is
+    /// the discarded step's proposal.
     at: Checkpoint,
     /// `at` before the last accepted step; `None` before the first.
     start: Option<Checkpoint>,
     steps_left: usize,
 }
+
+/// An edge this close after a step's start, s, is not cut: a retaken step ends within rounding of its edge,
+/// which the next step would otherwise find again (ADR 0028).
+const EDGE_MARGIN: f64 = 1e-3;
 
 impl<'a> Propagator<'a> {
     /// Starts a segment at `state` that ends `dt` seconds later (negative goes backwards).
@@ -200,18 +213,14 @@ impl<'a> Propagator<'a> {
         dt: f64,
         mut at: Checkpoint,
     ) -> Res<Self> {
-        let rem = dt - at.t;
-        // The crate rejects a first step longer than the interval; `step` cuts a longer one anyway.
-        // An adaptive `h` of 0 lets the crate choose the first step.
-        let h0 = |h: f64| h.abs().min(rem.abs()).copysign(rem);
-        let (h, n) = (h0(at.h), usize::MAX);
-        let (control, mut method): ([f64; 2], Box<dyn Stepper>) = match integrator.method {
-            Method::Rk4 { step } => ([step; 2], Box::new(Erk::rk4(h0(step)).max_steps(n))),
+        let n = usize::MAX;
+        let (control, h, mut method): ([f64; 2], f64, Box<dyn Stepper>) = match integrator.method {
+            Method::Rk4 { step } => ([step; 2], step, Box::new(Erk::rk4(step).max_steps(n))),
             Method::Dopri5 { rtol, atol } => {
-                ([rtol, atol], Box::new(Erk::dopri5().rtol(rtol).atol(atol).h0(h).max_steps(n)))
+                ([rtol, atol], at.h, Box::new(Erk::dopri5().rtol(rtol).atol(atol).max_steps(n)))
             }
             Method::Dop853 { rtol, atol } => {
-                ([rtol, atol], Box::new(Erk::dop853().rtol(rtol).atol(atol).h0(h).max_steps(n)))
+                ([rtol, atol], at.h, Box::new(Erk::dop853().rtol(rtol).atol(atol).max_steps(n)))
             }
         };
         let valid = control.iter().all(|x| x.is_finite() && *x > 0.0)
@@ -226,16 +235,21 @@ impl<'a> Propagator<'a> {
             return Err(E::InvalidConfig);
         }
         let rhs = Rhs { forces, segment };
-        if rem != 0.0 {
-            at.h = method.init(&rhs, at.t, dt, &at.y)?;
+        if dt - at.t != 0.0 {
+            at.h = method.init(&rhs, at.t, dt, &at.y, h)?;
         }
         Ok(Self { rhs, method, end: dt, at, start: None, steps_left: integrator.max_steps })
     }
 
-    /// Takes one accepted step; `true` once the segment has reached `dt`, exactly.
+    /// Takes one accepted step; `true` once the segment has reached `dt`, exactly. A step in which an edge
+    /// of a force ([`ForceModel::edges`]) has a sign change, as [`Propagator::locate`] finds it, 1 ms or
+    /// more after the step's start and before its end is retaken from its start to end on the first such
+    /// edge, within an ulp, and counts once against `max_steps` (ADR 0028). The next step then takes the
+    /// step size the discarded one proposed.
     #[expect(clippy::float_cmp, reason = "landing on dt and advancing t are bit-exact conditions")]
     pub fn step(&mut self) -> Res<bool> {
-        let (t, mut h) = (self.at.t, self.at.h);
+        let (from, mut h, mut stop, mut next) = (self.at, self.at.h, self.end, None);
+        let t = from.t;
         if t == self.end {
             return Ok(true);
         }
@@ -243,8 +257,8 @@ impl<'a> Propagator<'a> {
             return Err(E::MaxSteps);
         }
         loop {
-            let last = (t + 1.01 * h - self.end) * h.signum() > 0.0;
-            let try_h = if last { self.end - t } else { h };
+            let last = (t + 1.01 * h - stop) * h.signum() > 0.0;
+            let try_h = if last { stop - t } else { h };
             if t + try_h == t {
                 return Err(E::StepSizeUnderflow);
             }
@@ -253,13 +267,36 @@ impl<'a> Propagator<'a> {
                 if !at.y.iter().all(|x| x.is_finite()) {
                     return Err(E::StepSizeUnderflow);
                 }
+                self.start = Some(from);
+                self.at = match (last, next) {
+                    (false, _) => at,
+                    (true, None) => Checkpoint { t: self.end, ..at },
+                    // On an edge the crate's time stays, within an ulp of it: a restore starts there.
+                    (true, Some(h)) => Checkpoint { h, ..at },
+                };
+                if let Some(edge) = self.edge(t, stop)? {
+                    self.method.init(&self.rhs, t, self.end, &from.y, edge - t)?;
+                    next.get_or_insert(at.h);
+                    (stop, h) = (edge, edge - t);
+                    continue;
+                }
                 self.steps_left -= 1;
-                self.start = Some(self.at);
-                self.at = Checkpoint { t: if last { self.end } else { at.t }, ..at };
-                return Ok(last);
+                return Ok(self.at.t == self.end);
             }
             h = at.h;
         }
+    }
+
+    /// The first sign change of a force's edge in the last step from `t0`, `EDGE_MARGIN` or more on and
+    /// before both the step's end and `stop`, the edge a retaken step was cut to and may end an ulp past.
+    fn edge(&mut self, t0: f64, stop: f64) -> Res<Option<f64>> {
+        let (forces, mut roots) = (self.rhs.forces, Vec::new());
+        let span = EDGE_MARGIN..(stop - t0).abs().min((self.at.t - t0).abs());
+        for g in forces.iter().flat_map(|f| f.edges()) {
+            let mut found = self.locate(g.as_ref())?.into_iter().map(|(t, _)| t);
+            roots.extend(found.find(|t| span.contains(&(t - t0).abs())));
+        }
+        Ok(roots.into_iter().min_by(|a, b| (a - t0).abs().total_cmp(&(b - t0).abs())))
     }
 
     /// `[r; v]` at `t` seconds since the segment epoch, within the last accepted step.
@@ -360,6 +397,17 @@ mod tests {
         }
     }
 
+    /// Adds `sin(1e15 t)` m/s^2 along x, which an ulp of `t` changes by order one; its edges are the field.
+    struct Jitter(Vec<Box<dyn EventFunction>>);
+    impl ForceModel for Jitter {
+        fn accelerate(&self, _: &Segment, t: f64, _: &Vector6<f64>, a: &mut Vector3<f64>) {
+            a[0] += (1e15 * t).sin();
+        }
+        fn edges(&self) -> &[Box<dyn EventFunction>] {
+            &self.0
+        }
+    }
+
     fn leo() -> CartesianState {
         let (position, velocity) = (Vector3::new(7e6, 0.0, 0.0), Vector3::new(0.0, 7.5e3, 0.0));
         CartesianState {
@@ -385,6 +433,24 @@ mod tests {
             let want = at.y + Vector6::new(0.0, 7.5e3, 0.0, 0.0, 0.0, 0.0) * (dt - t0);
             assert_relative_eq!(p.interpolate(dt).unwrap(), want, max_relative = 1e-15);
             assert_relative_eq!(p.checkpoint().y, want, max_relative = 1e-15);
+        }
+    }
+
+    #[test]
+    fn a_step_cut_to_an_edge_ends_where_the_crate_does_and_restores_bit_for_bit() {
+        let edge = OfT(|t| t.abs() - 7.078345356144619);
+        let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Jitter(vec![Box::new(edge)]))];
+        let (s, i) = (leo(), Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 2 });
+        let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
+        for sign in [1.0, -1.0] {
+            // The times of the test above: the crate's retaken step ends an ulp off the edge.
+            let (t0, edge) = (sign * 1.356820360829086, sign * 7.078345356144619);
+            let at = Checkpoint { t: t0, y: s.to_vector(), h: 0.0 };
+            let mut p = Propagator::restore(segment, &f, &i, sign * 20.0, at).unwrap();
+            assert!(!p.step().unwrap());
+            assert_eq!(p.checkpoint().t, t0 + (edge - t0));
+            let mut q = Propagator::restore(segment, &f, &i, sign * 20.0, p.checkpoint()).unwrap();
+            assert_eq!((p.step(), p.checkpoint()), (q.step(), q.checkpoint()), "sign {sign}");
         }
     }
 

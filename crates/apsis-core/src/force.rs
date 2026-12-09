@@ -3,6 +3,7 @@
 use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::frame::FrameId;
 use crate::maneuver::Thrust;
+use crate::propagator::EventFunction;
 use hifitime::{Duration, Epoch};
 use nalgebra::{Vector3, Vector6};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,12 @@ impl Segment {
 pub trait ForceModel: Send + Sync {
     /// Adds the acceleration, m/s^2 in `s.frame`, at `s.epoch + t` s for y = [r; v] into `a`.
     fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>);
+
+    /// The force's discontinuities: where one of these changes sign the acceleration or one of its
+    /// derivatives jumps, so the propagator ends a step there (ADR 0028). None by default.
+    fn edges(&self) -> &[Box<dyn EventFunction>] {
+        &[]
+    }
 }
 
 /// Point-mass gravity at the frame origin.
