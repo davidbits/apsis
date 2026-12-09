@@ -1,0 +1,40 @@
+title = "Move the integrator from Plan into SpacecraftConfig"
+agent = "implementer"
+owns = [
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/world.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/tests/*.rs",
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/tests/scenario.rs",
+]
+max_lines = 60
+goal = """
+ADR 0031 (`docs/adr/0031-fidelity-profiles.md`: read all of it) lets each spacecraft have its own
+integrator. This task is its first step only, a move with no new scenario key: `Plan` (`crates/apsis-sim/src/run.rs`)
+loses `integrator`, and `SpacecraftConfig` (`crates/apsis-sim/src/world.rs`) gains `pub integrator: Integrator`
+as its last field, documented in one line; `restore` in `run.rs` (line 164, the only reader) gives each
+`Track` its own spacecraft's integrator. Nothing else in `Run` changes. The scenario
+(`crates/apsis-io/src/scenario.rs`, the `SpacecraftConfig { .. }` at line 517 and the `Plan { .. }` at 882)
+gives every spacecraft the file's one integrator, as today: `Physics` and the scenario keys do not change
+(profiles are the next task). The plan digest (`snapshot.rs:77`, postcard of the plan) changes with the
+encoding, so `snapshot::VERSION` goes from 6 to 7 and the pinned bytes of
+`the_bytes_of_a_fixed_snapshot_are_pinned` are re-pinned: say in the report which bytes changed and why
+(version byte, digest, checksum; the body after them the same). Update the call sites in the tests you own
+(`Plan {` and `SpacecraftConfig {` constructions in `crates/apsis-sim/tests/{snapshot,run,events,burn}.rs`,
+the inline tests of `run.rs`, `snapshot.rs`, `world.rs`, and `crates/apsis-io/tests/scenario.rs`) by moving
+the same integrator value, changing no expected number other than the version (7; versions 1 to 6 refused)
+and the pinned bytes. Add one test in `crates/apsis-sim/tests/run.rs`: two spacecraft with the same state
+and forces and different integrators (for example DOP853 at 1e-12 and RK4 at a fixed step) in one run give,
+bit for bit, the samples each gives alone in a one-spacecraft run with its integrator, and a snapshot taken
+midway and restored continues to the same bits. Every trajectory, event and scenario test must pass with
+unchanged expected values: the move changes no trajectory.
+"""
+accept = [
+  "Plan has no integrator; SpacecraftConfig has `pub integrator: Integrator` last; `restore` uses the track's own",
+  "snapshot::VERSION is 7, versions 1 to 6 are refused, and the report explains the re-pinned bytes",
+  "the new two-integrator test passes, with restore; no other expected value in any test changed",
+  "apps/ and every crate compile and pass untouched outside the owned files",
+  "cargo xtask mutants prints its summary line with no missed mutant in the changed code, or each is explained",
+  "cargo xtask verify passes on task/T-0151",
+]
