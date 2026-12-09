@@ -1,7 +1,7 @@
 title = "Reference tests for propellant mass at each sample"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/burn.rs", "crates/apsis-sim/tests/snapshot.rs", "crates/apsis-sim/tests/run.rs"]
-max_lines = 220
+max_lines = 270
 goal = """
 Write the tests that define correct for the `apsis-sim` part of ADR 0024
 (`docs/adr/0024-state-events-and-mass-in-output.md`: read all of it; only the propellant sentences of the
