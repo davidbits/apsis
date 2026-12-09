@@ -1,0 +1,52 @@
+title = "ADR 0024: state events and mass in scenarios and output"
+agent = "architect"
+owns = ["docs/adr/0024-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how what the engine now computes beyond position and velocity reaches a user of the `apsis`
+command. Two things are reachable through the library only: state events (ADR 0021: `Detector`, `StateEvent`,
+`Run::events`; `apsis_core::event::Eclipse` is the one detector today) and propellant mass
+(`SpacecraftState::propellant_mass`, written at the end of each thrusting segment, ADR 0016). The trajectory
+files hold `CartesianState` samples only (ADR 0010), the scenario schema has no detectors (ADR 0020), and the
+CLI passes `&[]` (ADR 0012, 0022). Read ADRs 0009, 0010, 0012, 0016, 0018, 0020, 0021 and 0022,
+`crates/apsis-io/src/{scenario,trajectory}.rs`, `apps/apsis-cli/src/lib.rs` and `crates/apsis-sim/src/run.rs`.
+
+Decide, with the scenario keys as an annotated TOML example, file layouts and exact Rust signatures in code
+blocks:
+1. Detectors in the scenario: the key (per spacecraft or global), the eclipse detector's fields (occulting
+   body, umbra or penumbra, or both), how a detector gets its id and a name for output, what `load` checks
+   (ephemeris present, body has a radius, body is not the Sun), what `Scenario` gains, and whether adding the
+   key bumps `SCHEMA` to 3 or is an optional key of schema 2 (ADR 0020 rejects unknown keys; say what a
+   schema 2 reader built before this does with a file that has the key).
+2. The events output: one file per run or per spacecraft, its name beside `<stem>.<name>.<ext>`, CSV and
+   binary or CSV only, the columns (epoch as ADR 0010 writes it, spacecraft, detector name, direction, state),
+   a version header in ADR 0010's style, and the reader. How `--from` (ADR 0022 rewrites each trajectory
+   whole) and `apsis replay` treat it: ADR 0021 lets a resumed run report only events after the snapshot, so
+   say how the file stays byte-identical to an uninterrupted run's.
+3. Propellant mass in the output: ADR 0016 writes it at the end of a thrusting segment, so a sample during a
+   burn shows the segment-start value. Decide whether samples carry the mass at the sample epoch
+   (`Segment::mass_at`), where it goes (a column in trajectory format version 2, or a file of its own) and
+   what a version 1 reader and writer do. If the sampled value needs a change in `apsis-sim`, give it.
+4. Whether detectors join the ADR 0019 snapshot digest now that the scenario names them (ADR 0021 left them
+   out so a resume may use other detectors).
+
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0086/` (never `/tmp`; start each command with `cd` to
+the absolute path; path dependencies on the crates and the app in `/home/davidyoung/projects/apsis/`; kernels
+in `$HOME/.cache/apsis/`): `scenarios/geo-pair.toml` with umbra and penumbra detectors on both spacecraft
+moved to an equinox epoch so eclipses occur (keep its burn): parse your keys, run, write the events file and
+the mass, then repeat with a snapshot mid-burn and a resume in a second process; report byte identity of
+every output file with the whole run, the event count, and the mass at three samples during the burn against
+m0 - mdot t. One prototype, this case: then decide and write.
+Write the ADR from the `library-first` template, at most 60 lines.
+Out of scope: detectors other than eclipse, events that trigger actions, a viewer, streaming, ground-station
+access (Phase 3).
+"""
+accept = [
+  "docs/adr/0024-*.md exists, follows the template and is at most 60 lines",
+  "the ADR gives the scenario keys as an annotated example with the checks and the schema-version rule, and what Scenario gains",
+  "a code block gives the events file layout, its writer and reader signatures, and its name",
+  "the ADR decides where propellant mass goes and what value a sample during a burn carries, with the format version rule",
+  "the ADR states how --from and replay keep the events file byte-identical, and the snapshot-digest decision",
+  "the ADR records the prototype result: byte identity after a mid-burn resume for every file, the event count, and the three mass values against m0 - mdot t",
+  "cargo xtask verify passes on task/T-0086",
+]
