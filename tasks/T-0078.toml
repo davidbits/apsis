@@ -1,0 +1,26 @@
+title = "The scenario's physics description"
+agent = "implementer"
+owns = ["crates/apsis-io/src/scenario.rs"]
+max_lines = 50
+tests = "T-0077"
+goal = """
+Give `apsis_io::scenario::Scenario` the field `physics: Physics` that ADR 0022 decides
+(`docs/adr/0022-snapshot-resume-replay-cli.md`: the Decision's Rust block), against the tests task T-0077
+added to `crates/apsis-io/tests/scenario.rs`, which you cannot edit. Start your branch on those tests as the
+`worker-report` skill says. The public API is exactly the stub
+`tasks/T-0078.stub/crates/apsis-io/src/scenario.rs`: `Physics`, `ForceTerm` and the field, with their doc
+comments and derives.
+
+Decided: build `physics.forces` in the same pass that builds the force models, from the same values, so the
+description cannot drift from the models (`PointMass { mu }` with the GM the model got; `ThirdBody { body, gm }`
+with the GM `ThirdBody` uses, read from the ephemeris). `physics.datasets` is the manifest `sha256` of each
+`ephemeris.kernels` entry in file order, then `gm`, then `pck`, from `dataset::manifest()`; empty without an
+`ephemeris` table. Nothing else changes; the CLI does not use the field yet. If a test looks wrong, report
+`BLOCKED` with the test name and your evidence. Run `cargo xtask mutants` once.
+"""
+accept = [
+  "every test in crates/apsis-io/tests/scenario.rs passes, unmodified, and every other test passes untouched",
+  "the public API of scenario.rs is exactly the stub's",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0078",
+]
