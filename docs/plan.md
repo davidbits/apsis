@@ -329,6 +329,14 @@ The lead keeps this file current: update it after every merge.
   the header must be a `gfc` record (time-variable fields are refused); the force ignores the segment's
   axes (scenarios accept J2000 only); fixture files carry no generation date; the 6e-5 pole-drift allowance
   in the node test is an estimate.
+- T-0103, T-0104: state events from the command line (ADR 0024, last step): the CLI passes the scenario's
+  detectors to the run and always writes `<stem>.events.csv`; `--snapshot-every`, `--from` and `replay`
+  cover it; after a mid-burn resume in a second process the events file and every trajectory are
+  byte-identical to the whole run's. Lead decisions: the stdout of `apsis run` is unchanged; `replay` prints
+  `identical <stem>.events.csv <N> events` last and compares the file even without detectors; a missing
+  events file is an error for `--from` and `replay`; with `--from`, replay verifies only what comes after
+  the snapshot (samples from k, events after the cut): an edit before it is not seen, a full replay sees it.
+  **ADR 0024 is complete: the Phase 2 loose ends are closed.**
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -339,14 +347,11 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0105 (test-author), then T-0106 (implementer): `gravity_field` in the scenario's `forces`,
   `ForceTerm::GravityField` (ADR 0025, scenario part). Then to write: a shipped scenario that uses it
   (`scenarios/`, with `apps/apsis-cli/tests/scenarios.rs`), and a benchmark line in `docs/benchmarks.md`.
-- T-0103 (test-author), then T-0104 (implementer): the CLI passing the scenario's detectors to the run and
-  writing `<stem>.events.csv`, with `--snapshot-every`, `--from` and `replay` over it (ADR 0024, last step).
 
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time.
-- Phase 2 is complete but for its loose ends: detectors in the scenario schema and an events output file
-  from the CLI (state events are reachable through the library only); propellant mass in the output files.
+- Phase 2 is complete (mode changes and commands moved to Phase 6, ground tracks and access to Phase 3).
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
     consumer;
