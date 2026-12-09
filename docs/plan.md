@@ -376,9 +376,9 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- To write: `stations` and the `access` detector in the scenario, `DetectorTerm { name, kind }`, snapshot
-  `VERSION` 3 (apsis-io `scenario.rs`, apsis-sim `snapshot.rs`; the serialised text of a `Station` pinned
-  there), then a shipped scenario with a station.
+- T-0112 (test-author), then T-0113 (implementer): `stations` and `{ access = { station } }` detectors in
+  the scenario, `DetectorTerm { name, kind }` (ADR 0026, scenario part). T-0114 (mechanic): snapshot
+  `VERSION` 3. Then to write: a shipped scenario with a station (and a CLI check of its events file).
 - To write: a benchmark line for the gravity field in `docs/benchmarks.md`.
 
 ## Next
