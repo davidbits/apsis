@@ -369,6 +369,13 @@ The lead keeps this file current: update it after every merge.
   (T-0089):** anise's formula returns NaN near the polar axis (within 0.06 m at the surface, 0.77 m at GEO
   height); a closed-form fallback runs only there (error under 1e-8 m). Lead decision: accepted as a
   departure from ADR 0023's "through anise", validated against the series and the pole rows.
+- T-0112, T-0113: `stations` and `{ access = { station } }` detectors in the scenario (ADR 0026):
+  `DetectorTerm { name, kind }`, `DetectorKind { Eclipse, Access(Station) }`; a scenario's access events
+  equal a hand-built `Access` run bit for bit. T-0114: snapshot `VERSION` 3 (versions 1 and 2 refused by
+  number). Lead decisions: a station no detector names is validated but not digested; an access detector's
+  name is its station's; stations alone need no ephemeris. Not tested: the Earth's position unavailable
+  while the orientation is covered (the pinned datasets cannot produce it); with neither an ephemeris nor a
+  known station the refusal is at the ephemeris key.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -376,10 +383,8 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0112 (test-author), then T-0113 (implementer): `stations` and `{ access = { station } }` detectors in
-  the scenario, `DetectorTerm { name, kind }` (ADR 0026, scenario part). Snapshot `VERSION` 3 is merged
-  (T-0114: versions 1 and 2 refused by number). Then to write: a shipped scenario with a station (and a CLI check of its events file).
-- To write: a benchmark line for the gravity field in `docs/benchmarks.md`.
+- T-0115 (mechanic): a station and an access detector in `scenarios/leo-gravity.toml`.
+- T-0116 (implementer): benchmark rows for the gravity field (8, 20, 70) and the access detector.
 
 ## Next
 
@@ -504,7 +509,7 @@ checkpoint.
 
 - [x] Earth orientation: ITRF93 from NAIF's combined Earth BPC, pinned in the manifest (ADR 0023; T-0087 to
       T-0089). No UT1 in Phase 3. Reference: CSPICE frame transformations.
-- [ ] Ground-station access windows (ADR 0026; core T-0110, T-0111 done; open: the scenario keys, a shipped scenario). Ground tracks: by decision left
+- [ ] Ground-station access windows (ADR 0026; T-0110 to T-0114; open: a shipped scenario T-0115). Ground tracks: by decision left
       to consumers through `transform` and `geodetic` (T-0089, tested against CSPICE). Line of sight between
       spacecraft: deferred by ADR 0026 to its first consumer. Reference: CSPICE `gfposc`.
 - [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
