@@ -410,9 +410,9 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0124 (mechanic): `SpacecraftConfig.drag`, snapshot `VERSION` 4. Then to write (its stub needs T-0124
-  merged): `{ drag = { model } }`, `drag_coefficient`, `drag_area_m2`, `ForceTerm::Drag`, `AtmosphereModel`
-  in the scenario as a test and implementer pair; then a shipped scenario with drag.
+- T-0125 (test-author), then T-0126 (implementer): drag in the scenario (`{ drag = { model } }`,
+  `drag_coefficient`, `drag_area_m2`, `ForceTerm::Drag`, `AtmosphereModel`; ADR 0027). `SpacecraftConfig.drag`
+  and snapshot `VERSION` 4 are merged (T-0124). Then a shipped scenario with drag.
 - T-0121 (test-author), then T-0122 (numerics-engineer): `apsis_core::radiation` (ADR 0028). **On hold:**
   T-0121 measured the LEO day at 0.65 m from Orekit without restarts at shadow edges (3.5 cm at 1e-14,
   6.6 cm with restarts; GEO 0.070 mm), which reopens the ADR. T-0123 (architect) amends ADR 0028; then
