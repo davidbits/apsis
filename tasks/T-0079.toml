@@ -1,0 +1,35 @@
+title = "Reference tests for locating every sign change in a step"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/event.rs", "crates/apsis-core/tests/eclipse.rs"]
+max_lines = 90
+goal = """
+ADR 0021 (`docs/adr/0021-state-events-in-the-run.md`) amends event location: `Propagator::locate` returns every
+sign change in the last accepted step, in time order, each with its direction, as `Vec<(f64, bool)>` instead
+of the first as `Option<f64>`. Task T-0080 implements it; the exact signature and doc comment are in the stub
+`tasks/T-0080.stub/crates/apsis-core/src/propagator.rs`. `cargo xtask verify` compiles and lints your branch
+against the stub; the tests cannot run until T-0080 exists.
+
+Semantics, decided (the part rule is unchanged from ADR 0018; it now applies to every part):
+- The step is cut into n equal parts as today. For each part in order: no event if `g` at its start is zero or
+  NaN, or `g` at its end is NaN or has the start's sign; otherwise one event, at the part's end time if `g` is
+  zero there, else by the same bisection as today (far-side time). `rising` is true when `g` at the part's
+  start is negative.
+- The first element equals today's `Some(t)` bit for bit; an empty vector is today's `None`.
+
+Do two things in `crates/apsis-core/tests/event.rs` and `tests/eclipse.rs`:
+1. Migrate every existing `locate` call to the new return type, keeping each test's assertions and exact
+   values: where a test expected `Some(t)`, assert the first (or only) element's time and add its direction;
+   where `None`, an empty vector. In `eclipse.rs` use the direction instead of inferring entry or exit where
+   that is fewer statements, and check that entries are falling and exits rising.
+2. Add tests for what is new, in the file's style, with functions of time alone whose roots are exact.
+"""
+accept = [
+  "every existing test keeps its intent and exact expected values, with the direction asserted where an event is expected",
+  "all roots: g = (t - a)(t - b)(t - c) with three roots in one Rk4 step of 100 s and max_check 10 s gives exactly [(a, true), (b, false), (c, true)] (==); propagating backwards gives the roots in decreasing time with the directions as met in that direction",
+  "one per part: two roots inside one part give no event for that part while a third root in a later part is still found",
+  "zero at a sample: for g = (t - 30)(t - 60) with max_check 10 s, the result is exactly [(30.0, false), (60.0, true)]: the part that starts at a zero reports nothing, and no root is reported twice",
+  "NaN: a g that is NaN at one interior sample gives no event in the two parts touching it and still reports roots before and after it",
+  "second step: on the step [100, 200] with roots at 120 and 180, max_check 10 s gives exactly [(120.0, false), (180.0, true)] and max_check 100 s gives an empty vector",
+  "determinism: locate returning several roots does not change the trajectory (final state == to a run that never calls it)",
+  "cargo xtask verify passes on task/T-0079",
+]

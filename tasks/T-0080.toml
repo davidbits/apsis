@@ -1,0 +1,29 @@
+title = "Locate every sign change in a step"
+agent = "numerics-engineer"
+owns = ["crates/apsis-core/src/propagator.rs"]
+max_lines = 30
+tests = "T-0079"
+goal = """
+Change `Propagator::locate` in `crates/apsis-core/src/propagator.rs` as ADR 0021 decides
+(`docs/adr/0021-state-events-in-the-run.md`: the Decision and the `apsis_core::propagator` line of its code
+block), against the tests in `crates/apsis-core/tests/event.rs` and `tests/eclipse.rs`, which task T-0079
+changed and you cannot edit. Start your branch on those tests as the `worker-report` skill says. The public API
+is exactly the stub `tasks/T-0080.stub/crates/apsis-core/src/propagator.rs`: `locate` returns
+`Result<Vec<(f64, bool)>, PropagationError>`, with the stub's doc comment.
+
+Semantics, decided: cut the step into the same n equal parts as today; for each part in order apply today's
+rule (no event if `g` at its start is zero or NaN, or `g` at its end is NaN or has the start's sign; else the
+part's end time if `g` is zero there, else today's bisection) and push `(time, g at the part's start < 0.0)`.
+Do not stop at the first. The first element must equal today's result bit for bit. `locate` still does not
+disturb the integrator. Update the module's `//!` line and any unit test in the file that calls `locate`. The
+ADR's prototype (`/home/davidyoung/claude-scratch/apsis-T-0075/src/main.rs`, `locate_all`) shows the loop; write
+it to this file's style. If a reference test looks wrong, report `BLOCKED` with the test name and your
+evidence. Run `cargo xtask mutants` once; if a looping mutant interrupts it, do not rerun: report the mutants
+finished and probe the rest of your changed lines by hand.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/event.rs and tests/eclipse.rs passes, unmodified",
+  "the public API of propagator.rs changes only by locate's return type and doc comment, as in the stub",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0080",
+]
