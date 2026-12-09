@@ -1,7 +1,7 @@
 title = "Benchmark the gravity field and the access detector"
 agent = "implementer"
 owns = ["crates/apsis-core/benches/propagation.rs", "docs/benchmarks.md"]
-max_lines = 60
+max_lines = 70
 goal = """
 `docs/benchmarks.md` has no row for what Phase 3 added. Add benchmark cases to
 `crates/apsis-core/benches/propagation.rs` (read it and `docs/benchmarks.md` first: same orbit, same 24 h,
