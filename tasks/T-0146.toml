@@ -1,0 +1,54 @@
+title = "Ship a LEO scenario with a station mask and availability"
+agent = "mechanic"
+owns = ["scenarios/leo-stations.toml"]
+max_lines = 0
+goal = """
+The scenario file now accepts a station's azimuth mask and availability windows (ADR 0030). Add one shipped
+scenario that uses them. Create `scenarios/leo-stations.toml` with exactly this content (the test
+`apps/apsis-cli/tests/scenarios.rs` picks up every file in `scenarios/` and needs no change):
+
+# LEO, 1 day: one site seen three ways: a flat mask, a terrain mask, and the terrain mask with booked windows.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"      # the initial state of every spacecraft is at this epoch
+duration_s = 86400.0                    # ET (TDB) seconds, as are all durations
+output_step_s = 60.0
+frame_orientation = 1                   # NAIF id, J2000; the frame centre is the central body
+central_body = { naif_id = 399 }        # mu_m3_s2 here only without `ephemeris`; else Ephemeris::gm
+forces = ["point_mass", { gravity_field = { degree = 2, order = 0 } }]
+# `earth_bpc` gives the Earth-fixed axes the stations turn with.
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+# A station gives exactly one of `min_elevation_deg` and `mask_deg` (ADR 0030). The mask is [azimuth,
+# elevation] pairs in degrees, azimuth from north clockwise in [0, 360), strictly increasing, linear between
+# points and around through north. `availability_utc` lists [start, end] windows that do not touch: an
+# access event is then a contact, cut at the window's edges; without the key the station is always available.
+stations = [{ name = "flat", latitude_deg = 45.0, longitude_deg = 7.5, height_m = 300.0, min_elevation_deg = 5.0 },
+  { name = "alps", latitude_deg = 45.0, longitude_deg = 7.5, height_m = 300.0,
+    mask_deg = [[20.0, 2.0], [185.0, 5.0], [220.0, 35.0], [255.0, 5.0]] },
+  { name = "booked", latitude_deg = 45.0, longitude_deg = 7.5, height_m = 300.0,
+    mask_deg = [[20.0, 2.0], [185.0, 5.0], [220.0, 35.0], [255.0, 5.0]],
+    availability_utc = [["2025-06-01T12:00:00Z", "2025-06-01T18:00:00Z"],
+      ["2025-06-02T00:00:00Z", "2025-06-02T06:00:00Z"]] }]
+detectors = [{ access = { station = "flat" } }, { access = { station = "alps" } },
+  { access = { station = "booked" } }]  # rising is acquisition; all written to <stem>.events.csv
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+
+[[spacecraft]]                          # SpacecraftId(0)
+name = "leo"                            # unique, [A-Za-z0-9_-]+: it names the output file
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.01, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+
+Then run `cargo xtask verify` (it fetches the datasets and its gate runs the scenarios test). If validation
+or the run refuses the file, report `BLOCKED` with the error text and do not change the content. In your
+report give, from a run of the binary the gate leaves under `target/`
+(`target/debug/apsis run scenarios/leo-stations.toml --out /home/davidyoung/claude-scratch/apsis-T-0146/leo-stations.csv`,
+with the `APSIS_DATASET_*` environment the gate uses; never `/tmp`): the stdout, and the number of rows of
+the events file per detector name and direction (`cut` and `sort | uniq -c`, not the whole file). Commit as
+`feat(scenarios): ship a LEO scenario with a station mask and availability`.
+"""
+accept = [
+  "scenarios/leo-stations.toml exists with exactly the content given",
+  "cargo xtask verify passes on task/T-0146, the scenarios test included",
+  "the report gives the run's stdout and the event counts per detector and direction",
+]
