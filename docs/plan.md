@@ -219,16 +219,19 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0070 (test-author), then T-0071 (numerics-engineer): `apsis_core::event` (`Discs`, `Shadow`, `Eclipse`)
   per ADR 0018; reference `gfoclt` with the light-time-corrected Sun and `mpmath` for the shadow fraction, as
   committed fixtures. T-0071 owns `apsis-core/src/lib.rs`.
+- T-0072 (test-author), then T-0073 (implementer): scenario schema 2 per ADR 0020 in `apsis-io` and the
+  multi-spacecraft CLI, in one pair because `Scenario` changes shape under the CLI. Lead decisions: `ephemeris`
+  gains a required `pck` name; output files are `<out stem>.<name>.<ext>` always; stdout is `N samples` then
+  a `final <name> ...` line per spacecraft; fixtures `leo-24h.toml` (migrated), `geo-pair.toml` and `.json`.
+  T-0073 owns the root `Cargo.toml` (`serde_json`).
 
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time.
 - Next to write, disjoint from the eclipse work (`apsis-sim`, `apsis-io`, the CLI):
   - replay of a recorded run, on the snapshot;
-  - scenario schema 2 per ADR 0020: unblocked (T-0069 merged); it owns the root `Cargo.toml` (`serde_json`)
-    (`Ephemeris::load` takes a PCK, so the schema's `ephemeris` table needs a `pck` name: lead decision to put
-    in the contract, ADR 0020 predates it). Split: `apsis-io` loader pair, then the CLI (one file per
-    spacecraft), then the LEO, GEO, lunar and interplanetary scenario files;
+  - after T-0073: the LEO, GEO, lunar and interplanetary scenario files; a CLI command to snapshot and
+    resume (ADR 0019 wants a serialisable force description from the scenario, which `Scenario` lacks);
   - mission events beyond maneuvers and burns (mode changes, commands): needs a decision on what a mode is
     before Phase 6 subsystems exist.
 - Carried over from Phase 1 by decision:
