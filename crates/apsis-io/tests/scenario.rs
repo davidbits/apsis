@@ -126,10 +126,12 @@ fn rejected_key(text: &str, key: &str) {
 fn assert_same_plan(a: &Scenario, b: &Scenario) {
     let (a, b) = (&a.plan, &b.plan);
     assert_eq!((a.world.config(), a.world.state()), (b.world.config(), b.world.state()));
-    assert_eq!(
-        (a.end, a.output, a.integrator, &a.schedule),
-        (b.end, b.output, b.integrator, &b.schedule)
-    );
+    assert_eq!((a.end, a.output, &a.schedule), (b.end, b.output, &b.schedule));
+}
+
+/// The fixtures' integrator.
+fn dop853() -> Integrator {
+    Integrator { method: Method::Dop853 { rtol: 1e-12, atol: 1e-12 }, max_steps: 100_000 }
 }
 
 fn ephemeris() -> Arc<Ephemeris> {
@@ -141,16 +143,19 @@ fn ephemeris() -> Arc<Ephemeris> {
 #[test]
 fn leo_fixture_fields_equal_the_adr_values() {
     let s = ok(TEXT);
-    let config =
-        SpacecraftConfig { name: "leo".into(), dry_mass: 500.0, drag: None, radiation: None };
+    let config = SpacecraftConfig {
+        name: "leo".into(),
+        dry_mass: 500.0,
+        drag: None,
+        radiation: None,
+        integrator: dop853(),
+    };
     assert_eq!(s.plan.world.config().to_vec(), [config]);
     let state = SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0 };
     assert_eq!(s.plan.world.state().spacecraft, [state]);
     assert_eq!(s.plan.schedule.events(), [leo_maneuver(0)]);
     let start = epoch("2025-06-01T12:00:00Z");
     assert_eq!((s.plan.end, s.plan.output), (start + seconds(86_400.0), seconds(60.0)));
-    let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
-    assert_eq!(s.plan.integrator, Integrator { method, max_steps: 100_000 });
     assert_eq!((s.forces.len(), s.forces[0].len(), s.mu), (1, 1, Some(MU)));
     // ADR 0009 prints r and |v| to 7 digits: half a unit in the last digit is below 1e-7 relative.
     let initial = orbit(&s, 0);
@@ -166,6 +171,7 @@ fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
         dry_mass: 500.0,
         drag: None,
         radiation: None,
+        integrator: dop853(),
     }]);
     let state = vec![SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0 }];
     let by_hand = Plan {
@@ -210,7 +216,7 @@ fn cartesian_state_is_taken_as_written() {
 #[test]
 fn integrator_alternatives_map_to_their_methods() {
     let dop853 = "integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }";
-    let integrator = |text| ok(&edited(&[(dop853, text)])).plan.integrator;
+    let integrator = |text| ok(&edited(&[(dop853, text)])).plan.world.config()[0].integrator;
     let method = Method::Dopri5 { rtol: 1e-9, atol: 1e-6 };
     let dopri5 = integrator("integrator.dopri5 = { rtol = 1e-9, atol = 1e-6, max_steps = 500 }");
     assert_eq!(dopri5, Integrator { method, max_steps: 500 });
@@ -257,6 +263,7 @@ fn geo_pair_toml_and_json_load_to_equal_plans_with_the_ephemeris_gm() {
         dry_mass,
         drag: None,
         radiation: None,
+        integrator: dop853(),
     };
     let names = [config("geo-a", 1500.0), config("geo-b", 2000.0)];
     assert_eq!(toml.plan.world.config().to_vec(), names);

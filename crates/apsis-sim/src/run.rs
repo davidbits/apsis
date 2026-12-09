@@ -23,8 +23,6 @@ pub struct Plan {
     pub end: Epoch,
     /// Interval between samples; sample k is at the start plus `k * output`.
     pub output: Duration,
-    /// Integration method and limits, for every spacecraft.
-    pub integrator: Integrator,
     /// Events, applied in schedule order to the spacecraft each names.
     pub schedule: Schedule,
 }
@@ -156,12 +154,12 @@ fn segment_at(
 }
 
 fn restore<'a>(
-    plan: &Plan,
+    integrator: &Integrator,
     forces: &'a [Box<dyn ForceModel>],
     at: &SpacecraftCheckpoint,
 ) -> Result<Propagator<'a>, PropagationError> {
     let dt = (at.segment_end - at.segment.epoch).to_seconds();
-    Propagator::restore(at.segment, forces, &plan.integrator, dt, at.step_start)
+    Propagator::restore(at.segment, forces, integrator, dt, at.step_start)
 }
 
 impl Track<'_> {
@@ -203,7 +201,11 @@ impl Track<'_> {
             }
             self.at =
                 segment_at(&self.events, plan.end, &s, dry_mass, left, burn, self.at.next_event);
-            self.propagator = restore(plan, self.forces, &self.at)?;
+            self.propagator = restore(
+                &plan.world.config()[self.id.0 as usize].integrator,
+                self.forces,
+                &self.at,
+            )?;
         }
         *propellant = self.propellant_at(epoch);
         self.in_segment(epoch)
@@ -323,7 +325,7 @@ impl<'a> Run<'a> {
                     },
                     |t| t[i],
                 );
-                let propagator = restore(&plan, &forces[i], &at)?;
+                let propagator = restore(&config[i].integrator, &forces[i], &at)?;
                 let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
                 let detectors = detectors.get(i).map_or(&[][..], Vec::as_slice);
                 let forces = &forces[i];
@@ -424,6 +426,10 @@ mod tests {
             dry_mass,
             drag: None,
             radiation: None,
+            integrator: Integrator {
+                method: Method::Dop853 { rtol: 1e-9, atol: 1e-9 },
+                max_steps: 1000,
+            },
         });
         let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0 }; 2];
         let thrust = Thrust { force: [1.0, 0.0, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
@@ -433,10 +439,6 @@ mod tests {
                 .expect("equal lengths"),
             end: epoch + Unit::Second * 10,
             output: Unit::Second * 1,
-            integrator: Integrator {
-                method: Method::Dop853 { rtol: 1e-9, atol: 1e-9 },
-                max_steps: 1000,
-            },
             schedule: Schedule::new(vec![Event::Burn(SpacecraftId(id), burn)]),
         };
         let forces: Vec<Vec<Box<dyn ForceModel>>> =

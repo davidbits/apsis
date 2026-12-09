@@ -8,7 +8,7 @@ const MAGIC: &[u8] = b"APSISSNP";
 const HEADER: usize = 42;
 
 /// Format version; any change to an encoded type bumps it, and a reader reads exactly this one.
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 7;
 
 /// Why a snapshot could not be written or read.
 #[derive(Debug, thiserror::Error)]
@@ -100,18 +100,21 @@ mod tests {
             position: [7e6, 0.0, 0.0].into(),
             velocity: [0.0, 7546.0, 0.0].into(),
         };
-        let config =
-            [SpacecraftConfig { name: "s".into(), dry_mass: 800.0, drag: None, radiation: None }];
+        let integrator =
+            Integrator { method: Method::Dop853 { rtol: 1e-12, atol: 1e-12 }, max_steps: 1000 };
+        let config = [SpacecraftConfig {
+            name: "s".into(),
+            dry_mass: 800.0,
+            drag: None,
+            radiation: None,
+            integrator,
+        }];
         let state =
             WorldState { spacecraft: vec![SpacecraftState { orbit, propellant_mass: 200.0 }] };
         let plan = Plan {
             world: World::new(config.to_vec().into(), state).expect("equal lengths"),
             end: epoch + 600 * Unit::Second,
             output: 60 * Unit::Second,
-            integrator: Integrator {
-                method: Method::Dop853 { rtol: 1e-12, atol: 1e-12 },
-                max_steps: 1000,
-            },
             schedule: Schedule::new(vec![]),
         };
         let forces: Vec<Vec<Box<dyn ForceModel>>> =
@@ -123,9 +126,9 @@ mod tests {
     }
 
     const PINNED: [u8; 291] = [
-        65, 80, 83, 73, 83, 83, 78, 80, 6, 0, 22, 231, 245, 208, 128, 141, 228, 112, 164, 172, 85,
-        174, 118, 226, 153, 233, 155, 214, 104, 241, 47, 228, 128, 242, 68, 214, 35, 65, 8, 15, 90,
-        159, 1, 22, 50, 48, 48, 51, 45, 48, 51, 45, 48, 51, 84, 50, 49, 58, 52, 54, 58, 52, 48, 32,
+        65, 80, 83, 73, 83, 83, 78, 80, 7, 0, 124, 47, 212, 122, 26, 36, 206, 193, 234, 237, 199,
+        203, 140, 193, 219, 18, 161, 97, 70, 58, 206, 76, 156, 22, 148, 188, 34, 10, 178, 108, 64,
+        230, 1, 22, 50, 48, 48, 51, 45, 48, 51, 45, 48, 51, 84, 50, 49, 58, 52, 54, 58, 52, 48, 32,
         69, 84, 158, 6, 2, 0, 0, 0, 0, 240, 179, 90, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 122, 189, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 105, 64, 1, 22, 50, 48, 48, 51, 45, 48, 51, 45, 48, 51, 84, 50, 49, 58, 52, 54,
@@ -133,7 +136,7 @@ mod tests {
         48, 51, 45, 48, 51, 84, 50, 49, 58, 53, 54, 58, 52, 48, 32, 69, 84, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 240, 179, 90, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 122, 189, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 105, 64, 0, 205, 238, 89, 98, 186, 116, 38, 130, 206, 126, 149, 82,
-        94, 134, 35, 227, 58, 26, 5, 126, 213, 255, 70, 67, 228, 124, 175, 168, 125, 146, 26, 49,
+        0, 0, 0, 0, 0, 0, 0, 105, 64, 0, 117, 199, 112, 45, 220, 65, 142, 246, 248, 48, 251, 69, 7,
+        134, 87, 177, 112, 44, 173, 164, 38, 249, 136, 10, 199, 169, 0, 128, 22, 226, 240, 169,
     ];
 }

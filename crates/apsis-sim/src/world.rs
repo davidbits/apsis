@@ -1,6 +1,7 @@
 //! The simulated world: immutable configuration and mutable state per spacecraft (ADR 0013).
 
 use apsis_core::atmosphere::DragArea;
+use apsis_core::propagator::Integrator;
 use apsis_core::radiation::RadiationArea;
 use apsis_core::state::CartesianState;
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,8 @@ pub struct SpacecraftConfig {
     pub drag: Option<DragArea>,
     /// What the spacecraft presents to sunlight; `None` when no radiation pressure acts on it (ADR 0028).
     pub radiation: Option<RadiationArea>,
+    /// Integration method and limits for this spacecraft's track.
+    pub integrator: Integrator,
 }
 
 /// Changing state of a spacecraft.
@@ -82,7 +85,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use {apsis_core::frame::FrameId, hifitime::Epoch};
+    use {apsis_core::frame::FrameId, apsis_core::propagator::Method, hifitime::Epoch};
 
     fn world(n: usize) -> World {
         let (epoch, frame, v) = (Epoch::from_et_seconds(0.0), FrameId::EARTH_J2000, [0.0; 3]);
@@ -93,6 +96,7 @@ mod tests {
             dry_mass: 1.0,
             drag: None,
             radiation: None,
+            integrator: Integrator { method: Method::Rk4 { step: 1.0 }, max_steps: 1 },
         });
         World::new(config.collect(), WorldState { spacecraft }).unwrap()
     }

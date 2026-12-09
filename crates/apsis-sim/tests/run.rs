@@ -46,10 +46,17 @@ fn three() -> [State; 3] {
 }
 
 /// Dry mass 1 kg, no propellant: point-mass gravity ignores mass, the propagator wants it positive.
-fn world(orbits: &[State]) -> World {
+fn world(orbits: &[State], method: Method) -> World {
+    let integrator = Integrator { method, max_steps: 1_000_000 };
     let config: Arc<[_]> = orbits
         .iter()
-        .map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 1.0, drag: None, radiation: None })
+        .map(|_| SpacecraftConfig {
+            name: "s".into(),
+            dry_mass: 1.0,
+            drag: None,
+            radiation: None,
+            integrator,
+        })
         .collect();
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: 0.0 });
     World::new(config, WorldState { spacecraft: spacecraft.collect() }).expect("equal lengths")
@@ -73,10 +80,9 @@ fn world_plan(orbits: &[State], output: Duration, end: Duration, burns: &[(u32, 
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
     let events = burns.iter().map(|&(id, b)| Event::Maneuver(SpacecraftId(id), b));
     Plan {
-        world: world(orbits),
+        world: world(orbits, method),
         end: start() + end,
         output,
-        integrator: Integrator { method, max_steps: 1_000_000 },
         schedule: Schedule::new(events.collect()),
     }
 }
@@ -269,6 +275,26 @@ fn resume_from_a_checkpoint_after_every_sample_is_bit_identical() {
 }
 
 #[test]
+fn each_spacecraft_integrates_with_its_own_method_as_it_would_alone_and_resumes() {
+    let methods = [Method::Dop853 { rtol: 1e-12, atol: 1e-12 }, Method::Rk4 { step: 10.0 }];
+    let alone =
+        methods.map(|m| Plan { world: world(&[initial()], m), ..plan(secs(60), secs(7200), &[]) });
+    let config: Arc<[_]> = alone.iter().map(|p| p.world.config()[0].clone()).collect();
+    let state = WorldState { spacecraft: vec![alone[0].world.state().spacecraft[0]; 2] };
+    let both =
+        Plan { world: World::new(config, state).expect("equal lengths"), ..alone[0].clone() };
+    let (samples, last) = run_world(both.clone());
+    for (i, p) in alone.into_iter().enumerate() {
+        let (own, own_last) = run_world(p);
+        assert_eq!(
+            bits(&with_end(&samples, &last), i..i + 1),
+            bits(&with_end(&own, &own_last), 0..1)
+        );
+    }
+    assert_resumes_identically(&both);
+}
+
+#[test]
 fn resume_of_the_prototype_world_is_bit_identical() {
     assert_resumes_identically(&prototype(secs(600), &burns()));
 }
@@ -391,7 +417,7 @@ fn propellant_is_unchanged_and_does_not_change_point_mass_samples() {
 #[test]
 fn zero_step_is_a_propagation_error() {
     let mut p = plan(secs(60), secs(120), &[]);
-    p.integrator.method = Method::Rk4 { step: 0.0 };
+    p.world = world(&[initial()], Method::Rk4 { step: 0.0 });
     assert!(matches!(
         Run::new(p, &forces(1), &[]).and_then(Run::finish),
         Err(RunError::Propagation(_))

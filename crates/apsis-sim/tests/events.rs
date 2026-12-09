@@ -48,6 +48,11 @@ fn impulse(at: Duration, dv: [f64; 3], axes: Axes) -> ImpulsiveManeuver {
 
 /// 60 s output, DOP853 at rtol = atol = 1e-13, ending `end` after the first orbit's epoch.
 fn plan(orbits: &[State], end: Duration, events: Vec<Event>) -> Plan {
+    plan_with(orbits, end, events, Method::Dop853 { rtol: 1e-13, atol: 1e-13 })
+}
+
+fn plan_with(orbits: &[State], end: Duration, events: Vec<Event>, method: Method) -> Plan {
+    let integrator = Integrator { method, max_steps: 1_000_000 };
     let config: Arc<[_]> = orbits
         .iter()
         .map(|_| SpacecraftConfig {
@@ -55,19 +60,16 @@ fn plan(orbits: &[State], end: Duration, events: Vec<Event>) -> Plan {
             dry_mass: 800.0,
             drag: None,
             radiation: None,
+            integrator,
         })
         .collect();
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: 200.0 });
     let world = World::new(config, WorldState { spacecraft: spacecraft.collect() });
-    let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
-    let (integrator, schedule) =
-        (Integrator { method, max_steps: 1_000_000 }, Schedule::new(events));
     Plan {
         world: world.expect("lengths"),
         end: orbits[0].epoch + end,
         output: secs(60.0),
-        integrator,
-        schedule,
+        schedule: Schedule::new(events),
     }
 }
 
@@ -326,8 +328,8 @@ fn step_start_is_the_start_of_the_step_that_holds_the_last_sample() {
     // gives 175; 240 in [225, 250] gives 225. Spacecraft 1 restarts at its maneuver at 100 s, so local time is
     // t - 100: 120 is local 20, in [0, 25], gives 0; 180 is local 80, in [75, 100], gives 75.
     let kick = impulse(secs(100.0), [0.0, 1.0, 0.0], Axes::Rtn);
-    let mut p = plan(&three()[..2], secs(300.0), vec![Event::Maneuver(SpacecraftId(1), kick)]);
-    p.integrator.method = Method::Rk4 { step: 25.0 };
+    let events = vec![Event::Maneuver(SpacecraftId(1), kick)];
+    let p = plan_with(&three()[..2], secs(300.0), events, Method::Rk4 { step: 25.0 });
     let f = forces(2, MU);
     let mut run = Run::new(p, &f, &[]).expect("valid plan");
     let step_start = |run: &Run, i: usize| run.checkpoint().spacecraft[i].step_start;

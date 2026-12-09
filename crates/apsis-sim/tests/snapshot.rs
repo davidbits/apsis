@@ -30,11 +30,14 @@ fn orbit(r: f64, k: f64, deg: f64) -> State {
 /// The world of tests/run.rs with 200 kg propellant each and the 300 s burn of tests/burn.rs on spacecraft 0.
 fn plan(dry: f64, burn_start: Epoch) -> Plan {
     let orbits = [orbit(6.878e6, 1.005, 51.6), orbit(26.56e6, 1.0, 55.0), orbit(7e6, 1.3, 63.4)];
+    let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
+    let integrator = Integrator { method, max_steps: 1_000_000 };
     let config = [dry, DRY, DRY].map(|dry_mass| SpacecraftConfig {
         name: "s".into(),
         dry_mass,
         drag: None,
         radiation: None,
+        integrator,
     });
     let spacecraft = orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 200.0 });
     let thrust = Thrust { force: [10.0, 400.0, -50.0].into(), isp: 300.0, axes: Axes::Rtn };
@@ -44,10 +47,6 @@ fn plan(dry: f64, burn_start: Epoch) -> Plan {
             .expect("equal lengths"),
         end: at(1500.0),
         output: 60 * Unit::Second,
-        integrator: Integrator {
-            method: Method::Dop853 { rtol: 1e-13, atol: 1e-13 },
-            max_steps: 1_000_000,
-        },
         schedule: Schedule::new(vec![Event::Burn(SpacecraftId(0), burn)]),
     }
 }
@@ -175,9 +174,9 @@ fn a_changed_plan_or_forces_is_a_plan_mismatch_and_the_right_plan_still_reads() 
 }
 
 #[test]
-fn version_6_is_written_and_versions_1_to_5_are_refused() {
-    assert_eq!(VERSION, 6);
-    for v in [1, 2, 3, 4, 5] {
+fn version_7_is_written_and_versions_1_to_6_are_refused() {
+    assert_eq!(VERSION, 7);
+    for v in [1, 2, 3, 4, 5, 6] {
         let got = rejection(&with_version(&mid_burn(), v));
         assert!(matches!(got, SnapshotError::UnsupportedVersion(w) if w == v), "{v}: {got:?}");
     }

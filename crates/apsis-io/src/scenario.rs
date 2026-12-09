@@ -501,6 +501,7 @@ fn spacecraft(
     taken: &[SpacecraftConfig],
     (drags, radiations): (&[DragArea], &[RadiationArea]),
     (mu, frame, (start, end)): (Option<f64>, FrameId, (Epoch, Epoch)),
+    integrator: Integrator,
 ) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
     let key = format!("spacecraft[{n}]");
     let new = taken.iter().all(|c| c.name != s.name) && s.name != "events";
@@ -514,7 +515,8 @@ fn spacecraft(
     let events = events(&s, n, (start, end))?;
     let orbit = initial(s.initial_state, mu, start, frame, &key)?;
     let (drag, radiation) = (drags.get(n).copied(), radiations.get(n).copied());
-    let config = SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg, drag, radiation };
+    let config =
+        SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg, drag, radiation, integrator };
     Ok((config, SpacecraftState { orbit, propellant_mass }, events))
 }
 
@@ -867,15 +869,21 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
         build(&f, ephemeris.as_ref(), mu, frame, (start, end), (&drags, &radiations))?;
     let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, (start, end))?;
     let datasets = datasets(&f);
+    let (integrator, bad) = f.integrator.parts();
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
     for (n, s) in f.spacecraft.into_iter().enumerate() {
-        let (c, state, events) =
-            spacecraft(s, n, &config, (&drags, &radiations), (mu, frame, (start, end)))?;
+        let (c, state, events) = spacecraft(
+            s,
+            n,
+            &config,
+            (&drags, &radiations),
+            (mu, frame, (start, end)),
+            integrator,
+        )?;
         config.push(c);
         states.push(state);
         schedule.extend(events);
     }
-    let (integrator, bad) = f.integrator.parts();
     let valid = Propagator::new(&states[0].orbit, 1.0, None, &forces[0], &integrator, duration_s);
     check(valid.is_ok(), format!("integrator.{bad}"), "invalid integrator configuration")?;
     let world = World::new(config.into(), WorldState { spacecraft: states });
@@ -883,7 +891,6 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
         world: world.map_err(|_| RunError::InvalidPlan)?,
         end,
         output: Duration::from_seconds(step_s),
-        integrator,
         schedule: Schedule::new(schedule),
     };
     Run::new(plan.clone(), &forces, &detectors)?;
