@@ -1,0 +1,42 @@
+title = "Tests for solar radiation pressure in the scenario"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/radiation.rs"]
+max_lines = 340
+goal = """
+Write the tests that define correct for the scenario part of ADR 0028
+(`docs/adr/0028-solar-radiation-pressure.md`: read all of it; its Scenario paragraph and the `apsis_io` line
+of its Rust block are the specification), which task T-0138 will implement in
+`crates/apsis-io/src/scenario.rs`. The exact API is the stub
+`tasks/T-0138.stub/crates/apsis-io/src/scenario.rs`: `ForceTerm::SolarRadiation` (unit, last variant);
+nothing else public changes. `SpacecraftConfig::radiation` exists already (apsis-sim, snapshot `VERSION` 5).
+`cargo xtask verify` compiles and lints your tests against the stub; they cannot run until T-0138 exists.
+Read `crates/apsis-io/tests/drag.rs` first: it is the model for this file (helpers, the dataset `#[ignore]`
+pattern, a scenario's run compared bit for bit with a hand-built one, the force-order test and why it sums
+the two small terms first), and `crates/apsis-core/tests/radiation.rs` (how `SolarRadiation` is built).
+
+Decided by the lead, beyond the ADR:
+- The force entry is exactly the string `"solar_radiation"`, any central body.
+- Refused as `ScenarioError::Invalid` at `forces[i]`: a second one (at its own index); no `ephemeris` table;
+  the Sun's radius not in the ephemeris; a centre that is neither the Sun nor a body with radii; the Sun
+  not available from the centre at the start or the end. `point_mass` is not required.
+- Spacecraft keys `radiation_coefficient` and `radiation_area_m2`, both optional in the file. With the
+  force, every spacecraft must give both, finite and > 0: a missing or bad one is refused at
+  `spacecraft[n].radiation_coefficient` or `spacecraft[n].radiation_area_m2` (coefficient checked first).
+  Without the force, a spacecraft that gives either is refused at that key (coefficient first).
+- With the force, `SpacecraftConfig::radiation` is `Some(RadiationArea { coefficient, area })`, else `None`.
+  `Physics::forces` holds `ForceTerm::SolarRadiation` at the entry's place; `Physics::datasets` gains nothing.
+- Each spacecraft's force list has its own `SolarRadiation` built from its own area; forces sum in file
+  order; drag and radiation pressure may be given together, each with its own keys.
+- No snapshot `VERSION` change here.
+Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0137/`, never `/tmp`. A commit may add at most
+300 Rust lines. Do not trim tests or comments to fit `max_lines`: if it does not fit, report the number.
+"""
+accept = [
+  "a scenario with \"solar_radiation\" and both keys parses in TOML and JSON to equal Physics; the ForceTerm and each spacecraft's SpacecraftConfig::radiation are the expected values; serde_json text of the Physics forces is pinned for a list with it",
+  "without the force nothing changes: radiation is None on every spacecraft",
+  "every refusal decided above has a case at its exact key, one outcome each, including zero, negative, NaN and infinite values for both spacecraft keys, the keys given without the force, and a second spacecraft missing them",
+  "with data (ignored without de440s, gm_de440, pck00011): a run of a two-spacecraft GEO scenario with point mass and solar_radiation over a day or more through an eclipse season epoch (so shadow edges are crossed: say how many), the spacecraft differing only in radiation_area_m2, equals bit for bit a Run built by hand with PointMass and apsis_core::radiation::SolarRadiation per spacecraft; the two end apart",
+  "with data: the force keeps its place in the force list of the run (an order whose sum differs in the bits, as drag.rs does), and a heliocentric scenario (centre 10) with it runs",
+  "with data: drag and solar_radiation together on a 300 km orbit (needs earth_bpc) equal the hand-built run bit for bit",
+  "cargo xtask verify passes on task/T-0137",
+]
