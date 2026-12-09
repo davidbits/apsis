@@ -1,8 +1,9 @@
-//! Reference frames and geodetic coordinates (ADR 0023).
+//! Reference frames and geodetic coordinates (ADR 0023, 0026).
 
 use anise::math::cartesian::CartesianState as AniseState;
 use anise::prelude::Frame;
 use anise::structure::planetocentric::ellipsoid::Ellipsoid;
+use hifitime::Epoch;
 use nalgebra::Vector3;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
@@ -29,7 +30,7 @@ pub const WGS84_RADIUS: f64 = 6_378_137.0;
 pub const WGS84_INVERSE_FLATTENING: f64 = 298.257_223_563;
 
 /// A position relative to the WGS 84 ellipsoid.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Geodetic {
     /// Geodetic latitude, rad.
     pub latitude: f64,
@@ -43,11 +44,7 @@ pub struct Geodetic {
 #[must_use]
 pub fn geodetic(itrf93: &Vector3<f64>) -> Geodetic {
     // anise works in km, degrees, longitude in [0, 360).
-    let a = WGS84_RADIUS / 1e3;
-    let wgs84 = Ellipsoid::from_spheroid(a, a * (1.0 - 1.0 / WGS84_INVERSE_FLATTENING));
-    let frame = Frame::new(FrameId::EARTH_ITRF93.centre, FrameId::EARTH_ITRF93.orientation)
-        .with_ellipsoid(wgs84);
-    let at = AniseState { radius_km: itrf93 / 1e3, ..AniseState::zero(frame) };
+    let at = AniseState { radius_km: itrf93 / 1e3, ..AniseState::zero(wgs84()) };
     // latlongalt fails only on a frame without a shape.
     let Ok((latitude, longitude, height)) = at.latlongalt() else { unreachable!() };
     let longitude = longitude.to_radians();
@@ -56,4 +53,24 @@ pub fn geodetic(itrf93: &Vector3<f64>) -> Geodetic {
         longitude: if longitude > PI { longitude - TAU } else { longitude },
         height: height * 1e3,
     }
+}
+
+impl Geodetic {
+    /// The position from the Earth's centre in ITRF93 axes, m: the inverse of [`geodetic`].
+    #[must_use]
+    pub fn itrf93(&self) -> Vector3<f64> {
+        let (lat, lon, h) =
+            (self.latitude.to_degrees(), self.longitude.to_degrees(), self.height / 1e3);
+        // try_latlongalt fails only on a frame without a shape; the epoch sets no position.
+        let at = AniseState::try_latlongalt(lat, lon, h, Epoch::from_et_seconds(0.0), wgs84());
+        at.map_or_else(|_| unreachable!(), |at| at.radius_km * 1e3)
+    }
+}
+
+/// ITRF93 with the WGS 84 ellipsoid, km.
+fn wgs84() -> Frame {
+    let a = WGS84_RADIUS / 1e3;
+    let ellipsoid = Ellipsoid::from_spheroid(a, a * (1.0 - 1.0 / WGS84_INVERSE_FLATTENING));
+    Frame::new(FrameId::EARTH_ITRF93.centre, FrameId::EARTH_ITRF93.orientation)
+        .with_ellipsoid(ellipsoid)
 }

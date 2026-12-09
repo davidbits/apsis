@@ -14,6 +14,7 @@
 //! assert_eq!(state.to_vector(), Vector6::new(7.0e6, 0.0, 0.0, 0.0, 7.5e3, 0.0));
 //! ```
 
+pub mod access;
 pub mod elements;
 pub mod ephemeris;
 pub mod event;
