@@ -125,7 +125,7 @@ fn row(i: i64) -> Vec<String> {
 /// A file of the days `rows` between the markers, then predicted rows in the pinned file's layout.
 fn text(rows: &[Vec<String>]) -> String {
     let body: Vec<String> = rows.iter().map(|f| f.join(" ")).collect();
-    let predicted = "2002 01 01 1700 19 30 30 30 30 30 30 30 30 240 1 2 3 4 5 6 7 8 4 1.1 5 80 100.0 0 100.0 100.0";
+    let predicted = row(100).join(" ");
     format!(
         "DATATYPE CssiSpaceWeather\nVERSION 1.2\nNUM_OBSERVED_POINTS {}\nBEGIN OBSERVED\n{}\nEND OBSERVED\n\n\
          BEGIN DAILY_PREDICTED\n{predicted}\nEND DAILY_PREDICTED\n",
@@ -176,10 +176,11 @@ fn read_cssi_reads_n_days_into_the_columns_of_the_adr() {
 
 #[test]
 fn read_cssi_ignores_the_predicted_rows() {
-    // The predicted row is not the day after day 99 and has 31 fields: read as observed it is a `Record` error.
-    let text = text(&days(100));
-    assert!(text.contains("BEGIN DAILY_PREDICTED\n2002 01 01"));
-    assert!(read(&text).is_ok());
+    // The predicted row is a well-formed day 100, the day after the last observed: read as observed it would end
+    // the span a day later.
+    let full = text(&days(100));
+    let observed = full.split("\nBEGIN DAILY_PREDICTED").next().expect("split");
+    assert_eq!(read(&full).unwrap().span(), read(observed).unwrap().span());
 }
 
 #[test]
