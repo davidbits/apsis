@@ -1,0 +1,47 @@
+title = "ADR 0021: state events in the run"
+agent = "architect"
+owns = ["docs/adr/0021-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how a run (`apsis_sim::run::Run`, ADR 0015) detects and reports state events such as eclipse
+entry and exit. The parts exist and are tested in isolation: `propagator::EventFunction` with `max_check`,
+`Propagator::locate` (ADR 0011 as amended by 0018: first sign change in the last accepted step, by parts and
+bisection), `apsis_core::event::Eclipse`; but `Run` never calls `locate`. Read ADRs 0011, 0015, 0016, 0018 and
+0019, `crates/apsis-sim/src/{run,schedule,snapshot}.rs`, `crates/apsis-core/src/{propagator,event}.rs` and
+`crates/apsis-core/tests/eclipse.rs`.
+
+Decide, with exact Rust signatures in a code block:
+1. How detectors are given to a run: per spacecraft, like forces (`Box<dyn EventFunction>` cannot be
+   serialised; ADR 0019's digest covers a description the caller passes), with a caller-chosen identifier per
+   detector.
+2. What a run does at a located event. ADR 0011 says restore from the step start with `dt` at the root. Decide
+   whether a pure observation (an eclipse boundary changes no dynamics yet) may be recorded without ending
+   the segment, so that adding a detector does not change the trajectory bit for bit, against always
+   restarting at the root, which Phase 3 radiation pressure will need. Decide how more than one sign change in
+   a step, and several detectors firing in one step, are found in time order.
+3. How events reach the caller: the record type (spacecraft, detector id, epoch, direction of the sign
+   change, state), whether they come with the samples or through their own call, and their order relative to
+   samples and scheduled events at the same epoch.
+4. Determinism and resume: what `RunCheckpoint` must hold so that a resumed run reports the same events,
+   neither twice nor missing, including a checkpoint taken between an event and the next sample; whether the
+   snapshot `VERSION` changes.
+5. The cost: a run with detectors against one without, as simulated seconds per wall second.
+
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0075/` (never `/tmp`; start each command with `cd` to
+the absolute path; path dependencies on the crates in `/home/davidyoung/projects/apsis/crates/`; kernels in
+`$HOME/.cache/apsis/`): the LEO and GEO cases of `tests/eclipse.rs` driven through your proposed run loop, 24 h,
+60 s output; report the events found against `crates/apsis-core/tests/data/eclipse_*.csv`, whether the samples
+are bit-identical to a run without detectors, resume from a checkpoint after every sample, and the cost. One
+prototype, these cases, at most two candidates for point 2: then decide and write.
+Write the ADR from the `library-first` template, at most 60 lines.
+Out of scope: detectors in the scenario schema, the CLI output of events, radiation pressure, events that
+trigger maneuvers or mode changes.
+"""
+accept = [
+  "docs/adr/0021-*.md exists, follows the template and is at most 60 lines",
+  "a code block gives how detectors are passed, the event record and how the caller receives events",
+  "the ADR states what happens at a located event, with the rule for several events in one step, and the order relative to samples and scheduled events",
+  "the ADR states what the checkpoint holds and whether the snapshot VERSION changes",
+  "the ADR records the prototype result: events against the eclipse fixtures with the largest difference in seconds, bit identity of samples with and without detectors (or the size of the difference), resume after every sample, and the cost",
+  "cargo xtask verify passes on task/T-0075",
+]

@@ -1,0 +1,43 @@
+title = "ADR 0022: snapshot, resume and replay from the command line"
+agent = "architect"
+owns = ["docs/adr/0022-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how a user snapshots a run, resumes it and replays a recorded run with the `apsis` command
+(BRIEF.md: snapshot and restore, replay; the roadmap's reference for replay is bit-identical output on one
+platform). The library parts exist: `apsis_sim::snapshot::{write, read}` (ADR 0019: one `RunCheckpoint`, a
+digest of the plan and of a serialisable force description the caller passes), `Run::resume`, scenario schema
+2 (`apsis_io::scenario`, ADR 0020: `Scenario { plan, forces, mu }` has no serialisable force description
+yet), and the CLI (ADR 0012; `apps/apsis-cli/src/lib.rs`: `validate`, `run` writing one trajectory file per
+spacecraft). Read ADRs 0010, 0012, 0015, 0019 and 0020 and those files.
+
+Decide, with the command lines, the exact Rust signatures that change, and file layouts in code blocks:
+1. What "a recorded run" is and what replay means here: candidates, at most three: (a) re-running the
+   scenario and comparing output byte for byte with the recorded trajectory files; (b) a run directory holding
+   the scenario copy, periodic snapshots and the trajectories, from which any stretch can be re-run from the
+   nearest snapshot and checked; (c) playing back recorded samples without propagating. Say which serves the
+   digital-twin use (Phase 4 forks predictions from a live state) and which is only a test.
+2. The commands and flags: snapshot at an epoch or interval during `run`, `resume` from a snapshot file, and
+   replay or verify; where files go; what each prints; exit codes, in ADR 0012's conventions.
+3. The force description for the ADR 0019 digest: what `Scenario` gains (its type must be `Serialize` and
+   cover everything that changes the physics: force list, GM values, dataset hashes), with the signature.
+4. How a resumed run's output joins the output written before the snapshot: append, or a new file, and how
+   the join is shown to be bit-identical to an uninterrupted run.
+
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0076/` (never `/tmp`; start each command with `cd` to
+the absolute path; path dependencies on the crates and the app in `/home/davidyoung/projects/apsis/`):
+`scenarios/geo-pair.toml` (finite burn, third bodies) run whole; run again with a snapshot mid-burn, resumed
+in a second process; report whether the joined output files equal the whole run's byte for byte, the snapshot
+size, and that a snapshot is refused after the scenario's force list or a mass is edited. Then decide and write.
+Write the ADR from the `library-first` template, at most 60 lines.
+Out of scope: prediction branches (Phase 4), streaming, state events in the run (ADR 0021, in progress),
+compression.
+"""
+accept = [
+  "docs/adr/0022-*.md exists, follows the template and is at most 60 lines",
+  "the ADR defines a recorded run and replay, and gives every command line with its outputs and exit codes",
+  "a code block gives the force description type and the signatures that change in apsis-io and the CLI",
+  "the ADR states how resumed output joins earlier output",
+  "the ADR records the prototype result: byte identity of the joined output with the whole run, snapshot size, and refusal after an edited force list and an edited mass",
+  "cargo xtask verify passes on task/T-0076",
+]

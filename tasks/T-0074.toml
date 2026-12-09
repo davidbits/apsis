@@ -1,0 +1,32 @@
+title = "Lunar and interplanetary scenarios"
+agent = "mechanic"
+owns = ["scenarios/lunar-orbit.toml", "scenarios/mars-cruise.toml", "apps/apsis-cli/tests/scenarios.rs"]
+max_lines = 45
+goal = """
+Complete the Phase 2 scenario set (schema 2, ADR 0020; `scenarios/geo-pair.toml` is the model for layout,
+comments and the `ephemeris` table with `kernels`, `gm` and `pck`). LEO and GEO exist. Add:
+
+`scenarios/lunar-orbit.toml`: epoch 2025-06-01T12:00:00Z, duration 172800 s, output step 300 s,
+`central_body = { naif_id = 301 }`, forces point mass, third body 399, third body 10, DOP853 rtol = atol =
+1e-12 with max_steps 1_000_000; one spacecraft `lunar`, dry mass 400 kg, propellant 50 kg, Keplerian: semi-major
+axis 1837400 m, eccentricity 0.001, inclination 90 deg, RAAN 0, argument of periapsis 0, true anomaly 0; no
+maneuvers, no burns.
+
+`scenarios/mars-cruise.toml`: same epoch, duration 2592000 s, output step 3600 s,
+`central_body = { naif_id = 10 }`, forces point mass, third body 5, third body 2, third body 4, same integrator;
+one spacecraft `cruise`, dry mass 1200 kg, propellant 300 kg, Keplerian: semi-major axis 1.888e11 m,
+eccentricity 0.2076, inclination 23.44 deg, RAAN 0, argument of periapsis 250 deg, true anomaly 0; one
+maneuver 864000 s after the epoch (write it as UTC text), axes rtn, delta-v [0.0, 5.0, 0.0] m/s.
+
+Add `apps/apsis-cli/tests/scenarios.rs` (with a `//!` line), following the helpers and the dataset `#[ignore]`
+pattern of `apps/apsis-cli/tests/slice.rs`: one test that lists every `.toml` and `.json` file in `scenarios/`
+(read the directory, sorted; do not hard-code names) and, for each, checks that `apsis validate` prints
+`ok <path>` and that `apsis run` to a `.bin` under the workspace `target/` succeeds and prints a first stdout
+line `N samples` with N equal to duration / output step + 1 computed from the loaded scenario's plan.
+If a scenario is rejected or a run fails, report `BLOCKED` with the message; do not change the values.
+"""
+accept = [
+  "apsis validate prints ok for all five files in scenarios/, and apsis run succeeds for each with the expected sample count",
+  "the test reads the directory and would cover a sixth file without a change",
+  "cargo xtask verify passes on task/T-0074",
+]
