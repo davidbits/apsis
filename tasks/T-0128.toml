@@ -22,7 +22,16 @@ re-initialised so that it ends on the earliest edge time, as the ADR's prototype
 `simplify` skill). The lead's decisions listed in `tasks/T-0127.toml` under "Decided by the lead" bind you
 too (every `Method`, both directions, NaN and zero-at-start edges cut nothing, a retaken step counts once
 against `steps_left`, `locate` sees the shortened step). Nothing new is stored in `Checkpoint`; restoring
-from any checkpoint continues bit for bit. Do not touch `radiation.rs`, `apsis-sim` or `apsis-io`. If a test
+from any checkpoint continues bit for bit. **The prototype fails this**: on the synthetic forces of
+`edges.rs` its DOP853 run fails the restore test from 59 of 111 checkpoints and DOPRI5 from 52 of 100
+(`StepSizeUnderflow` late in the restored run, for example at 1204.991 s, 9 ms before an edge at 1205 s),
+while RK4 restores from all 183 and the same forces without declared edges restore everywhere. The first
+failing checkpoints are ordinary steps, not ones that ended on an edge, so the whole run carries something
+across steps that a restored run does not have (suspects: integrator state left by sampling the dense output
+for the edge search, or by a retake's re-initialisation, such as the controller's memory of the previous
+step or error). Find the cause first and make the step after any accepted step depend only on what
+`Checkpoint` holds; say in the report what it was. If it cannot be done without a new `Checkpoint` field,
+report `BLOCKED` with the evidence: that is a snapshot format decision for the lead. Do not touch `radiation.rs`, `apsis-sim` or `apsis-io`. If a test
 looks wrong, report `BLOCKED` with the test name and the evidence. Run `cargo xtask mutants` once (the
 `Res` alias makes whole-body mutants in `propagator.rs` unviable: probe by hand what it could not reach,
 each probe passing fmt, and name the failing test for each). Do not compress to fit `max_lines`: if clear
