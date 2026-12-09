@@ -13,6 +13,7 @@ anise.workspace = true
 differential-equations.workspace = true
 hifitime.workspace = true
 nalgebra.workspace = true
+nrlmsise00.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
