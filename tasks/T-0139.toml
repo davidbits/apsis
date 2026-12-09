@@ -1,0 +1,45 @@
+title = "Reference tests for the space-weather reader"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/space_weather.rs"]
+max_lines = 260
+goal = """
+Write the tests that define correct for the space-weather reader of ADR 0029
+(`docs/adr/0029-nrlmsise00-and-space-weather.md`: read all of it; the Decision and the `SpaceWeather`,
+`Drivers`, `SpaceWeatherError` and `utc_day` lines of its Rust block are the specification), which task
+T-0140 will implement in `crates/apsis-core/src/space_weather.rs` and `time.rs`. The exact API is the stubs
+`tasks/T-0140.stub/crates/apsis-core/src/{space_weather,time}.rs`. `cargo xtask verify` compiles and lints
+your tests against the stubs; they cannot run until T-0140 exists. The reference fixture is merged:
+`crates/apsis-core/tests/data/space_weather_drivers.csv` (58 rows from Orekit 13.1.9 on the pinned file, two
+of them marked `file`: read its header and its generator `space_weather_reference.py`). Read
+`crates/apsis-core/tests/{drag,gravity}.rs` for the house style, the dataset variable and `#[ignore]`
+pattern (the dataset is `space_weather` in `crates/apsis-io/datasets.toml`; name its variable as the others
+are named) and how epochs are built exactly from the fixture's ET seconds.
+
+Tests:
+- With the pinned file (ignored without it): `drivers` at every row of the fixture equals the row exactly
+  (every value is a file number or a mean of eight: state the tolerance you hold and why; exact equality if
+  the means are computed as a sum over 8 in the fixture's order, else a few ulp); `span()` is the ADR's
+  (1957-11-10 and 2026-10-26 UTC midnights); `drivers` is `None` one second before the span and at its end,
+  `Some` at its start and one second before its end; the values are constant inside a 3-hour slot and step
+  at the boundary.
+- `read_cssi` on small texts built in the test (a helper writes a valid observed block of N consecutive days
+  from a few numbers; take the exact column layout from the pinned file's lines, which the generator and the
+  ADR describe): reads N days; predicted rows after `END OBSERVED` are ignored; refused with `Header` naming
+  the marker when `BEGIN OBSERVED` or `END OBSERVED` is missing; `Record(line)` with the 1-based line for a
+  row with a field missing, a field that is not a number, and a row that is not the day after the one
+  before (a gap and a repeat); a text of 80 days or fewer has an empty span (`drivers` is `None` everywhere:
+  state what `span()` returns then, start not before end, and pin it).
+- `time::utc_day`: MJD, day of year and seconds for 2000-01-01T12:00:00 (51544, 1, 43200); a leap year's
+  last day (366); the second before, the leap second 2016-12-31T23:59:60 (day 366 of 2016, 86400 s) and the
+  second after (2017 day 1, 0 s); an epoch just before a UTC midnight; consistency with `format_utc` over a
+  seeded property (the day and seconds reproduce the label's date and time of day).
+Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0139/`, never `/tmp`. A commit may add at most
+300 Rust lines. Do not trim tests or comments to fit `max_lines`: if it does not fit, report the number.
+"""
+accept = [
+  "drivers equals all 58 fixture rows (ignored without the dataset), the two leap-second rows included, with the tolerance justified",
+  "span and the None/Some edges are pinned; slots step at 3-hour boundaries",
+  "read_cssi: N days read, predicted rows ignored, each refusal with its variant and line, the short-file case",
+  "utc_day: the listed cases and the property against format_utc",
+  "cargo xtask verify passes on task/T-0139",
+]

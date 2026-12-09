@@ -1,0 +1,39 @@
+title = "Space-weather reader and the UTC day"
+agent = "implementer"
+owns = [
+  "crates/apsis-core/src/space_weather.rs",
+  "crates/apsis-core/src/time.rs",
+  "crates/apsis-core/src/lib.rs",
+]
+max_lines = 150
+tests = "T-0139"
+goal = """
+Implement the space-weather reader of ADR 0029 (`docs/adr/0029-nrlmsise00-and-space-weather.md`: read all of
+it) as a new module `crates/apsis-core/src/space_weather.rs` and `time::utc_day`, against the tests in
+`crates/apsis-core/tests/space_weather.rs`, which task T-0139 wrote and you cannot edit; every existing test
+passes untouched. Start your branch on those tests as the `worker-report` skill says. The public API is
+exactly the stubs `tasks/T-0140.stub/crates/apsis-core/src/{space_weather,time}.rs`, with their doc comments
+(private fields and the private `Day` are yours to shape); in `lib.rs` add only `pub mod space_weather;` in
+alphabetical order.
+
+Decided, from the ADR: only the rows between `BEGIN OBSERVED` and `END OBSERVED` are read (33 whitespace-
+separated fields: date, then as the file's header lists them; keep AP1 to AP8, the daily Ap average, the
+observed F10.7 and the observed centred 81-day mean); rows must be consecutive UTC days. `drivers(epoch)`:
+the UTC day and 3-hour slot from `time::utc_day` (an inserted leap second belongs to the day it ends, slot
+7); F10.7 of the previous day; the centred mean of the day; ap history: the day's Ap, the slot's ap, the
+three slots before, the mean of the eight slots 12 to 33 h before and of the eight 36 to 57 h before, each
+mean summed in the order the fixture's generator sums (`tests/data/space_weather_reference.py`) so that the
+values are exact. `span()`: first row + 40 days to last row - 39 days, UTC midnights; `None` outside.
+`utc_day` reuses what `format_utc` already knows about leap seconds (share the code, do not copy it;
+`format_utc`'s results must not change: its tests pin them). No `unsafe`, no new dependency. If a test
+looks wrong, report `BLOCKED` with the test name, the row and the measured value. Run `cargo xtask mutants`
+once; probe by hand what it could not reach and name the failing test for each. Do not compress to fit
+`max_lines`: if clear code needs more, report the number. Run a full green `cargo xtask verify` after your
+last commit before reporting `DONE`.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/space_weather.rs passes, unmodified, and every existing test passes untouched",
+  "the public API is exactly the stubs'; lib.rs gains only the module line; format_utc is unchanged in results",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0140, run after the last commit",
+]
