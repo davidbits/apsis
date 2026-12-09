@@ -211,3 +211,95 @@ fn the_toml_and_json_forms_parse_to_equal_scenarios() {
     assert_eq!(toml.plan.world.config(), json.plan.world.config());
     assert_ne!(toml.plan.world.config()[0].integrator, toml.plan.world.config()[1].integrator);
 }
+
+#[test]
+fn profile_refusals_name_their_key() {
+    let unit = profile("a", POINT, DOPRI);
+    let drag = profile("d", &format!("[\"point_mass\", {DRAG}]"), DOPRI);
+    let with = |profiles: &[String], extras: &[&str]| file(false, (POINT, DOP), profiles, extras);
+    let forces = |list: &str| with(&[profile("a", list, DOPRI)], &[""]);
+    let tuned =
+        |control: &str| with(&[profile("a", POINT, &format!("dopri5 = {{ {control} }}"))], &[""]);
+    let used = profile("a", POINT, "dopri5 = { rtol = 0.0, atol = 1e-6, max_steps = 9 }");
+    let two_fields =
+        "[\"point_mass\", { gravity_field = { degree = 2 } }, { gravity_field = { degree = 3 } }]";
+    let half = "profile = \"d\"\ndrag_coefficient = 2.2";
+    let cases = [
+        (with(&[unit.clone(), unit.clone()], &[""]), "profiles[1].name"),
+        (with(&[profile("default", POINT, DOP)], &[""]), "profiles[0].name"),
+        (with(&[profile("a b", POINT, DOP)], &[""]), "profiles[0].name"),
+        (with(from_ref(&unit), &["profile = \"nope\""]), "spacecraft[0].profile"),
+        (forces("[\"point_mass\", \"point_mass\"]"), "profiles[0].forces"),
+        (forces("[\"point_mass\", { third_body = 399 }]"), "profiles[0].forces[1]"),
+        (forces("[\"point_mass\", { third_body = 10 }]"), "profiles[0].forces[1]"),
+        (forces(two_fields), "profiles[0].forces[2]"),
+        (tuned("rtol = 1e-8, atol = -1.0, max_steps = 9"), "profiles[0].integrator.atol"),
+        (tuned("rtol = 1e-8, atol = 1e-6, max_steps = 0"), "profiles[0].integrator.max_steps"),
+        (with(&[used], &["profile = \"a\""]), "profiles[0].integrator.rtol"),
+        (with(from_ref(&drag), &["profile = \"d\""]), "spacecraft[0].drag_coefficient"),
+        (with(&[drag], &["", half]), "spacecraft[1].drag_area_m2"),
+        (with(&[unit], &[&format!("profile = \"a\"\n{KEYS}")]), "spacecraft[0].drag_coefficient"),
+    ];
+    for (text, key) in cases {
+        refused_at(&text, key);
+    }
+    let extra =
+        profile("a", POINT, DOP).strip_suffix(" }").expect("braces").to_owned() + ", colour = 1 }";
+    let error = refused(&with(&[extra], &[""])).to_string();
+    assert!(error.contains("unknown field `colour`") && error.contains("line"), "{error}");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011, egm2008"]
+fn area_keys_follow_the_spacecrafts_own_list_and_an_unused_profile_needs_none() {
+    let srp = profile("r", "[\"point_mass\", \"solar_radiation\"]", DOP);
+    let drag = format!("[\"point_mass\", {DRAG}]");
+    let by =
+        |top: &str, profiles: &[String], extras: &[&str]| file(true, (top, DOP), profiles, extras);
+    let own = format!("profile = \"p\"\n{KEYS}");
+    let p = profile("p", POINT, DOP);
+    refused_at(&by(&drag, &[p], &[&own, KEYS]), "spacecraft[0].drag_coefficient");
+    refused_at(
+        &by(POINT, from_ref(&srp), &["profile = \"r\""]),
+        "spacecraft[0].radiation_coefficient",
+    );
+    ok(&by(POINT, &[srp, profile("d", &drag, DOP)], &[""]));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011, egm2008"]
+fn the_field_dataset_is_listed_when_any_spacecrafts_list_has_it() {
+    let field = "[\"point_mass\", { gravity_field = { degree = 2 } }]";
+    let g = profile("g", field, DOP);
+    let sha: Vec<_> = ["de440s", "earth_bpc", "gm_de440", "pck00011", "egm2008"]
+        .map(|n| manifest()[n].sha256.clone())
+        .into();
+    let by = |top: &str, profiles: &[String], extras: &[&str]| {
+        ok(&file(true, (top, DOP), profiles, extras))
+    };
+    assert_eq!(by(POINT, from_ref(&g), &["", "profile = \"g\""]).physics.datasets, sha);
+    assert_eq!(by(POINT, &[g], &[""]).physics.datasets, sha[..4]);
+    let p = profile("p", POINT, DOP);
+    assert_eq!(by(field, &[p], &["profile = \"p\""]).physics.datasets, sha[..4]);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011, egm2008"]
+fn the_adr_example_parses_once_its_placeholders_are_filled() {
+    let example =
+        ADR.split("```toml\n").nth(1).and_then(|t| t.split("\n```").next()).expect("example");
+    let rest = "name = \"s\"\ndry_mass_kg = 500.0\npropellant_mass_kg = 0.0\n\
+        initial_state.cartesian = { position_m = [6678137.0, 0.0, 0.0], velocity_m_s = [0.0, 7726.0, 0.0] }\n";
+    let text = format!("{}{example}\n{rest}", head(true));
+    let s = ok(&text);
+    let c = &s.plan.world.config()[0];
+    let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
+    assert_eq!(c.integrator, Integrator { method, max_steps: 1_000_000 });
+    assert_eq!(c.drag, Some(DragArea { coefficient: 2.2, area: 10.0 }));
+    assert!(matches!(s.physics.forces[0].as_slice(), [.., ForceTerm::Drag { .. }]));
+    assert_eq!(s.physics.forces[0].len(), 5);
+    refused_at(
+        &text.replace("profile = \"precise\"", "profile = \"survey\""),
+        "spacecraft[0].drag_coefficient",
+    );
+}
