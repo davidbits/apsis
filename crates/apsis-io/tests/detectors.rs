@@ -25,8 +25,9 @@ const ADR: &str = "detectors = [{ eclipse = { name = \"umbra\", body = 399, shad
 // prints the derived `Serialize`: field names as in ADR 0026's `DetectorTerm`, variant names as in `DetectorKind`
 // and `Shadow`.
 const TWO_ENTRY_PHYSICS: &str = concat!(
-    r#"{"forces":[{"PointMass":{"mu":398600435507022.7}},{"ThirdBody":{"body":10,"gm":1.3271244004127942e+20}},"#,
-    r#"{"ThirdBody":{"body":301,"gm":4902800118457.55}}],"datasets":["#,
+    r#"{"forces":[[{"PointMass":{"mu":398600435507022.7}},{"ThirdBody":{"body":10,"gm":1.3271244004127942e+20}},"#,
+    r#"{"ThirdBody":{"body":301,"gm":4902800118457.55}}],[{"PointMass":{"mu":398600435507022.7}},{"ThirdBody":{"body":10,"gm":1.3271244004127942e+20}},"#,
+    r#"{"ThirdBody":{"body":301,"gm":4902800118457.55}}]],"datasets":["#,
     r#""c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2","#,
     r#""924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140","#,
     r#""3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"],"#,

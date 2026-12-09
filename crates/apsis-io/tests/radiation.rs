@@ -149,7 +149,7 @@ fn geo(forces: &str, areas: &[f64]) -> String {
 fn the_adr_example_parses_in_toml_and_json_to_the_expected_physics_and_spacecraft() {
     let toml = ok(&one(&format!("[\"point_mass\", {SRP}]")));
     let mu = ephemeris().gm(399).unwrap();
-    assert_eq!(toml.physics.forces, [ForceTerm::PointMass { mu }, ForceTerm::SolarRadiation]);
+    assert_eq!(toml.physics.forces, [[ForceTerm::PointMass { mu }, ForceTerm::SolarRadiation]]);
     assert_eq!(toml.forces.iter().map(Vec::len).collect::<Vec<_>>(), [2]);
     // Radiation pressure reads no dataset beyond the ephemeris table's own.
     let names = ["de440s", "gm_de440", "pck00011"];
@@ -165,14 +165,14 @@ fn the_adr_example_parses_in_toml_and_json_to_the_expected_physics_and_spacecraf
 fn solar_radiation_keeps_its_place_in_the_list_needs_no_point_mass_and_pins_its_serialised_term() {
     let s = ok(&one(&format!("[\"point_mass\", {SRP}, {{ third_body = 301 }}]")));
     let want = format!(
-        r#"[{{"PointMass":{{"mu":{EARTH_GM}}}}},"SolarRadiation",{{"ThirdBody":{{"body":301,"gm":{MOON_GM}}}}}]"#
+        r#"[[{{"PointMass":{{"mu":{EARTH_GM}}}}},"SolarRadiation",{{"ThirdBody":{{"body":301,"gm":{MOON_GM}}}}}]]"#
     );
     assert_eq!(serde_json::to_string(&s.physics.forces).unwrap(), want);
     let mu = ephemeris().gm(399).unwrap();
     let first = ok(&one(&format!("[{SRP}, \"point_mass\"]")));
-    assert_eq!(first.physics.forces, [ForceTerm::SolarRadiation, ForceTerm::PointMass { mu }]);
+    assert_eq!(first.physics.forces, [[ForceTerm::SolarRadiation, ForceTerm::PointMass { mu }]]);
     let alone = ok(&one(&format!("[{SRP}]")));
-    assert_eq!(alone.physics.forces, [ForceTerm::SolarRadiation]);
+    assert_eq!(alone.physics.forces, [[ForceTerm::SolarRadiation]]);
     assert_eq!(alone.forces.iter().map(Vec::len).collect::<Vec<_>>(), [1]);
 }
 
@@ -181,7 +181,7 @@ fn solar_radiation_keeps_its_place_in_the_list_needs_no_point_mass_and_pins_its_
 fn without_the_force_no_spacecraft_has_a_radiation_area() {
     let s = ok(&text(POINT_MASS, &[craft("a", ""), craft("b", "")]));
     assert_eq!(radiations(&s), [None, None]);
-    assert_eq!(s.physics.forces.len(), 1);
+    assert_eq!(s.physics.forces.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
     let plain = ok(include_str!("../../../scenarios/leo-24h.toml"));
     assert_eq!(radiations(&plain), [None]);
 }
@@ -395,6 +395,6 @@ fn drag_and_solar_radiation_together_equal_the_hand_built_run_bit_for_bit() {
         ]
     });
     assert_eq!(run, hand);
-    assert_eq!(s.physics.forces[1], ForceTerm::Drag { model: AtmosphereModel::Exponential });
-    assert_eq!(s.physics.forces[2], ForceTerm::SolarRadiation);
+    assert_eq!(s.physics.forces[0][1], ForceTerm::Drag { model: AtmosphereModel::Exponential });
+    assert_eq!(s.physics.forces[0][2], ForceTerm::SolarRadiation);
 }

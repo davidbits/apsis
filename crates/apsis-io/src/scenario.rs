@@ -38,10 +38,10 @@ pub enum Format {
 
 /// A validated scenario, ready for `Run::new(plan, &forces, &detectors)`.
 pub struct Scenario {
-    /// The world at the start (`spacecraft[i]` is `SpacecraftId(i)`), the end, the output interval, the
-    /// integrator and every maneuver and burn as an event.
+    /// The world at the start (`spacecraft[i]` is `SpacecraftId(i)`, with its profile's integrator), the end,
+    /// the output interval and every maneuver and burn as an event.
     pub plan: Plan,
-    /// Force models per spacecraft, each the file's `forces` in order.
+    /// Force models per spacecraft, each its profile's `forces` in order.
     pub forces: Vec<Vec<Box<dyn ForceModel>>>,
     /// Gravitational parameter of the central body, m^3/s^2: from the ephemeris when the file names one,
     /// else `central_body.mu_m3_s2`; `None` for a centre without one.
@@ -57,10 +57,10 @@ pub struct Scenario {
 /// `Plan`. Changing this type or [`ForceTerm`] changes the snapshot digest: bump `snapshot::VERSION`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Physics {
-    /// The file's `forces`, in order, as built for every spacecraft.
-    pub forces: Vec<ForceTerm>,
+    /// Each spacecraft's resolved force list, in order: `forces[i]` is `SpacecraftId(i)`'s (ADR 0031).
+    pub forces: Vec<Vec<ForceTerm>>,
     /// Manifest SHA-256 of each `ephemeris` kernel in file order, then of `gm`, then of `pck`, then of the
-    /// gravity field's dataset when a `gravity_field` force is present; empty without an `ephemeris` table.
+    /// gravity field's dataset when any spacecraft's list has a `gravity_field`; empty without an `ephemeris` table.
     pub datasets: Vec<String>,
     /// The file's `detectors`, in order; empty without the key.
     pub detectors: Vec<DetectorTerm>,
@@ -209,7 +209,24 @@ struct File {
     stations: Vec<StationSpec>,
     ephemeris: Option<EphemerisSpec>,
     integrator: IntegratorSpec,
+    #[serde(default)]
+    profiles: Vec<ProfileSpec>,
     spacecraft: Vec<Spacecraft>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileSpec {
+    name: String,
+    forces: Vec<Force>,
+    integrator: IntegratorSpec,
+}
+
+/// A fidelity profile (ADR 0031): `default` or an entry of `profiles`. `at` prefixes its keys.
+struct Profile {
+    at: String,
+    forces: Vec<Force>,
+    integrator: IntegratorSpec,
 }
 
 #[derive(Deserialize)]
@@ -291,7 +308,7 @@ struct EphemerisSpec {
     pck: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum IntegratorSpec {
     Rk4 { step_s: f64 },
@@ -303,6 +320,7 @@ enum IntegratorSpec {
 #[serde(deny_unknown_fields)]
 struct Spacecraft {
     name: String,
+    profile: Option<String>,
     dry_mass_kg: f64,
     propellant_mass_kg: f64,
     initial_state: InitialState,
@@ -499,7 +517,7 @@ fn spacecraft(
     s: Spacecraft,
     n: usize,
     taken: &[SpacecraftConfig],
-    (drags, radiations): (&[DragArea], &[RadiationArea]),
+    (drag, radiation): (Option<DragArea>, Option<RadiationArea>),
     (mu, frame, (start, end), integrator): (Option<f64>, FrameId, (Epoch, Epoch), Integrator),
 ) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
     let key = format!("spacecraft[{n}]");
@@ -513,32 +531,41 @@ fn spacecraft(
     check(usable, format!("{key}.propellant_mass_kg"), "must be finite, >= 0")?;
     let events = events(&s, n, (start, end))?;
     let orbit = initial(s.initial_state, mu, start, frame, &key)?;
-    let (drag, radiation) = (drags.get(n).copied(), radiations.get(n).copied());
     let config =
         SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg, drag, radiation, integrator };
     Ok((config, SpacecraftState { orbit, propellant_mass }, events))
 }
 
 type Field = (ForceTerm, Arc<Harmonics>, Arc<Ephemeris>);
+type Users<'a> = [(usize, &'a Spacecraft)];
 
-/// The file's one `gravity_field` force, checked against ADR 0025: its term, and the field read once for all spacecraft.
+/// Index of the profile's one force `is` picks, refusing a second.
+fn only(p: &Profile, is: fn(&Force) -> bool, repeats: &'static str) -> Res<Option<usize>> {
+    let mut hits = p.forces.iter().enumerate().filter(|(_, x)| is(x)).map(|(i, _)| i);
+    let first = hits.next();
+    match hits.next() {
+        Some(j) => Err(invalid(format!("{}forces[{j}]", p.at), repeats)),
+        None => Ok(first),
+    }
+}
+
+fn is_field(x: &Force) -> bool {
+    matches!(x, Force::GravityField { .. })
+}
+
+/// The profile's one `gravity_field` force, checked against ADR 0025: its term, and the field read once.
 fn harmonics(
-    f: &File,
+    p: &Profile,
     ephemeris: Option<&Arc<Ephemeris>>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
 ) -> Res<Option<Field>> {
-    let mut fields = (f.forces.iter().enumerate()).filter_map(|(i, x)| match *x {
-        Force::GravityField { degree, order } => Some((i, degree, order.unwrap_or(degree))),
-        _ => None,
-    });
-    let Some((i, degree, order)) = fields.next() else { return Ok(None) };
-    if let Some((j, ..)) = fields.next() {
-        return Err(invalid(format!("forces[{j}]"), "repeats the gravity field"));
-    }
-    let key = format!("forces[{i}]");
+    let Some(i) = only(p, is_field, "repeats the gravity field")? else { return Ok(None) };
+    let Force::GravityField { degree, order } = p.forces[i] else { return Ok(None) };
+    let order = order.unwrap_or(degree);
+    let key = format!("{}forces[{i}]", p.at);
     let e = ephemeris.ok_or_else(|| invalid(&key, "needs an ephemeris"))?;
-    check(f.forces.contains(&Force::PointMass), &key, "needs point_mass in the list")?;
+    check(p.forces.contains(&Force::PointMass), &key, "needs point_mass in the list")?;
     // ITRF93 (3000) is the orientation of the dataset `egm2008`.
     let covered = [start, end].iter().all(|&at| e.rotation(3000, at).is_ok());
     check(frame.centre == 399 && covered, &key, "needs Earth, with ITRF93 over the run")?;
@@ -556,23 +583,21 @@ fn harmonics(
     Ok(Some((term, h, Arc::clone(e))))
 }
 
-/// Each spacecraft's area keys against the file's one force (ADR 0027, 0028); `on_force` checks its needs.
+/// The area keys of the profile's `users` against its one force (ADR 0027, 0028), one `T` each when the
+/// profile has the force; `on_force` checks its needs.
 fn areas<T>(
-    f: &File,
+    p: &Profile,
+    users: &Users,
     (repeats, needs): (&'static str, &'static str),
     is: fn(&Force) -> bool,
     keys: fn(&Spacecraft) -> Keys,
     make: fn(f64, f64) -> T,
     on_force: impl FnOnce(usize) -> Res<()>,
 ) -> Res<Vec<T>> {
-    let mut forces = f.forces.iter().enumerate().filter(|(_, x)| is(x));
-    let first = forces.next().map(|(i, _)| i);
-    if let Some((j, _)) = forces.next() {
-        return Err(invalid(format!("forces[{j}]"), repeats));
-    }
+    let first = only(p, is, repeats)?;
     let given = |n, s: &Spacecraft| keys(s).map(|(k, v)| (format!("spacecraft[{n}].{k}"), v));
     let Some(i) = first else {
-        for (n, s) in f.spacecraft.iter().enumerate() {
+        for &(n, s) in users {
             if let Some((key, _)) = given(n, s).into_iter().find(|k| k.1.is_some()) {
                 return Err(invalid(key, needs));
             }
@@ -580,8 +605,9 @@ fn areas<T>(
         return Ok(vec![]);
     };
     on_force(i)?;
-    (f.spacecraft.iter().enumerate())
-        .map(|(n, s)| {
+    users
+        .iter()
+        .map(|&(n, s)| {
             let [(ck, c), (ak, a)] = given(n, s);
             let need = |key, v: Option<f64>| {
                 let ok = v.filter(|&x| positive(x));
@@ -593,7 +619,8 @@ fn areas<T>(
 }
 
 fn drag_areas(
-    f: &File,
+    p: &Profile,
+    users: &Users,
     ephemeris: Option<&Arc<Ephemeris>>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
@@ -607,17 +634,18 @@ fn drag_areas(
             ephemeris.is_none_or(|e| [start, end].iter().all(|&at| e.rotation(3000, at).is_ok()));
         check(
             frame.centre == 399 && covered,
-            format!("forces[{i}]"),
+            format!("{}forces[{i}]", p.at),
             "needs Earth, with ITRF93 over the run",
         )
     };
     let make = |coefficient, area| DragArea { coefficient, area };
     let words = ("repeats the drag", "needs a drag force");
-    areas(f, words, |x| matches!(x, Force::Drag { .. }), keys, make, on_force)
+    areas(p, users, words, |x| matches!(x, Force::Drag { .. }), keys, make, on_force)
 }
 
 fn radiation_areas(
-    f: &File,
+    p: &Profile,
+    users: &Users,
     ephemeris: Option<&Arc<Ephemeris>>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
@@ -629,7 +657,7 @@ fn radiation_areas(
         ]
     };
     let on_force = |i| {
-        let key = format!("forces[{i}]");
+        let key = format!("{}forces[{i}]", p.at);
         let e = ephemeris.ok_or_else(|| invalid(&key, "needs an ephemeris"))?;
         // The Sun is NAIF 10.
         let radii = e.radius(10).is_ok() && (frame.centre == 10 || e.radius(frame.centre).is_ok());
@@ -639,35 +667,37 @@ fn radiation_areas(
     };
     let make = |coefficient, area| RadiationArea { coefficient, area };
     let words = ("repeats solar_radiation", "needs a solar_radiation force");
-    areas(f, words, |x| *x == Force::SolarRadiation, keys, make, on_force)
+    areas(p, users, words, |x| *x == Force::SolarRadiation, keys, make, on_force)
 }
 
 type Models = (Vec<Vec<Box<dyn ForceModel>>>, Vec<ForceTerm>);
 
-/// The file's forces for every spacecraft, and each force's description from the same values.
+/// The profile's forces for each of its `count` spacecraft (one probe, of area 1, when it has none), and
+/// each force's description from the same values.
 fn build(
-    f: &File,
+    p: &Profile,
+    count: usize,
     ephemeris: Option<&Arc<Ephemeris>>,
     mu: Option<f64>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
     (drags, radiations): (&[DragArea], &[RadiationArea]),
 ) -> Res<Models> {
-    let field = harmonics(f, ephemeris, frame, (start, end))?;
+    let field = harmonics(p, ephemeris, frame, (start, end))?;
     let model = |n: usize, i, force| -> Res<(Box<dyn ForceModel>, ForceTerm)> {
-        let key = format!("forces[{i}]");
+        let key = format!("{}forces[{i}]", p.at);
         Ok(match (force, &ephemeris, &field) {
             (Force::Drag { model }, Some(e), _) => {
                 let AtmosphereModel::Exponential = model;
                 let atmosphere: Arc<dyn Atmosphere> = Arc::new(Exponential);
-                (
-                    Box::new(Drag::new(atmosphere, Arc::clone(e), drags[n])),
-                    ForceTerm::Drag { model },
-                )
+                let unit = DragArea { coefficient: 1.0, area: 1.0 };
+                let area = drags.get(n).copied().unwrap_or(unit);
+                (Box::new(Drag::new(atmosphere, Arc::clone(e), area)), ForceTerm::Drag { model })
             }
             (Force::SolarRadiation, Some(e), _) => {
-                let srp = SolarRadiation::new(Arc::clone(e), radiations[n])?;
-                (Box::new(srp), ForceTerm::SolarRadiation)
+                let unit = RadiationArea { coefficient: 1.0, area: 1.0 };
+                let area = radiations.get(n).copied().unwrap_or(unit);
+                (Box::new(SolarRadiation::new(Arc::clone(e), area)?), ForceTerm::SolarRadiation)
             }
             (Force::PointMass, ..) => {
                 let mu = mu.ok_or_else(|| invalid(key, "the central body has no GM"))?;
@@ -690,8 +720,8 @@ fn build(
             (Force::GravityField { .. }, _, None) => return Err(invalid(key, "has no field")),
         })
     };
-    let built = (0..f.spacecraft.len())
-        .map(|n| f.forces.iter().enumerate().map(|(i, &force)| model(n, i, force)).collect())
+    let built = (0..count.max(1))
+        .map(|n| p.forces.iter().enumerate().map(|(i, &force)| model(n, i, force)).collect())
         .collect::<Res<Vec<Vec<_>>>>()?;
     let terms = built[0].iter().map(|m| m.1).collect();
     let forces: Vec<Vec<_>> =
@@ -821,16 +851,85 @@ fn windows(list: &[Pair<String>], key: &str) -> Res<Vec<Range<Epoch>>> {
     Ok(out)
 }
 
-fn datasets(f: &File) -> Vec<String> {
+fn datasets(f: &File, field: bool) -> Vec<String> {
     let manifest = dataset::manifest();
-    let field =
-        (f.forces.iter().any(|x| matches!(x, Force::GravityField { .. }))).then_some("egm2008");
+    let field = field.then_some("egm2008");
     (f.ephemeris.iter())
         .flat_map(|e| e.kernels.iter().chain([&e.gm, &e.pck]))
         .map(String::as_str)
         .chain(field)
         .map(|name| manifest[name].sha256.clone())
         .collect()
+}
+
+type Built = (
+    Vec<Vec<Box<dyn ForceModel>>>,
+    Vec<(Option<DragArea>, Option<RadiationArea>)>,
+    Vec<Vec<ForceTerm>>,
+);
+
+/// Each spacecraft's force models and area pair, and each profile's force terms; every profile is checked
+/// and built, for the spacecraft that use it or, with none, for a probe.
+fn models(
+    f: &File,
+    (profiles, of): (&[Profile], &[usize]),
+    ephemeris: Option<&Arc<Ephemeris>>,
+    mu: Option<f64>,
+    frame: FrameId,
+    span: (Epoch, Epoch),
+) -> Res<Built> {
+    let mut forces: Vec<Vec<Box<dyn ForceModel>>> = f.spacecraft.iter().map(|_| vec![]).collect();
+    let mut area = vec![(None, None); forces.len()];
+    let mut terms = vec![];
+    for (k, p) in profiles.iter().enumerate() {
+        let users: Vec<_> = f.spacecraft.iter().enumerate().filter(|(n, _)| of[*n] == k).collect();
+        let drags = drag_areas(p, &users, ephemeris, frame, span)?;
+        let radiations = radiation_areas(p, &users, ephemeris, frame, span)?;
+        let (lists, profile_terms) =
+            build(p, users.len(), ephemeris, mu, frame, span, (&drags, &radiations))?;
+        for ((j, &(n, _)), list) in users.iter().enumerate().zip(lists) {
+            area[n] = (drags.get(j).copied(), radiations.get(j).copied());
+            forces[n] = list;
+        }
+        terms.push(profile_terms);
+    }
+    Ok((forces, area, terms))
+}
+
+/// The profiles, `default` first, and each spacecraft's index into them, checked as ADR 0031 says.
+fn resolve(f: &File, frame: FrameId) -> Res<(Vec<Profile>, Vec<usize>)> {
+    for (k, p) in f.profiles.iter().enumerate() {
+        let fresh = p.name != "default" && f.profiles[..k].iter().all(|q| q.name != p.name);
+        let why = "must be unique, of [A-Za-z0-9_-], not `default`";
+        check(fresh && valid_name(&p.name), format!("profiles[{k}].name"), why)?;
+    }
+    let default = Profile { at: String::new(), forces: f.forces.clone(), integrator: f.integrator };
+    let named = (f.profiles.iter().enumerate()).map(|(k, p)| Profile {
+        at: format!("profiles[{k}]."),
+        forces: p.forces.clone(),
+        integrator: p.integrator,
+    });
+    let profiles: Vec<Profile> = [default].into_iter().chain(named).collect();
+    let names: Vec<&str> =
+        ["default"].into_iter().chain(f.profiles.iter().map(|p| p.name.as_str())).collect();
+    let of = (f.spacecraft.iter().enumerate())
+        .map(|(n, s)| {
+            let name = s.profile.as_deref().unwrap_or("default");
+            let at = format!("spacecraft[{n}].profile");
+            names.iter().position(|&x| x == name).ok_or_else(|| invalid(at, "names no profile"))
+        })
+        .collect::<Res<Vec<_>>>()?;
+    let own_check = |x| is_field(x) || matches!(x, Force::Drag { .. } | Force::SolarRadiation);
+    for p in &profiles {
+        let repeated =
+            p.forces.iter().enumerate().any(|(i, x)| !own_check(x) && p.forces[..i].contains(x));
+        check(!repeated, format!("{}forces", p.at), "must not repeat a force")?;
+        for (i, force) in p.forces.iter().enumerate() {
+            let key = format!("{}forces[{i}]", p.at);
+            check(*force != Force::ThirdBody(frame.centre), key, "is the centre")?;
+        }
+    }
+    Ok((profiles, of))
 }
 
 /// Parses and validates scenario text, and builds its plan and forces.
@@ -847,38 +946,34 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     // A point mass needs an inertial frame; NAIF id 1 is J2000.
     check(f.frame_orientation == 1, "frame_orientation", "must be 1 (J2000)")?;
     check(!f.spacecraft.is_empty(), "spacecraft", "must name at least one spacecraft")?;
-    let is_field = |x| matches!(x, Force::GravityField { .. });
-    let own_check = |x| is_field(x) || matches!(x, Force::Drag { .. } | Force::SolarRadiation);
-    let repeated =
-        f.forces.iter().enumerate().any(|(i, x)| !own_check(*x) && f.forces[..i].contains(x));
-    check(!repeated, "forces", "must not repeat a force")?;
     let frame = FrameId { centre: f.central_body.naif_id, orientation: f.frame_orientation };
-    for (i, force) in f.forces.iter().enumerate() {
-        check(*force != Force::ThirdBody(frame.centre), format!("forces[{i}]"), "is the centre")?;
-    }
+    let (profiles, of) = resolve(&f, frame)?;
     let (given, key) = (f.central_body.mu_m3_s2, "central_body.mu_m3_s2");
     check(given.is_none_or(positive), key, "must be finite and positive")?;
     check(f.ephemeris.is_none() || given.is_none(), key, "is set by the ephemeris GM")?;
     let ephemeris = f.ephemeris.as_ref().map(load_ephemeris).transpose()?;
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let end = start + Duration::from_seconds(duration_s);
-    let drags = drag_areas(&f, ephemeris.as_ref(), frame, (start, end))?;
-    let radiations = radiation_areas(&f, ephemeris.as_ref(), frame, (start, end))?;
-    let (forces, terms) =
-        build(&f, ephemeris.as_ref(), mu, frame, (start, end), (&drags, &radiations))?;
-    let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, (start, end))?;
-    let datasets = datasets(&f);
-    let (integrator, bad) = f.integrator.parts();
+    let span = (start, end);
+    let (forces, area, terms) = models(&f, (&profiles, &of), ephemeris.as_ref(), mu, frame, span)?;
+    let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, span)?;
+    let field = of.iter().any(|&k| profiles[k].forces.iter().any(is_field));
+    let datasets = datasets(&f, field);
+    let integrators: Vec<_> = profiles.iter().map(|p| p.integrator.parts()).collect();
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
     for (n, s) in f.spacecraft.into_iter().enumerate() {
-        let at = (mu, frame, (start, end), integrator);
-        let (c, state, events) = spacecraft(s, n, &config, (&drags, &radiations), at)?;
+        let at = (mu, frame, span, integrators[of[n]].0);
+        let (c, state, events) = spacecraft(s, n, &config, area[n], at)?;
         config.push(c);
         states.push(state);
         schedule.extend(events);
     }
-    let valid = Propagator::new(&states[0].orbit, 1.0, None, &forces[0], &integrator, duration_s);
-    check(valid.is_ok(), format!("integrator.{bad}"), "invalid integrator configuration")?;
+    for (k, (p, (integrator, bad))) in profiles.iter().zip(&integrators).enumerate() {
+        let list = of.iter().position(|&j| j == k).map_or(&[][..], |n| &forces[n][..]);
+        let valid = Propagator::new(&states[0].orbit, 1.0, None, list, integrator, duration_s);
+        let key = format!("{}integrator.{bad}", p.at);
+        check(valid.is_ok(), key, "invalid integrator configuration")?;
+    }
     let world = World::new(config.into(), WorldState { spacecraft: states });
     let plan = Plan {
         world: world.map_err(|_| RunError::InvalidPlan)?,
@@ -887,6 +982,7 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
         schedule: Schedule::new(schedule),
     };
     Run::new(plan.clone(), &forces, &detectors)?;
+    let terms = of.iter().map(|&k| terms[k].clone()).collect();
     let physics = Physics { forces: terms, datasets, detectors: detector_terms };
     Ok(Scenario { plan, forces, mu, physics, detectors })
 }

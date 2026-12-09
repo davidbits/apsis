@@ -23,8 +23,9 @@ const EGM_GM: f64 = 3.986004415e14;
 const EGM_RADIUS: f64 = 6378136.3;
 // The forces and datasets of geo-pair.toml as pinned in tests/scenario.rs: a scenario without a field is unchanged.
 const GEO_PHYSICS: &str = concat!(
-    r#"{"forces":[{"PointMass":{"mu":398600435507022.7}},{"ThirdBody":{"body":10,"gm":1.3271244004127942e+20}},"#,
-    r#"{"ThirdBody":{"body":301,"gm":4902800118457.55}}],"datasets":["#,
+    r#"{"forces":[[{"PointMass":{"mu":398600435507022.7}},{"ThirdBody":{"body":10,"gm":1.3271244004127942e+20}},"#,
+    r#"{"ThirdBody":{"body":301,"gm":4902800118457.55}}],[{"PointMass":{"mu":398600435507022.7}},{"ThirdBody":{"body":10,"gm":1.3271244004127942e+20}},"#,
+    r#"{"ThirdBody":{"body":301,"gm":4902800118457.55}}]],"datasets":["#,
     r#""c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2","#,
     r#""924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140","#,
     r#""3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"],"detectors":[]}"#
@@ -111,10 +112,10 @@ fn the_adr_line_parses_to_point_mass_and_the_field_and_omitted_order_is_the_degr
     let toml = ok(&text);
     let mu = ephemeris().gm(399).unwrap();
     let want = |degree, order| {
-        vec![
+        vec![vec![
             ForceTerm::PointMass { mu },
             ForceTerm::GravityField { degree, order, gm: EGM_GM, radius: EGM_RADIUS },
-        ]
+        ]]
     };
     assert_eq!(toml.physics.forces, want(2, 0));
     assert_eq!(toml.forces.iter().map(Vec::len).collect::<Vec<_>>(), [2]);
