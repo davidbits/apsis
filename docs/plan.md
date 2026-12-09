@@ -287,6 +287,8 @@ The lead keeps this file current: update it after every merge.
   without the kernel (no IAU_EARTH fallback). Known limits: `Epoch::from_et_seconds` (hifitime 4.3.2) lands
   up to 60 ns off far from J2000, so tests build epochs with `from_et_duration`; mutation testing covered
   18 of 122 mutants (104 unviable, the `Res` alias item below).
+- T-0092: `Shadow` derives `Serialize` (no encoding test: `apsis-core` has no `postcard` dev-dependency; the
+  scenario tests pin the text instead).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -297,12 +299,12 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0090 (test-author, reviewed), then T-0091 (implementer): propellant at each sample,
   `SpacecraftCheckpoint::propellant`, snapshot `VERSION` 2 (ADR 0024, `apsis-sim` part); validate with
   `numerics-validator`.
-- T-0092 (mechanic): `Shadow: Serialize`, so the scenario stub of the next pair compiles.
+- T-0094 (test-author), then T-0095 (implementer): `detectors` in the scenario file, `Scenario::detectors`,
+  `Physics::detectors` (ADR 0024, scenario part).
 - T-0093 (architect): ADR 0025 Earth gravity field (J2 to spherical harmonics, EGM2008).
-- To write after T-0091 and T-0092 (ADR 0024, in this order): `detectors` and `Physics::detectors` in the
-  scenario (apsis-io `scenario.rs`); trajectory version 2 and the events CSV (apsis-io `trajectory.rs`, with
-  the CLI call sites since `write_csv` changes its item type); the CLI writing `<stem>.events.csv`, with
-  `--from` and `replay` over it.
+- To write after T-0091 and T-0095 (ADR 0024, in this order): trajectory version 2 and the events CSV
+  (apsis-io `trajectory.rs`, with the CLI call sites since `write_csv` changes its item type); the CLI
+  writing `<stem>.events.csv`, with `--from` and `replay` over it.
 
 ## Next
 
