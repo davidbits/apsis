@@ -10,7 +10,10 @@ use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
-use std::iter::{from_fn, once};
+use std::{
+    iter::{from_fn, once},
+    slice::from_ref,
+};
 
 const MU: f64 = 3.986004418e14;
 const DRY: f64 = 800.0;
@@ -321,7 +324,7 @@ fn a_coasting_spacecraft_keeps_its_propellant_and_the_checkpoint_has_the_sample_
     (0..14).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
     // After sample 13 (780 s): the world holds that sample's propellant, the track the segment start's.
     let cp = run.checkpoint();
-    assert_eq!(propellant(&[cp.world.clone()], 0), propellant(&want[13..14], 0));
+    assert_eq!(propellant(from_ref(&cp.world), 0), propellant(&want[13..14], 0));
     assert_on_line(&cp.world, &burn(600.5, 300.0), (PROP, mdot()));
     assert_eq!(start(&run), [PROP, 150.0]);
 }
@@ -334,7 +337,7 @@ fn finish_after_the_last_sample_gives_the_world_finish_alone_gives_for_a_burn_cu
     let mut run = Run::new(plan(&[orbit(LEO)], DRY, PROP, 1230.0, events), &f, &[]).expect("valid");
     while run.next_sample().expect("propagates").is_some() {}
     let end = run.finish().expect("propagates").state().clone();
-    assert_eq!(bits(&[end.clone()], 0), bits(&[alone], 0));
+    assert_eq!(bits(from_ref(&end), 0), bits(&[alone], 0));
     assert_abs_diff_eq!(
         end.spacecraft[0].propellant_mass,
         PROP - mdot() * 629.5,
