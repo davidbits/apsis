@@ -39,12 +39,13 @@ fn rows(csv: &str) -> Vec<Vec<&str>> {
     csv.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split(',').collect()).collect()
 }
 
-/// Fixture times, s after `EPOCH`, of the entries and exits of `shadow` for `case` and `sun`, in time order.
-fn fixture(case: &str, sun: &str, shadow: &str) -> Vec<f64> {
+/// Fixture times, s after `EPOCH`, of the entries and exits of `shadow` for `case` and `sun`, in time order,
+/// with whether it is an exit: the shadow function falls into the shadow and rises out of it.
+fn fixture(case: &str, sun: &str, shadow: &str) -> Vec<(f64, bool)> {
     let all = rows(include_str!("data/eclipse_events.csv"));
     let rows: Vec<_> = all.iter().filter(|r| r[..3] == [case, sun, shadow]).collect();
     assert!(rows.iter().enumerate().all(|(i, r)| r[3] == ["entry", "exit"][i % 2]));
-    rows.iter().map(|r| r[4].parse().expect("number")).collect()
+    rows.iter().map(|r| (r[4].parse().expect("number"), r[3] == "exit")).collect()
 }
 
 /// Calls `f` after every accepted step of 24 h of point-mass Earth gravity from `y` at `epoch`.
@@ -66,7 +67,7 @@ fn walk(e: &Ephemeris, y: [f64; 6], epoch: f64, mut f: impl FnMut(&mut Propagato
 
 /// The umbra and penumbra times located after every accepted step, and the longest step. Each step holds at
 /// most one sign change of either function (passes of 2137 s and longer, steps of at most 1363 s): no restart.
-fn locate_day(y: [f64; 6]) -> ([Vec<f64>; 2], f64) {
+fn locate_day(y: [f64; 6]) -> ([Vec<(f64, bool)>; 2], f64) {
     let e = ephemeris();
     let shadows = [Shadow::Umbra, Shadow::Penumbra].map(|s| eclipse(&e, s));
     let (mut found, mut last, mut widest) = ([Vec::new(), Vec::new()], 0.0, 0.0_f64);
@@ -80,11 +81,15 @@ fn locate_day(y: [f64; 6]) -> ([Vec<f64>; 2], f64) {
     (found, widest)
 }
 
-fn assert_times(got: &[f64], case: &str, shadow: &str) {
+fn assert_times(got: &[(f64, bool)], case: &str, shadow: &str) {
     let want = fixture(case, "apparent", shadow);
     assert_eq!(got.len(), want.len(), "got {got:?}, want {want:?}");
     for (g, w) in got.iter().zip(&want) {
-        assert!((g - w).abs() < TOL, "{case} {shadow}: located {g}, gfoclt {w}, tolerance {TOL}");
+        assert!(
+            (g.0 - w.0).abs() < TOL,
+            "{case} {shadow}: located {g:?}, gfoclt {w:?}, tolerance {TOL}"
+        );
+        assert_eq!(g.1, w.1, "{case} {shadow}: direction at {}", g.0);
     }
 }
 
@@ -111,9 +116,9 @@ fn geo_equinox_eclipse_times_match_gfoclt_with_steps_longer_than_max_check() {
 #[ignore = "dataset: de440s"]
 fn geo_umbra_entry_is_the_apparent_sun_not_the_geometric_one() {
     let ([umbra, _], _) = locate_day(GEO);
-    let geometric = fixture("geo", "geometric", "umbra")[0];
+    let geometric = fixture("geo", "geometric", "umbra")[0].0;
     // ADR 0018: a geometric Sun moves the GEO umbra boundary by 1.26 s; the fixture's is 1.2515 s.
-    assert!((geometric - umbra[0] - 1.26).abs() < 0.05, "{} against {geometric}", umbra[0]);
+    assert!((geometric - umbra[0].0 - 1.26).abs() < 0.05, "{} against {geometric}", umbra[0].0);
 }
 
 #[test]
@@ -161,7 +166,7 @@ fn outside_the_kernel_coverage_the_value_is_nan_and_no_event_is_located() {
     );
     walk(&e, LEO, far, |p| {
         for g in &shadows {
-            assert_eq!(p.locate(g).expect("valid"), None);
+            assert_eq!(p.locate(g).expect("valid"), []);
         }
     });
 }

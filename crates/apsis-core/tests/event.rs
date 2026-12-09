@@ -17,8 +17,10 @@ const RK4_10: Method = Method::Rk4 { step: 10.0 };
 /// 3 periods at a = 7000 km (measured on the model, T-0047 validation); ten times that. The error is the
 /// integrator's and grows with time. ADR 0002's 6.4e-10 s is for the first periapsis of another orbit.
 const TOL: f64 = 4.3e-9;
-/// Step end time and located time, per accepted step.
-type Steps = Vec<(f64, Option<f64>)>;
+/// A located time and whether `g` rises there.
+type Events = Vec<(f64, bool)>;
+/// Step end time and located events, per accepted step.
+type Steps = Vec<(f64, Events)>;
 
 struct Of<F>(F);
 
@@ -89,8 +91,12 @@ fn walk_orbit(s: &CartesianState, method: Method, dt: f64, g: &dyn EventFunction
     walk(&mut Propagator::new(s, 1.0, None, &forces(), &integrator(method), dt).expect("valid"), g)
 }
 
-fn found(steps: &Steps) -> Vec<f64> {
-    steps.iter().filter_map(|s| s.1).collect()
+fn found(steps: &Steps) -> Events {
+    steps.iter().flat_map(|s| s.1.iter().copied()).collect()
+}
+
+fn times(events: &Events) -> Vec<f64> {
+    events.iter().map(|e| e.0).collect()
 }
 
 /// Seconds after `nu0` at which M reaches each of `anomalies`, those in `(0, dt]`, ascending. Vallado 4e,
@@ -121,7 +127,7 @@ fn exact_root_of_a_function_of_time_is_returned_exactly() {
         for c in [0.001, 17.3, 123.456, 1000.7, 1234.5678, 2999.9] {
             for (dt, c) in [(3000.0, c), (-3000.0, -c)] {
                 let steps = walk_orbit(&s, method, dt, &of(|t, _| t - c));
-                assert_eq!(found(&steps), [c], "{method:?} c = {c}");
+                assert_eq!(found(&steps), [(c, dt > 0.0)], "{method:?} c = {c}");
                 assert!(steps.iter().all(|st| st.0.total_cmp(&c).is_ne()), "c on a step end");
             }
         }
@@ -135,7 +141,7 @@ fn root_on_a_step_end_is_reported_by_that_step_only() {
         let walked = walk_orbit(&s, method, 3000.0, &of(|_, _| 1.0));
         let ends: Vec<f64> = walked.iter().map(|st| st.0).collect();
         for c in [ends[2], ends[ends.len() - 1]] {
-            let at = |t: f64| t.total_cmp(&c).is_eq().then_some(c);
+            let at = |t: f64| if t.total_cmp(&c).is_eq() { vec![(c, true)] } else { vec![] };
             let want: Steps = ends.iter().map(|&t| (t, at(t))).collect();
             let got = walk_orbit(&s, method, 3000.0, &of(|t, _| t - c));
             assert_eq!(got, want, "{method:?} c = {c}");
@@ -151,7 +157,9 @@ fn apsides_over_three_periods_match_keplers_equation_and_are_perpendicular() {
     let (mut got, mut done) = (Vec::new(), false);
     while !done {
         done = p.step().unwrap();
-        if let Some(t) = p.locate(&of(r_dot_v)).unwrap() {
+        for (t, rising) in p.locate(&of(r_dot_v)).unwrap() {
+            // r.v rises through zero at periapsis; the first apsis is an apoapsis.
+            assert_eq!(rising, got.len() % 2 == 1);
             let y = p.interpolate(t).unwrap();
             let (r, v) = (y.fixed_rows::<3>(0), y.fixed_rows::<3>(3));
             // d(r.v)/dt / (|r||v|) is at most 1.2e-4 /s at e = 0.1; times TOL = 4.3e-9 s is 5.2e-13; ten times that.
@@ -176,14 +184,20 @@ fn radius_crossings_match_keplers_equation_for_dop853_and_rk4() {
     assert_eq!(want.len(), 4);
     let g = of(|_, y| y.fixed_rows::<3>(0).norm() - radius);
     let s = orbit(e, nu0);
-    assert_times(&found(&walk_orbit(&s, DOP853, dt, &g)), &want, TOL);
+    // The first crossing (M = 1.04 > M0 = 0.56) is upward: r grows with M between periapsis and apoapsis.
+    let check = |method, tol| {
+        let events = found(&walk_orbit(&s, method, dt, &g));
+        assert_times(&times(&events), &want, tol);
+        assert_eq!(events.iter().map(|e| e.1).collect::<Vec<_>>(), [true, false, true, false]);
+    };
+    check(DOP853, TOL);
     // ADR 0011 measured Rk4 h = 10 s on a LEO (n h = 1.1e-2, here 1.08e-2) at most 0.41 m off over 24 h. A
     // crossing's time error is the radial error over the radial speed there: sqrt(mu a) / r e sin E with
     // cos E = (1 - r/a) / e = 0.238, sin E = 0.971, r = 6.5e6 m: 2.37 km/s. So 0.41 / 2.37e3 = 1.7e-4 s; ten
     // times that. ADR 0002's 0.42 m is not scaled: over 2e6 steps it is rounding, not truncation. ADR 0011's
     // orbit is circular with a burn, this one has e = 0.3, so truncation may be larger: if the model run
     // misses by a small factor, widen by that measured, stated factor, never to seconds.
-    assert_times(&found(&walk_orbit(&s, RK4_10, dt, &g)), &want, 1.7e-3);
+    check(RK4_10, 1.7e-3);
 }
 
 #[test]
@@ -199,7 +213,7 @@ fn no_sign_change_means_no_event() {
     assert_eq!(run(20.0, &of(|t, _| (t - 12.0) * (t - 17.0))), [], "two crossings");
     // Three crossings in the second step: one is returned, and only an upward one (12 or 17) can be the far side.
     let got = run(20.0, &of(|t, _| (t - 12.0) * (t - 14.0) * (t - 17.0)));
-    assert!(got == [12.0] || got == [17.0], "{got:?}");
+    assert!(got == [(12.0, true)] || got == [(17.0, true)], "{got:?}");
 }
 
 #[test]
@@ -261,47 +275,83 @@ fn every<F: Fn(f64, &Vector6<f64>) -> f64 + Send + Sync>(f: F, max_check: f64) -
     Every(f, max_check)
 }
 
-fn first_step(dt: f64, g: &dyn EventFunction) -> Option<f64> {
+fn first_step(dt: f64, g: &dyn EventFunction) -> Events {
     let (i, f) = (integrator(Method::Rk4 { step: 100.0 }), forces());
     let mut p = Propagator::new(&orbit(0.1, 0.0), 1.0, None, &f, &i, dt).expect("valid");
     p.step().expect("valid");
     p.locate(g).expect("valid")
 }
 
-fn at_roots(dt: f64, roots: &[f64], max_check: f64) -> Option<f64> {
+fn at_roots(dt: f64, roots: &[f64], max_check: f64) -> Events {
     first_step(dt, &every(|t, _| roots.iter().map(|r| t - r).product(), max_check))
 }
 
 #[test]
 fn max_check_finds_the_first_of_several_roots_exactly() {
     for (dt, roots, want) in [(100.0, &[23.0, 53.0][..], 23.0), (-100.0, &[-53.0, -23.0], -23.0)] {
-        assert_eq!(at_roots(dt, roots, 10.0), Some(want), "{roots:?}");
+        assert_eq!(at_roots(dt, roots, 10.0)[..1], [(want, false)], "{roots:?}");
     }
-    assert_eq!(at_roots(100.0, &[23.0, 53.0, 83.0], 10.0), Some(23.0));
+    assert_eq!(at_roots(100.0, &[23.0, 53.0, 83.0], 10.0)[..1], [(23.0, true)]);
 }
 
 #[test]
 fn a_max_check_that_is_not_positive_and_finite_is_the_default() {
     for c in [f64::NAN, 0.0, -1.0, f64::INFINITY] {
-        assert_eq!(at_roots(100.0, &[23.0, 53.0], c), None, "two roots, {c}");
+        assert_eq!(at_roots(100.0, &[23.0, 53.0], c), [], "two roots, {c}");
     }
     for c in [10.0, f64::NAN, 0.0, -1.0, f64::INFINITY] {
-        assert_eq!(at_roots(100.0, &[37.3], c), Some(37.3), "one root, {c}");
+        assert_eq!(at_roots(100.0, &[37.3], c), [(37.3, true)], "one root, {c}");
     }
 }
 
 #[test]
 fn a_root_on_an_interior_sample_is_returned_as_that_time() {
-    assert_eq!(first_step(100.0, &every(|t, _| t - 30.0, 10.0)), Some(30.0));
+    assert_eq!(first_step(100.0, &every(|t, _| t - 30.0, 10.0)), [(30.0, true)]);
 }
 
 #[test]
 fn a_nan_at_an_interior_sample_voids_only_the_parts_touching_it() {
-    // The root 25 lies in [20, 30], which ends at the NaN; only 45 can be found.
-    let g = |t: f64, _: &Vector6<f64>| {
-        if t.total_cmp(&30.0).is_eq() { f64::NAN } else { (t - 25.0) * (t - 45.0) }
+    // The root 25 lies in [20, 30], which ends at the NaN; only 45 can be found, and 15 before it.
+    let nan_at_30 = |roots: &'static [f64]| {
+        let g = move |t: f64, _: &Vector6<f64>| {
+            let g: f64 = roots.iter().map(|r| t - r).product();
+            if t.total_cmp(&30.0).is_eq() { f64::NAN } else { g }
+        };
+        first_step(100.0, &every(g, 10.0))
     };
-    assert_eq!(first_step(100.0, &every(g, 10.0)), Some(45.0));
+    assert_eq!(nan_at_30(&[25.0, 45.0]), [(45.0, true)]);
+    assert_eq!(nan_at_30(&[15.0, 25.0, 45.0]), [(15.0, true), (45.0, true)]);
+}
+
+#[test]
+fn every_sign_change_in_a_step_is_located_in_time_order_with_its_direction() {
+    for (dt, roots, want) in [
+        (100.0, [23.0, 53.0, 83.0], [(23.0, true), (53.0, false), (83.0, true)]),
+        (-100.0, [-83.0, -53.0, -23.0], [(-23.0, false), (-53.0, true), (-83.0, false)]),
+    ] {
+        assert_eq!(at_roots(dt, &roots, 10.0), want, "{roots:?}");
+    }
+}
+
+#[test]
+fn a_part_with_two_roots_reports_none_and_a_later_part_is_still_found() {
+    assert_eq!(at_roots(100.0, &[12.0, 17.0, 45.0], 10.0), [(45.0, true)]);
+}
+
+#[test]
+fn a_part_starting_at_a_zero_reports_nothing_and_no_root_is_reported_twice() {
+    assert_eq!(at_roots(100.0, &[30.0, 60.0], 10.0), [(30.0, false), (60.0, true)]);
+}
+
+#[test]
+fn locating_several_roots_leaves_the_trajectory_unchanged() {
+    let (s, f, i) = (orbit(0.1, 0.0), forces(), integrator(Method::Rk4 { step: 100.0 }));
+    let mut located = Propagator::new(&s, 1.0, None, &f, &i, 300.0).unwrap();
+    let g = every(|t, _| (t - 23.0) * (t - 53.0) * (t - 83.0), 10.0);
+    assert_eq!(found(&walk(&mut located, &g)).len(), 3);
+    let mut plain = Propagator::new(&s, 1.0, None, &f, &i, 300.0).unwrap();
+    while !plain.step().unwrap() {}
+    assert_eq!(located.state(), plain.state());
 }
 
 #[test]
@@ -322,7 +372,9 @@ fn max_check_finds_a_crossing_pair_inside_one_600_s_step() {
     // Cubic Hermite dense output errs h^4 / 384 max|y''''| ~ r (w h)^4 / 384 = 425 m (w h = 0.37 at apoapsis),
     // over the radial speed 139 m/s: 3 s (2.1 s measured);
     // RK4's step error is far smaller. Ten s is a sixth of the 60 s sampling.
-    assert_times(&run(60.0), &want[..1], 10.0);
+    let events = run(60.0);
+    assert_times(&times(&events), &want, 10.0);
+    assert_eq!(events.iter().map(|e| e.1).collect::<Vec<_>>(), [true, false]);
 }
 
 #[test]
@@ -339,7 +391,7 @@ fn locating_with_max_check_leaves_the_trajectory_unchanged() {
 #[test]
 fn the_part_count_uses_the_step_length_not_its_end_time() {
     let (i, f) = (integrator(Method::Rk4 { step: 100.0 }), forces());
-    for (max_check, want) in [(100.0, None), (10.0, Some(120.0))] {
+    for (max_check, want) in [(100.0, vec![]), (10.0, vec![(120.0, false), (180.0, true)])] {
         let mut p = Propagator::new(&orbit(0.1, 0.0), 1.0, None, &f, &i, 200.0).expect("valid");
         p.step().expect("valid");
         p.step().expect("valid");
