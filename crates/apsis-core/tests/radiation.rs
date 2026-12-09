@@ -1,0 +1,266 @@
+//! Solar radiation pressure (ADR 0028) against Orekit 13.1.9 and the closed form; data from `data/radiation_reference.py`.
+
+use apsis_core::ephemeris::{Ephemeris, EphemerisError};
+use apsis_core::force::{ForceModel, Segment};
+use apsis_core::frame::FrameId;
+use apsis_core::maneuver::{Axes, Thrust};
+use apsis_core::radiation::{RadiationArea, SOLAR_LUMINOSITY, SolarRadiation};
+use hifitime::Epoch;
+use nalgebra::{Vector3, Vector6};
+use serde::de::value::MapDeserializer;
+use serde::{Deserialize, Serialize};
+use std::{env, f64::consts::PI, fs, path::Path, sync::Arc};
+
+const C: f64 = 299_792_458.0;
+const AU: f64 = 149_597_870_700.0;
+/// The spacecraft of the reference data: Cr, m^2 facing the Sun, kg.
+const AREA: RadiationArea = RadiationArea { coefficient: 1.5, area: 20.0 };
+const MASS: f64 = 1000.0;
+const SUN: FrameId = FrameId { centre: 10, orientation: 1 };
+const EARTH: FrameId = FrameId::EARTH_J2000;
+const J2000: f64 = 802051200.0;
+
+fn var(name: &str) -> String {
+    env::var(format!("APSIS_DATASET_{name}")).expect("dataset unset: run through the gate")
+}
+
+fn ephemeris() -> Arc<Ephemeris> {
+    let [spk, gm, pck] = ["DE440S", "GM_DE440", "PCK00011"].map(var);
+    let kernels = Ephemeris::load(&[Path::new(&spk)], Path::new(&gm), Path::new(&pck));
+    Arc::new(kernels.expect("kernels load"))
+}
+
+fn force(area: RadiationArea) -> SolarRadiation {
+    SolarRadiation::new(ephemeris(), area).expect("radii known")
+}
+
+fn et(seconds: f64) -> Epoch {
+    Epoch::from_et_seconds(seconds)
+}
+
+fn segment(epoch: f64, frame: FrameId, mass: f64) -> Segment {
+    Segment { epoch: et(epoch), frame, mass, thrust: None }
+}
+
+/// The acceleration `f` adds to `start` at `y` (position and a velocity of no effect), at `t` s after `s.epoch`.
+fn accelerate(
+    f: &SolarRadiation,
+    s: &Segment,
+    t: f64,
+    y: [f64; 3],
+    start: Vector3<f64>,
+) -> Vector3<f64> {
+    let mut a = start;
+    f.accelerate(s, t, &Vector6::new(y[0], y[1], y[2], 1.0e3, 2.0e3, 3.0e3), &mut a);
+    a
+}
+
+/// Data rows of a reference CSV: comment and column-header lines dropped.
+fn rows(csv: &str) -> Vec<Vec<&str>> {
+    csv.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split(',').collect()).collect()
+}
+
+fn numbers(fields: &[&str]) -> Vec<f64> {
+    fields.iter().map(|f| f.parse().expect("number")).collect()
+}
+
+fn relative(got: &Vector3<f64>, want: &Vector3<f64>) -> f64 {
+    (got - want).norm() / want.norm()
+}
+
+/// The pressure at 1 au, N/m^2, from the definition L / (4 pi c au^2).
+fn pressure_at_one_au() -> f64 {
+    SOLAR_LUMINOSITY / (4.0 * PI * C * AU * AU)
+}
+
+#[test]
+fn the_nominal_solar_luminosity_is_the_iau_2015_b3_value() {
+    assert_eq!(SOLAR_LUMINOSITY, 3.828e26);
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn pressure_at_one_au_is_4_5404_micropascals() {
+    let a = accelerate(
+        &force(RadiationArea { coefficient: 1.0, area: 1.0 }),
+        &segment(J2000, SUN, 1.0),
+        0.0,
+        [AU, 0.0, 0.0],
+        Vector3::zeros(),
+    );
+    // ADR 0028 quotes five digits: half a unit of the last one, 5e-11 of 4.5404e-6, is 1.1e-5 relative.
+    assert!((a.x / 4.5404e-6 - 1.0).abs() < 1.1e-5, "{a:?}");
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn in_full_light_the_acceleration_is_pressure_cr_a_over_m_directed_from_the_sun() {
+    let f = force(AREA);
+    let s = segment(J2000, SUN, MASS);
+    let unit = |v: [f64; 3]| Vector3::from(v).normalize();
+    for direction in [[0.36, 0.48, 0.8], [-0.3, 0.8, 0.5], [0.0, -1.0, 1.0]].map(unit) {
+        // 1 au is the definition; 0.5, 1.5 and 5 au test the 1/d^2 law: the acceleration times d^2 is constant.
+        for au in [0.5, 1.0, 1.5, 5.0] {
+            let want =
+                direction * (pressure_at_one_au() * AREA.coefficient * AREA.area / MASS / au / au);
+            let got = accelerate(&f, &s, 0.0, (direction * au * AU).into(), Vector3::zeros());
+            // The result carries about ten roundings (constant, product, division, norm, cube, quotient), each at
+            // most 1.1e-16 relative, plus the same in `want`: 2e-15 is 20 of them; a 1/d or 1/d^3 law is 1e-1 off.
+            assert!(
+                relative(&got, &want) < 2e-15,
+                "{direction:?} {au} au: {got:?} against {want:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn the_acceleration_scales_exactly_as_cr_a_over_m() {
+    let r = [AU, 2e10, -3e10];
+    let base = accelerate(&force(AREA), &segment(J2000, SUN, MASS), 0.0, r, Vector3::zeros());
+    let double = |f: RadiationArea, mass| {
+        accelerate(&force(f), &segment(J2000, SUN, mass), 0.0, r, Vector3::zeros())
+    };
+    // Powers of two scale a product of roundings exactly: any other dependence on Cr, A or m is off by far more.
+    let cases = [
+        (RadiationArea { coefficient: 3.0, ..AREA }, MASS),
+        (RadiationArea { area: 40.0, ..AREA }, MASS),
+        (AREA, MASS / 2.0),
+    ];
+    for (area, mass) in cases {
+        assert_eq!(double(area, mass), base * 2.0, "{area:?}, {mass} kg");
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn the_mass_is_the_segments_mass_at_the_time_of_the_burn() {
+    let thrust = Thrust { force: Vector3::new(400.0, 0.0, 0.0), isp: 300.0, axes: Axes::Inertial };
+    let burning = Segment { thrust: Some(thrust), ..segment(J2000, SUN, MASS) };
+    let t = 100.0;
+    // `mass_at` is 1000 kg less 400 / (300 g0) kg/s for 100 s; the coasting segment of that mass has no other difference.
+    let coasting = segment(J2000, SUN, burning.mass_at(t));
+    let (f, r) = (force(AREA), [AU, 2e10, -3e10]);
+    assert_eq!(
+        accelerate(&f, &burning, t, r, Vector3::zeros()),
+        accelerate(&f, &coasting, 0.0, r, Vector3::zeros())
+    );
+    assert!(burning.mass_at(t) < MASS - 13.0);
+    assert_ne!(
+        accelerate(&f, &burning, 0.0, r, Vector3::zeros()),
+        accelerate(&f, &burning, t, r, Vector3::zeros())
+    );
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn the_acceleration_is_added_in_light_and_nothing_is_added_in_the_umbra() {
+    let f = force(AREA);
+    let s = segment(795700869.185603, EARTH, MASS);
+    let start = Vector3::new(1.0, 2.0, 3.0);
+    // Directly towards the Sun, and 7 Earth radii behind the Earth on the Sun line; both from the CSV's states.
+    let rows = rows(include_str!("data/radiation_accel.csv"));
+    for (name, lit) in [("leo_light_a", true), ("leo_umbra", false)] {
+        let y: [f64; 3] =
+            numbers(&rows.iter().find(|r| r[0] == name).expect("row")[3..6]).try_into().unwrap();
+        let (alone, added) =
+            (accelerate(&f, &s, 0.0, y, Vector3::zeros()), accelerate(&f, &s, 0.0, y, start));
+        assert_eq!(alone.norm() > 0.0, lit, "{name}");
+        // One rounding of the sum, at most the epsilon of its largest component.
+        assert!(
+            (added - (start + alone)).norm() <= f64::EPSILON * added.norm(),
+            "{name}: {added:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn outside_the_ephemeris_or_at_a_non_finite_time_the_acceleration_is_nan() {
+    let f = force(AREA);
+    // 1e10 s after J2000 is the year 2317; de440s ends in 2150.
+    for (epoch, t) in [(1e10, 0.0), (J2000, f64::NAN), (J2000, f64::INFINITY)] {
+        let a = accelerate(
+            &f,
+            &segment(epoch, EARTH, MASS),
+            t,
+            [7e6, 0.0, 0.0],
+            Vector3::new(1.0, 2.0, 3.0),
+        );
+        assert!(a.iter().all(|x| x.is_nan()), "epoch {epoch}, t {t}: {a:?}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn an_ephemeris_without_the_suns_radius_is_no_radius_10() {
+    // A planetary constants kernel with the Earth's radii only.
+    let pck = Path::new(env!("CARGO_TARGET_TMPDIR")).join("radiation_earth_only.tpc");
+    fs::write(
+        &pck,
+        "KPL/PCK\n\\begindata\nBODY399_RADII = ( 6378.1366 6378.1366 6356.7519 )\n\\begintext\n",
+    )
+    .unwrap();
+    let (spk, gm) = (var("DE440S"), var("GM_DE440"));
+    let e = Ephemeris::load(&[Path::new(&spk)], Path::new(&gm), &pck).expect("kernels load");
+    assert!(matches!(SolarRadiation::new(Arc::new(e), AREA), Err(EphemerisError::NoRadius(10))));
+}
+
+#[test]
+fn radiation_area_reads_its_two_field_names_and_serialises() {
+    fn serialises<T: Serialize>(_: &T) {}
+    let from = |fields: [(&str, f64); 2]| {
+        RadiationArea::deserialize(MapDeserializer::<_, serde::de::value::Error>::new(
+            fields.into_iter(),
+        ))
+    };
+    let area = from([("coefficient", 1.5), ("area", 20.0)]).expect("reads");
+    assert_eq!(area, AREA);
+    serialises(&area);
+    assert!(from([("cr", 1.5), ("area", 20.0)]).is_err());
+    assert!(from([("coefficient", 1.5), ("area_m2", 20.0)]).is_err());
+}
+
+/// Orekit's acceleration at every state of `radiation_accel.csv`, with the fixture row's lighting ratio. Bounds:
+/// 1e-13 relative in light (measured 3.3e-14 at most, 7.9e-15 in March; ADR 0028's prototype 8.0e-15), 1e-9 of
+/// the unshadowed acceleration in penumbra (measured 3.1e-10 at most), exactly zero in the umbra. Penumbra is
+/// not relative to the shadowed acceleration: Orekit's acos-form overlap area carries about 3e-10 in the lit
+/// fraction against a 40-digit lens area, so a state at 0.1 light differs by 3.1e-9 relative (0.5: 3.9e-10).
+#[test]
+#[ignore = "dataset: de440s"]
+fn accelerations_match_orekit_in_light_penumbra_and_umbra_about_the_earth_the_moon_and_the_sun() {
+    let f = force(AREA);
+    let (mut lit, mut partly, mut dark, mut moon, mut sun) = (0, 0, 0, 0, 0);
+    for row in rows(include_str!("data/radiation_accel.csv")) {
+        let centre: i32 = row[1].parse().expect("NAIF id");
+        let [seconds, x, y, z, _, _, _, ax, ay, az, ratio] = numbers(&row[2..])[..] else {
+            panic!("columns")
+        };
+        // The epoch is set 3600 s before the case's, so the offset `t` is exercised.
+        let s = segment(seconds - 3600.0, FrameId { centre, orientation: 1 }, MASS);
+        let got = accelerate(&f, &s, 3600.0, [x, y, z], Vector3::zeros());
+        let want = Vector3::new(ax, ay, az);
+        let at = format!("{}: {got:?} against {want:?}", row[0]);
+        match ratio {
+            1.0 => {
+                lit += 1;
+                assert!(relative(&got, &want) < 1e-13, "{at}");
+            }
+            0.0 => {
+                dark += 1;
+                assert_eq!((got, want), (Vector3::zeros(), Vector3::zeros()), "{at}");
+            }
+            _ => {
+                partly += 1;
+                assert!((got - want).norm() < 1e-9 * want.norm() / ratio, "{at}");
+            }
+        }
+        moon += usize::from(centre == 301);
+        sun += usize::from(centre == 10);
+    }
+    assert!(
+        lit + partly + dark >= 12 && partly >= 4 && dark >= 2 && moon >= 3 && sun >= 1,
+        "{lit} {partly} {dark} {moon} {sun}"
+    );
+}
