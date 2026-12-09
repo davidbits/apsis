@@ -31,7 +31,7 @@ const TURIN: [(&str, &str); 5] = [
 const TWO_ENTRIES: &str = concat!(
     r#"[{"name":"umbra","kind":{"Eclipse":{"body":399,"shadow":"Umbra"}}},"#,
     r#"{"name":"turin","kind":{"Access":{"location":{"latitude":0.7853981633974483,"#,
-    r#""longitude":0.1308996938995747,"height":300.0},"min_elevation":0.08726646259971647}}}]"#
+    r#""longitude":0.1308996938995747,"height":300.0},"mask":[[0.0,0.08726646259971647]],"availability":null}}}]"#
 );
 
 fn ok(text: &str) -> Scenario {
@@ -97,7 +97,7 @@ fn turin() -> Station {
         longitude: 7.5_f64.to_radians(),
         height: 300.0,
     };
-    Station { location, min_elevation: 5.0_f64.to_radians() }
+    Station { location, mask: vec![(0.0, 5.0_f64.to_radians())], availability: None }
 }
 
 #[test]
