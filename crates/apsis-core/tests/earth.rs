@@ -17,11 +17,13 @@ const TRACK_START: f64 = 802051200.0; // 2025-06-01T12:00:00 TDB
 /// 1.6e-10 m/s on GEO velocities: the matrix error times the ~3 km/s of cancelling terms (w x r), which does not
 /// shrink with the 0.02 m/s ITRF93 speed. Velocities are scaled by max(speed, [`OMEGA`] r): 3.1 km/s at GEO,
 /// 7 km/s in LEO, 28 km/s at the Moon. 1e-12 allows 6.9e-6 m (LEO) and 4.2e-5 m (GEO), 26 times the position
-/// error in each (GEO measured, LEO derived), and 3e-9 m/s at GEO, 19 times the velocity error; a 0.9 s UT1 error is 1e-5.
+/// error in each (GEO measured, LEO derived), and 3e-9 m/s at GEO, 19 times the velocity error. Far below the 1 m
+/// the milestone needs, far above round-off. A 0.9 s UT1 - UTC error is 1e-5 relative, a wrong sign of w x r 1e-1.
 const REL: f64 = 1e-12;
 /// Earth's rotation rate, rad/s (IERS 2010).
 const OMEGA: f64 = 7.292115e-5;
-/// A few ulps through an orthonormal matrix and its transpose; ten times the 1e-14 orthonormality bound.
+/// Back and forth through an orthonormal matrix and its transpose: a few ulps; 1e-13 leaves ten times the
+/// 1e-14 orthonormality bound.
 const ROUND_TRIP: f64 = 1e-13;
 
 fn var(name: &str) -> String {
@@ -75,6 +77,18 @@ fn rotations() -> Vec<(f64, Matrix3<f64>, Vector3<f64>)> {
     let data = rows(include_str!("data/earth_rotation.csv"));
     assert!(data.len() >= 20);
     data.iter().map(|r| (r[0], Matrix3::from_row_slice(&r[1..10]), v3(&r[10..13]))).collect()
+}
+
+#[test]
+fn fixture_epochs_round_trip_to_their_et_bit_for_bit() {
+    let states = rows(include_str!("data/earth_states.csv")).into_iter().map(|r| r[1]);
+    for et in states.chain(rotations().into_iter().map(|r| r.0)).chain([
+        TRACK_START,
+        VALID_FROM,
+        VALID_TO,
+    ]) {
+        assert_eq!(epoch(et).to_et_seconds().to_bits(), et.to_bits());
+    }
 }
 
 #[test]
@@ -216,7 +230,9 @@ fn ground_track_of_the_leo_matches_prop2b_pxform_and_recgeo() {
     let e = load(true);
     let mu = e.gm(399).expect("GM");
     let start = CartesianState { epoch: epoch(TRACK_START), ..state_pairs()[0].0 };
-    for r in &rows(include_str!("data/earth_track.csv")) {
+    let track = rows(include_str!("data/earth_track.csv"));
+    assert_eq!(track.len(), 20);
+    for r in &track {
         let leo = kepler::propagate(&start, mu, r[0]);
         let got = geodetic(&e.transform(&leo, ITRF93).expect("covered").position);
         // 1 mm: the two Kepler solvers and the 1.6e-6 m rotation agree to far better, and the milestone is 1 m.
