@@ -1,0 +1,45 @@
+title = "Ship a LEO scenario with the Earth gravity field and eclipse detectors"
+agent = "mechanic"
+owns = ["scenarios/leo-gravity.toml"]
+max_lines = 0
+goal = """
+Add one shipped scenario that uses what Phase 3 has so far: the EGM2008 gravity field (ADR 0025), the Earth
+orientation kernel (ADR 0023) and eclipse detectors (ADR 0024). Create `scenarios/leo-gravity.toml` with
+exactly this content (a 3-day LEO at 20 x 20 with Sun and Moon; the test
+`apps/apsis-cli/tests/scenarios.rs` picks up every file in `scenarios/` and needs no change):
+
+# LEO, 3 days: Earth point mass plus the EGM2008 field to 20 x 20, Sun and Moon; umbra and penumbra events.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"      # the initial state of every spacecraft is at this epoch
+duration_s = 259200.0                   # ET (TDB) seconds, as are all durations
+output_step_s = 60.0
+frame_orientation = 1                   # NAIF id, J2000; the frame centre is the central body
+central_body = { naif_id = 399 }        # mu_m3_s2 here only without `ephemeris`; else Ephemeris::gm
+# The field has no central term: `point_mass` supplies it. `order` defaults to `degree`.
+forces = ["point_mass", { gravity_field = { degree = 20 } }, { third_body = 10 }, { third_body = 301 }]
+# `earth_bpc` gives the Earth-fixed axes the field turns with.
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+detectors = [{ eclipse = { name = "umbra", body = 399, shadow = "umbra" } },
+  { eclipse = { name = "penumbra", body = 399, shadow = "penumbra" } }]  # written to <stem>.events.csv
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+
+[[spacecraft]]                          # SpacecraftId(0)
+name = "leo"                            # unique, [A-Za-z0-9_-]+: it names the output file
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.01, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+
+Then, with the datasets fetched (`cargo xtask fetch`), build nothing by hand: run `cargo xtask verify`, whose
+gate runs the scenarios test with the data present. If `apsis validate` or the run refuses the file (the test
+fails), report `BLOCKED` with the error text and do not change the content: a key or a limit is then wrong and
+the lead decides. In your report give, from a run of the built binary if the gate leaves one under `target/`
+(`target/debug/apsis run scenarios/leo-gravity.toml --out <path under /home/davidyoung/claude-scratch/apsis-T-0108/>.csv`,
+with the same `APSIS_DATASET_*` environment the gate prints or `cargo xtask fetch` describes; skip this if you
+cannot find the binary or the environment, and say so): the stdout, and the number of lines of the events
+file.
+"""
+accept = [
+  "scenarios/leo-gravity.toml exists with exactly the content given",
+  "cargo xtask verify passes on task/T-0108, the scenarios test included",
+]
