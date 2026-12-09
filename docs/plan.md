@@ -294,24 +294,15 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
-  records, checkpoint).
-- T-0090 (test-author), then T-0091 (implementer): propellant at each sample, `SpacecraftCheckpoint::propellant`,
-  snapshot `VERSION` 2 (ADR 0024, `apsis-sim` part); validate with `numerics-validator`.
-- To write after T-0091 and T-0092 (ADR 0024, in this order): `detectors` and `Physics::detectors` in the
-  scenario (apsis-io `scenario.rs`); trajectory version 2
-  and the events CSV (apsis-io `trajectory.rs`, with the CLI call sites since `write_csv` changes its
-  item type); the CLI writing `<stem>.events.csv`, with `--from` and `replay` over it.
+- T-0090 (test-author, reviewed), then T-0091 (implementer): propellant at each sample,
+  `SpacecraftCheckpoint::propellant`, snapshot `VERSION` 2 (ADR 0024, `apsis-sim` part); validate with
+  `numerics-validator`.
 - T-0092 (mechanic): `Shadow: Serialize`, so the scenario stub of the next pair compiles.
 - T-0093 (architect): ADR 0025 Earth gravity field (J2 to spherical harmonics, EGM2008).
-- T-0090 (test-author), then T-0091 (implementer): propellant at each sample, `SpacecraftCheckpoint::propellant`,
-  snapshot `VERSION` 2 (ADR 0024, `apsis-sim` part); validate with `numerics-validator`.
-- To write after T-0091 and T-0089 (ADR 0024, in this order): `Shadow: Serialize` with `detectors` and
-  `Physics::detectors` in the scenario (apsis-core `event.rs`, apsis-io `scenario.rs`); trajectory version 2
-  and the events CSV (apsis-io `trajectory.rs`, with the CLI call sites since `write_csv` changes its
-  item type); the CLI writing `<stem>.events.csv`, with `--from` and `replay` over it.
-- T-0088 (test-author), then T-0089 (numerics-engineer): `FrameId::EARTH_ITRF93`, `Ephemeris::rotation`,
-  ITRF93 in `state` and `transform`, `geodetic` (ADR 0023), against CSPICE `sxform`, `xf2rav`, `recgeo`.
+- To write after T-0091 and T-0092 (ADR 0024, in this order): `detectors` and `Physics::detectors` in the
+  scenario (apsis-io `scenario.rs`); trajectory version 2 and the events CSV (apsis-io `trajectory.rs`, with
+  the CLI call sites since `write_csv` changes its item type); the CLI writing `<stem>.events.csv`, with
+  `--from` and `replay` over it.
 
 ## Next
 
