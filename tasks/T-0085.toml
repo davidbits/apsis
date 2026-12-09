@@ -1,0 +1,55 @@
+title = "ADR 0023: Earth orientation and body-fixed axes"
+agent = "architect"
+owns = ["docs/adr/0023-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how Apsis gets Earth-fixed axes (ITRF93) from a pinned JPL Earth binary PCK, the first item
+of Phase 3 and the prerequisite of ground tracks, ground stations, harmonic gravity and drag. ADR 0003 chose
+`anise` and a pinned, dated BPC from the dataset manifest instead of Bulletin A and B parsing, and measured
+J2000 to ITRF93 against SPICE `pxform` on one epoch; ADR 0008 left body-fixed axes to "the Phase 3 Earth BPC"
+(`Ephemeris::transform` handles J2000 axes only; `Ephemeris::load(kernels, gm, pck)` since ADR 0018). The plan
+notes that the BPC differs from the IERS 2010 rotation by 8.2 mas (0.25 m at the equator): check that against
+the Phase 3 tolerance first. Read `BRIEF.md` (environment, ground segment), ADRs 0003, 0004, 0007, 0008 and
+0018, `docs/plan.md` (Phase 3 list, carried items), `crates/apsis-core/src/{ephemeris,frame}.rs`,
+`crates/apsis-io/datasets.toml` and `crates/apsis-core/tests/ephemeris.rs`.
+
+Decide, with exact Rust signatures in a code block:
+1. The dataset: which NAIF Earth BPC (the long-term `earth_latest_high_prec.bpc` changes daily; the dated
+   `earth_000101_YYMMDD_YYMMDD.bpc` and the low-precision predict `earth_200101_990827_predict.bpc` do not),
+   its coverage and what happens outside it, and the exact manifest entry (url, version, retrieved, validity,
+   sha256, size, licence) in the format of `datasets.toml`. If a frames kernel or other file is needed, the
+   same for it.
+2. The API: how `Ephemeris` loads it (a fourth path, or a list), the `FrameId` orientation id for ITRF93 and a
+   constant for the Earth-fixed frame, what `Ephemeris::state` and `transform` do for a rotating target
+   frame (position rotation and the velocity term from the frame's angular rate), and a function for the
+   rotation alone (matrix and angular velocity) for force models and ground tracks. Say what the eclipse
+   code's known limit (it looks the Sun up in the segment's axes at t - tau, ADR 0018 validation) needs, or
+   that propagation stays in inertial axes and rotating frames are for output and force evaluation only.
+3. The accuracy budget: BPC against IERS 2010 (8.2 mas), prediction error past the last measured date, and
+   the Phase 3 tolerance this must meet for ground tracks, access times and a degree-70 gravity field; state
+   each in metres at the surface and at GEO.
+4. UT1: whether anything in Phase 3 needs UT1 as a time scale once ITRF93 comes from the BPC, and if so the
+   wrapper `hifitime` needs (its lookup does not interpolate and returns zero outside the table).
+5. Geodetic coordinates for ground tracks: the ellipsoid (WGS 84 values and source) and whether the
+   conversion is hand-written or from a crate (`library-first`: check candidates, at most three).
+
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0085/` (never `/tmp`; start each command with `cd` to
+the absolute path; path dependency on `/home/davidyoung/projects/apsis/crates/apsis-core`; kernels in
+`$HOME/.cache/apsis/`; `spiceypy` is in the venv under `/home/davidyoung/claude-scratch/apsis-T-0032/`):
+J2000 to ITRF93 position and velocity of a LEO and a GEO state at 20 epochs across the kernel's coverage,
+including its first and last day and one epoch outside it, against CSPICE `sxform`; and the sub-satellite
+latitude, longitude and height of the LEO against CSPICE `recgeo`. Report the largest differences in metres,
+m/s and rad. One prototype, these cases: then decide and write.
+Write the ADR from the `library-first` template, at most 60 lines.
+Out of scope: Moon and Mars body-fixed axes, polar-motion models of our own, ground-station masks, the
+gravity field itself, CIP/CIO-based IERS 2010 rotation.
+"""
+accept = [
+  "docs/adr/0023-*.md exists, follows the template and is at most 60 lines",
+  "the ADR gives the exact dataset manifest entry or entries, with coverage and the behaviour outside it",
+  "a code block gives the loading signature, the ITRF93 frame constant, the rotation function and what state and transform do for the rotating frame, with units",
+  "the ADR states the accuracy budget in metres at the surface and at GEO, and the UT1 decision",
+  "the ADR decides geodetic conversion with the ellipsoid's values and source, and any crate as an exact [workspace.dependencies] line",
+  "the ADR records the prototype result against CSPICE sxform and recgeo with the largest differences",
+  "cargo xtask verify passes on task/T-0085",
+]
