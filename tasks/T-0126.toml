@@ -1,0 +1,30 @@
+title = "Drag in the scenario"
+agent = "implementer"
+owns = ["crates/apsis-io/src/scenario.rs"]
+max_lines = 100
+tests = "T-0125"
+goal = """
+Implement the scenario part of ADR 0027 (`docs/adr/0027-atmosphere-and-drag.md`: read all of it) in
+`crates/apsis-io/src/scenario.rs`, against the tests in `crates/apsis-io/tests/drag.rs`, which task T-0125
+wrote and you cannot edit; every other test passes untouched. Start your branch on those tests as the
+`worker-report` skill says. The public API is exactly the stub
+`tasks/T-0126.stub/crates/apsis-io/src/scenario.rs`, with its doc comments: `ForceTerm::Drag { model }` as
+the last variant and `AtmosphereModel`.
+
+Decided: the checks, their keys and the refusals are those listed in `tasks/T-0125.toml` under "Decided by
+the lead": follow them to the letter. The private file mirror gains `Force::Drag { model }` and the optional
+spacecraft keys `drag_coefficient` and `drag_area_m2`. Build one `apsis_core::atmosphere::Drag` per spacecraft
+from `Exponential`, the ephemeris and that spacecraft's `DragArea`, at the entry's place in the force list;
+set `SpacecraftConfig::drag`. Coverage of the Earth orientation at the start and the end is asked of the
+ephemeris as the gravity field's is. Do not touch `apsis-sim` or `snapshot::VERSION`. Keep every existing
+message and key. If a test looks wrong, report `BLOCKED` with the test name and the evidence. Run
+`cargo xtask mutants` once; probe by hand what it could not reach (each probe must pass fmt). Do not compress
+to fit `max_lines`: if clear code needs more, report the number. Run a full green `cargo xtask verify` after
+your last commit before reporting `DONE`.
+"""
+accept = [
+  "every apsis-io test passes with the T-0125 tests unmodified, and every other workspace test passes untouched",
+  "the public API of scenario.rs is exactly the stub's",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason",
+  "cargo xtask verify passes on task/T-0126, run after the last commit",
+]

@@ -1,0 +1,44 @@
+title = "Tests for drag in the scenario"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/drag.rs"]
+max_lines = 300
+goal = """
+Write the tests that define correct for the scenario part of ADR 0027
+(`docs/adr/0027-atmosphere-and-drag.md`: read all of it; its TOML example, its Refusals lines and the
+`apsis_io` line of its Rust block are the specification), which task T-0126 will implement in
+`crates/apsis-io/src/scenario.rs`. The exact API is the stub
+`tasks/T-0126.stub/crates/apsis-io/src/scenario.rs`: `ForceTerm::Drag { model }` (last variant) and
+`AtmosphereModel { Exponential }`; nothing else public changes. `SpacecraftConfig::drag` exists already
+(apsis-sim). `cargo xtask verify` compiles and lints your tests against the stub; they cannot run until
+T-0126 exists. Read ADR 0025, `crates/apsis-io/tests/{gravity,stations}.rs` (house style, helpers, the
+dataset `#[ignore]` pattern, how a scenario's run is compared with a hand-built one bit for bit) and
+`crates/apsis-core/tests/drag.rs` (how `Drag` is built).
+
+Decided by the lead, beyond the ADR:
+- The force entry is exactly `{ drag = { model = "exponential" } }`; `model` is required; an unknown model or
+  key is the format's own error (Toml or Json) naming it.
+- Refused as `ScenarioError::Invalid` at `forces[i]`: a second drag (at its own index); no `ephemeris` table;
+  a central body other than 399; the Earth orientation (`earth_bpc`) not loaded or not covering the start
+  or the end. `point_mass` is not required by drag.
+- Spacecraft keys `drag_coefficient` and `drag_area_m2`, both optional in the file. With a drag force, every
+  spacecraft must give both, finite and > 0: a missing or bad one is refused at
+  `spacecraft[n].drag_coefficient` or `spacecraft[n].drag_area_m2` (coefficient checked first). Without a
+  drag force, a spacecraft that gives either is refused at that key (the first given, coefficient first).
+- With drag, `SpacecraftConfig::drag` is `Some(DragArea { coefficient, area })` from the two keys, else `None`.
+  `Physics::forces` holds `ForceTerm::Drag { model: AtmosphereModel::Exponential }` at the entry's place;
+  `Physics::datasets` gains nothing for drag.
+- Each spacecraft's force list has its own `Drag` built from its own area; forces sum in file order.
+- No snapshot `VERSION` change here (the variant is last; `VERSION` 4 already covers the config).
+Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0125/`, never `/tmp`. A commit may add at most
+300 Rust lines. Do not trim tests or comments to fit `max_lines`: if it does not fit, report the number.
+"""
+accept = [
+  "the ADR's example (with an ephemeris table including earth_bpc) parses in TOML and JSON to equal Physics; the ForceTerm and each spacecraft's SpacecraftConfig::drag are the expected values; serde_json text of the Physics forces is pinned for a list with drag (this pins the serialised term)",
+  "without a drag force nothing changes: a scenario without it has drag None on every spacecraft and the same Physics as before",
+  "every refusal decided above has a case at its exact key, one outcome each, including zero, negative, NaN and infinite values for both spacecraft keys, the keys given without a drag force, and a second spacecraft missing them",
+  "an unknown model and an unknown key under drag are refused naming them",
+  "with data (ignored without de440s, gm_de440, pck00011, earth_bpc): a run of a two-spacecraft 300 km scenario with point mass and drag over 6 h or more, the spacecraft differing only in drag_area_m2, equals bit for bit a Run built by hand with PointMass and apsis_core::atmosphere::Drag per spacecraft; the two spacecraft end apart, and the one with the larger area is lower",
+  "with data: drag with a finite burn uses the falling mass: the run equals the hand-built one bit for bit across a burn",
+  "with data: an ephemeris table without earth_bpc refuses drag at forces[i]",
+  "cargo xtask verify passes on task/T-0125",
+]
