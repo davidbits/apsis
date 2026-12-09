@@ -1,0 +1,73 @@
+# Eclipse entries and exits, s after ET 795700800.0 (2025-03-20 TDB), Earth-centred J2000, spherical Earth 6378.1366 km, spherical Sun 695700 km (pck00011), CSPICE gfoclt, gfstol 1e-9 s; LEO 6878 km i 51.6 deg, GEO; sun apparent (LT+S) or geometric
+# tools: spiceypy 8.4.0 (CSPICE CSPICE_N0067), mpmath 1.4.1, numpy 2.5.5; command: python eclipse_reference.py <workdir>
+# de440s.bsp sha256 c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2
+# gm_de440.tpc sha256 924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140
+# pck00011.tpc sha256 3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1
+# naif0012.tls sha256 678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b
+case,sun,shadow,edge,t
+leo,apparent,umbra,entry,1760.139422655
+leo,apparent,umbra,exit,3897.357470036
+leo,apparent,umbra,entry,7437.854449034
+leo,apparent,umbra,exit,9575.074804544
+leo,apparent,umbra,entry,13115.569547892
+leo,apparent,umbra,exit,15252.791997671
+leo,apparent,umbra,entry,18793.284719944
+leo,apparent,umbra,exit,20930.509050369
+leo,apparent,umbra,entry,24470.999965668
+leo,apparent,umbra,exit,26608.225963354
+leo,apparent,umbra,entry,30148.715285540
+leo,apparent,umbra,exit,32285.942736626
+leo,apparent,umbra,entry,35826.430680037
+leo,apparent,umbra,exit,37963.659371138
+leo,apparent,umbra,entry,41504.146149635
+leo,apparent,umbra,exit,43641.375867128
+leo,apparent,umbra,entry,47181.861695290
+leo,apparent,umbra,exit,49319.092225552
+leo,apparent,umbra,entry,52859.577316999
+leo,apparent,umbra,exit,54996.808446884
+leo,apparent,umbra,entry,58537.293015718
+leo,apparent,umbra,exit,60674.524531364
+leo,apparent,umbra,entry,64215.008791924
+leo,apparent,umbra,exit,66352.240479708
+leo,apparent,umbra,entry,69892.724645853
+leo,apparent,umbra,exit,72029.956292629
+leo,apparent,umbra,entry,75570.440578222
+leo,apparent,umbra,exit,77707.671970606
+leo,apparent,umbra,entry,81248.156589746
+leo,apparent,umbra,exit,83385.387514114
+leo,apparent,penumbra,entry,1751.699009180
+leo,apparent,penumbra,exit,3905.797815561
+leo,apparent,penumbra,entry,7429.414223194
+leo,apparent,penumbra,exit,9583.514963150
+leo,apparent,penumbra,entry,13107.129506826
+leo,apparent,penumbra,exit,15261.231972456
+leo,apparent,penumbra,entry,18784.844861031
+leo,apparent,penumbra,exit,20938.948843956
+leo,apparent,penumbra,entry,24462.560285807
+leo,apparent,penumbra,exit,26616.665578127
+leo,apparent,penumbra,entry,30140.275782108
+leo,apparent,penumbra,exit,32294.382175684
+leo,apparent,penumbra,entry,35817.991350174
+leo,apparent,penumbra,exit,37972.098637342
+leo,apparent,penumbra,entry,41495.706990719
+leo,apparent,penumbra,exit,43649.814963341
+leo,apparent,penumbra,entry,47173.422704458
+leo,apparent,penumbra,exit,49327.531154394
+leo,apparent,penumbra,entry,52851.138491631
+leo,apparent,penumbra,exit,55005.247210979
+leo,apparent,penumbra,entry,58528.854352713
+leo,apparent,penumbra,exit,60682.963133812
+leo,apparent,penumbra,entry,64206.570288420
+leo,apparent,penumbra,exit,66360.678923368
+leo,apparent,penumbra,entry,69884.286299467
+leo,apparent,penumbra,exit,72038.394579887
+leo,apparent,penumbra,entry,75562.002386093
+leo,apparent,penumbra,exit,77716.110104561
+leo,apparent,penumbra,entry,81239.718548775
+leo,apparent,penumbra,exit,83393.825497389
+geo,apparent,umbra,entry,41007.211729050
+geo,apparent,umbra,exit,45055.119355917
+geo,apparent,penumbra,entry,40878.809004545
+geo,apparent,penumbra,exit,45183.520248413
+geo,geometric,umbra,entry,41008.463228941
+geo,geometric,umbra,exit,45056.382635355
