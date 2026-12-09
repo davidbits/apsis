@@ -275,6 +275,11 @@ The lead keeps this file current: update it after every merge.
   measured epochs and operations load a newer kernel. NAIF moves the file to `a_old_versions/` at each
   yearly reissue: the manifest url must follow (sha256 unchanged). Ecliptic axes stay refused.
 - T-0087: `earth_bpc` pinned in `datasets.toml` (31 MB, fetched and verified against the pin); five datasets.
+- T-0086: ADR 0024 state events and propellant in scenarios and output. A top-level optional `detectors`
+  list (schema stays 2) observing every spacecraft; `<stem>.events.csv` from every run; trajectory format
+  version 2 with `propellant_kg` at the sample epoch (readers read 2 only); `SpacecraftCheckpoint::propellant`
+  and detectors in the digest, so snapshot `VERSION` 2; a spacecraft named `events` is refused. Prototype:
+  every file byte-identical after a mid-burn resume, 56 events, mass within 1 ulp of m0 - mdot t.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -284,8 +289,12 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
   records, checkpoint).
-- T-0086 (architect): ADR 0024 state events and propellant mass in the scenario file and the CLI output
-  (the Phase 2 loose ends).
+- T-0090 (test-author), then T-0091 (implementer): propellant at each sample, `SpacecraftCheckpoint::propellant`,
+  snapshot `VERSION` 2 (ADR 0024, `apsis-sim` part); validate with `numerics-validator`.
+- To write after T-0091 and T-0089 (ADR 0024, in this order): `Shadow: Serialize` with `detectors` and
+  `Physics::detectors` in the scenario (apsis-core `event.rs`, apsis-io `scenario.rs`); trajectory version 2
+  and the events CSV (apsis-io `trajectory.rs`, with the CLI call sites since `write_csv` changes its
+  item type); the CLI writing `<stem>.events.csv`, with `--from` and `replay` over it.
 - T-0088 (test-author), then T-0089 (numerics-engineer): `FrameId::EARTH_ITRF93`, `Ephemeris::rotation`,
   ITRF93 in `state` and `transform`, `geodetic` (ADR 0023), against CSPICE `sxform`, `xf2rav`, `recgeo`.
 
