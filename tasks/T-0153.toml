@@ -8,7 +8,7 @@ owns = [
   "crates/apsis-sim/tests/snapshot.rs",
   "scenarios/constellation-profiles.toml",
 ]
-max_lines = 330
+max_lines = 520
 goal = """
 Implement ADR 0031 (`docs/adr/0031-fidelity-profiles.md`: read all of it; it is the specification, with the
 keys, the refusals and their keys, and the public types) in `crates/apsis-io/src/scenario.rs`. Step 1 is
