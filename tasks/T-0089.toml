@@ -1,0 +1,30 @@
+title = "Earth-fixed axes and geodetic coordinates"
+agent = "numerics-engineer"
+owns = ["crates/apsis-core/src/ephemeris.rs", "crates/apsis-core/src/frame.rs"]
+max_lines = 90
+tests = "T-0088"
+goal = """
+Implement ADR 0023 (`docs/adr/0023-earth-orientation.md`: read all of it; the Decision and its Rust block are the
+specification, to the letter) in `crates/apsis-core/src/{ephemeris,frame}.rs`, against the reference tests in
+`crates/apsis-core/tests/earth.rs`, which task T-0088 wrote and you cannot edit; every existing test passes
+untouched. Start your branch on those tests as the `worker-report` skill says. The public API is exactly the
+stubs `tasks/T-0089.stub/crates/apsis-core/src/{ephemeris,frame}.rs`, with their doc comments.
+
+Decided, from the ADR: `Ephemeris::load` is unchanged; a binary PCK in `kernels` is loaded by `anise` like an
+SPK. `state` and `transform` into `EARTH_ITRF93` go through `anise` (velocity relative to the rotating axes, as
+SPICE `sxform`); `rotation` returns the J2000-to-axes matrix and the angular velocity of the axes relative to
+J2000 in J2000 axes, from `anise`'s rotation and its time derivative; outside the kernel's coverage, or without
+the kernel, every ITRF93 lookup is `EphemerisError::Lookup` (never a fallback to IAU_EARTH: check that `anise`
+does not substitute one). `geodetic` uses `anise`'s `CartesianState::latlongalt` on a frame carrying the WGS 84
+ellipsoid built from the two constants (find how in `anise` 0.10.6's source in the cargo registry); no
+hand-written conversion, no new dependency. The prototype is in `/home/davidyoung/claude-scratch/apsis-T-0085/`
+(not merged; write to this repo's style). If `anise` cannot do one of these, or a reference test looks wrong,
+report `BLOCKED` with the evidence. Run `cargo xtask mutants` once; if a looping mutant interrupts it, do not
+rerun: report the mutants finished and probe the rest of your changed lines by hand.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/earth.rs passes, unmodified, and every existing test passes untouched",
+  "the public API of ephemeris.rs and frame.rs is exactly the stubs'",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0089",
+]
