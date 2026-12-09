@@ -1,0 +1,41 @@
+title = "SpacecraftConfig carries the radiation area; snapshot VERSION 5"
+agent = "mechanic"
+owns = [
+  "crates/apsis-sim/src/world.rs",
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/tests/*.rs",
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/tests/*.rs",
+]
+max_lines = 50
+goal = """
+ADR 0028 (`docs/adr/0028-solar-radiation-pressure.md`) puts what a spacecraft presents to sunlight in its
+configuration, beside `drag`. Make exactly this change, with no behaviour beyond it (commit c0f8a3a-style
+precedent: `git log --grep "carry the drag area"` shows the same change for drag):
+1. `crates/apsis-sim/src/world.rs`: `SpacecraftConfig` gains a last field
+   `/// What the spacecraft presents to sunlight; `None` when no radiation pressure acts on it (ADR 0028).`
+   `pub radiation: Option<apsis_core::radiation::RadiationArea>,` (import the type as the file imports
+   `DragArea`).
+2. Every `SpacecraftConfig { .. }` literal in the workspace gains `radiation: None` after `drag` (find them
+   with grep in `crates/apsis-sim/src`, `crates/apsis-sim/tests`, `crates/apsis-io/src/scenario.rs` and
+   `crates/apsis-io/tests`; change nothing else in those files).
+3. The plan's encoding changes, so `crates/apsis-sim/src/snapshot.rs` gets `pub const VERSION: u16 = 5;`, and
+   the pinned byte literal of the unit test `the_bytes_of_a_fixed_snapshot_are_pinned` changes: run the gate,
+   read the failure, and set the literal to the bytes it prints. Only the version bytes, the one added byte
+   per spacecraft for the `None`, and the trailing checksum or digest bytes may differ: check that by
+   comparing old and new and say so in the report. In `crates/apsis-sim/tests/snapshot.rs` the test that
+   asserts `VERSION` is 4 and refuses versions 1, 2 and 3 asserts 5 and refuses 1 to 4, each with its number.
+4. Any other pinned text or digest in the tests you own that the new field changes (a serde_json text of a
+   `SpacecraftConfig` or a plan, a header digest): update the literal to what the gate prints, and list each
+   in the report.
+If a test in a file you do not own fails, report `BLOCKED` with its name and do not edit it.
+Commit as `feat(apsis-sim)!: carry the radiation area in the spacecraft config` with a body line stating the
+snapshot version; one commit unless the 300-line limit forces a split. Run a full green `cargo xtask verify`
+after the last commit. If it does not fit `max_lines`, report the number.
+"""
+accept = [
+  "SpacecraftConfig has the radiation field last, every literal sets radiation: None, and no other behaviour changes",
+  "snapshot::VERSION is 5; versions 1 to 4 are refused by number; the pinned literal differs only as stated",
+  "cargo xtask verify passes on task/T-0135, run after the last commit",
+]
