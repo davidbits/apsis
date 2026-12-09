@@ -16,6 +16,7 @@
 
 pub mod elements;
 pub mod ephemeris;
+pub mod event;
 pub mod force;
 pub mod frame;
 pub mod kepler;
