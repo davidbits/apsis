@@ -441,7 +441,15 @@ extended-precision reference on the pinned DE440 kernel.
 
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
-- T-0130 (architect): ADR 0029, NRLMSISE-00 and space-weather data.
+- ADR 0029 (T-0130, merged): NRLMSISE-00 through `nrlmsise00` =0.2.0 (MIT; new crate, one author: the pin
+  and the 17 published cases guard it), CelesTrak `SW-All.txt` pinned as a Wayback capture (usable to
+  2026-10-25; later epochs need constants or a re-pin), 3-hourly ap, `Weather::{Constant, Record}`,
+  snapshot `VERSION` 6 by the ADR (numbers by merge order). Not measured: the 300 km day against Orekit.
+  Tasks, in order: T-0134 (mechanic) pins the dataset; then `SpaceWeather::read_cssi`, `drivers` and
+  `time::utc_day` (pair; needs `lib.rs`, held by T-0122); then `Nrlmsise00` (pair; first use of the crate:
+  owns the root `Cargo.toml`); then the scenario keys; then a shipped scenario. Split generators and
+  fixtures from tests where Orekit is the reference. Lesson: T-0130 overran 80 turns with the prototype
+  capped at two cases: give measurement and write-up to separate tasks.
 - ADR 0030 (T-0131, merged): station masks (azimuth table, linear, wrapping) and availability (UTC windows in
   the detector's value: events are contacts). T-0132 (tests), then T-0133 (numerics-engineer): the
   `apsis_core` part and the three call sites; stubs for `access.rs`, the bench and `scenario.rs`. Next task:
