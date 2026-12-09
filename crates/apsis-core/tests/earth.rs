@@ -12,15 +12,16 @@ const ITRF93: FrameId = FrameId::EARTH_ITRF93;
 /// Coverage of the pinned BPC, s past J2000 ET (CSPICE `pckcov`; ADR 0023: 1962-01-20 and 2126-11-03).
 const VALID_FROM: f64 = -1197547158.8155186;
 const VALID_TO: f64 = 4002609669.1825094;
-/// Start of the ground track, 2025-06-01T12:00:00 TDB.
-const TRACK_START: f64 = 802051200.0;
-/// ADR 0023 prototype against CSPICE: 3.9e-14 relative on positions, 1.6e-10 m/s (2e-14 relative) on velocities,
-/// from the 3.8e-14 matrix difference times r. 1e-12 is 25 times the position and 50 times the velocity
-/// difference, and it is 7 micrometres in LEO and 4e-5 m at GEO: far below the 1 m the milestone needs, far above
-/// round-off. A 0.9 s UT1 - UTC error or a wrong sign of w x r is 1e-5 and 1e-1 relative.
+const TRACK_START: f64 = 802051200.0; // 2025-06-01T12:00:00 TDB
+/// ADR 0023 prototype against CSPICE: 3.9e-14 relative on positions (1.6e-6 m at GEO, 4.2e7 m; LEO 2.6e-7 m) and
+/// 1.6e-10 m/s on GEO velocities: the matrix error times the ~3 km/s of cancelling terms (w x r), which does not
+/// shrink with the 0.02 m/s ITRF93 speed. Velocities are scaled by max(speed, [`OMEGA`] r): 3.1 km/s at GEO,
+/// 7 km/s in LEO, 28 km/s at the Moon. 1e-12 allows 6.9e-6 m (LEO) and 4.2e-5 m (GEO), 26 times the position
+/// error in each (GEO measured, LEO derived), and 3e-9 m/s at GEO, 19 times the velocity error; a 0.9 s UT1 error is 1e-5.
 const REL: f64 = 1e-12;
-/// Back and forth through an orthonormal matrix and its transpose: a few ulps; 1e-13 leaves ten times the
-/// 1e-14 orthonormality bound.
+/// Earth's rotation rate, rad/s (IERS 2010).
+const OMEGA: f64 = 7.292115e-5;
+/// A few ulps through an orthonormal matrix and its transpose; ten times the 1e-14 orthonormality bound.
 const ROUND_TRIP: f64 = 1e-13;
 
 fn var(name: &str) -> String {
@@ -53,11 +54,12 @@ fn state(frame: FrameId, et: f64, y: &[f64]) -> CartesianState {
     CartesianState { epoch: epoch(et), frame, position: v3(&y[..3]), velocity: v3(&y[3..]) }
 }
 
-/// Position and velocity differences of `got` from `want` are within `rel` of the norms of `want`.
+/// Differences are within `rel` of the position norm and of the velocity scale (see [`REL`]).
 fn assert_state_close(got: &CartesianState, want: &CartesianState, rel: f64) {
     let (dp, dv) = (got.position - want.position, got.velocity - want.velocity);
     assert!(dp.norm() <= rel * want.position.norm(), "position {dp:?} at {}", want.epoch);
-    assert!(dv.norm() <= rel * want.velocity.norm(), "velocity {dv:?} at {}", want.epoch);
+    let scale = want.velocity.norm().max(OMEGA * want.position.norm());
+    assert!(dv.norm() <= rel * scale, "velocity {dv:?} at {}", want.epoch);
 }
 
 /// (J2000 state, CSPICE ITRF93 state) of each fixture row.
@@ -196,10 +198,10 @@ fn geodetic_matches_recgeo_with_longitude_in_minus_pi_to_pi() {
     for r in &data {
         let got = geodetic(&v3(&r[..3]));
         // Prototype 9.9e-16 rad and 1.9e-9 m. 1e-13 rad is 100 times that (6e-7 m on the surface) and a
-        // spherical Earth is 3e-3 rad off; 1e-7 m is 50 times the height, 14 ulp at GEO radius.
+        // spherical Earth is 3e-3 rad off; 1e-7 m is 50 times the height, 14 ulp at GEO.
+        // The longitude is arbitrary on the polar axis.
         assert!((got.latitude - r[3]).abs() <= 1e-13, "latitude {got:?} for {r:?}");
         assert!((got.height - r[5]).abs() <= 1e-7, "height {got:?} for {r:?}");
-        // On the polar axis the longitude is arbitrary.
         if r[0].hypot(r[1]) > 0.0 {
             assert!((got.longitude - r[4]).abs() <= 1e-13, "longitude {got:?} for {r:?}");
         }
