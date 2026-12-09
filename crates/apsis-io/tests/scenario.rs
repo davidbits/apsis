@@ -527,7 +527,7 @@ fn physics_ignores_everything_but_the_forces_and_the_central_body_mu() {
         edited(&[("\"leo\"", "\"other\"")]),
         edited(&[("dry_mass_kg = 500.0", "dry_mass_kg = 600.0")]),
         edited(&[("[0.0, 10.0, 0.0]", "[0.0, 20.0, 0.0]")]),
-        edited(&[("duration_s = 86400.0", "duration_s = 3600.0")]),
+        edited(&[("duration_s = 86400.0", "duration_s = 43200.0")]),
     ];
     assert!(same.iter().all(|text| physics(&ok(text)) == leo));
     let other_mu = edited(&[("mu_m3_s2 = 3.986004418e14", "mu_m3_s2 = 3.9e14")]);
