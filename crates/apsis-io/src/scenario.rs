@@ -555,9 +555,9 @@ fn drag_areas(
         return Ok(vec![None; f.spacecraft.len()]);
     };
     let key = format!("forces[{i}]");
-    let e = ephemeris.ok_or_else(|| invalid(&key, "needs an ephemeris"))?;
-    // ITRF93 (3000) turns the atmosphere with the Earth.
-    let covered = [start, end].iter().all(|&at| e.rotation(3000, at).is_ok());
+    // ITRF93 (3000) turns the atmosphere with the Earth; `build` refuses a missing ephemeris.
+    let covered =
+        ephemeris.is_none_or(|e| [start, end].iter().all(|&at| e.rotation(3000, at).is_ok()));
     check(frame.centre == 399 && covered, &key, "needs Earth, with ITRF93 over the run")?;
     (f.spacecraft.iter().enumerate())
         .map(|(n, s)| {
