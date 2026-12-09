@@ -1,50 +1,45 @@
-//! Versioned TOML scenario loading (ADR 0009): a private serde mirror of the file, checked into `apsis-core` types.
+//! Versioned scenario loading from TOML or JSON (ADR 0009, 0020): a private serde mirror of the file, checked
+//! and built into the `Plan` and forces of a run.
 
 use crate::dataset::{self, DatasetError};
 use apsis_core::elements::{KeplerianElements, to_cartesian};
-use apsis_core::force::{ForceModel, PointMass};
+use apsis_core::ephemeris::{Ephemeris, EphemerisError};
+use apsis_core::force::{ForceModel, PointMass, ThirdBody};
 use apsis_core::frame::FrameId;
-use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
+use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method, Propagator};
 use apsis_core::state::CartesianState;
 use apsis_core::time::{TimeError, parse_utc};
+use apsis_sim::run::{Plan, Run, RunError};
+use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
-use serde::Deserialize;
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::{fs, io};
+use serde::{Deserialize, de::DeserializeOwned};
+use std::{fs, io, path::Path, path::PathBuf, sync::Arc};
 
 /// The only schema version this build reads.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
-/// A validated scenario, in `apsis-core` types.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Scenario {
-    /// State at the start: epoch in ET, frame `FrameId { central_body.naif_id, frame_orientation }`.
-    pub initial: CartesianState,
-    /// Gravitational parameter of the central body, m^3/s^2.
-    pub mu: f64,
-    /// Force models, in file order.
-    pub forces: Vec<Force>,
-    /// Integration method and limits.
-    pub integrator: Integrator,
-    /// Length of the run, ET seconds.
-    pub duration: Duration,
-    /// Interval between output samples.
-    pub output_step: Duration,
-    /// Impulsive maneuvers, in file order.
-    pub maneuvers: Vec<ImpulsiveManeuver>,
-    /// Datasets by manifest name, sorted by name, each a path verified by `dataset::locate`.
-    pub datasets: BTreeMap<String, PathBuf>,
+/// The text format of a scenario.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// A `.toml` file.
+    Toml,
+    /// A `.json` file with the same keys.
+    Json,
 }
 
-/// A force model a scenario can name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Force {
-    /// Point-mass gravity of the central body.
-    PointMass,
+/// A validated scenario, ready for `Run::new(plan, &forces)`.
+pub struct Scenario {
+    /// The world at the start (`spacecraft[i]` is `SpacecraftId(i)`), the end, the output interval, the
+    /// integrator and every maneuver and burn as an event.
+    pub plan: Plan,
+    /// Force models per spacecraft, each the file's `forces` in order.
+    pub forces: Vec<Vec<Box<dyn ForceModel>>>,
+    /// Gravitational parameter of the central body, m^3/s^2: from the ephemeris when the file names one,
+    /// else `central_body.mu_m3_s2`; `None` for a centre without one.
+    pub mu: Option<f64>,
 }
 
 /// Why a scenario cannot be loaded.
@@ -58,9 +53,15 @@ pub enum ScenarioError {
         /// The read error.
         source: io::Error,
     },
-    /// Syntax error, or an unknown, missing or mistyped key, with line and column.
+    /// The file extension is neither `.toml` nor `.json`.
+    #[error("{}: the scenario extension must be .toml or .json", .0.display())]
+    Extension(PathBuf),
+    /// TOML syntax error, or an unknown, missing or mistyped key, with line and column.
     #[error(transparent)]
     Toml(#[from] toml::de::Error),
+    /// JSON syntax error, or an unknown, missing or mistyped key, with line and column.
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
     /// The file declares a schema this build does not read.
     #[error("schema {found} is not supported: this build reads schema {SCHEMA}")]
     Version {
@@ -70,7 +71,7 @@ pub enum ScenarioError {
     /// An epoch `time::parse_utc` refuses.
     #[error("{key}: {source}")]
     Time {
-        /// The offending key, for example `maneuvers[0].epoch_utc`.
+        /// The offending key, for example `spacecraft[0].maneuvers[0].epoch_utc`.
         key: String,
         /// The parser's error.
         source: TimeError,
@@ -78,25 +79,20 @@ pub enum ScenarioError {
     /// A value that parses but is physically or numerically unusable.
     #[error("{key}: {reason}")]
     Invalid {
-        /// The offending key.
+        /// The offending key, for example `spacecraft[1].dry_mass_kg` or `forces[2]`.
         key: String,
         /// What is wrong with it.
         reason: &'static str,
     },
-    /// A dataset `dataset::locate` refuses.
+    /// A dataset `dataset::locate` refuses: unknown, missing from the cache or mismatched.
     #[error(transparent)]
     Dataset(#[from] DatasetError),
-}
-
-impl Scenario {
-    /// The force models of `forces`, in order; `PointMass` uses `mu`.
-    #[must_use]
-    pub fn force_models(&self) -> Vec<Box<dyn ForceModel>> {
-        self.forces
-            .iter()
-            .map(|Force::PointMass| Box::new(PointMass { mu: self.mu }) as _)
-            .collect()
-    }
+    /// The kernels the file names do not load.
+    #[error(transparent)]
+    Ephemeris(#[from] EphemerisError),
+    /// The plan is one `Run::new` refuses.
+    #[error(transparent)]
+    Run(#[from] RunError),
 }
 
 #[derive(Deserialize)]
@@ -113,21 +109,33 @@ struct File {
     duration_s: f64,
     output_step_s: f64,
     frame_orientation: i32,
-    forces: Vec<Force>,
-    #[serde(default)]
-    datasets: Vec<String>,
     central_body: CentralBody,
+    forces: Vec<Force>,
+    ephemeris: Option<EphemerisSpec>,
     integrator: IntegratorSpec,
-    initial_state: InitialState,
-    #[serde(default)]
-    maneuvers: Vec<Maneuver>,
+    spacecraft: Vec<Spacecraft>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CentralBody {
     naif_id: i32,
-    mu_m3_s2: f64,
+    mu_m3_s2: Option<f64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Force {
+    PointMass,
+    ThirdBody(i32),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EphemerisSpec {
+    kernels: Vec<String>,
+    gm: String,
+    pck: String,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +144,19 @@ enum IntegratorSpec {
     Rk4 { step_s: f64 },
     Dopri5 { rtol: f64, atol: f64, max_steps: usize },
     Dop853 { rtol: f64, atol: f64, max_steps: usize },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Spacecraft {
+    name: String,
+    dry_mass_kg: f64,
+    propellant_mass_kg: f64,
+    initial_state: InitialState,
+    #[serde(default)]
+    maneuvers: Vec<Maneuver>,
+    #[serde(default)]
+    burns: Vec<Burn>,
 }
 
 #[derive(Deserialize)]
@@ -163,6 +184,17 @@ struct Maneuver {
     #[serde(with = "AxesDef")]
     axes: Axes,
     delta_v_m_s: Vector3<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Burn {
+    start_utc: String,
+    duration_s: f64,
+    #[serde(with = "AxesDef")]
+    axes: Axes,
+    thrust_n: Vector3<f64>,
+    isp_s: f64,
 }
 
 #[derive(Deserialize)]
@@ -195,19 +227,35 @@ impl IntegratorSpec {
 
 type Res<T> = Result<T, ScenarioError>;
 
-fn check(ok: bool, key: &str, reason: &'static str) -> Res<()> {
-    if ok { Ok(()) } else { Err(ScenarioError::Invalid { key: key.to_owned(), reason }) }
+fn invalid(key: impl Into<String>, reason: &'static str) -> ScenarioError {
+    ScenarioError::Invalid { key: key.into(), reason }
+}
+
+fn check(ok: bool, key: impl Into<String>, reason: &'static str) -> Res<()> {
+    if ok { Ok(()) } else { Err(invalid(key, reason)) }
 }
 
 fn positive(x: f64) -> bool {
     x.is_finite() && x > 0.0
 }
 
-fn initial(s: InitialState, mu: f64, epoch: Epoch, frame: FrameId) -> Res<CartesianState> {
-    let bad = |key: &str, ok, why| check(ok, &format!("initial_state.{key}"), why);
+fn utc(key: String, text: &str) -> Res<Epoch> {
+    parse_utc(text).map_err(|source| ScenarioError::Time { key, source })
+}
+
+fn initial(
+    s: InitialState,
+    mu: Option<f64>,
+    epoch: Epoch,
+    frame: FrameId,
+    at: &str,
+) -> Res<CartesianState> {
+    let bad = |key: &str, ok, why| check(ok, format!("{at}.initial_state.{key}"), why);
     let (position, velocity) = match s {
         InitialState::Cartesian { position_m, velocity_m_s } => (position_m, velocity_m_s),
         InitialState::Keplerian(k) => {
+            let mu =
+                mu.ok_or_else(|| invalid(format!("{at}.initial_state.keplerian"), "needs a GM"))?;
             let (a, e, i) = (k.semi_major_axis_m, k.eccentricity, k.inclination_deg);
             let ecc = e.is_finite() && e >= 0.0 && e.total_cmp(&1.0).is_ne();
             bad("keplerian.eccentricity", ecc, "must be finite, >= 0, not 1")?;
@@ -235,64 +283,150 @@ fn initial(s: InitialState, mu: f64, epoch: Epoch, frame: FrameId) -> Res<Cartes
     Ok(CartesianState { epoch, frame, position, velocity })
 }
 
-/// Parses and validates scenario text.
-pub fn parse(text: &str) -> Result<Scenario, ScenarioError> {
-    let found = toml::from_str::<Header>(text)?.schema;
-    if found != SCHEMA {
-        return Err(ScenarioError::Version { found });
-    }
-    let f: File = toml::from_str(text)?;
-    let utc = |key: String, text: &str| {
-        parse_utc(text).map_err(|source| ScenarioError::Time { key, source })
-    };
-    let epoch = utc("epoch_utc".into(), &f.epoch_utc)?;
-    let burns = (f.maneuvers.iter().enumerate())
-        .map(|(i, m)| utc(format!("maneuvers[{i}].epoch_utc"), &m.epoch_utc))
-        .collect::<Result<Vec<_>, _>>()?;
-    let (mu, duration_s, step_s) = (f.central_body.mu_m3_s2, f.duration_s, f.output_step_s);
-    check(positive(duration_s), "duration_s", "must be finite and positive")?;
-    check(positive(mu), "central_body.mu_m3_s2", "must be finite and positive")?;
-    check(step_s > 0.0 && step_s <= duration_s, "output_step_s", "must be in (0, duration_s]")?;
-    // A point mass needs an inertial frame; NAIF id 1 is J2000.
-    check(f.frame_orientation == 1, "frame_orientation", "must be 1 (J2000)")?;
-    let frame = FrameId { centre: f.central_body.naif_id, orientation: f.frame_orientation };
-    let initial = initial(f.initial_state, mu, epoch, frame)?;
-    let (integrator, bad) = f.integrator.parts();
-    let models: [Box<dyn ForceModel>; 1] = [Box::new(PointMass { mu })];
-    let valid = Propagator::new(&initial, 1.0, None, &models, &integrator, duration_s).is_ok();
-    check(valid, &format!("integrator.{bad}"), "invalid integrator configuration")?;
-    let repeated = f.forces.iter().enumerate().any(|(i, x)| f.forces[..i].contains(x));
-    check(!repeated, "forces", "must not repeat a force")?;
-    let duration = Duration::from_seconds(duration_s);
-    for (i, m) in f.maneuvers.iter().enumerate() {
-        let finite = m.delta_v_m_s.norm().is_finite();
-        check(finite, &format!("maneuvers[{i}].delta_v_m_s"), "must be finite")?;
-    }
-    let window = initial.epoch..=initial.epoch + duration;
-    let maneuvers = (f.maneuvers.into_iter().zip(burns).enumerate())
-        .map(|(i, (m, epoch))| {
-            let inside = window.contains(&epoch);
-            check(inside, &format!("maneuvers[{i}].epoch_utc"), "is outside the run")?;
-            Ok(ImpulsiveManeuver { epoch, delta_v: m.delta_v_m_s, axes: m.axes })
-        })
-        .collect::<Result<_, ScenarioError>>()?;
-    let datasets = (f.datasets.into_iter())
-        .map(|name| dataset::locate(&name).map(|path| (name, path)))
-        .collect::<Result<_, _>>()?;
-    Ok(Scenario {
-        initial,
-        mu,
-        forces: f.forces,
-        integrator,
-        duration,
-        output_step: Duration::from_seconds(step_s),
-        maneuvers,
-        datasets,
+fn de<T: DeserializeOwned>(text: &str, format: Format) -> Res<T> {
+    Ok(match format {
+        Format::Toml => toml::from_str(text)?,
+        Format::Json => serde_json::from_str(text)?,
     })
 }
 
-/// Reads, parses and validates a scenario file.
+/// The maneuvers and burns of spacecraft `n` as events, each inside the run `[start, end]`.
+fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
+    let id = SpacecraftId(u32::try_from(n).map_err(|_| RunError::InvalidPlan)?);
+    let inside = |from: Epoch, to: Epoch| run.0 <= from && to <= run.1;
+    let mut events = vec![];
+    for (i, m) in s.maneuvers.iter().enumerate() {
+        let key = format!("spacecraft[{n}].maneuvers[{i}]");
+        let epoch = utc(format!("{key}.epoch_utc"), &m.epoch_utc)?;
+        check(m.delta_v_m_s.norm().is_finite(), format!("{key}.delta_v_m_s"), "must be finite")?;
+        check(inside(epoch, epoch), format!("{key}.epoch_utc"), "is outside the run")?;
+        let maneuver = ImpulsiveManeuver { epoch, delta_v: m.delta_v_m_s, axes: m.axes };
+        events.push(Event::Maneuver(id, maneuver));
+    }
+    let mut burns: Vec<(Epoch, Epoch)> = vec![];
+    for (i, b) in s.burns.iter().enumerate() {
+        let key = format!("spacecraft[{n}].burns[{i}]");
+        let start = utc(format!("{key}.start_utc"), &b.start_utc)?;
+        check(positive(b.duration_s), format!("{key}.duration_s"), "must be finite and positive")?;
+        check(positive(b.isp_s), format!("{key}.isp_s"), "must be finite and positive")?;
+        check(positive(b.thrust_n.norm()), format!("{key}.thrust_n"), "must be finite, nonzero")?;
+        let duration = Duration::from_seconds(b.duration_s);
+        let stop = start + duration;
+        check(inside(start, stop), &key, "is outside the run")?;
+        check(
+            burns.iter().all(|&(a, z)| z <= start || stop <= a),
+            &key,
+            "overlaps an earlier burn",
+        )?;
+        burns.push((start, stop));
+        let thrust = Thrust { force: b.thrust_n, isp: b.isp_s, axes: b.axes };
+        events.push(Event::Burn(id, FiniteBurn { start, duration, thrust }));
+    }
+    Ok(events)
+}
+
+fn load_ephemeris(e: &EphemerisSpec) -> Res<Arc<Ephemeris>> {
+    let kernels = e.kernels.iter().map(|k| dataset::locate(k)).collect::<Result<Vec<_>, _>>()?;
+    let kernels: Vec<_> = kernels.iter().map(PathBuf::as_path).collect();
+    let load = Ephemeris::load(&kernels, &dataset::locate(&e.gm)?, &dataset::locate(&e.pck)?);
+    Ok(Arc::new(load?))
+}
+
+/// Spacecraft `n`, checked against the `taken` names before it, as its config, start state and events.
+fn spacecraft(
+    s: Spacecraft,
+    n: usize,
+    taken: &[SpacecraftConfig],
+    (mu, frame, start, end): (Option<f64>, FrameId, Epoch, Epoch),
+) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
+    let key = format!("spacecraft[{n}]");
+    let chars = s.name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
+    let new = taken.iter().all(|c| c.name != s.name);
+    let name = "must be unique, of [A-Za-z0-9_-]";
+    check(chars && new && !s.name.is_empty(), format!("{key}.name"), name)?;
+    let mass = "must be finite and positive";
+    check(positive(s.dry_mass_kg), format!("{key}.dry_mass_kg"), mass)?;
+    let propellant_mass = s.propellant_mass_kg;
+    let usable = propellant_mass.is_finite() && propellant_mass >= 0.0;
+    check(usable, format!("{key}.propellant_mass_kg"), "must be finite, >= 0")?;
+    let events = events(&s, n, (start, end))?;
+    let orbit = initial(s.initial_state, mu, start, frame, &key)?;
+    let config = SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg };
+    Ok((config, SpacecraftState { orbit, propellant_mass }, events))
+}
+
+/// Parses and validates scenario text, and builds its plan and forces.
+pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
+    let found = de::<Header>(text, format)?.schema;
+    if found != SCHEMA {
+        return Err(ScenarioError::Version { found });
+    }
+    let f: File = de(text, format)?;
+    let start = utc("epoch_utc".into(), &f.epoch_utc)?;
+    let (duration_s, step_s) = (f.duration_s, f.output_step_s);
+    check(positive(duration_s), "duration_s", "must be finite and positive")?;
+    check(step_s > 0.0 && step_s <= duration_s, "output_step_s", "must be in (0, duration_s]")?;
+    // A point mass needs an inertial frame; NAIF id 1 is J2000.
+    check(f.frame_orientation == 1, "frame_orientation", "must be 1 (J2000)")?;
+    check(!f.spacecraft.is_empty(), "spacecraft", "must name at least one spacecraft")?;
+    let repeated = f.forces.iter().enumerate().any(|(i, x)| f.forces[..i].contains(x));
+    check(!repeated, "forces", "must not repeat a force")?;
+    let frame = FrameId { centre: f.central_body.naif_id, orientation: f.frame_orientation };
+    for (i, force) in f.forces.iter().enumerate() {
+        check(*force != Force::ThirdBody(frame.centre), format!("forces[{i}]"), "is the centre")?;
+    }
+    let (given, key) = (f.central_body.mu_m3_s2, "central_body.mu_m3_s2");
+    check(given.is_none_or(positive), key, "must be finite and positive")?;
+    check(f.ephemeris.is_none() || given.is_none(), key, "is set by the ephemeris GM")?;
+    let ephemeris = f.ephemeris.as_ref().map(load_ephemeris).transpose()?;
+    let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
+    let end = start + Duration::from_seconds(duration_s);
+    let model = |i, force| -> Res<Box<dyn ForceModel>> {
+        let key = format!("forces[{i}]");
+        Ok(match (force, &ephemeris) {
+            (Force::PointMass, _) => Box::new(PointMass {
+                mu: mu.ok_or_else(|| invalid(key, "the central body has no GM"))?,
+            }),
+            (Force::ThirdBody(body), Some(e)) => {
+                let covered = [start, end].iter().all(|&at| e.state(body, frame, at).is_ok());
+                check(covered, key, "is not covered by the ephemeris")?;
+                Box::new(ThirdBody::new(Arc::clone(e), body)?)
+            }
+            (Force::ThirdBody(_), None) => return Err(invalid(key, "needs an ephemeris")),
+        })
+    };
+    let forces = (f.spacecraft.iter())
+        .map(|_| f.forces.iter().enumerate().map(|(i, &force)| model(i, force)).collect())
+        .collect::<Res<Vec<Vec<_>>>>()?;
+    let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
+    for (n, s) in f.spacecraft.into_iter().enumerate() {
+        let (c, state, events) = spacecraft(s, n, &config, (mu, frame, start, end))?;
+        config.push(c);
+        states.push(state);
+        schedule.extend(events);
+    }
+    let (integrator, bad) = f.integrator.parts();
+    let valid = Propagator::new(&states[0].orbit, 1.0, None, &forces[0], &integrator, duration_s);
+    check(valid.is_ok(), format!("integrator.{bad}"), "invalid integrator configuration")?;
+    let world = World::new(config.into(), WorldState { spacecraft: states });
+    let plan = Plan {
+        world: world.map_err(|_| RunError::InvalidPlan)?,
+        end,
+        output: Duration::from_seconds(step_s),
+        integrator,
+        schedule: Schedule::new(schedule),
+    };
+    Run::new(plan.clone(), &forces)?;
+    Ok(Scenario { plan, forces, mu })
+}
+
+/// Reads, parses and validates a scenario file: `.toml` or `.json`.
 pub fn load(path: &Path) -> Result<Scenario, ScenarioError> {
+    let format = match path.extension().and_then(|e| e.to_str()) {
+        Some("toml") => Format::Toml,
+        Some("json") => Format::Json,
+        _ => return Err(ScenarioError::Extension(path.to_owned())),
+    };
     let io = |source| ScenarioError::Io { path: path.to_owned(), source };
-    parse(&fs::read_to_string(path).map_err(io)?)
+    parse(&fs::read_to_string(path).map_err(io)?, format)
 }

@@ -22,6 +22,7 @@ nalgebra = { version = "=0.35.0", features = ["serde-serialize"] }
 proptest = "=1.12.0"
 postcard = { version = "=1.2.0", default-features = false, features = ["use-std"] }
 serde = { version = "=1.0.229", features = ["derive", "rc"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
 thiserror = "=2.0.21"
 toml = "=1.2.3"
