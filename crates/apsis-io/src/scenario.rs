@@ -12,6 +12,7 @@ use apsis_core::frame::{FrameId, Geodetic};
 use apsis_core::gravity::{GravityError, GravityField, Harmonics};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{EventFunction, Integrator, Method, Propagator};
+use apsis_core::radiation::{RadiationArea, SolarRadiation};
 use apsis_core::state::CartesianState;
 use apsis_core::time::{TimeError, parse_utc};
 use apsis_sim::run::{Detector, Plan, Run, RunError};
@@ -119,6 +120,9 @@ pub enum ForceTerm {
         /// The density model.
         model: AtmosphereModel,
     },
+    /// Solar radiation pressure on every spacecraft, each with its own `SpacecraftConfig::radiation`
+    /// (ADR 0028).
+    SolarRadiation,
 }
 
 /// The atmospheric density model of a scenario's drag force: the `model` key, in snake case.
@@ -221,6 +225,7 @@ enum Force {
     ThirdBody(i32),
     GravityField { degree: usize, order: Option<usize> },
     Drag { model: AtmosphereModel },
+    SolarRadiation,
 }
 
 #[derive(Deserialize)]
@@ -291,6 +296,8 @@ struct Spacecraft {
     burns: Vec<Burn>,
     drag_coefficient: Option<f64>,
     drag_area_m2: Option<f64>,
+    radiation_coefficient: Option<f64>,
+    radiation_area_m2: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -360,6 +367,7 @@ impl IntegratorSpec {
 }
 
 type Res<T> = Result<T, ScenarioError>;
+type Keys = [(&'static str, Option<f64>); 2];
 
 fn invalid(key: impl Into<String>, reason: &'static str) -> ScenarioError {
     ScenarioError::Invalid { key: key.into(), reason }
@@ -475,8 +483,8 @@ fn spacecraft(
     s: Spacecraft,
     n: usize,
     taken: &[SpacecraftConfig],
-    drag: Option<DragArea>,
-    (mu, frame, start, end): (Option<f64>, FrameId, Epoch, Epoch),
+    (drags, radiations): (&[DragArea], &[RadiationArea]),
+    (mu, frame, (start, end)): (Option<f64>, FrameId, (Epoch, Epoch)),
 ) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
     let key = format!("spacecraft[{n}]");
     let new = taken.iter().all(|c| c.name != s.name) && s.name != "events";
@@ -489,7 +497,8 @@ fn spacecraft(
     check(usable, format!("{key}.propellant_mass_kg"), "must be finite, >= 0")?;
     let events = events(&s, n, (start, end))?;
     let orbit = initial(s.initial_state, mu, start, frame, &key)?;
-    let config = SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg, drag, radiation: None };
+    let (drag, radiation) = (drags.get(n).copied(), radiations.get(n).copied());
+    let config = SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg, drag, radiation };
     Ok((config, SpacecraftState { orbit, propellant_mass }, events))
 }
 
@@ -530,35 +539,30 @@ fn harmonics(
     Ok(Some((term, h, Arc::clone(e))))
 }
 
-/// Each spacecraft's `DragArea` from its keys, checked against ADR 0027 with the file's one `drag` force; none without it.
-fn drag_areas(
+/// Each spacecraft's area keys against the file's one force (ADR 0027, 0028); `on_force` checks its needs.
+fn areas<T>(
     f: &File,
-    ephemeris: Option<&Arc<Ephemeris>>,
-    frame: FrameId,
-    (start, end): (Epoch, Epoch),
-) -> Res<Vec<DragArea>> {
-    let mut drags = (f.forces.iter().enumerate()).filter(|(_, x)| matches!(x, Force::Drag { .. }));
-    let first = drags.next().map(|(i, _)| i);
-    if let Some((j, _)) = drags.next() {
-        return Err(invalid(format!("forces[{j}]"), "repeats the drag"));
+    (repeats, needs): (&'static str, &'static str),
+    is: fn(&Force) -> bool,
+    keys: fn(&Spacecraft) -> Keys,
+    make: fn(f64, f64) -> T,
+    on_force: impl FnOnce(usize) -> Res<()>,
+) -> Res<Vec<T>> {
+    let mut forces = f.forces.iter().enumerate().filter(|(_, x)| is(x));
+    let first = forces.next().map(|(i, _)| i);
+    if let Some((j, _)) = forces.next() {
+        return Err(invalid(format!("forces[{j}]"), repeats));
     }
-    let given = |n, s: &Spacecraft| {
-        let keys = [("drag_coefficient", s.drag_coefficient), ("drag_area_m2", s.drag_area_m2)];
-        keys.map(|(k, v)| (format!("spacecraft[{n}].{k}"), v))
-    };
+    let given = |n, s: &Spacecraft| keys(s).map(|(k, v)| (format!("spacecraft[{n}].{k}"), v));
     let Some(i) = first else {
         for (n, s) in f.spacecraft.iter().enumerate() {
             if let Some((key, _)) = given(n, s).into_iter().find(|k| k.1.is_some()) {
-                return Err(invalid(key, "needs a drag force"));
+                return Err(invalid(key, needs));
             }
         }
         return Ok(vec![]);
     };
-    let key = format!("forces[{i}]");
-    // ITRF93 (3000) turns the atmosphere with the Earth; `build` refuses a missing ephemeris.
-    let covered =
-        ephemeris.is_none_or(|e| [start, end].iter().all(|&at| e.rotation(3000, at).is_ok()));
-    check(frame.centre == 399 && covered, &key, "needs Earth, with ITRF93 over the run")?;
+    on_force(i)?;
     (f.spacecraft.iter().enumerate())
         .map(|(n, s)| {
             let [(ck, c), (ak, a)] = given(n, s);
@@ -566,10 +570,59 @@ fn drag_areas(
                 let ok = v.filter(|&x| positive(x));
                 ok.ok_or_else(|| invalid(key, "must be finite and positive"))
             };
-            let (coefficient, area) = (need(ck, c)?, need(ak, a)?);
-            Ok(DragArea { coefficient, area })
+            Ok(make(need(ck, c)?, need(ak, a)?))
         })
         .collect()
+}
+
+fn drag_areas(
+    f: &File,
+    ephemeris: Option<&Arc<Ephemeris>>,
+    frame: FrameId,
+    (start, end): (Epoch, Epoch),
+) -> Res<Vec<DragArea>> {
+    let keys = |s: &Spacecraft| {
+        [("drag_coefficient", s.drag_coefficient), ("drag_area_m2", s.drag_area_m2)]
+    };
+    let on_force = |i| {
+        // ITRF93 (3000) turns the atmosphere with the Earth; `build` refuses a missing ephemeris.
+        let covered =
+            ephemeris.is_none_or(|e| [start, end].iter().all(|&at| e.rotation(3000, at).is_ok()));
+        check(
+            frame.centre == 399 && covered,
+            format!("forces[{i}]"),
+            "needs Earth, with ITRF93 over the run",
+        )
+    };
+    let make = |coefficient, area| DragArea { coefficient, area };
+    let words = ("repeats the drag", "needs a drag force");
+    areas(f, words, |x| matches!(x, Force::Drag { .. }), keys, make, on_force)
+}
+
+fn radiation_areas(
+    f: &File,
+    ephemeris: Option<&Arc<Ephemeris>>,
+    frame: FrameId,
+    (start, end): (Epoch, Epoch),
+) -> Res<Vec<RadiationArea>> {
+    let keys = |s: &Spacecraft| {
+        [
+            ("radiation_coefficient", s.radiation_coefficient),
+            ("radiation_area_m2", s.radiation_area_m2),
+        ]
+    };
+    let on_force = |i| {
+        let key = format!("forces[{i}]");
+        let e = ephemeris.ok_or_else(|| invalid(&key, "needs an ephemeris"))?;
+        // The Sun is NAIF 10.
+        let radii = e.radius(10).is_ok() && (frame.centre == 10 || e.radius(frame.centre).is_ok());
+        check(radii, &key, "needs the radii of the Sun and the centre")?;
+        let lit = [start, end].iter().all(|&at| e.state(10, frame, at).is_ok());
+        check(lit, key, "needs the Sun from the centre over the run")
+    };
+    let make = |coefficient, area| RadiationArea { coefficient, area };
+    let words = ("repeats solar_radiation", "needs a solar_radiation force");
+    areas(f, words, |x| *x == Force::SolarRadiation, keys, make, on_force)
 }
 
 type Models = (Vec<Vec<Box<dyn ForceModel>>>, Vec<ForceTerm>);
@@ -581,7 +634,7 @@ fn build(
     mu: Option<f64>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
-    drags: &[DragArea],
+    (drags, radiations): (&[DragArea], &[RadiationArea]),
 ) -> Res<Models> {
     let field = harmonics(f, ephemeris, frame, (start, end))?;
     let model = |n: usize, i, force| -> Res<(Box<dyn ForceModel>, ForceTerm)> {
@@ -595,6 +648,10 @@ fn build(
                     ForceTerm::Drag { model },
                 )
             }
+            (Force::SolarRadiation, Some(e), _) => {
+                let srp = SolarRadiation::new(Arc::clone(e), radiations[n])?;
+                (Box::new(srp), ForceTerm::SolarRadiation)
+            }
             (Force::PointMass, ..) => {
                 let mu = mu.ok_or_else(|| invalid(key, "the central body has no GM"))?;
                 (Box::new(PointMass { mu }), ForceTerm::PointMass { mu })
@@ -607,7 +664,7 @@ fn build(
                     ForceTerm::ThirdBody { body, gm: e.gm(body)? },
                 )
             }
-            (Force::ThirdBody(_) | Force::Drag { .. }, None, _) => {
+            (Force::ThirdBody(_) | Force::Drag { .. } | Force::SolarRadiation, None, _) => {
                 return Err(invalid(key, "needs an ephemeris"));
             }
             (Force::GravityField { .. }, _, Some((term, h, e))) => {
@@ -702,6 +759,18 @@ fn stations(f: &File) -> Res<Vec<(&String, Station)>> {
     Ok(out)
 }
 
+fn datasets(f: &File) -> Vec<String> {
+    let manifest = dataset::manifest();
+    let field =
+        (f.forces.iter().any(|x| matches!(x, Force::GravityField { .. }))).then_some("egm2008");
+    (f.ephemeris.iter())
+        .flat_map(|e| e.kernels.iter().chain([&e.gm, &e.pck]))
+        .map(String::as_str)
+        .chain(field)
+        .map(|name| manifest[name].sha256.clone())
+        .collect()
+}
+
 /// Parses and validates scenario text, and builds its plan and forces.
 pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let found = de::<Header>(text, format)?.schema;
@@ -717,7 +786,7 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     check(f.frame_orientation == 1, "frame_orientation", "must be 1 (J2000)")?;
     check(!f.spacecraft.is_empty(), "spacecraft", "must name at least one spacecraft")?;
     let is_field = |x| matches!(x, Force::GravityField { .. });
-    let own_check = |x| is_field(x) || matches!(x, Force::Drag { .. });
+    let own_check = |x| is_field(x) || matches!(x, Force::Drag { .. } | Force::SolarRadiation);
     let repeated =
         f.forces.iter().enumerate().any(|(i, x)| !own_check(*x) && f.forces[..i].contains(x));
     check(!repeated, "forces", "must not repeat a force")?;
@@ -732,20 +801,15 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let end = start + Duration::from_seconds(duration_s);
     let drags = drag_areas(&f, ephemeris.as_ref(), frame, (start, end))?;
-    let (forces, terms) = build(&f, ephemeris.as_ref(), mu, frame, (start, end), &drags)?;
+    let radiations = radiation_areas(&f, ephemeris.as_ref(), frame, (start, end))?;
+    let (forces, terms) =
+        build(&f, ephemeris.as_ref(), mu, frame, (start, end), (&drags, &radiations))?;
     let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, (start, end))?;
-    let manifest = dataset::manifest();
-    let field = f.forces.iter().any(|&x| is_field(x)).then_some("egm2008");
-    let datasets = (f.ephemeris.iter())
-        .flat_map(|e| e.kernels.iter().chain([&e.gm, &e.pck]))
-        .map(String::as_str)
-        .chain(field)
-        .map(|name| manifest[name].sha256.clone())
-        .collect();
+    let datasets = datasets(&f);
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
     for (n, s) in f.spacecraft.into_iter().enumerate() {
         let (c, state, events) =
-            spacecraft(s, n, &config, drags.get(n).copied(), (mu, frame, start, end))?;
+            spacecraft(s, n, &config, (&drags, &radiations), (mu, frame, (start, end)))?;
         config.push(c);
         states.push(state);
         schedule.extend(events);
