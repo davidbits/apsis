@@ -29,6 +29,8 @@ const JSON: &str = r#"{"schema":2,"epoch_utc":"2025-06-01T12:00:00Z","duration_s
   "dry_mass_kg":1.0,"propellant_mass_kg":0.0,"initial_state":{"cartesian":{"position_m":POSITION,
   "velocity_m_s":[0.0,7500.0,0.0]}}}]}"#;
 const TABLE: &str = "[[spacecraft]]";
+const CARTESIAN: &str =
+    "initial_state.cartesian = { position_m = [1.0, 0.0, 0.0], velocity_m_s = [0.0, 1.0, 0.0] }";
 const PROPELLANT: &str = "propellant_mass_kg = 0.0";
 const EPHEMERIS: &str =
     "ephemeris = { kernels = [\"de440s\"], gm = \"gm_de440\", pck = \"pck00011\" }";
@@ -98,20 +100,27 @@ fn ok(text: &str) -> Scenario {
     parse(text, Format::Toml).unwrap_or_else(|e| panic!("{e}\n{text}"))
 }
 
-/// The text must be rejected with an error of `kind` whose key, or message, contains `leaf`.
-fn rejected(text: &str, kind: &str, leaf: &str) {
-    let error =
-        parse(text, Format::Toml).err().unwrap_or_else(|| panic!("{leaf} accepted\n{text}"));
-    let (got, key) = match &error {
+/// The error `text` is rejected with: its kind, and its key or message.
+fn error_of(text: &str) -> (&'static str, String) {
+    let error = parse(text, Format::Toml).err().unwrap_or_else(|| panic!("accepted\n{text}"));
+    match &error {
         ScenarioError::Toml(e) => ("toml", e.to_string()),
         ScenarioError::Time { key, .. } => ("time", key.clone()),
         ScenarioError::Invalid { key, .. } => ("invalid", key.clone()),
         ScenarioError::Dataset(DatasetError::Unknown(name)) => ("unknown", name.clone()),
         _ => ("other", format!("{error:?}")),
-    };
-    let (kind, found) =
-        if kind == "key" { ("invalid", key == leaf) } else { (kind, key.contains(leaf)) };
-    assert_eq!((got, found), (kind, true), "{leaf}: {error:?}\n{text}");
+    }
+}
+
+/// The text must be rejected with an error of `kind` whose key, or message, contains `leaf`.
+fn rejected(text: &str, kind: &str, leaf: &str) {
+    let (got, key) = error_of(text);
+    assert_eq!((got, key.contains(leaf)), (kind, true), "{leaf}: {key}\n{text}");
+}
+
+/// The text must be rejected as `Invalid` with exactly `key`.
+fn rejected_key(text: &str, key: &str) {
+    assert_eq!(error_of(text), ("invalid", key.to_owned()), "{text}");
 }
 
 fn assert_same_plan(a: &Scenario, b: &Scenario) {
@@ -167,15 +176,18 @@ fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
     assert_eq!(first(s.plan.clone(), &s.forces), first(by_hand, &hand_forces));
 }
 
+fn conic(a: f64, e: f64, nu: f64) -> String {
+    with_state(&format!(
+        "initial_state.keplerian = {{ semi_major_axis_m = {a:?}, eccentricity = {e:?}, inclination_deg = 51.6, raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = {nu:?} }}"
+    ))
+}
+
 #[test]
 fn valid_conics_near_the_anomaly_limit_parse_to_the_core_state() {
     for (a, e, nu) in [(6_878_000.0, 0.01, 180.0), (-6_878_000.0, 1.5, 100.0)] {
         let elements = Kepler { true_anomaly: f64::to_radians(nu), ..kepler(a, e, 51.6, 30.0) };
-        let state = format!(
-            "initial_state.keplerian = {{ semi_major_axis_m = {a:?}, eccentricity = {e:?}, inclination_deg = 51.6, raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = {nu:?} }}"
-        );
         let want = to_cartesian(&elements, MU, epoch("2025-06-01T12:00:00Z"), FRAME);
-        assert_eq!(orbit(&ok(&with_state(&state)), 0), want);
+        assert_eq!(orbit(&ok(&conic(a, e, nu)), 0), want);
     }
 }
 
@@ -216,6 +228,15 @@ fn a_second_spacecraft_gets_id_1_its_own_burn_and_the_same_forces() {
     let events = [burn("2025-06-01T13:00:00Z", 600.0, 1), leo_maneuver(0), leo_maneuver(1)];
     assert_eq!(s.plan.schedule.events(), events);
     assert_eq!(s.plan.world.state().spacecraft[1].propellant_mass, 100.0);
+    assert_eq!(s.forces.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+}
+
+#[test]
+fn load_reads_the_leo_fixture_as_parse_does() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/leo-24h.toml");
+    let (loaded, parsed) = (load(&path).unwrap(), ok(TEXT));
+    assert_same_plan(&loaded, &parsed);
+    assert_eq!((loaded.mu, loaded.forces.len(), loaded.forces[0].len()), (Some(MU), 1, 1));
 }
 
 #[test]
@@ -241,6 +262,8 @@ fn geo_pair_toml_and_json_load_to_equal_plans_with_the_ephemeris_gm() {
     assert_eq!(toml.plan.schedule.events(), events);
     assert_eq!(toml.forces.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3]);
     assert_eq!((toml.plan.end, toml.plan.output), (start + seconds(604_800.0), seconds(600.0)));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/geo-pair.json");
+    assert_same_plan(&load(&path).unwrap(), &toml);
     for s in [toml, json] {
         assert!(Run::new(s.plan.clone(), &s.forces).is_ok());
     }
@@ -307,12 +330,16 @@ fn any_schema_but_2_is_a_version_error_before_any_other() {
 #[test]
 fn bad_values_are_rejected_naming_kind_and_key() {
     // (fixture line, values it takes instead, kind): the error must name the key left of `=`.
-    let by_value: [(&str, &[&str], &str); 8] = [
+    let by_value: [(&str, &[&str], &str); 12] = [
         ("duration_s = 86400.0", &["0.0", "-1.0", "inf"], "invalid"),
         ("duration_s = 86400.0", &["\"long\""], "toml"),
         ("mu_m3_s2 = 3.986004418e14", &["0.0"], "invalid"),
         ("output_step_s = 60.0", &["0.0", "90000.0"], "invalid"),
-        ("eccentricity = 0.01", &["1.0"], "invalid"),
+        ("frame_orientation = 1", &["17"], "invalid"),
+        ("eccentricity = 0.01", &["1.0", "-0.1"], "invalid"),
+        ("semi_major_axis_m = 6878000.0", &["0.0", "-6878000.0"], "invalid"),
+        ("inclination_deg = 51.6", &["181.0"], "invalid"),
+        ("rtol = 1e-12", &["0.0"], "invalid"),
         ("dry_mass_kg = 500.0", &["0.0", "-1.0", "inf", "nan"], "invalid"),
         ("propellant_mass_kg = 0.0", &["-1.0", "inf"], "invalid"),
         ("delta_v_m_s = [0.0, 10.0, 0.0]", &["[0.0, inf, 0.0]"], "invalid"),
@@ -345,8 +372,15 @@ fn bad_structure_and_burns_are_rejected_naming_kind_and_key() {
     let (head, table) = TEXT.split_at(TEXT.find(TABLE).unwrap());
     let burns = [
         (burn.replace("600.0", "0.0"), "duration_s"),
+        (burn.replace("600.0", "-1.0"), "duration_s"),
+        (burn.replace("600.0", "inf"), "duration_s"),
         (burn.replace("300.0", "0.0"), "isp_s"),
+        (burn.replace("300.0", "-1.0"), "isp_s"),
+        (burn.replace("300.0", "nan"), "isp_s"),
         (burn.replace("[0.0, 0.0, 10.0]", "[0.0, 0.0, 0.0]"), "thrust_n"),
+        (burn.replace("[0.0, 0.0, 10.0]", "[0.0, 0.0, inf]"), "thrust_n"),
+        (burn.replace("[0.0, 0.0, 10.0]", "[nan, 0.0, 10.0]"), "thrust_n"),
+        (burn.replace("06-01T13:00:00", "06-02T11:55:00"), "burns[0]"),
         (burn.replace("13:00:00", "11:59:59"), "burns[0]"),
         (burn.replace("06-01T13:00:00", "06-02T12:00:01"), "burns[0]"),
         (format!("{burn}, {two}"), "burns["),
@@ -359,7 +393,17 @@ fn bad_structure_and_burns_are_rejected_naming_kind_and_key() {
         (edited(&[("12:00:00Z", "12:00:60Z")]), "time", "epoch_utc"),
         (edited(&[("duration_s = 86400.0", "")]), "toml", "duration_s"),
         (edited(&[("axes = \"rtn\", ", "")]), "toml", "axes"),
-        (edited(&[("\"point_mass\"]", "\"point_mass\", \"point_mass\"]")]), "key", "forces"),
+        (edited(&[("\"point_mass\"", "\"gravity\"")]), "toml", "gravity"),
+        (edited(&[("naif_id = 399", "naif_id = 399, colour = 1")]), "toml", "colour"),
+        (edited(&[("schema = 2\n", "")]), "toml", "schema"),
+        (
+            edited(&[("maneuvers = [", &format!("{CARTESIAN}\nmaneuvers = ["))]),
+            "toml",
+            "initial_state",
+        ),
+        (edited(&[("eccentricity = 0.01", "eccentricity = 1.5")]), "invalid", "semi_major_axis_m"),
+        (conic(-6_878_000.0, 2.0, 150.0), "invalid", "true_anomaly_deg"),
+        (with_state(&position("[0.0, 0.0, 0.0]")), "invalid", "position_m"),
         (edited(&[("18:00:00Z", "11:59:59Z")]), "invalid", "maneuvers[0]"),
         (edited(&[("06-01T18:00:00Z", "06-02T12:00:01Z")]), "invalid", "maneuvers[0]"),
         (edited(&[(TABLE, "bogus = 1\n[[spacecraft]]")]), "toml", "bogus"),
@@ -376,13 +420,15 @@ fn bad_structure_and_burns_are_rejected_naming_kind_and_key() {
             "invalid",
             "forces[1]",
         ),
-        (no_gm.clone(), "key", "spacecraft[0].initial_state.keplerian"),
-        (no_gm.replace("[]", "[\"point_mass\"]"), "key", "forces[0]"),
         (edited(&[(CENTRE, &format!("{CENTRE}\n{pck}"))]), "toml", "pck"),
     ];
     for (text, kind, leaf) in cases {
         rejected(&text, kind, leaf);
     }
+    let point_mass = no_gm.replace("[]", "[\"point_mass\"]");
+    rejected_key(&no_gm, "spacecraft[0].initial_state.keplerian");
+    rejected_key(&point_mass, "forces[0]");
+    rejected_key(&edited(&[("\"point_mass\"]", "\"point_mass\", \"point_mass\"]")]), "forces");
 }
 
 #[test]
@@ -391,29 +437,30 @@ fn json_rejects_an_unknown_key_naming_it() {
     assert!(matches!(&error, Some(ScenarioError::Json(e)) if e.to_string().contains("bogus")));
 }
 
+/// The fixture with the ephemeris instead of `mu_m3_s2` and the Moon as a third body, then `edits`.
+fn with_moon(edits: &[(&str, &str)]) -> String {
+    let centre = format!("central_body = {{ naif_id = 399 }}\n{EPHEMERIS}");
+    let moon = ("\"point_mass\"]", "\"point_mass\", { third_body = 301 }]");
+    edited(&[&[(CENTRE, centre.as_str()), moon], edits].concat())
+}
+
+#[test]
+fn ephemeris_scenarios_reject_what_needs_no_kernels() {
+    let with_mu = format!("central_body = {{ naif_id = 399, mu_m3_s2 = {MU:e} }}\n{EPHEMERIS}");
+    rejected_key(&edited(&[(CENTRE, &with_mu)]), "central_body.mu_m3_s2");
+    rejected(&with_moon(&[("301", "399")]), "invalid", "forces[1]");
+    rejected(&with_moon(&[("de440s", "no-such-kernel")]), "unknown", "no-such-kernel");
+}
+
 #[test]
 #[ignore = "dataset: de440s"]
-fn ephemeris_scenarios_reject_what_the_cache_cannot_serve() {
-    let eph = |mu: &str| format!("central_body = {{ naif_id = 399{mu} }}\n{EPHEMERIS}");
-    let centre = eph("");
-    let moon = ("\"point_mass\"]", "\"point_mass\", { third_body = 301 }]");
-    let with =
-        |edits: &[(&str, &str)]| edited(&[&[(CENTRE, centre.as_str()), moon], edits].concat());
-    let old = ("2025-06-01T1", "1840-01-01T1");
-    let cases = [
-        (
-            edited(&[(CENTRE, &eph(&format!(", mu_m3_s2 = {MU:e}")))]),
-            "key",
-            "central_body.mu_m3_s2",
-        ),
-        (with(&[("301", "399")]), "invalid", "forces[1]"),
-        (with(&[("86400.0", "5.0e9")]), "invalid", "forces[1]"),
-        (with(&[old, old]), "invalid", "forces[1]"),
-        (with(&[("de440s", "no-such-kernel")]), "unknown", "no-such-kernel"),
-    ];
-    for (text, kind, leaf) in cases {
-        rejected(&text, kind, leaf);
-    }
+fn a_run_outside_the_kernels_is_rejected_at_the_third_body() {
+    rejected(&with_moon(&[("86400.0", "5.0e9")]), "invalid", "forces[1]");
+    rejected(
+        &with_moon(&[("2025-06-01T12", "1840-01-01T12"), ("2025-06-01T18", "1840-01-01T18")]),
+        "invalid",
+        "forces[1]",
+    );
 }
 
 #[test]
