@@ -421,6 +421,17 @@ The lead keeps this file current: update it after every merge.
 - T-0129: `scenarios/leo-drag.toml`: two spacecraft from one 300 km orbit for a day, areas 2 and 20 m^2,
   point mass, 8 x 8 field and drag; through the binary 1441 samples each, final radii 6676.35 and
   6671.99 km. **Drag is complete: library, scenario, shipped scenario.**
+- T-0127, T-0128: a step ends on a force's edges (ADR 0028, amended twice): `ForceModel::edges`, private
+  `EDGE_MARGIN` 1 ms in `propagator.rs`; an accepted step crossing an edge is retaken to end on the first,
+  for every method and both directions; `Checkpoint` unchanged and restore bit for bit (each restart sets
+  the crate's first step from the checkpoint: the ADR prototype did not, and its restored runs failed).
+  **An edge less than the margin before the segment's end is left uncut** (validator's finding: a cut a few
+  ulp before the end left a last step under the crate's `1e-14 * h_prev` check: `StepSizeUnderflow` in the
+  whole run, not in a restored one). No-edge cost +1.2 % instructions on the dop853 point-mass case.
+  Accepted equivalent mutants: force.rs:41, propagator.rs 155, 260, 278, 280, 294 (the search window), 299.
+  Known limit, older than this: the crate's stiffness counters are not in `Checkpoint` (they decide only
+  whether a stiffness error is raised). Lesson: a test of a step-size rule must run the adaptive methods,
+  not RK4 alone; the reviewer approved what the validator's own probe broke.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -432,22 +443,7 @@ extended-precision reference on the pinned DE440 kernel.
   earlier pause after drag and radiation pressure is lifted.
 - T-0130 (architect): ADR 0029, NRLMSISE-00 and space-weather data. T-0131 (architect): ADR 0030, station
   masks and availability.
-- T-0127 (tests, approved, branch `task/T-0127` tip a8f70cc) and T-0128 (numerics-engineer, **BLOCKED,
-  one commit on `task/T-0128`**, worktree `.claude/worktrees/agent-abcd9c0bccd75ed56`, agent
-  `abcd9c0bccd75ed56`): steps end on a force's edges (amended ADR 0028). State: every `edges.rs` test and
-  the whole workspace pass; restore is bit for bit from 183, 101 and 118 checkpoints with `Checkpoint`
-  unchanged (the prototype's fault: it restarted the integrator with the first step it was built with,
-  which the crate refuses when longer than the time left; fixed by setting it from the checkpoint at every
-  restart); no-edge cost +1.2 % instructions on the dop853 point-mass case, final state bit-identical.
-  To do on resuming, in order: (1) raise `max_lines` 90 to about 106 (the branch adds 98; verify fails
-  only at size); (2) the worker's three proposed fixes: `edge`'s search window as
-  `EDGE_MARGIN..(stop - t0).abs()`, and two tests: these are test gaps, so send them to the T-0127 worker
-  (`a9d189a43fb1f8e14`): a restore from the final checkpoint (mutant at propagator.rs:238), and a case
-  where the crate lands an ulp past the edge (mutants at 294:39 and 294:66); the implementer then rebases
-  with `--onto`; (3) lead decision asked and accepted: after an edge the next step takes the step size the
-  discarded attempt proposed, so RK4 goes on with its configured step; (4) full green verify, reviewer and
-  `numerics-validator`, then `cargo xtask merge T-0128`.
-- Then `apsis_core::radiation`: T-0121 (tests, written; to update: arc tolerances from the amended ADR,
+- `apsis_core::radiation`: T-0121 (tests, written; updating: arc tolerances from the amended ADR,
   GEO 0.1 mm and 1e-8 m/s, LEO 5 mm and 5e-6 m/s; `SolarRadiation::edges`) and T-0122 (model; its stub and
   goal need the edges and the merged `force.rs`). Then `solar_radiation` in the scenario,
   `SpacecraftConfig.radiation`, snapshot `VERSION` 5. ADR 0021's line 10 ("still restarts at the root ...
