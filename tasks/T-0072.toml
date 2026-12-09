@@ -1,0 +1,47 @@
+title = "Tests for scenario schema 2 and the multi-spacecraft CLI"
+agent = "test-author"
+owns = [
+  "crates/apsis-io/tests/scenario.rs",
+  "apps/apsis-cli/tests/slice.rs",
+  "scenarios/leo-24h.toml",
+  "scenarios/geo-pair.toml",
+  "scenarios/geo-pair.json",
+]
+max_lines = 380
+goal = """
+Rewrite the scenario tests for schema 2 (ADR 0020, `docs/adr/0020-scenario-schema-2.md`: read all of it; its
+Decision paragraph, annotated example and type block are the specification; ADR 0009 holds where 0020 is
+silent). Task T-0073 implements it; the exact API is the stub under `tasks/T-0073.stub/`
+(`crates/apsis-io/src/scenario.rs`: `SCHEMA`, `Format`, `Scenario { plan, forces, mu }`, `ScenarioError`,
+`parse(text, format)`, `load(path)`; `apps/apsis-cli/src/lib.rs`). `cargo xtask verify` compiles and lints your
+branch against the stub; the tests cannot run until T-0073 exists. The ADR author's parsing prototype is in
+`/home/davidyoung/claude-scratch/apsis-T-0062/` (example files `geo.toml`, `geo.json`, `schema1.toml`).
+
+Lead decisions beyond the ADR:
+- `ephemeris` has a third required key: `ephemeris = { kernels = ["de440s"], gm = "gm_de440", pck = "pck00011" }`
+  (ADR 0018 made `Ephemeris::load` take the planetary constants kernel).
+- CLI `run`: spacecraft named `n` is written to the `--out` path with `.n` inserted before the extension
+  (`out.csv` gives `out.leo.csv`), always, also for one spacecraft; the plain `--out` path is not created.
+  Stdout is `<count> samples` (per spacecraft, the same for all), then one line per spacecraft in file order:
+  `final <name> <epoch> position [..] velocity [..]`, the rest as today.
+- `scenarios/leo-24h.toml` becomes schema 2 with the same orbit, forces, integrator and maneuver: one
+  spacecraft named `leo`, `dry_mass_kg = 500.0`, `propellant_mass_kg = 0.0`. Add `scenarios/geo-pair.toml`, the
+  ADR's two-spacecraft example with the `pck` key, and `scenarios/geo-pair.json`, its JSON twin.
+
+Do: (1) migrate `scenarios/leo-24h.toml` and add the two `geo-pair` files; (2) rewrite
+`crates/apsis-io/tests/scenario.rs` for schema 2, keeping each existing test's intent where it still applies
+(`Scenario` is no longer `Debug`, `Clone` or `PartialEq`: compare fields; `ScenarioError` is `Debug`);
+(3) update `apps/apsis-cli/tests/slice.rs` to the new `Scenario` and the output naming, keeping its reference
+comparisons and tolerances. Tests that need kernels follow the pattern the existing dataset tests use (read
+`crates/apsis-io/tests/{scenario,dataset}.rs` and `crates/apsis-core/tests/nbody.rs`). A commit may add at most
+300 Rust lines: commit per file.
+"""
+accept = [
+  "fixtures: leo-24h.toml loads to one spacecraft with the ADR 0009 orbit, the maneuver as Event::Maneuver(SpacecraftId(0), ..) and mu Some(3.986004418e14); geo-pair.toml and geo-pair.json load to plans with equal world, end, output, integrator and schedule (==), two spacecraft with the file's names and masses, the maneuver and the burn as events on spacecraft 0, forces of length 2 with 3 models each, and mu equal to Ephemeris::gm(399)",
+  "forces: for geo-pair, the summed acceleration of forces[0] at the initial state equals, bit for bit, PointMass plus ThirdBody(10) plus ThirdBody(301) built directly, in that order",
+  "the run starts: Run::new(plan, &forces) accepts every loaded fixture, and for leo-24h the first samples equal those of the plan built by hand as the CLI does today",
+  "rejections, each naming kind and key: any schema but 2 (1 included) is Version before any other error; an unknown key in TOML and in JSON; no spacecraft; a repeated name; a name outside [A-Za-z0-9_-]+; dry mass, burn duration, isp_s or thrust not positive or not finite; propellant negative; a burn outside the run; two overlapping burns; a maneuver outside the run; a third body without ephemeris, equal to the centre, or not covered at the start or the end (forces[i]); mu_m3_s2 given together with ephemeris; point_mass or a Keplerian state without any GM; an ephemeris table missing pck; an unknown dataset name; load of a path ending neither .toml nor .json is Extension",
+  "JSON numbers: a JSON scenario whose position components are shortest-decimal f64 with 17 significant digits parses to exactly the f64 the TOML twin gives (==), for at least 20 values",
+  "CLI: leo-24h run writes only <out>.leo.csv (or .bin), matching the existing reference within the existing tolerances, with stdout `N samples` then `final leo ...`; geo-pair run writes one file per spacecraft, each bit-identical to the samples of the same plan run through the library; validate prints `ok <path>` for the three fixtures and exits 1 with the schema message for a schema 1 file; the existing determinism, pacing, binary-equals-CSV and usage tests keep their intent",
+  "cargo xtask verify passes on task/T-0072",
+]
