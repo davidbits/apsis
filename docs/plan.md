@@ -363,6 +363,12 @@ The lead keeps this file current: update it after every merge.
   geocentric orbit in TDB seconds; the comparison is at equal elapsed seconds. At the same physical
   instant (TDB against TT drifts 72 to 85 us over the arc) the two would be about 0.55 m apart
   along-track. A decision for Phase 5 (real timestamps), or sooner if the user asks.
+- T-0110, T-0111: `apsis_core::access` (`Station`, `Access`) and `Geodetic::itrf93` (ADR 0026) against
+  CSPICE `georec` (44 points, 5e-8 m) and `gfposc` (Turin, masks 0, 5 and 20 deg: 8, 7 and 6 passes, starts
+  and ends within 1e-6 s); elevation within 1e-9 rad; validated. **Fault found and fixed in `geodetic`
+  (T-0089):** anise's formula returns NaN near the polar axis (within 0.06 m at the surface, 0.77 m at GEO
+  height); a closed-form fallback runs only there (error under 1e-8 m). Lead decision: accepted as a
+  departure from ADR 0023's "through anise", validated against the series and the pole rows.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -370,11 +376,9 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0110 (test-author), then T-0111 (numerics-engineer): `apsis_core::access` (`Station`, `Access`) and
-  `Geodetic::itrf93` (ADR 0026) against CSPICE `georec` and `gfposc`; validate with `numerics-validator`.
-  Then to write: `stations` and the `access` detector in the scenario, `DetectorTerm { name, kind }`,
-  snapshot `VERSION` 3 (apsis-io `scenario.rs`, apsis-sim `snapshot.rs`), and a shipped scenario with a
-  station.
+- To write: `stations` and the `access` detector in the scenario, `DetectorTerm { name, kind }`, snapshot
+  `VERSION` 3 (apsis-io `scenario.rs`, apsis-sim `snapshot.rs`; the serialised text of a `Station` pinned
+  there), then a shipped scenario with a station.
 - To write: a benchmark line for the gravity field in `docs/benchmarks.md`.
 
 ## Next
@@ -500,7 +504,7 @@ checkpoint.
 
 - [x] Earth orientation: ITRF93 from NAIF's combined Earth BPC, pinned in the manifest (ADR 0023; T-0087 to
       T-0089). No UT1 in Phase 3. Reference: CSPICE frame transformations.
-- [ ] Ground-station access windows (ADR 0026; in progress T-0110, T-0111). Ground tracks: by decision left
+- [ ] Ground-station access windows (ADR 0026; core T-0110, T-0111 done; open: the scenario keys, a shipped scenario). Ground tracks: by decision left
       to consumers through `transform` and `geodetic` (T-0089, tested against CSPICE). Line of sight between
       spacecraft: deferred by ADR 0026 to its first consumer. Reference: CSPICE `gfposc`.
 - [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
