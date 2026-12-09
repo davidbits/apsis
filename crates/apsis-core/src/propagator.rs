@@ -244,9 +244,9 @@ impl<'a> Propagator<'a> {
 
     /// Takes one accepted step; `true` once the segment has reached `dt`, exactly. A step in which an edge
     /// of a force ([`ForceModel::edges`]) has a sign change, as [`Propagator::locate`] finds it, 1 ms or
-    /// more after the step's start, before its end and 1 ms or more before `dt` is retaken from its start to end on the first such
-    /// edge, within an ulp, and counts once against `max_steps` (ADR 0028). The next step then takes the
-    /// step size the discarded one proposed.
+    /// more after the step's start, before its end and 1 ms or more before `dt` is retaken from its start
+    /// to end on the first such edge, within an ulp, and counts once against `max_steps` (ADR 0028). The
+    /// next step then takes the step size the discarded one proposed.
     #[expect(clippy::float_cmp, reason = "landing on dt and advancing t are bit-exact conditions")]
     pub fn step(&mut self) -> Res<bool> {
         let (from, mut h, mut stop, mut next) = (self.at, self.at.h, self.end, None);
