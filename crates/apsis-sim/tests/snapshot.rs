@@ -168,3 +168,37 @@ fn a_changed_plan_or_forces_is_a_plan_mismatch_and_the_right_plan_still_reads() 
     }
     assert!(read(&bytes[..], &base(), &mus()).is_ok());
 }
+
+#[test]
+fn version_2_is_written_and_version_1_is_refused() {
+    assert_eq!(VERSION, 2);
+    let got = rejection(&with_version(&mid_burn(), 1));
+    assert!(matches!(got, SnapshotError::UnsupportedVersion(1)), "{got:?}");
+}
+
+/// Spacecraft 0's propellant, bit patterns, at each remaining sample and in the final world.
+fn propellant_bits(mut run: Run) -> Vec<u64> {
+    let sample = |run: &mut Run| run.next_sample().expect("propagates").map(|w| w.spacecraft[0]);
+    let mut bits: Vec<_> =
+        from_fn(|| sample(&mut run)).map(|s| s.propellant_mass.to_bits()).collect();
+    bits.push(run.finish().expect("propagates").state().spacecraft[0].propellant_mass.to_bits());
+    bits
+}
+
+#[test]
+fn resume_from_three_samples_in_the_burn_gives_the_same_propellant_in_memory_and_from_a_file() {
+    let f = forces();
+    let want = propellant_bits(Run::new(base(), &f, &[]).expect("valid plan"));
+    let all = checkpoints();
+    // Checkpoint k follows sample k - 1: samples 11, 13 and 15 (660 s, 780 s, 900 s) are inside the burn.
+    for k in [12, 14, 16] {
+        let cp = all[k].clone();
+        assert!(f64::from_bits(want[k - 1]) < 200.0, "sample {} is in the burn", k - 1);
+        assert_eq!(cp.world.spacecraft[0].propellant_mass.to_bits(), want[k - 1]);
+        let from_file = read(&snapshot(&cp)[..], &base(), &mus()).expect("own snapshot reads");
+        for at in [cp, from_file] {
+            let rest = propellant_bits(Run::resume(base(), &f, &[], at).expect("valid checkpoint"));
+            assert_eq!(rest, want[k..], "resumed at {k}");
+        }
+    }
+}
