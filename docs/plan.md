@@ -391,6 +391,12 @@ The lead keeps this file current: update it after every merge.
   `drag_coefficient` and `drag_area_m2`; snapshot `VERSION` 4. Prototype against Orekit: accelerations
   within 1.4e-8 relative, one-day decay from 300 km 2.2 mm apart of 1981 m. Open: the table's page and
   table number are unconfirmed against the book (T-0118 checks the values against two sources).
+- T-0120: ADR 0028 solar radiation pressure: cannonball force with `RadiationArea` per spacecraft
+  (separate from drag), P from the IAU 2015 nominal luminosity 3.828e26 W (4.5404e-6 N/m^2 at 1 au; Orekit's
+  and GMAT's defaults are 0.43 % higher, 12.3 m over a 3-day GEO arc), the apparent Sun of ADR 0018 (the
+  tools' geometric Sun: 0.13 m), the central body's conical shadow only, no restart at shadow edges (1.64 mm
+  in 3 days at GEO against 2.3 times the run time; not yet measured at LEO), any centre; snapshot `VERSION`
+  5. Prototype against Orekit given our constant and Sun: 8e-15 in light, 1.9e-10 in penumbra, 0 in umbra.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -402,7 +408,8 @@ extended-precision reference on the pinned DE440 kernel.
   `Exponential`, `DragArea`, `Drag`; ADR 0027) against the table from two sources and Orekit `DragForce`;
   validate with `numerics-validator`. Then to write: `drag` in the scenario, `SpacecraftConfig.drag`,
   snapshot `VERSION` 4 (apsis-sim and apsis-io), a shipped scenario with drag.
-- T-0120 (architect): ADR 0028 solar radiation pressure with eclipse shadowing.
+- To write now: `apsis_core::radiation` (ADR 0028) as a test and model pair, with a LEO arc for the
+  no-restart decision; then `solar_radiation` in the scenario (one snapshot bump with drag if together).
 - To write, to complete Phase 3 (the user's instruction: finish Phase 3 in full, start no later phase,
   defer only what cannot reasonably be built now): the NRLMSISE-00 and space-weather ADR; station masks
   and availability; fidelity profiles; minor bodies from kernels; line of sight between spacecraft (ADR 0026
