@@ -4,7 +4,7 @@ use apsis_core::ephemeris::{Ephemeris, EphemerisError};
 use apsis_core::event::{Eclipse, Shadow};
 use apsis_core::force::{ForceModel, PointMass, Segment, ThirdBody};
 use apsis_core::maneuver::{Axes, Thrust};
-use apsis_core::propagator::{Integrator, Method, Propagator, propagate};
+use apsis_core::propagator::{EventFunction, Integrator, Method, Propagator, propagate};
 use apsis_core::radiation::{RadiationArea, SOLAR_LUMINOSITY, SolarRadiation};
 use apsis_core::{frame::FrameId, state::CartesianState};
 use hifitime::Epoch;
@@ -381,9 +381,8 @@ fn arc(csv: &str, bodies: &[i32], rtol: f64) -> (f64, f64, f64) {
 fn three_days_of_geo_with_the_sun_the_moon_and_radiation_match_orekit() {
     let (position, velocity, effect) =
         arc(include_str!("data/radiation_geo.csv"), &[10, 301], 1e-13);
-    // The ADR's bounds. Measured with a scratch implementation, without restarts, against Orekit's at 12 shadow
-    // edges: 0.070 mm and 3.4e-9 m/s (the ADR's prototype, another fixture and Orekit tolerance: 1.64 mm, 1.1e-7).
-    assert!(position < 1e-2 && velocity < 1e-6, "{position} m, {velocity} m/s");
+    // ADR 0028's bounds, with a step ended on each of the 12 shadow edges.
+    assert!(position < 1e-4 && velocity < 1e-8, "{position} m, {velocity} m/s");
     assert!(effect > 2e3, "radiation moved the satellite {effect} m");
 }
 
@@ -391,9 +390,31 @@ fn three_days_of_geo_with_the_sun_the_moon_and_radiation_match_orekit() {
 #[ignore = "dataset: de440s"]
 fn a_day_of_leo_with_about_fifteen_eclipses_matches_orekit() {
     let (position, velocity, effect) = arc(include_str!("data/radiation_leo.csv"), &[], 1e-13);
-    // 1 cm is the contract's bound for ADR 0028's no-restart decision. A scratch implementation measured 0.65 m
-    // and 7.3e-4 m/s after the day at rtol 1e-13 (0.66 m at 1e-12, 3.5 cm at 1e-14: the error does not converge
-    // with the tolerance), against 6.6 cm and 7.3e-5 m/s when it restarts at the 60 edges; the point-mass arcs
-    // agree to 13 um. So this fails until the decision is reopened; radiation moves the satellite 36 m.    assert!(position < 1e-2 && velocity < 1e-6, "{position} m, {velocity} m/s");
+    // ADR 0028's bounds, a step ended on each of the 60 shadow edges; the fixture itself holds 1.9 mm of
+    // Orekit's own error (its tolerance of 1e-9 m).
+    assert!(position < 5e-3 && velocity < 5e-6, "{position} m, {velocity} m/s");
     assert!(effect > 10.0, "radiation moved the satellite {effect} m");
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn the_edges_are_eclipses_penumbra_and_umbra_values_and_nan_about_the_sun() {
+    let (e, f) = (ephemeris(), force(AREA));
+    assert_eq!(f.edges().len(), 2);
+    // The states of the acceleration fixture: light, penumbra and umbra about the Earth and the Moon, and the Sun.
+    for row in rows(include_str!("data/radiation_accel.csv")) {
+        let centre: i32 = row[1].parse().expect("NAIF id");
+        let [seconds, x, y, z] = numbers(&row[2..6])[..] else { panic!("columns") };
+        let s = segment(seconds - 3600.0, FrameId { centre, orientation: 1 }, MASS);
+        let y = Vector6::new(x, y, z, 1.0e3, 2.0e3, 3.0e3);
+        for (edge, shadow) in f.edges().iter().zip([Shadow::Penumbra, Shadow::Umbra]) {
+            let got = edge.value(&s, 3600.0, &y);
+            if centre == 10 {
+                assert!(got.is_nan(), "{} {shadow:?}: {got}", row[0]);
+            } else {
+                let eclipse = Eclipse::new(e.clone(), centre, shadow).expect("radius");
+                assert_eq!(got, eclipse.value(&s, 3600.0, &y), "{} {shadow:?}", row[0]);
+            }
+        }
+    }
 }
