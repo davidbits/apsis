@@ -1,0 +1,40 @@
+title = "ADR 0032: minor bodies from kernels"
+agent = "architect"
+owns = ["docs/adr/0032-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how a scenario makes a minor body (an asteroid, a comet, a small moon not in DE440s)
+available as a third body, a central body or an eclipsing body (`docs/plan.md`, Phase 3: "Minor bodies
+configurable from kernels"; `BRIEF.md` line 155). What exists: `ephemeris = { kernels = [...], gm, pck }`
+names datasets of the pinned manifest only (`crates/apsis-io/datasets.toml`, `crates/apsis-io/src/dataset.rs`,
+ADR 0007), `Ephemeris::load` and `Ephemeris::gm` (`crates/apsis-core/src/ephemeris.rs`, ADR 0003, anise),
+`{ third_body = <naif id> }` and `central_body` in `crates/apsis-io/src/scenario.rs` (ADR 0009, 0020), the
+digest of dataset hashes in `Physics::datasets` (ADR 0019, 0024). Read those first.
+
+Decide, with the scenario keys as an annotated TOML example and any changed public type as exact Rust:
+1. Where the kernel comes from: a further pinned dataset in the manifest (which one: propose one real,
+   redistributable small-body SPK with its URL, size and licence, for example a JPL Horizons SPK of Ceres or
+   Bennu or NAIF's `codes_300ast_20100725.bsp`), a user's own file named by path in the scenario with its
+   sha256 in the file (so the run stays reproducible and digested), or both. Say what the digest holds.
+2. The body's GM: `gm_de440` has none for most minor bodies. A scenario key (`bodies = [{ naif_id, mu_m3_s2,
+   radius_m }]`?) with its checks, and what needs the radius (eclipse) and what does not (third body).
+3. Whether anise as pinned reads the SPK types small bodies use (types 2, 3, 13, 21). This is the one
+   measurement allowed: load one such kernel with the workspace's anise in a scratch crate under
+   `/home/davidyoung/claude-scratch/apsis-T-0149/` (never `/tmp`), get one position, and compare it with
+   CSPICE through the Orekit-independent `spiceypy` environment used by earlier fixtures
+   (`crates/apsis-core/tests/data/*.py` show it) at three epochs. Stop there: at most 30 tool calls on the
+   prototype. If the type is unsupported, say so and decide what Phase 3 ships (a refusal naming the type).
+4. Refusals with their keys (a body with no segment over the run, a missing GM, a hash mismatch) and the
+   snapshot `VERSION` and `SCHEMA` consequences.
+5. The reference for the tests: CSPICE positions for the body; a third-body acceleration against the
+   formula on those positions.
+Write the ADR from the `library-first` template, at most 60 lines. Out of scope: non-gravitational forces
+on the minor body, shape models, landing.
+"""
+accept = [
+  "docs/adr/0032-*.md exists, follows the template and is at most 60 lines",
+  "an annotated TOML example gives the keys, the checks and refusals, and the digest contents",
+  "the ADR reports the one measurement: kernel, SPK type, anise's result against CSPICE at three epochs, or the refusal",
+  "the ADR names the test reference and the VERSION and SCHEMA consequences",
+  "cargo xtask verify passes on task/T-0149",
+]
