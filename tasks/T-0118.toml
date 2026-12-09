@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-core/tests/data/drag_reference.py",
   "crates/apsis-core/tests/data/drag_*.csv",
 ]
-max_lines = 280
+max_lines = 340
 goal = """
 Write the tests that define correct for the `apsis_core` part of ADR 0027
 (`docs/adr/0027-atmosphere-and-drag.md`: read all of it; the Decision and the `apsis_core` lines of its Rust
@@ -40,7 +40,7 @@ Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0118/`, never `/tmp
 300 Rust lines. Do not trim tests or comments to fit `max_lines`: if it does not fit, report the number.
 """
 accept = [
-  "the 28-row table is established from two independent sources named in the generator, with no differing row (or BLOCKED with the rows)",
+  "the 28-row table is established from two independent sources named in the generator; the three rows where they differ are listed there with the lead's decision (the ADR's variant: base 0 km, 900 km band H 181.05 km, a 1000 km band with H 268 km)",
   "density: every band at its base and one scale height up, continuation below 0 km and above 1000 km, and the pole and equator points at equal geodetic height, each within a stated bound; the epoch does not change the result",
   "acceleration (ignored without data): 12 or more states between 200 and 900 km, inclinations including retrograde and polar, match Orekit within 5e-8 relative; the direction opposes v_rel = v - w x r and not v (a case where the two differ by more than the tolerance is named)",
   "the acceleration scales exactly as Cd A / m: doubling the area, doubling Cd or halving the mass doubles it within a few ulp; during a burn the mass is Segment::mass_at(t), checked at t > 0 with a thrust",
