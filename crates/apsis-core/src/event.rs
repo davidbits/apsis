@@ -4,6 +4,7 @@ use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::{force::Segment, frame::FrameId, propagator::EventFunction};
 use hifitime::Duration;
 use nalgebra::{Vector3, Vector6};
+use serde::Serialize;
 use std::sync::Arc;
 
 const C: f64 = 299_792_458.0;
@@ -61,7 +62,7 @@ impl Discs {
 }
 
 /// Which shadow boundary an [`Eclipse`] watches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Shadow {
     /// The umbra: the Sun fully covered.
     Umbra,
