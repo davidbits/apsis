@@ -170,23 +170,24 @@ fn detectors_change_no_sample_checkpoint_or_final_state_with_an_impulse_and_a_bu
 #[test]
 fn each_call_delivers_the_events_after_the_previous_call_and_at_or_before_its_own_in_order() {
     // Samples at 0 to 180 s; the end at 200 s is off the grid, so the call that returns `None` covers (180, 200].
-    // Root 150.0000000007 is 0.7 ns: truncation gives 150 s, rounding would not. Order: epoch, spacecraft, place.
+    // Root 190.0000000007 is 0.7 ns past 190 s: truncation gives 190 s, rounding would not. Call 3 has no root.
+    // Order: epoch, spacecraft, place in the list.
     #[rustfmt::skip]
     let dets = lists([
-        &[(7, 30.0, true), (8, 60.0, false), (9, 120.5, true), (2, 120.5, false), (10, 190.25, false),
-          (11, 200.0, true), (12, 200.5, true), (13, 150.0000000007, true)],
-        &[(3, 120.5, true)],
-        &[(4, 110.0, true), (1, 120.5, false)],
+        &[(7, 30.0, true), (8, 60.0, false), (9, 100.5, true), (2, 100.5, false), (10, 190.25, false),
+          (11, 200.0, true), (12, 200.5, true), (13, 190.0000000007, true)],
+        &[(3, 100.5, true)],
+        &[(4, 110.0, true), (1, 100.5, false)],
     ]);
     let calls = drive(plan(&three(), secs(200.0), vec![]), MU, &dets, None).calls;
     #[rustfmt::skip]
     let want = [
         vec![],
         vec![(0, 7, true, 30.0), (0, 8, false, 60.0)],
+        vec![(0, 9, true, 100.5), (0, 2, false, 100.5), (1, 3, true, 100.5), (2, 1, false, 100.5),
+             (2, 4, true, 110.0)],
         vec![],
-        vec![(2, 4, true, 110.0), (0, 9, true, 120.5), (0, 2, false, 120.5), (1, 3, true, 120.5),
-             (2, 1, false, 120.5), (0, 13, true, 150.0000000007)],
-        vec![(0, 10, false, 190.25), (0, 11, true, 200.0)],
+        vec![(0, 13, true, 190.0000000007), (0, 10, false, 190.25), (0, 11, true, 200.0)],
     ];
     assert_eq!(calls.len(), want.len());
     for (k, (call, want)) in calls.iter().zip(&want).enumerate() {
