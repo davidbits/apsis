@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-core/tests/data/gravity_*.py",
   "crates/apsis-core/tests/data/gravity_*.csv",
 ]
-max_lines = 300
+max_lines = 325
 goal = """
 Write the tests that define correct for the Earth gravity field (ADR 0025,
 `docs/adr/0025-earth-gravity-field.md`: read all of it; the Decision and its Rust block are the specification,

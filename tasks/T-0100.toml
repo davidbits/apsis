@@ -1,7 +1,7 @@
 title = "Spherical-harmonic gravity field"
 agent = "numerics-engineer"
 owns = ["crates/apsis-core/src/gravity.rs", "crates/apsis-core/src/lib.rs"]
-max_lines = 180
+max_lines = 195
 tests = "T-0099"
 goal = """
 Implement ADR 0025 (`docs/adr/0025-earth-gravity-field.md`: read all of it; the Decision and its Rust block are
