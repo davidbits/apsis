@@ -9,7 +9,7 @@ systemd-run --user --scope --quiet --slice=background.slice -- env APSIS_DATASET
 Hardware: AMD Ryzen 9 5900XT 16-Core Processor, one core. Compiler: `rustc 1.100.1 (20ddd0171 2026-11-25)`.
 
 Scenario for every row: one orbit propagated for 24 h (86400 s), r = 6878 km, speed 1.005 times circular,
-i = 51.6 deg, Earth-centred J2000, mu = 3.986004418e14 m^3/s^2 (the `dop853_1e-12_sun_moon`, `_field_*` and `_access` rows use Earth's GM from
+i = 51.6 deg, Earth-centred J2000, mu = 3.986004418e14 m^3/s^2 (the `dop853_1e-12_sun_moon` and `_field_*` rows use Earth's GM from
 `gm_de440.tpc`). Tolerances are relative and absolute, applied to every component of `[r; v]` in SI.
 
 | Case | Force models | Method and tolerances | Median wall time | Simulated s per wall s |
