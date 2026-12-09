@@ -2,7 +2,7 @@
 #![allow(unused, clippy::all, clippy::pedantic, missing_docs)]
 
 use crate::ephemeris::{Ephemeris, EphemerisError};
-use crate::event::EventFunction;
+use crate::propagator::EventFunction;
 use crate::force::{ForceModel, Segment};
 use nalgebra::{Vector3, Vector6};
 use serde::{Deserialize, Serialize};
