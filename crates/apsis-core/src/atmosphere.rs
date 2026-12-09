@@ -1,10 +1,17 @@
-//! Atmospheric density and drag on an Earth orbit (ADR 0027).
+//! Atmospheric density and drag on an Earth orbit (ADR 0027), and NRLMSISE-00 (ADR 0029).
+//!
+//! [`Nrlmsise00`] is Picone et al. (2002), doi:10.1029/2002JA009430, through the `nrlmsise00`
+//! crate, which matches Brodowski's C bit for bit. Its inputs follow `nrlmsise-00.h`: WGS 84 geodetic height
+//! km, latitude and longitude deg; UTC day of year and seconds; mean local solar time, h, as UT + longitude / 15.
 
 use crate::ephemeris::Ephemeris;
 use crate::force::{ForceModel, Segment};
 use crate::frame::{FrameId, geodetic};
+use crate::space_weather::SpaceWeather;
+use crate::time::utc_day;
 use hifitime::{Duration, Epoch};
 use nalgebra::{Vector3, Vector6};
+use nrlmsise00::{Input, MagneticActivity, Model};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -101,5 +108,66 @@ impl ForceModel for Drag {
             let rho = self.atmosphere.density(&(rotation * r), epoch);
             v_rel * (-0.5 * rho * self.cd_area / s.mass_at(t) * v_rel.norm())
         });
+    }
+}
+
+/// Constant solar and geomagnetic activity (ADR 0029).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Activity {
+    /// Observed F10.7 of the previous UTC day, sfu.
+    pub f107: f64,
+    /// Observed 81-day mean of F10.7 centred on the UTC day, sfu.
+    pub f107_average: f64,
+    /// Daily Ap, 0..=400.
+    pub ap: f64,
+}
+
+/// Where [`Nrlmsise00`] takes its activity from.
+#[derive(Clone, Debug)]
+pub enum Weather {
+    /// The same activity at every epoch, with the daily Ap (switch 9 = 1).
+    Constant(Activity),
+    /// [`SpaceWeather::drivers`] at the epoch, with the ap history (switch 9 = -1); NaN outside its span.
+    Record(Arc<SpaceWeather>),
+}
+
+/// NRLMSISE-00 total mass density with anomalous oxygen (`gtd7d`), kg/m^3, every switch 1 but 9.
+pub struct Nrlmsise00 {
+    model: Model,
+    weather: Weather,
+}
+
+impl Nrlmsise00 {
+    /// The model driven by `weather`.
+    #[must_use]
+    pub fn new(weather: Weather) -> Self {
+        Self { model: Model::new(), weather }
+    }
+}
+
+impl Atmosphere for Nrlmsise00 {
+    fn density(&self, itrf93: &Vector3<f64>, epoch: Epoch) -> f64 {
+        let (f107, f107_average, magnetic) = match &self.weather {
+            Weather::Constant(a) => (a.f107, a.f107_average, MagneticActivity::Daily { ap: a.ap }),
+            Weather::Record(record) => {
+                let Some(d) = record.drivers(epoch) else { return f64::NAN };
+                (d.f107, d.f107_average, MagneticActivity::History { ap: d.ap })
+            }
+        };
+        let (_, day, seconds) = utc_day(epoch);
+        let g = geodetic(itrf93);
+        let longitude_deg = g.longitude.to_degrees();
+        let input = Input {
+            day_of_year: day,
+            seconds_of_day: seconds,
+            altitude_km: g.height / 1e3,
+            latitude_deg: g.latitude.to_degrees(),
+            longitude_deg,
+            local_solar_time_h: seconds / 3600.0 + longitude_deg / 15.0,
+            f107_average,
+            f107,
+            magnetic,
+        };
+        self.model.gtd7d(&input).total_mass
     }
 }
