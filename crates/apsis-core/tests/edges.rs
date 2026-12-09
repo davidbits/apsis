@@ -8,7 +8,9 @@
 //! first of the next both sample it.
 
 use apsis_core::force::{ForceModel, Segment};
-use apsis_core::propagator::{EventFunction, Integrator, Method, Propagator};
+use apsis_core::propagator::{
+    EventFunction, Integrator, Method, PropagationError, Propagator, propagate,
+};
 use apsis_core::{frame::FrameId, state::CartesianState};
 use hifitime::Epoch;
 use nalgebra::{Vector3, Vector6};
@@ -253,6 +255,150 @@ fn nan_and_zero_at_the_start_cut_nothing() {
                 let undeclared = run1(&acc, vec![], method, d * DT);
                 assert_eq!(declared, undeclared, "{name}, d = {d}, {method:?}");
             }
+        }
+    }
+}
+
+#[test]
+fn a_slow_edge_crossing_twice_in_one_step_is_found_through_max_check() {
+    let (a, b) = (100.3, 300.7);
+    // Positive between a and b, so both ends of a step over [0, 400] are negative. The force has kinks at both.
+    let value = move |t: f64, _: &Vector6<f64>| -(t - a) * (t - b);
+    let (sampled, blind) = (g(50.0, value), g(INF, value));
+    let kinks = vec![(a, 1.0), (b, -1.0)];
+    let (acc, want) = (ramps(1.0, kinks.clone()), expected(DT, &[(1, kinks)]));
+    for method in methods(400.0) {
+        let (ends, state) = run1(&acc, vec![sampled.clone()], method, DT);
+        assert_eq!([a, b].map(|t| ends_at(&ends, t, ulps(t))), [1, 1], "{method:?}: {ends:?}");
+        assert!(miss(&state, &want) <= BOUND, "{method:?}: {}", miss(&state, &want));
+    }
+    // RK4's first step spans both crossings: it ends on the first, and without `max_check` neither is seen.
+    let rk4 = methods(400.0)[0];
+    let (ends, _) = run1(&acc, vec![sampled], rk4, DT);
+    assert!((ends[0] - a).abs() <= ulps(a), "{ends:?}");
+    let (ends, state) = run1(&acc, vec![blind], rk4, DT);
+    assert_eq!([a, b].map(|t| ends_at(&ends, t, 1e-6)), [0, 0]);
+    assert!(miss(&state, &want) >= MISS_FACTOR * BOUND);
+}
+
+const T0: f64 = 5.0;
+const PERIOD: f64 = 20.0;
+const WAVES: u32 = 60;
+
+/// An acceleration that ramps up over every other `PERIOD` after `T0` and stays level over the rest, from
+/// kinks at `WAVES` times, declared as edges. Returns the force and its kinks.
+fn square_wave() -> (Forces, Kinks) {
+    let kinks: Kinks = (1..=WAVES)
+        .map(|j| (T0 + f64::from(j) * PERIOD, if j % 2 == 1 { 1.0 } else { -1.0 }))
+        .collect();
+    let edges = kinks.iter().map(|&(tj, _)| g(INF, move |t, _| t - tj)).collect();
+    (vec![kick(1, &ramps(1.0, kinks.clone()), edges)], kinks)
+}
+
+#[test]
+fn every_edge_of_a_square_wave_ends_one_step_in_order_within_the_step_bound() {
+    let (forces, kinks) = square_wave();
+    let dt = T0 + f64::from(WAVES + 1) * PERIOD;
+    let want = expected(dt, &[(1, kinks.clone())]);
+    // RK4 at 7 s: 4 steps to the first edge, 3 in each of the 59 spans after, 3 to the end. Adaptive: a
+    // restart takes a handful of steps to grow back over an exactly cubic span; 10 each is the bound.
+    let bounds = [4 + 3 * 59 + 3, 10 * 61, 10 * 61];
+    for (method, bound) in methods(7.0).into_iter().zip(bounds) {
+        let (ends, state) = run(&forces, method, dt);
+        assert!(ends.windows(2).all(|w| w[0] < w[1]), "{method:?}: not increasing");
+        for (tj, _) in &kinks {
+            assert_eq!(ends_at(&ends, *tj, ulps(*tj)), 1, "{method:?}: edge at {tj}");
+        }
+        assert!(ends.len() <= bound, "{method:?}: {} steps, bound {bound}", ends.len());
+        assert!(miss(&state, &want) <= BOUND, "{method:?}: {}", miss(&state, &want));
+    }
+}
+
+#[test]
+fn edges_of_two_functions_in_one_step_each_end_one_in_order() {
+    let (early, late) = (100.3, 150.7);
+    for (ta, tb) in [(early, late), (late, early)] {
+        // A time edge kicks along y; a state edge, with its crossing at tb, kicks along z.
+        let (time, state) = (g(INF, move |t, _| t - ta), g(INF, move |_, y| (y[0] - V0 * tb) / V0));
+        let forces =
+            vec![kick(1, &ramp_of(&time), vec![time]), kick(2, &ramp_of(&state), vec![state])];
+        let want = expected(DT, &[(1, vec![(ta, 1.0)]), (2, vec![(tb, 1.0)])]);
+        // RK4 at 400 s has both edges in its first step.
+        for method in methods(400.0) {
+            let (ends, got) = run(&forces, method, DT);
+            assert_eq!(
+                [ends_at(&ends, ta, ulps(ta)), ends_at(&ends, tb, STATE_EDGE)],
+                [1, 1],
+                "{method:?}: {ends:?}"
+            );
+            let index = |t: f64| ends.iter().position(|e| (e - t).abs() < 1e-6);
+            assert_eq!(index(ta) < index(tb), ta < tb, "{method:?}: {ends:?}");
+            assert!(miss(&got, &want) <= BOUND, "{method:?}: {}", miss(&got, &want));
+        }
+    }
+}
+
+#[test]
+fn restoring_from_any_checkpoint_gives_the_remaining_steps_bit_for_bit() {
+    let (forces, _) = square_wave();
+    let dt = T0 + f64::from(WAVES + 1) * PERIOD;
+    let segment = Segment { epoch: start().epoch, frame: start().frame, mass: 1.0, thrust: None };
+    for method in methods(7.0) {
+        let (whole, state) = run(&forces, method, dt);
+        let mut p = propagator(&forces, method, dt);
+        for taken in 1..whole.len() {
+            assert!(!p.step().unwrap());
+            let at = p.checkpoint();
+            let restored =
+                Propagator::restore(segment, &forces, &integrator(method), dt, at).unwrap();
+            let (rest, got) = finish(restored);
+            assert_eq!(rest, whole[taken..], "{method:?} after {taken} steps");
+            assert_eq!(got, state, "{method:?} after {taken} steps");
+        }
+    }
+}
+
+#[test]
+fn a_retaken_step_counts_once_against_max_steps() {
+    let (acc, edge, ..) = single_edges(1.0).into_iter().next().unwrap();
+    let forces = vec![kick(1, &acc, vec![edge])];
+    for method in methods(70.0) {
+        let steps = run(&forces, method, DT).0.len();
+        let with = |max_steps| {
+            propagate(&start(), 1.0, None, &forces, &Integrator { method, max_steps }, DT)
+        };
+        assert!(with(steps).is_ok(), "{method:?}: {steps} steps");
+        assert_eq!(with(steps - 1), Err(PropagationError::MaxSteps), "{method:?}");
+    }
+}
+
+/// Whether `x = V0 t0` crosses once, rising, at `t0` within 1e-9 s in `p`'s last step: bisection to f64 on x of
+/// 1e-12 m rounding at 37 m/s.
+fn crosses_at(p: &mut Propagator<'_>, t0: f64) -> bool {
+    let found = p.locate(&g(INF, move |_, y| y[0] - V0 * t0)).expect("a step was taken");
+    matches!(found[..], [(t, true)] if (t - t0).abs() <= 1e-9)
+}
+
+#[test]
+fn locate_after_a_step_that_ended_on_an_edge_sees_that_step_only() {
+    // The y kick leaves x at V0 t. Crossings at 100 s are inside the step from 70 s to the edge at 123.456 s,
+    // those at 130 s after it.
+    let te = 123.456;
+    let edge = g(INF, move |t, _| t - te);
+    for declared in [true, false] {
+        let forces =
+            vec![kick(1, &ramp_of(&edge), if declared { vec![edge.clone()] } else { vec![] })];
+        let mut p = propagator(&forces, methods(70.0)[0], DT);
+        assert!(!p.step().unwrap());
+        assert!(!p.step().unwrap());
+        let end = p.checkpoint().t;
+        assert_eq!(ends_at(&[end], te, ulps(te)), usize::from(declared), "step ended at {end}");
+        assert!(crosses_at(&mut p, 100.0), "declared = {declared}");
+        assert_eq!(crosses_at(&mut p, 130.0), !declared, "declared = {declared}");
+        if declared {
+            assert_eq!(p.interpolate(te + 1.0), Err(PropagationError::OutsideStep));
+            assert!(!p.step().unwrap());
+            assert!(crosses_at(&mut p, 130.0));
         }
     }
 }
