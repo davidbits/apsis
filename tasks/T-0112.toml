@@ -38,8 +38,8 @@ Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0112/`, never `/tmp
 """
 accept = [
   "a scenario with the ADR's station and one access detector parses in TOML and JSON to equal Physics; the DetectorTerm is the expected value; serde_json text of the Physics detectors is pinned for one eclipse and one access entry (this pins the serialised Station)",
-  "without stations and detectors nothing changes: the shipped scenarios parse and Physics::detectors is as before in shape",
-  "every refusal decided above has a case at its exact key, one outcome each; boundary values (latitude -90 and 90, longitude -180 and 180, mask just inside the bounds) are accepted",
+  "without stations and detectors nothing changes: one scenario without either parses with empty lists (the shipped scenarios are run by apps/apsis-cli/tests/scenarios.rs)",
+  "every refusal decided above has a case at its exact key, one outcome each, except the Earth position being unavailable while the orientation is covered, which the pinned datasets cannot produce; boundary values (latitude -90 and 90, longitude -180 and 180, mask just inside the bounds) are accepted",
   "an unknown station key and an unknown access key are refused naming the key",
   "a station no detector names is validated but absent from Physics; a digest text change follows a change of any station field of a named station and of the detector order",
   "with data (ignored without de440s, gm_de440, pck00011, earth_bpc): a run of a LEO scenario with one eclipse and one access detector over 6 h or more delivers exactly the StateEvents of a Run built by hand with Eclipse and apsis_core::access::Access for the same Station, bit for bit, with ids by position; the access events are non-empty and alternate rising and falling",
