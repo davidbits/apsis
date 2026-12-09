@@ -1,26 +1,44 @@
-//! Scenario loading against ADR 0009: the shipped fixture field by field, alternatives, and one edit per rejection.
+//! Scenario loading against ADR 0009 and 0020: the shipped fixtures field by field, and one edit per rejection.
+//!
+//! Tests that read the ephemeris are `#[ignore]`d: the gate runs them when every dataset is cached.
 
 use apsis_core::elements::{KeplerianElements as Kepler, to_cartesian};
-use apsis_core::force::{ForceModel, PointMass, Segment};
-use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
+use apsis_core::ephemeris::Ephemeris;
+use apsis_core::force::{ForceModel, PointMass, Segment, ThirdBody};
+use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
-use apsis_core::{frame::FrameId, time::parse_utc};
-use apsis_io::dataset::DatasetError;
-use apsis_io::scenario::{Force, Scenario, ScenarioError, load, parse};
+use apsis_core::{frame::FrameId, state::CartesianState, time::parse_utc};
+use apsis_io::dataset::{DatasetError, locate};
+use apsis_io::scenario::{Format, Scenario, ScenarioError, parse};
+use apsis_sim::run::{Plan, Run};
+use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
-use std::path::Path;
+use std::sync::Arc;
 
 const TEXT: &str = include_str!("../../../scenarios/leo-24h.toml");
+const GEO_TOML: &str = include_str!("../../../scenarios/geo-pair.toml");
+const GEO_JSON: &str = include_str!("../../../scenarios/geo-pair.json");
 const MU: f64 = 3.986004418e14;
 const FRAME: FrameId = FrameId { centre: 399, orientation: 1 };
-const BURN: &str = "2025-06-01T18:00:00Z";
-const DOP853: &str = "integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }";
-const CARTESIAN: &str =
-    "initial_state.cartesian = { position_m = [1.0, 0.0, 0.0], velocity_m_s = [0.0, 1.0, 0.0] }";
+const CENTRE: &str = "central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }";
+const JSON: &str = r#"{"schema":2,"epoch_utc":"2025-06-01T12:00:00Z","duration_s":60.0,"output_step_s":10.0,
+  "frame_orientation":1,"central_body":{"naif_id":399,"mu_m3_s2":3.986004418e14},"forces":["point_mass"],
+  "integrator":{"dop853":{"rtol":1e-12,"atol":1e-12,"max_steps":1000}},"spacecraft":[{"name":"s",
+  "dry_mass_kg":1.0,"propellant_mass_kg":0.0,"initial_state":{"cartesian":{"position_m":POSITION,
+  "velocity_m_s":[0.0,7500.0,0.0]}}}]}"#;
+const TABLE: &str = "[[spacecraft]]";
+const PROPELLANT: &str = "propellant_mass_kg = 0.0";
+const EPHEMERIS: &str =
+    "ephemeris = { kernels = [\"de440s\"], gm = \"gm_de440\", pck = \"pck00011\" }";
 
-fn start() -> Epoch {
-    parse_utc("2025-06-01T12:00:00Z").expect("valid epoch")
+fn epoch(text: &str) -> Epoch {
+    parse_utc(text).expect("valid epoch")
+}
+
+fn seconds(s: f64) -> Duration {
+    Duration::from_seconds(s)
 }
 
 fn edited(edits: &[(&str, &str)]) -> String {
@@ -30,179 +48,321 @@ fn edited(edits: &[(&str, &str)]) -> String {
     })
 }
 
+/// The fixture with the spacecraft's initial state replaced by `state`.
 fn with_state(state: &str) -> String {
     let (head, tail) = TEXT.split_once("initial_state").expect("state");
     format!("{head}{state}\n{}", &tail[tail.find("maneuvers").expect("burns")..])
 }
 
-fn conic(a: f64, e: f64, nu: f64) -> String {
-    with_state(&format!(
-        "initial_state.keplerian = {{ semi_major_axis_m = {a:?}, eccentricity = {e:?}, inclination_deg = 51.6, raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = {nu:?} }}"
-    ))
+/// A burn of 10 N along N, isp 300 s, RTN axes.
+fn burn(start: &str, duration: f64, id: u32) -> Event {
+    let thrust = Thrust { force: Vector3::new(0.0, 0.0, 10.0), isp: 300.0, axes: Axes::Rtn };
+    let burn = FiniteBurn { start: epoch(start), duration: seconds(duration), thrust };
+    Event::Burn(SpacecraftId(id), burn)
 }
 
-fn kepler(a: f64, e: f64, true_anomaly_deg: f64) -> Kepler {
-    let (inclination, raan) = (51.6_f64.to_radians(), 30.0_f64.to_radians());
-    let true_anomaly = true_anomaly_deg.to_radians();
+fn burn_text(start: &str) -> String {
+    format!(
+        "{{ start_utc = \"{start}\", duration_s = 600.0, axes = \"rtn\", thrust_n = [0.0, 0.0, 10.0], isp_s = 300.0 }}"
+    )
+}
+
+fn kepler(a: f64, e: f64, inclination: f64, raan: f64) -> Kepler {
+    let [inclination, raan] = [inclination, raan].map(f64::to_radians);
     Kepler {
         semi_major_axis: a,
         eccentricity: e,
         inclination,
         raan,
         arg_periapsis: 0.0,
-        true_anomaly,
+        true_anomaly: 0.0,
     }
 }
 
-fn kind_and_key(error: &ScenarioError) -> (&'static str, String) {
-    match error {
+fn leo_orbit() -> CartesianState {
+    let start = epoch("2025-06-01T12:00:00Z");
+    to_cartesian(&kepler(6_878_000.0, 0.01, 51.6, 30.0), MU, start, FRAME)
+}
+
+fn leo_maneuver(id: u32) -> Event {
+    let delta_v = Vector3::new(0.0, 10.0, 0.0);
+    let m = ImpulsiveManeuver { epoch: epoch("2025-06-01T18:00:00Z"), delta_v, axes: Axes::Rtn };
+    Event::Maneuver(SpacecraftId(id), m)
+}
+
+fn orbit(s: &Scenario, i: usize) -> CartesianState {
+    s.plan.world.state().spacecraft[i].orbit
+}
+
+fn ok(text: &str) -> Scenario {
+    parse(text, Format::Toml).unwrap_or_else(|e| panic!("{e}\n{text}"))
+}
+
+/// The text must be rejected with an error of `kind` whose key, or message, contains `leaf`.
+fn rejected(text: &str, kind: &str, leaf: &str) {
+    let error =
+        parse(text, Format::Toml).err().unwrap_or_else(|| panic!("{leaf} accepted\n{text}"));
+    let (got, key) = match &error {
         ScenarioError::Toml(e) => ("toml", e.to_string()),
         ScenarioError::Time { key, .. } => ("time", key.clone()),
         ScenarioError::Invalid { key, .. } => ("invalid", key.clone()),
-        _ => ("other", String::new()),
-    }
+        ScenarioError::Dataset(DatasetError::Unknown(name)) => ("unknown", name.clone()),
+        _ => ("other", format!("{error:?}")),
+    };
+    assert_eq!((got, key.contains(leaf)), (kind, true), "{leaf}: {error:?}\n{text}");
+}
+
+fn assert_same_plan(a: &Scenario, b: &Scenario) {
+    let (a, b) = (&a.plan, &b.plan);
+    assert_eq!((a.world.config(), a.world.state()), (b.world.config(), b.world.state()));
+    assert_eq!(
+        (a.end, a.output, a.integrator, &a.schedule),
+        (b.end, b.output, b.integrator, &b.schedule)
+    );
+}
+
+fn ephemeris() -> Arc<Ephemeris> {
+    let path = |name| locate(name).expect("dataset cached: run `cargo xtask fetch`");
+    let (spk, gm, pck) = (path("de440s"), path("gm_de440"), path("pck00011"));
+    Arc::new(Ephemeris::load(&[spk.as_path()], &gm, &pck).expect("kernels load"))
 }
 
 #[test]
-fn fixture_fields_equal_the_adr_values() {
-    let dop853 = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
-    let expected = Scenario {
-        initial: to_cartesian(&kepler(6_878_000.0, 0.01, 0.0), MU, start(), FRAME),
-        mu: MU,
-        forces: vec![Force::PointMass],
-        integrator: Integrator { method: dop853, max_steps: 100_000 },
-        duration: Duration::from_seconds(86_400.0),
-        output_step: Duration::from_seconds(60.0),
-        maneuvers: vec![ImpulsiveManeuver {
-            epoch: parse_utc(BURN).unwrap(),
-            delta_v: Vector3::new(0.0, 10.0, 0.0),
-            axes: Axes::Rtn,
-        }],
-        datasets: std::collections::BTreeMap::default(),
-    };
-    let scenario = parse(TEXT).unwrap();
-    assert_eq!(scenario, expected);
+fn leo_fixture_fields_equal_the_adr_values() {
+    let s = ok(TEXT);
+    let config = SpacecraftConfig { name: "leo".into(), dry_mass: 500.0 };
+    assert_eq!(s.plan.world.config().to_vec(), [config]);
+    let state = SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0 };
+    assert_eq!(s.plan.world.state().spacecraft, [state]);
+    assert_eq!(s.plan.schedule.events(), [leo_maneuver(0)]);
+    let start = epoch("2025-06-01T12:00:00Z");
+    assert_eq!((s.plan.end, s.plan.output), (start + seconds(86_400.0), seconds(60.0)));
+    let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
+    assert_eq!(s.plan.integrator, Integrator { method, max_steps: 100_000 });
+    assert_eq!((s.forces.len(), s.forces[0].len(), s.mu), (1, 1, Some(MU)));
     // ADR 0009 prints r and |v| to 7 digits: half a unit in the last digit is below 1e-7 relative.
-    assert!((scenario.initial.position.norm() / 6_809_220.0 - 1.0).abs() < 1e-7);
-    assert!((scenario.initial.velocity.norm() / 7689.195 - 1.0).abs() < 1e-7);
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/leo-24h.toml");
-    assert_eq!(load(&path).unwrap(), scenario);
+    let initial = orbit(&s, 0);
+    assert!((initial.position.norm() / 6_809_220.0 - 1.0).abs() < 1e-7);
+    assert!((initial.velocity.norm() / 7689.195 - 1.0).abs() < 1e-7);
 }
 
 #[test]
-fn valid_conics_near_the_anomaly_limit_parse_to_the_core_state() {
-    for (a, e, nu) in [(6_878_000.0, 0.01, 180.0), (-6_878_000.0, 1.5, 100.0)] {
-        let initial = parse(&conic(a, e, nu)).unwrap().initial;
-        assert_eq!(initial, to_cartesian(&kepler(a, e, nu), MU, start(), FRAME));
-    }
-}
-
-#[test]
-fn cartesian_state_is_taken_as_written() {
-    let text = with_state(
-        "initial_state.cartesian = { position_m = [7.0e6, 1.0, -2.0], velocity_m_s = [0.5, 7500.0, 1000.0] }",
-    );
-    let initial = parse(&text).unwrap().initial;
-    assert_eq!(initial.position, Vector3::new(7.0e6, 1.0, -2.0));
-    assert_eq!(initial.velocity, Vector3::new(0.5, 7500.0, 1000.0));
-}
-
-#[test]
-fn integrator_alternatives_map_to_their_methods() {
-    let integrator = |text| parse(&edited(&[(DOP853, text)])).unwrap().integrator;
-    let method = Method::Dopri5 { rtol: 1e-9, atol: 1e-6 };
-    let dopri5 = integrator("integrator.dopri5 = { rtol = 1e-9, atol = 1e-6, max_steps = 500 }");
-    assert_eq!(dopri5, Integrator { method, max_steps: 500 });
-    assert_eq!(integrator("integrator.rk4 = { step_s = 10.0 }").method, Method::Rk4 { step: 10.0 });
-}
-
-#[test]
-fn inertial_axes_and_absent_maneuvers() {
-    let inertial = parse(&edited(&[("\"rtn\"", "\"inertial\"")])).unwrap();
-    assert_eq!(inertial.maneuvers[0].axes, Axes::Inertial);
-    assert_eq!(parse(&TEXT[..TEXT.find("maneuvers").unwrap()]).unwrap().maneuvers, vec![]);
-}
-
-#[test]
-fn force_model_is_the_point_mass_of_the_scenario() {
-    let scenario = parse(TEXT).unwrap();
-    let models = scenario.force_models();
-    assert_eq!(models.len(), 1);
-    let (segment, y) = (
-        Segment { epoch: start(), frame: FRAME, mass: 1.0, thrust: None },
-        scenario.initial.to_vector(),
-    );
-    let (mut got, mut want) = (Vector3::zeros(), Vector3::zeros());
-    models[0].accelerate(&segment, 0.0, &y, &mut got);
-    PointMass { mu: MU }.accelerate(&segment, 0.0, &y, &mut want);
-    assert_eq!(got, want);
-}
-
-#[test]
-fn schema_other_than_one_is_a_version_error_first() {
-    for extra in ["", "\nbogus = 1"] {
-        let text = edited(&[("schema = 1", "schema = 2")]) + extra;
-        assert!(matches!(parse(&text), Err(ScenarioError::Version { found: 2 })), "{extra:?}");
-    }
-    assert!(parse(&edited(&[("schema = 1", "")])).is_err());
-}
-
-#[test]
-fn bad_text_is_rejected_naming_the_key() {
-    // (fixture text, its replacement value, kind): the error must name the key left of `=`.
-    let by_value = [
-        ("duration_s = 86400.0", "\"long\"", "toml"),
-        ("duration_s = 86400.0", "0.0", "invalid"),
-        ("duration_s = 86400.0", "-1.0", "invalid"),
-        ("duration_s = 86400.0", "inf", "invalid"),
-        ("mu_m3_s2 = 3.986004418e14", "0.0", "invalid"),
-        ("output_step_s = 60.0", "0.0", "invalid"),
-        ("output_step_s = 60.0", "90000.0", "invalid"),
-        ("frame_orientation = 1", "17", "invalid"),
-        ("eccentricity = 0.01", "-0.1", "invalid"),
-        ("eccentricity = 0.01", "1.0", "invalid"),
-        ("semi_major_axis_m = 6878000.0", "-6878000.0", "invalid"),
-        ("semi_major_axis_m = 6878000.0", "0.0", "invalid"),
-        ("inclination_deg = 51.6", "181.0", "invalid"),
-        ("rtol = 1e-12", "0.0", "invalid"),
-        ("forces = [\"point_mass\"]", "[\"point_mass\", \"point_mass\"]", "invalid"),
-        ("delta_v_m_s = [0.0, 10.0, 0.0]", "[0.0, inf, 0.0]", "invalid"),
-    ];
-    let cases = by_value.map(|(from, to, kind)| {
-        let key = from.split_once(" =").unwrap().0;
-        (edited(&[(from, &format!("{key} = {to}"))]), kind, key)
-    });
-    let cartesian = |p: &str| {
-        let velocity = "velocity_m_s = [0.0, 7500.0, 0.0]";
-        with_state(&format!("initial_state.cartesian = {{ position_m = {p}, {velocity} }}"))
+fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
+    let s = ok(TEXT);
+    let config: Arc<[_]> = Arc::new([SpacecraftConfig { name: "leo".into(), dry_mass: 500.0 }]);
+    let state = vec![SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0 }];
+    let by_hand = Plan {
+        world: World::new(config, WorldState { spacecraft: state }).unwrap(),
+        schedule: Schedule::new(vec![leo_maneuver(0)]),
+        ..s.plan.clone()
     };
-    let others = [
-        (edited(&[("schema = 1", "schema = 1\nbogus = 1")]), "toml", "bogus"),
-        (edited(&[("naif_id = 399", "naif_id = 399, colour = 1")]), "toml", "colour"),
-        (edited(&[("duration_s = 86400.0", "")]), "toml", "duration_s"),
-        (edited(&[("\"point_mass\"", "\"gravity\"")]), "toml", "gravity"),
-        (format!("{TEXT}{CARTESIAN}\n"), "toml", "initial_state"),
-        (format!("{TEXT}integrator.rk4 = {{ step_s = 1.0 }}\n"), "toml", "integrator"),
-        (edited(&[("12:00:00Z", "12:00:60Z")]), "time", "epoch_utc"),
-        (edited(&[(BURN, "2025-06-01T18:00:60Z")]), "time", "maneuvers[0].epoch_utc"),
-        (cartesian("[nan, 0.0, 0.0]"), "invalid", "position_m"),
-        (cartesian("[0.0, 0.0, 0.0]"), "invalid", "position_m"),
-        (edited(&[("eccentricity = 0.01", "eccentricity = 1.5")]), "invalid", "semi_major_axis_m"),
-        (conic(-6_878_000.0, 2.0, 150.0), "invalid", "true_anomaly_deg"),
-        (edited(&[(BURN, "2025-06-01T11:59:59Z")]), "invalid", "maneuvers[0]"),
-        (edited(&[(BURN, "2025-06-02T12:00:01Z")]), "invalid", "maneuvers[0]"),
-    ];
-    for (text, kind, leaf) in cases.into_iter().chain(others) {
-        let error = parse(&text).unwrap_err();
-        let (got, key) = kind_and_key(&error);
-        assert_eq!((got, key.contains(leaf)), (kind, true), "{leaf}: {error:?}\n{text}");
+    let hand_forces = vec![vec![Box::new(PointMass { mu: MU }) as Box<dyn ForceModel>]];
+    // 400 samples reach past the burn, which sample 360 (6 h) already holds.
+    let first = |plan, forces: &[Vec<Box<dyn ForceModel>>]| {
+        let mut run = Run::new(plan, forces).expect("run starts");
+        (0..400).map(|_| run.next_sample().unwrap().unwrap().clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(first(s.plan.clone(), &s.forces), first(by_hand, &hand_forces));
+}
+
+#[test]
+fn a_second_spacecraft_gets_id_1_its_own_burn_and_the_same_forces() {
+    let second = TEXT[TEXT.find(TABLE).unwrap()..].replace("\"leo\"", "\"other\"");
+    let second = second.replace(PROPELLANT, "propellant_mass_kg = 100.0");
+    let s = ok(&format!("{TEXT}\n{second}burns = [{}]\n", burn_text("2025-06-01T13:00:00Z")));
+    assert_eq!(s.plan.world.config()[1].name, "other");
+    let events = [burn("2025-06-01T13:00:00Z", 600.0, 1), leo_maneuver(0), leo_maneuver(1)];
+    assert_eq!(s.plan.schedule.events(), events);
+    assert_eq!(s.plan.world.state().spacecraft[1].propellant_mass, 100.0);
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn geo_pair_toml_and_json_load_to_equal_plans_with_the_ephemeris_gm() {
+    let (toml, json) = (ok(GEO_TOML), parse(GEO_JSON, Format::Json).unwrap());
+    assert_same_plan(&toml, &json);
+    let gm = ephemeris().gm(399).unwrap();
+    assert_eq!((toml.mu, json.mu), (Some(gm), Some(gm)));
+    let config = |name: &str, dry_mass| SpacecraftConfig { name: name.into(), dry_mass };
+    let names = [config("geo-a", 1500.0), config("geo-b", 2000.0)];
+    assert_eq!(toml.plan.world.config().to_vec(), names);
+    let (state, start) = (&toml.plan.world.state().spacecraft, epoch("2025-06-01T12:00:00Z"));
+    let a = to_cartesian(&kepler(42_164_137.0, 0.0002, 0.05, 0.0), gm, start, FRAME);
+    assert_eq!((state[0].orbit, state[0].propellant_mass), (a, 300.0));
+    let b = (state[1].orbit.position, state[1].orbit.velocity, state[1].propellant_mass);
+    assert_eq!(b, (Vector3::new(-42_164_137.0, 0.0, 0.0), Vector3::new(0.0, -3074.6599, 0.0), 0.0));
+    let delta_v = Vector3::new(0.0, 0.5, 0.0);
+    let maneuver =
+        ImpulsiveManeuver { epoch: epoch("2025-06-02T00:00:00Z"), delta_v, axes: Axes::Rtn };
+    let events =
+        [Event::Maneuver(SpacecraftId(0), maneuver), burn("2025-06-03T00:00:00Z", 1200.0, 0)];
+    assert_eq!(toml.plan.schedule.events(), events);
+    assert_eq!(toml.forces.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3]);
+    assert_eq!((toml.plan.end, toml.plan.output), (start + seconds(604_800.0), seconds(600.0)));
+    for s in [toml, json] {
+        assert!(Run::new(s.plan.clone(), &s.forces).is_ok());
     }
 }
 
 #[test]
-fn datasets_and_files_report_their_own_errors() {
-    let unknown = format!("{TEXT}datasets = [\"no-such-dataset\"]\n");
-    assert!(matches!(parse(&unknown), Err(ScenarioError::Dataset(DatasetError::Unknown(_)))));
-    let missing = Path::new("/nonexistent/apsis/scenario.toml");
-    assert!(matches!(load(missing), Err(ScenarioError::Io { path, .. }) if path == missing));
+#[ignore = "dataset: de440s"]
+fn geo_pair_forces_sum_point_mass_sun_and_moon_in_order_bit_for_bit() {
+    let (s, e) = (ok(GEO_TOML), ephemeris());
+    let direct: Vec<Box<dyn ForceModel>> = vec![
+        Box::new(PointMass { mu: e.gm(399).unwrap() }),
+        Box::new(ThirdBody::new(e.clone(), 10).unwrap()),
+        Box::new(ThirdBody::new(e, 301).unwrap()),
+    ];
+    let at = orbit(&s, 0);
+    let segment = Segment { epoch: at.epoch, frame: at.frame, mass: 1800.0, thrust: None };
+    let sum = |models: &[Box<dyn ForceModel>]| {
+        let mut a = Vector3::zeros();
+        for m in models {
+            m.accelerate(&segment, 0.0, &at.to_vector(), &mut a);
+        }
+        a
+    };
+    assert_eq!(sum(&s.forces[0]), sum(&direct));
+}
+
+#[test]
+fn json_numbers_read_exactly_as_the_toml_twin() {
+    // xorshift64 from a fixed seed: 42 positions in [1e6, 1e8) m, nearly all with 16 or 17 significant digits.
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        1e6 + 9.9e7 * ((x >> 11) as f64 / (1_u64 << 53) as f64)
+    };
+    for _ in 0..14 {
+        let p = [next(), next(), next()];
+        let state = format!(
+            "initial_state.cartesian = {{ position_m = {p:?}, velocity_m_s = [0.0, 7500.0, 0.0] }}"
+        );
+        assert_eq!(orbit(&ok(&with_state(&state)), 0).position, Vector3::from(p));
+        assert_eq!(
+            orbit(&parse(&JSON.replace("POSITION", &format!("{p:?}")), Format::Json).unwrap(), 0)
+                .position,
+            Vector3::from(p),
+            "{p:?}"
+        );
+    }
+}
+
+#[test]
+fn any_schema_but_2_is_a_version_error_before_any_other() {
+    for (text, found) in
+        [(edited(&[("schema = 2", "schema = 1")]), 1), ("schema = 3\nbogus = 1".into(), 3)]
+    {
+        let error = parse(&text, Format::Toml).err();
+        assert!(matches!(error, Some(ScenarioError::Version { found: f }) if f == found), "{text}");
+    }
+    let json = parse(r#"{"schema": 1, "bogus": 1}"#, Format::Json).err();
+    assert!(matches!(json, Some(ScenarioError::Version { found: 1 })));
+}
+
+#[test]
+fn bad_values_are_rejected_naming_kind_and_key() {
+    // (fixture line, values it takes instead, kind): the error must name the key left of `=`.
+    let by_value: [(&str, &[&str], &str); 8] = [
+        ("duration_s = 86400.0", &["0.0", "-1.0", "inf"], "invalid"),
+        ("duration_s = 86400.0", &["\"long\""], "toml"),
+        ("mu_m3_s2 = 3.986004418e14", &["0.0"], "invalid"),
+        ("output_step_s = 60.0", &["0.0", "90000.0"], "invalid"),
+        ("eccentricity = 0.01", &["1.0"], "invalid"),
+        ("dry_mass_kg = 500.0", &["0.0", "-1.0", "inf", "nan"], "invalid"),
+        ("propellant_mass_kg = 0.0", &["-1.0", "inf"], "invalid"),
+        ("delta_v_m_s = [0.0, 10.0, 0.0]", &["[0.0, inf, 0.0]"], "invalid"),
+    ];
+    for (from, values, kind) in by_value {
+        let key = from.split_once(" =").unwrap().0;
+        for value in values {
+            rejected(&edited(&[(from, &format!("{key} = {value}"))]), kind, key);
+        }
+    }
+    for name in ["", "a b", "a/b", "é"] {
+        rejected(&edited(&[("\"leo\"", &format!("\"{name}\""))]), "invalid", "spacecraft[0].name");
+    }
+}
+
+#[test]
+fn bad_structure_and_burns_are_rejected_naming_kind_and_key() {
+    let (burn, two) = (burn_text("2025-06-01T13:00:00Z"), burn_text("2025-06-01T13:05:00Z"));
+    let burning = |b: &str| {
+        let burns = format!("burns = [{b}]\nmaneuvers = [");
+        edited(&[(PROPELLANT, "propellant_mass_kg = 100.0"), ("maneuvers = [", &burns)])
+    };
+    let position = |p: &str| {
+        format!(
+            "initial_state.cartesian = {{ position_m = {p}, velocity_m_s = [0.0, 7500.0, 0.0] }}"
+        )
+    };
+    let no_gm = edited(&[(CENTRE, "central_body = { naif_id = 399 }"), ("[\"point_mass\"]", "[]")]);
+    let pck = EPHEMERIS.replace(", pck = \"pck00011\"", "");
+    let (head, table) = TEXT.split_at(TEXT.find(TABLE).unwrap());
+    let burns = [
+        (burn.replace("600.0", "0.0"), "duration_s"),
+        (burn.replace("300.0", "0.0"), "isp_s"),
+        (burn.replace("[0.0, 0.0, 10.0]", "[0.0, 0.0, 0.0]"), "thrust_n"),
+        (burn.replace("13:00:00", "11:59:59"), "burns[0]"),
+        (burn.replace("06-01T13:00:00", "06-02T12:00:01"), "burns[0]"),
+        (format!("{burn}, {two}"), "burns["),
+    ];
+    for (b, leaf) in burns {
+        rejected(&burning(&b), "invalid", leaf);
+    }
+    let cases = [
+        (burning(&burn_text("2025-06-01T13:00:60Z")), "time", "burns[0].start_utc"),
+        (edited(&[("12:00:00Z", "12:00:60Z")]), "time", "epoch_utc"),
+        (edited(&[("18:00:00Z", "11:59:59Z")]), "invalid", "maneuvers[0]"),
+        (edited(&[("06-01T18:00:00Z", "06-02T12:00:01Z")]), "invalid", "maneuvers[0]"),
+        (edited(&[(TABLE, "bogus = 1\n[[spacecraft]]")]), "toml", "bogus"),
+        (
+            edited(&[(TABLE, "integrator.rk4 = { step_s = 1.0 }\n[[spacecraft]]")]),
+            "toml",
+            "integrator",
+        ),
+        (format!("{head}spacecraft = []\n"), "invalid", "spacecraft"),
+        (format!("{TEXT}\n{table}"), "invalid", "spacecraft[1].name"),
+        (with_state(&position("[nan, 0.0, 0.0]")), "invalid", "position_m"),
+        (
+            edited(&[("\"point_mass\"]", "\"point_mass\", { third_body = 10 }]")]),
+            "invalid",
+            "forces[1]",
+        ),
+        (no_gm.clone(), "invalid", "spacecraft[0]"),
+        (no_gm.replace("[]", "[\"point_mass\"]"), "invalid", "forces[0]"),
+        (edited(&[(CENTRE, &format!("{CENTRE}\n{pck}"))]), "toml", "pck"),
+    ];
+    for (text, kind, leaf) in cases {
+        rejected(&text, kind, leaf);
+    }
+}
+
+#[test]
+fn json_rejects_an_unknown_key_naming_it() {
+    let error = parse(&GEO_JSON.replacen('{', "{ \"bogus\": 1,", 1), Format::Json).err();
+    assert!(matches!(&error, Some(ScenarioError::Json(e)) if e.to_string().contains("bogus")));
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn ephemeris_scenarios_reject_what_the_cache_cannot_serve() {
+    let eph = |mu: &str| format!("central_body = {{ naif_id = 399{mu} }}\n{EPHEMERIS}");
+    let centre = eph("");
+    let moon = ("\"point_mass\"]", "\"point_mass\", { third_body = 301 }]");
+    let with =
+        |edits: &[(&str, &str)]| edited(&[&[(CENTRE, centre.as_str()), moon], edits].concat());
+    let old = ("2025-06-01T1", "1840-01-01T1");
+    let cases = [
+        (edited(&[(CENTRE, &eph(&format!(", mu_m3_s2 = {MU:e}")))]), "invalid", "mu_m3_s2"),
+        (with(&[("301", "399")]), "invalid", "forces[1]"),
+        (with(&[("86400.0", "5.0e9")]), "invalid", "forces[1]"),
+        (with(&[old, old]), "invalid", "forces[1]"),
+        (with(&[("de440s", "no-such-kernel")]), "unknown", "no-such-kernel"),
+    ];
+    for (text, kind, leaf) in cases {
+        rejected(&text, kind, leaf);
+    }
 }

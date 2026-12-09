@@ -1,0 +1,30 @@
+{
+  "schema": 2,
+  "epoch_utc": "2025-06-01T12:00:00Z",
+  "duration_s": 604800.0,
+  "output_step_s": 600.0,
+  "frame_orientation": 1,
+  "central_body": { "naif_id": 399 },
+  "forces": ["point_mass", { "third_body": 10 }, { "third_body": 301 }],
+  "ephemeris": { "kernels": ["de440s"], "gm": "gm_de440", "pck": "pck00011" },
+  "integrator": { "dop853": { "rtol": 1e-12, "atol": 1e-12, "max_steps": 100000 } },
+  "spacecraft": [
+    {
+      "name": "geo-a",
+      "dry_mass_kg": 1500.0,
+      "propellant_mass_kg": 300.0,
+      "initial_state": { "keplerian": { "semi_major_axis_m": 42164137.0, "eccentricity": 0.0002,
+        "inclination_deg": 0.05, "raan_deg": 0.0, "arg_periapsis_deg": 0.0, "true_anomaly_deg": 0.0 } },
+      "maneuvers": [{ "epoch_utc": "2025-06-02T00:00:00Z", "axes": "rtn", "delta_v_m_s": [0.0, 0.5, 0.0] }],
+      "burns": [{ "start_utc": "2025-06-03T00:00:00Z", "duration_s": 1200.0, "axes": "rtn",
+        "thrust_n": [0.0, 0.0, 10.0], "isp_s": 300.0 }]
+    },
+    {
+      "name": "geo-b",
+      "dry_mass_kg": 2000.0,
+      "propellant_mass_kg": 0.0,
+      "initial_state": { "cartesian": { "position_m": [-42164137.0, 0.0, 0.0],
+        "velocity_m_s": [0.0, -3074.6599, 0.0] } }
+    }
+  ]
+}
