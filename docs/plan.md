@@ -445,7 +445,8 @@ extended-precision reference on the pinned DE440 kernel.
   and the 17 published cases guard it), CelesTrak `SW-All.txt` pinned as a Wayback capture (usable to
   2026-10-25; later epochs need constants or a re-pin), 3-hourly ap, `Weather::{Constant, Record}`,
   snapshot `VERSION` 6 by the ADR (numbers by merge order). Not measured: the 300 km day against Orekit.
-  Tasks, in order: T-0134 (mechanic) pins the dataset; then `SpaceWeather::read_cssi`, `drivers` and
+  Tasks, in order (the dataset `space_weather` is pinned: T-0134, fetched with the ADR's hash and size,
+  observed rows 1957-10-01 to 2026-12-04): `SpaceWeather::read_cssi`, `drivers` and
   `time::utc_day` (pair; needs `lib.rs`, held by T-0122); then `Nrlmsise00` (pair; first use of the crate:
   owns the root `Cargo.toml`); then the scenario keys; then a shipped scenario. Split generators and
   fixtures from tests where Orekit is the reference. Lesson: T-0130 overran 80 turns with the prototype
