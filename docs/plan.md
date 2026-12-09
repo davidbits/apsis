@@ -227,6 +227,12 @@ The lead keeps this file current: update it after every merge.
 - T-0074: `scenarios/lunar-orbit.toml` (Moon-centred, Earth and Sun as third bodies) and `mars-cruise.toml`
   (Sun-centred, Jupiter, Venus and Mars as third bodies, one maneuver); a CLI test validates and runs every
   file in `scenarios/`. The two orbits are illustrative: no reference trajectory is compared.
+- T-0076: ADR 0022 snapshot, resume and replay from the command line. A recorded run is the scenario plus
+  the trajectory files and snapshots of `apsis run`. `--snapshot-every <s>` writes `<stem>.<k>.snp`; `--from`
+  resumes and rewrites each trajectory whole (first k samples, then the resumed ones); `apsis replay` re-runs
+  from the start or a snapshot and compares bytes, writing nothing. `Scenario` gains `physics: Physics` (force
+  terms with their GM, dataset hashes) for the snapshot digest. Prototype: output after a mid-burn snapshot
+  and a resume in a second process is byte-identical to the whole run; an edited force list or mass is refused.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -236,8 +242,9 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
   records, checkpoint).
-- T-0076 (architect): ADR 0022 snapshot, resume and replay from the command line (what a recorded run is,
-  the force description for the snapshot digest).
+- T-0077 (test-author), then T-0078 (implementer): `Scenario::physics` per ADR 0022. Lead decision: the pin
+  test fixes the `serde_json` text of `Physics`, not postcard bytes.
+- To write after T-0078: the CLI pair for `--snapshot-every`, `--from` and `apsis replay` (ADR 0022).
 
 ## Next
 
