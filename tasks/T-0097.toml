@@ -1,0 +1,33 @@
+title = "Trajectory format version 2 with propellant mass"
+agent = "implementer"
+owns = ["crates/apsis-io/src/trajectory.rs", "apps/apsis-cli/src/lib.rs"]
+max_lines = 90
+tests = "T-0096"
+goal = """
+Implement the trajectory part of ADR 0024 (`docs/adr/0024-state-events-and-mass-in-output.md`: read all of it;
+the Decision's sentences on trajectory version 2 and `propellant_kg`, the `text` block and the
+`apsis_io::trajectory, VERSION = 2` lines of the Rust block are the specification, to the letter; the events
+file is a later task: add none of it) against the tests task T-0096 wrote in `crates/apsis-io/tests/` and
+`apps/apsis-cli/tests/`, which you cannot edit; every other test in the workspace passes untouched. Start your
+branch on those tests as the `worker-report` skill says. The public API of `trajectory.rs` is exactly the stub
+`tasks/T-0097.stub/crates/apsis-io/src/trajectory.rs`, with its doc comments; `apsis_cli::execute` keeps its
+signature (ignore the stub of the CLI library: it exists only so the tests compile; keep main's file and adapt
+it).
+
+Decided: `VERSION` is 2; the writers take `&SpacecraftState` and write the orbit as before plus
+`propellant_mass` (CSV column `propellant_kg` last; binary f64 little-endian at byte 56 of a 64-byte record);
+the readers read version 2 only and return `Vec<SpacecraftState>`; the frame and epoch checks act on
+`sample.orbit`. In the CLI, `propagate` collects each spacecraft's `SpacecraftState` from every sample's
+world, and `run`, `--snapshot-every`, `--from` and `replay` write, read and compare those (replay's "first
+sample with a field differing in bits" now includes the propellant); stdout is unchanged. If the two files
+cannot be changed in one commit under the 300-line rule, the first commit must still build. If a test looks
+wrong, report `BLOCKED` with the test name and your evidence. Run `cargo xtask mutants` once; if a looping
+mutant interrupts it, do not rerun: report the mutants finished and probe the rest of your changed lines by
+hand, making sure each probe passes the fmt step and reaches the tests.
+"""
+accept = [
+  "every test in crates/apsis-io/tests and apps/apsis-cli/tests passes with the T-0096 tests unmodified, and every other test in the workspace passes untouched",
+  "the public API of trajectory.rs is exactly the stub's; execute keeps its signature and stdout is unchanged",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0097",
+]
