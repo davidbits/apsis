@@ -1,0 +1,52 @@
+title = "ADR 0028: solar radiation pressure with eclipse shadowing"
+agent = "architect"
+owns = ["docs/adr/0028-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how Apsis models solar radiation pressure on a spacecraft (`docs/plan.md`, Phase 3: solar
+radiation pressure with eclipse shadowing; `BRIEF.md` line 122). The parts exist: ADR 0027 (how a
+per-spacecraft property reaches a force: `SpacecraftConfig.drag: Option<DragArea>`, one force list per
+spacecraft, mass through `Segment::mass_at`, the scenario's per-spacecraft keys and refusals: follow that
+pattern unless you can show it does not fit), ADR 0015 and 0021 (the conical shadow geometry in
+`apsis_core::event`: `shadow_fraction`, `Eclipse`, with the Sun's apparent direction), the ephemeris (Sun
+position and radii from `pck00011`). Read those ADRs, `crates/apsis-core/src/{event,force,atmosphere}.rs`
+(`atmosphere.rs` may still be a stub under `tasks/T-0119.stub/`), `crates/apsis-sim/src/world.rs` and
+`crates/apsis-io/src/scenario.rs`.
+
+Decide, with exact Rust signatures in a code block and the scenario keys as an annotated TOML example:
+1. The force: the cannonball model a = nu P (AU/d)^2 Cr A / m along the Sun-to-spacecraft direction; the
+   value of the solar pressure constant at 1 AU and its source (state which standard: 4.56e-6 N/m^2 from a
+   solar constant of 1367 W/m^2, or the IAU 2015 nominal solar luminosity 3.828e26 W; and what Orekit and
+   GMAT use, since the test reference must use the same number), whether the Sun's position is geometric or
+   light-time corrected and what the difference is at LEO and GEO.
+2. Shadowing: nu from the existing `shadow_fraction` (which bodies occult: the central body only, or a
+   configurable list such as Earth and Moon; what a discontinuity at the penumbra edge does to DOP853 step
+   control and whether the propagator needs the eclipse events as step boundaries: measure it), and what
+   Orekit's `SolarRadiationPressure` does for the penumbra so that the comparison is like for like.
+3. Where Cr and the area live (`SpacecraftConfig`, beside `drag`), the snapshot `VERSION`, and whether the SRP
+   area and the drag area are one key or two.
+4. The scenario keys and refusals, for any central body (SRP is not Earth-only: `mars-cruise` and
+   `lunar-orbit` should be able to use it; say what the force needs from the ephemeris).
+5. The reference for the tests: Orekit 13.1.9 `SolarRadiationPressure` with
+   `IsotropicRadiationSingleCoefficient` (environment under `/home/davidyoung/claude-scratch/apsis-T-0093/`;
+   `crates/apsis-io/tests/data/orekit_arc.py` shows a working set-up), for accelerations in sunlight, in
+   penumbra and in umbra, and for a multi-day GEO arc; state the tolerance each supports.
+
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0120/` (never `/tmp`; start each command with `cd`
+to the absolute path; path dependencies on the crates in `/home/davidyoung/projects/apsis/`): the SRP
+acceleration at six states (two in full sunlight at LEO and GEO, two in penumbra, one in umbra, one
+heliocentric at 1.5 AU) against Orekit, and the position difference after 3 days of one GEO orbit with point
+mass, Sun, Moon and SRP against Orekit. One prototype, these two cases only: then decide and write. If a case
+cannot be matched, say so with the numbers; do not extend the prototype.
+Write the ADR from the `library-first` template, at most 60 lines.
+Out of scope: attitude-dependent area and box-wing models, albedo and Earth infrared, thermal re-radiation,
+solar flux variability.
+"""
+accept = [
+  "docs/adr/0028-*.md exists, follows the template and is at most 60 lines",
+  "a code block gives the force and every change to existing public types, with units; the pressure constant has a value and a named source",
+  "the ADR decides the occulting bodies, the penumbra treatment and whether shadow crossings need step boundaries, with the measurement",
+  "the ADR gives the scenario keys as an annotated example with the checks, and the snapshot VERSION decision",
+  "the ADR names the test reference and tolerances and records the prototype's six acceleration differences and the 3-day GEO difference against Orekit",
+  "cargo xtask verify passes on task/T-0120",
+]
