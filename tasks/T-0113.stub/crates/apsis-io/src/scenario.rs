@@ -578,3 +578,65 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let end = start + Duration::from_seconds(duration_s);
     let (forces, terms) = build(&f, ephemeris.as_ref(), mu, frame, (start, end))?;
+    let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, (start, end))?;
+    let manifest = dataset::manifest();
+    let field = f.forces.iter().any(|&x| is_field(x)).then_some("egm2008");
+    let datasets = (f.ephemeris.iter())
+        .flat_map(|e| e.kernels.iter().chain([&e.gm, &e.pck]))
+        .map(String::as_str)
+        .chain(field)
+        .map(|name| manifest[name].sha256.clone())
+        .collect();
+    let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
+    for (n, s) in f.spacecraft.into_iter().enumerate() {
+        let (c, state, events) = spacecraft(s, n, &config, (mu, frame, start, end))?;
+        config.push(c);
+        states.push(state);
+        schedule.extend(events);
+    }
+    let (integrator, bad) = f.integrator.parts();
+    let valid = Propagator::new(&states[0].orbit, 1.0, None, &forces[0], &integrator, duration_s);
+    check(valid.is_ok(), format!("integrator.{bad}"), "invalid integrator configuration")?;
+    let world = World::new(config.into(), WorldState { spacecraft: states });
+    let plan = Plan {
+        world: world.map_err(|_| RunError::InvalidPlan)?,
+        end,
+        output: Duration::from_seconds(step_s),
+        integrator,
+        schedule: Schedule::new(schedule),
+    };
+    Run::new(plan.clone(), &forces, &detectors)?;
+    let physics = Physics { forces: terms, datasets, detectors: detector_terms };
+    Ok(Scenario { plan, forces, mu, physics, detectors })
+}
+
+/// Reads, parses and validates a scenario file: `.toml` or `.json`.
+pub fn load(path: &Path) -> Result<Scenario, ScenarioError> {
+    let format = match path.extension().and_then(|e| e.to_str()) {
+        Some("toml") => Format::Toml,
+        Some("json") => Format::Json,
+        _ => return Err(ScenarioError::Extension(path.to_owned())),
+    };
+    let io = |source| ScenarioError::Io { path: path.to_owned(), source };
+    parse(&fs::read_to_string(path).map_err(io)?, format)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disjoint_burns_of_one_spacecraft_are_accepted_in_either_order() {
+        let leo = include_str!("../../../scenarios/leo-24h.toml");
+        let leo = leo.replace("propellant_mass_kg = 0.0", "propellant_mass_kg = 100.0");
+        let burn = |at| {
+            format!(
+                "{{ start_utc = \"2025-06-01T{at}Z\", duration_s = 600.0, axes = \"rtn\", thrust_n = [0.0, 0.0, 10.0], isp_s = 300.0 }}"
+            )
+        };
+        for [a, b] in [["13:00:00", "14:00:00"], ["14:00:00", "13:00:00"]] {
+            let text = format!("{leo}\nburns = [{}, {}]\n", burn(a), burn(b));
+            assert!(parse(&text, Format::Toml).is_ok(), "{text}");
+        }
+    }
+}
