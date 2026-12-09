@@ -20,12 +20,13 @@ J2000), then GCRF position in m and velocity in m/s, every 600 s for 3 days. Mod
   ITRF-to-EME2000 against 14 mas to GCRF. The bias is not removed from anything, there is none to remove.
 - Earth-fixed frame: ITRF, IERS 2010 conventions, full tidal EOP corrections, from finals2000A.all of orekit-data
   (IERS Rapid, ITRF2014 to 2026-06-02). Apsis uses ITRF93 from the JPL Earth BPC; the two rotations differ by up to
-  14 mas (mean 7 mas) over the arc. Closest Orekit option: IERS 2003 leaves the arc 3.3 cm from Apsis as this does,
-  simple EOP 4.0 cm.
+  14 mas (mean 7 mas) over the arc. Closest Orekit option: IERS 2010 (used) leaves the arc 3.5 cm from Apsis, IERS 2003
+  3.3 cm, IERS 2010 with simple EOP 4.0 cm.
 - Time: the state is propagated for the elapsed seconds and the same seconds are the Apsis ET seconds, so both
   integrate the same equation; only the epochs at which the Earth's rotation and the Sun and Moon are evaluated
   differ, by the TT/TDB offset (below 2 ms, drifting 85 us over the arc: below 1 mm). The epoch is UTC 2025-06-01T12:00
-  through leap seconds of tai-utc.dat; the ET column is its TDB seconds since J2000 TDB.
+  through leap seconds of tai-utc.dat; the ET column is the first epoch's TDB seconds since J2000 TDB plus 600 k elapsed
+  seconds, as in Apsis, not the TDB of each Orekit date (which drifts 72 to 85 us).
 - Sun and Moon (set `full`): point masses, JPL DE440 (lnxp1990.440, full DE440; Apsis reads de440s, the same
   ephemeris), positions in GCRF at the propagation date, GMs from the file itself (1.3271244004127946e20 and
   4902800118457.551 m^3/s^2, equal to gm_de440 to 3e-16).
@@ -97,7 +98,8 @@ gm_earth = float(re.search(r"BODY399_GM\s*=\s*\(\s*(\S+)\s*\)", dataset("gm_de44
 gcrf = FramesFactory.getGCRF()
 itrf = FramesFactory.getITRF(IERSConventions.IERS_2010, False)
 tdb = TimeScalesFactory.getTDB()
-epoch = AbsoluteDate(*datetime.fromisoformat(epoch_utc).timetuple()[:5], 0.0, TimeScalesFactory.getUTC())
+_t = datetime.fromisoformat(epoch_utc)
+epoch = AbsoluteDate(_t.year, _t.month, _t.day, _t.hour, _t.minute, _t.second + _t.microsecond / 1e6, TimeScalesFactory.getUTC())
 et0 = epoch.offsetFrom(AbsoluteDate(DateComponents.J2000_EPOCH, TimeComponents.H12, tdb), tdb)
 orbit = CartesianOrbit(KeplerianOrbit(
     kep["semi_major_axis_m"], kep["eccentricity"], math.radians(kep["inclination_deg"]),
