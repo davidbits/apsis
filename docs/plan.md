@@ -300,6 +300,15 @@ The lead keeps this file current: update it after every merge.
   Known: after a depletion stop the tank holds 0 to mdot x 1 ns (ADR 0016 truncates the stop to the
   nanosecond), exactly 0 only when p/mdot is a whole nanosecond. Lesson: a hand probe that fails the fmt step
   never reaches the tests; probes must be formatted first.
+- T-0093: ADR 0025 Earth gravity field. Own normalised Cunningham V/W recursion in `apsis_core::gravity`
+  (no crate: satkit caps at degree 70, brahe is 212 crates, geopotential allocates, nyx-space is AGPL); one
+  model from J2 to any degree and order; dataset `egm2008` (ICGEM `.gfc`, tide-free, its GM and radius for
+  the coefficients only); the field starts at degree 2 and the central term stays in `PointMass` with DE440's
+  GM. Prototype against Orekit 13.1.9 and 40-digit mpmath: 8e-16 at degree 2 to 4.2e-15 at 70 x 70; 7.6 us
+  per call at 70 x 70; a 24 h LEO run 156.5 ms against 0.44 ms for point mass. Open: the manifest licence
+  string is the architect's wording (no licence statement found from NGA or ICGEM); `Ephemeris::rotation`
+  costs 1.04 us and 3 allocations per call in `anise`, 94 % of a J2 run. Lesson: an ADR contract with five
+  decisions and three measured cases overran the architect's turn limit; ask for fewer measured cases.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -307,7 +316,11 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0093 (architect): ADR 0025 Earth gravity field (J2 to spherical harmonics, EGM2008).
+- T-0098 (mechanic): pin `egm2008` (ICGEM `.gfc`, 252 MB) in the dataset manifest.
+- T-0099 (test-author), then T-0100 (numerics-engineer): `apsis_core::gravity` (`Harmonics`, `GravityField`;
+  ADR 0025) against Orekit and mpmath fixtures; validate with `numerics-validator`. T-0100 needs T-0098
+  merged. Then to write: `ForceTerm::GravityField` and `gravity_field` in the scenario's `forces` (apsis-io
+  `scenario.rs`; snapshot `VERSION` bump), and a scenario that uses it.
 - T-0096 (test-author), then T-0097 (implementer): trajectory format version 2 with `propellant_kg`, and
   the CLI writing it (ADR 0024, trajectory part).
 - To write after T-0097 (ADR 0024, in this order): the events CSV (`write_events_csv`, `read_events_csv`,
