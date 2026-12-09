@@ -14,6 +14,13 @@ copy each other's file:
   to drag_table.csv.
 - Vallado's own data file ATMOSEXP.DAT of github.com/CelesTrak/fundamentals-of-astrodynamics at VALLADO_COMMIT
   (software/misc/pascal): 27 rows. Every row where they differ is printed and written to the header of drag_table.csv.
+The sources differ in three rows (Julia against ATMOSEXP.DAT):
+- row 0: base 0 km, 1.225 kg/m^3, H 7.249 km against base 0.010 km, 1.225, 7.249;
+- row 26: 900 km, 5.245e-15, H 181.05 against 900 km, 5.245e-15, H 181.045;
+- row 27: 1000 km, 3.019e-15, H 268.00 against no row (the file ends at 900 km).
+Decision (lead, ec259fa): the ADR's variant, the Julia rows: ADR 0027 states 28 bands with bases 0 to 1000 km and the
+last H 268 km; the file's 0.010 km base, 181.045 and missing last row are taken as that file's own variations. The
+printed book was not consulted.
 Student MATLAB copies found on GitHub disagree with both and with each other (typos) and are not used.
 
 Orekit model, equal to Apsis's: DragForce(atmosphere, IsotropicDrag(area, Cd)) on a SpacecraftState of the given mass,
