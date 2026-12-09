@@ -8,6 +8,16 @@ sha256 = "c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2"
 size_bytes = 32726016
 licence = "NAIF rules of use: free use, unmodified redistribution (naif.jpl.nasa.gov/naif/rules.html)"
 
+[earth_bpc]
+url = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/earth_1962_260806_2126_combined.bpc"
+version = "earth_1962_260806_2126_combined.bpc, NAIF 2026-08-07, JPL EOP latest.long measured to 2026-08-06"
+retrieved = 2026-12-09T08:54:47Z
+valid_from = "1962-01-20T00:00:42 ET"
+valid_to = "2126-11-03T00:01:09 ET"
+sha256 = "cc87ad1a495cf598800ba403763d350f087ac0b97da9fec603278a3864c6a53e"
+size_bytes = 31318016
+licence = "NAIF rules of use: free use, unmodified redistribution (naif.jpl.nasa.gov/naif/rules.html)"
+
 [gm_de440]
 url = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/gm_de440.tpc"
 version = "gm_de440.tpc, DE440 mass parameters"
