@@ -379,6 +379,18 @@ The lead keeps this file current: update it after every merge.
 - T-0115: `scenarios/leo-gravity.toml` gains the station `turin` (5 deg mask) and its access detector:
   through the binary, 4321 samples, 220 events, 38 of them the station's (19 passes in 3 days); the final
   state equals the run without the station. The Orekit arc test no longer filters the shipped file by line.
+- T-0116: benchmark rows for the field and the access detector (24 h LEO, DOP853 1e-12): point mass 571 us;
+  field 8 x 8 15.6 ms, 20 x 20 21.0 ms, 70 x 70 101 ms; 20 x 20 with Sun and Moon 44.7 ms; one access
+  detector 3.76 ms. **Performance item:** 8 x 8 costs nearly as much as 20 x 20: a fixed cost per call,
+  most likely `Ephemeris::rotation` (1.04 us and three allocations); drag pays it too (ADR 0027: 29 ms a
+  day against 1.0 ms). Lesson: a verify that fails at the size step has compiled nothing: raise the limit
+  first, merge only after a full green verify.
+- T-0117: ADR 0027 atmospheric density and drag: `Atmosphere` trait on the ITRF93 position and epoch;
+  `Exponential` (Vallado Table 8-4, 28 bands, WGS 84 height); `Drag` relative to the co-rotating atmosphere
+  with w from `rotation`; `SpacecraftConfig.drag: Option<DragArea>`; scenario `{ drag = { model } }` with
+  `drag_coefficient` and `drag_area_m2`; snapshot `VERSION` 4. Prototype against Orekit: accelerations
+  within 1.4e-8 relative, one-day decay from 300 km 2.2 mm apart of 1981 m. Open: the table's page and
+  table number are unconfirmed against the book (T-0118 checks the values against two sources).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -386,9 +398,17 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0117 (architect): ADR 0027 density interface, exponential atmosphere and drag. NRLMSISE-00 and
-  space weather are the ADR after it.
-- T-0116 (implementer): benchmark rows for the gravity field (8, 20, 70) and the access detector.
+- T-0118 (test-author), then T-0119 (numerics-engineer): `apsis_core::atmosphere` (`Atmosphere`,
+  `Exponential`, `DragArea`, `Drag`; ADR 0027) against the table from two sources and Orekit `DragForce`;
+  validate with `numerics-validator`. Then to write: `drag` in the scenario, `SpacecraftConfig.drag`,
+  snapshot `VERSION` 4 (apsis-sim and apsis-io), a shipped scenario with drag.
+- T-0120 (architect): ADR 0028 solar radiation pressure with eclipse shadowing.
+- To write, to complete Phase 3 (the user's instruction: finish Phase 3 in full, start no later phase,
+  defer only what cannot reasonably be built now): the NRLMSISE-00 and space-weather ADR; station masks
+  and availability; fidelity profiles; minor bodies from kernels; line of sight between spacecraft (ADR 0026
+  deferred it: look again); the Orekit arc with drag and SRP (the milestone); `docs/benchmarks.md`
+  re-measured on a quiet machine (the 2026-12-09 rows were taken with workers running: existing rows came
+  out 30 % slower than the day before).
 
 ## Next
 
@@ -513,11 +533,11 @@ checkpoint.
 
 - [x] Earth orientation: ITRF93 from NAIF's combined Earth BPC, pinned in the manifest (ADR 0023; T-0087 to
       T-0089). No UT1 in Phase 3. Reference: CSPICE frame transformations.
-- [ ] Ground-station access windows (ADR 0026; T-0110 to T-0115). Ground tracks: by decision left
+- [x] Ground-station access windows (ADR 0026; T-0110 to T-0115). Ground tracks: by decision left
       to consumers through `transform` and `geodetic` (T-0089, tested against CSPICE). Line of sight between
       spacecraft: deferred by ADR 0026 to its first consumer. Reference: CSPICE `gfposc`.
-- [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
-      (ADR 0025; T-0098 to T-0100, T-0105, T-0106, T-0108, T-0109 Orekit arc; open: a benchmark line).
+- [x] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
+      (ADR 0025; T-0098 to T-0100, T-0105, T-0106, T-0108, T-0109 Orekit arc, T-0116 benchmarks).
       Reference: EGM reference cases; GMAT or Orekit.
 - [ ] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion (F10.7,
       Ap). Reference: NRL reference outputs.
