@@ -1,7 +1,7 @@
 title = "Tests for solar radiation pressure in the scenario"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/radiation.rs"]
-max_lines = 340
+max_lines = 400
 goal = """
 Write the tests that define correct for the scenario part of ADR 0028
 (`docs/adr/0028-solar-radiation-pressure.md`: read all of it; its Scenario paragraph and the `apsis_io` line
