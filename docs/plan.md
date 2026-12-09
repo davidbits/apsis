@@ -276,11 +276,15 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
   records, checkpoint).
-Nothing is running: no open contract, no worktree.
+- T-0085 (architect): ADR 0023 Earth orientation and body-fixed axes (Phase 3's first item, and what the
+  two Phase 2 items still open wait for or sit beside).
 
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time.
+- Phase 2 is done except two items, both proposed to the user for a later phase (below). Loose ends inside
+  Phase 2, to write next: detectors in the scenario schema and an events output file from the CLI (state
+  events are reachable through the library only); propellant mass in the output files.
 - Waiting on a decision or another phase:
   - mission events beyond maneuvers and burns (mode changes, commands): a mode has no meaning before Phase 6
     subsystems; proposal to the user: move it to Phase 6;
@@ -381,10 +385,9 @@ solutions, in the gate.
       `Arc` slice, separate from mutable `WorldState`.
 - [x] Spacecraft entity with rigid body and mass properties (translation only): T-0048, and the run over a
       world, T-0057.
-- [ ] Propulsion: finite-duration burns, thrust and specific impulse, mass depletion. Core model done (ADR
-      0016; T-0053 to T-0055) against the rocket equation and an independent integration; GMAT was not
-      usable. Burns are scheduled by the run and propellant written back (T-0058, T-0059). Open: burns
-      and masses in the scenario schema.
+- [x] Propulsion: finite-duration burns, thrust and specific impulse, mass depletion (ADR 0016; T-0053 to
+      T-0059; in the scenario schema since T-0073). Reference: the rocket equation and an independent
+      integration; GMAT was not usable.
 - [ ] Mission events driven by the scheduler: maneuvers, mode changes, commands.
 - [x] Eclipse detection (umbra and penumbra) as integrator events (ADR 0018; T-0063 to T-0071). Reference:
       CSPICE `gfoclt`. Open: the run loop reacting to located events.
