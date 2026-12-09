@@ -27,8 +27,7 @@ const TURIN: [(&str, &str); 5] = [
     ("height_m", "300.0"),
     ("min_elevation_deg", "5.0"),
 ];
-// ADR 0026's station as `serde_json` prints the derived `Serialize` of `DetectorTerm`, `Station` and
-// `Geodetic`. Radians are degrees * (pi / 180) in f64, as Python `math.radians` gives for 45, 7.5 and 5 deg.
+// The derived `Serialize` as `serde_json` prints it; radians as Python `math.radians` gives for 45, 7.5, 5 deg.
 const TWO_ENTRIES: &str = concat!(
     r#"[{"name":"umbra","kind":{"Eclipse":{"body":399,"shadow":"Umbra"}}},"#,
     r#"{"name":"turin","kind":{"Access":{"location":{"latitude":0.7853981633974483,"#,
@@ -43,7 +42,6 @@ fn refused(text: &str) -> ScenarioError {
     parse(text, Format::Toml).err().unwrap_or_else(|| panic!("accepted\n{text}"))
 }
 
-/// The text must be refused as `Invalid` with exactly `key`.
 fn refused_at(text: &str, key: &str) {
     let ScenarioError::Invalid { key: got, .. } = refused(text) else {
         panic!("not Invalid\n{text}")
@@ -51,7 +49,6 @@ fn refused_at(text: &str, key: &str) {
     assert_eq!(got, key, "{text}");
 }
 
-/// The text must be refused by the parser with a message containing `word`.
 fn refused_naming(text: &str, word: &str) {
     let ScenarioError::Toml(e) = refused(text) else { panic!("not a TOML error\n{text}") };
     assert!(e.to_string().contains(word), "{e}");
@@ -95,7 +92,6 @@ fn physics_text(text: &str) -> String {
     serde_json::to_string(&ok(text).physics).expect("serialises")
 }
 
-/// ADR 0026's station: 45 N, 7.5 E, 300 m, mask 5 deg.
 fn turin() -> Station {
     let location = Geodetic {
         latitude: 45.0_f64.to_radians(),
@@ -206,10 +202,7 @@ fn the_digest_text_follows_each_station_field_of_a_named_station_and_the_detecto
     ];
     for (i, text) in texts.iter().enumerate() {
         assert_ne!(text, &base, "variant {i}");
-        assert!(
-            texts[..i].iter().all(|earlier| earlier != text),
-            "variant {i} repeats an earlier one"
-        );
+        assert!(texts[..i].iter().all(|earlier| earlier != text), "{i} repeats");
     }
     let stations = [station(&[]), station(&[("name", "\"other\"")])];
     let unnamed = leo(WITH_BPC, &stations, &[eclipse("umbra"), access("turin")], &[]);
@@ -230,10 +223,8 @@ fn bad_access_detectors_are_refused_at_their_index_and_key() {
     at(NO_BPC, &one, &[], "detectors[0].access.ephemeris");
     let (a, b, d) = ("2025-06-01T12", "2025-06-01T18", "duration_s = 86400.0");
     let cases = [
-        // Past the end of both kernels, and before both.
         vec![(d, "duration_s = 5.0e9")],
         vec![(a, "1840-01-01T12"), (b, "1840-01-01T18")],
-        // Inside de440s but past the end of the Earth orientation kernel, 2126-11-03.
         vec![(a, "2126-01-01T12"), (b, "2126-01-01T18"), (d, "duration_s = 3.2e7")],
     ];
     for edits in cases {
