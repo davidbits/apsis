@@ -493,6 +493,13 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+- **Paused by the user (2026-12-09).** Nothing new is dispatched or merged until the user says continue.
+  In flight when paused, each on its own branch and worktree: T-0153 (profiles in the scenario: complete
+  and green at 508 lines, limit 520; mutants, five hand probes and the final verify outstanding; then
+  simplifier, reviewer, merge, `VERSION` 8) and T-0155 (minor bodies in the ephemeris, on T-0154's approved
+  tests; then reviewer and numerics-validator, merge). On resume, in order: finish those two; the
+  NRLMSISE-00 scenario keys and a shipped scenario; the milestone arc tests on T-0156's fixtures; minor
+  bodies in the scenario; line of sight (three tasks); benchmarks; the ADR notes listed below.
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
 - NRLMSISE-00 (ADR 0029): the library is merged (dataset, reader, model). Left: the scenario keys
