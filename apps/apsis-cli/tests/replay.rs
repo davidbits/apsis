@@ -45,6 +45,10 @@ fn named(out: &Path, name: &str) -> PathBuf {
     out.with_extension(format!("{name}.{ext}"))
 }
 
+fn events(out: &Path) -> PathBuf {
+    out.with_extension("events.csv")
+}
+
 fn snp(out: &Path, k: u32) -> PathBuf {
     out.with_extension(format!("{k}.snp"))
 }
@@ -145,6 +149,7 @@ fn resume_rewrites_every_file_byte_identical_whether_the_record_holds_k_or_more(
             for kept in [61, k as usize] {
                 let out = dir(&format!("resume_{ext}_{k}_{kept}")).join(format!("r.{ext}"));
                 fs::copy(snp(&src, k), snp(&out, k))?;
+                fs::copy(events(&src), events(&out))?;
                 copy_head(&named(&src, "leo"), &named(&out, "leo"), kept);
                 let stdout = run(&scenario, &out, &["--from", text(&snp(&out, k))])?;
                 assert_eq!(stdout, want_stdout, "{ext} {k} {kept}");
@@ -170,7 +175,11 @@ fn replay_reports_identical_reads_only_and_finds_the_first_changed_sample() -> a
     for ext in ["csv", "bin"] {
         let (d, scenario, out, _) = recorded(&format!("replay_{ext}"), ext)?;
         let (file, before) = (named(&out, "leo"), files(&d));
-        let identical = format!("identical {} 61 samples\n", file.display());
+        let identical = format!(
+            "identical {} 61 samples\nidentical {} 0 events\n",
+            file.display(),
+            events(&out).display()
+        );
         for from in [None, Some(snp(&out, 40))] {
             let o = cli(&replay_words(&scenario, &out, from.as_deref()));
             assert_eq!(String::from_utf8(o.stdout)?, identical, "{ext} {from:?}");
@@ -247,6 +256,7 @@ fn from_is_refused_with_exit_1_and_no_file_changed() -> anyhow::Result<()> {
     let (missing, short) = (dir("refuse_missing"), dir("refuse_short"));
     for case in [&missing, &short] {
         fs::copy(&good, snp(&case.join("r.csv"), 40))?;
+        fs::copy(events(&out), events(&case.join("r.csv")))?;
     }
     copy_head(&named(&out, "leo"), &named(&short.join("r.csv"), "leo"), 39);
     assert_refused(&missing, &scenario, &snp(&missing.join("r.csv"), 40), "record missing");
@@ -295,6 +305,7 @@ fn geo_pair_resumes_mid_burn_in_a_second_process_and_is_refused_without_the_moon
         for n in names {
             fs::copy(named(&src, n), named(&out, n))?;
         }
+        fs::copy(events(&src), events(&out))?;
         let from = snp(&out, 218);
         let resumed = cli(&["run", text(&geo), "--out", text(&out), "--from", text(&from)]);
         assert_eq!((resumed.status.code(), &resumed.stdout), (Some(0), &want_stdout), "{ext}");
@@ -314,7 +325,8 @@ fn geo_pair_resumes_mid_burn_in_a_second_process_and_is_refused_without_the_moon
         assert!((mid.propellant_mass - closed).abs() <= 2.0 * f64::EPSILON * 1024.0, "{ext}");
         let replay = cli(&replay_words(&geo, &out, Some(&from)));
         let lines = names.map(|n| format!("identical {} 1009 samples\n", named(&out, n).display()));
-        assert_eq!(String::from_utf8(replay.stdout)?, lines.concat(), "{ext}");
+        let tail = format!("identical {} 0 events\n", events(&out).display());
+        assert_eq!(String::from_utf8(replay.stdout)?, lines.concat() + &tail, "{ext}");
     }
     let d = dir("geo_refuse");
     let out = d.join("r.csv");
