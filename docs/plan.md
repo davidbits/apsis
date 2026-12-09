@@ -425,11 +425,25 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- **Pause point (user's instruction):** stop when drag and solar radiation pressure are finished (library,
-  scenario, shipped scenario each). Open nothing else of Phase 3 before the user says to go on.
+- **Paused here at the user's request (2026-12-09).** `main` is green and clean. Nothing is running. On
+  resuming: finish drag and solar radiation pressure (library, scenario, shipped scenario each), then
+  stop again and ask before opening the rest of Phase 3.
 - To write: a shipped scenario with drag (drag in the scenario is merged: T-0125, T-0126).
-- T-0127 (test-author), then T-0128 (numerics-engineer): steps end on a force's edges
-  (`ForceModel::edges`, `EDGE_MARGIN`; amended ADR 0028), tested with synthetic forces in closed form.
+- T-0127 (tests, approved, branch `task/T-0127` tip a8f70cc) and T-0128 (numerics-engineer, **BLOCKED,
+  one commit on `task/T-0128`**, worktree `.claude/worktrees/agent-abcd9c0bccd75ed56`, agent
+  `abcd9c0bccd75ed56`): steps end on a force's edges (amended ADR 0028). State: every `edges.rs` test and
+  the whole workspace pass; restore is bit for bit from 183, 101 and 118 checkpoints with `Checkpoint`
+  unchanged (the prototype's fault: it restarted the integrator with the first step it was built with,
+  which the crate refuses when longer than the time left; fixed by setting it from the checkpoint at every
+  restart); no-edge cost +1.2 % instructions on the dop853 point-mass case, final state bit-identical.
+  To do on resuming, in order: (1) raise `max_lines` 90 to about 106 (the branch adds 98; verify fails
+  only at size); (2) the worker's three proposed fixes: `edge`'s search window as
+  `EDGE_MARGIN..(stop - t0).abs()`, and two tests: these are test gaps, so send them to the T-0127 worker
+  (`a9d189a43fb1f8e14`): a restore from the final checkpoint (mutant at propagator.rs:238), and a case
+  where the crate lands an ulp past the edge (mutants at 294:39 and 294:66); the implementer then rebases
+  with `--onto`; (3) lead decision asked and accepted: after an edge the next step takes the step size the
+  discarded attempt proposed, so RK4 goes on with its configured step; (4) full green verify, reviewer and
+  `numerics-validator`, then `cargo xtask merge T-0128`.
 - Then `apsis_core::radiation`: T-0121 (tests, written; to update: arc tolerances from the amended ADR,
   GEO 0.1 mm and 1e-8 m/s, LEO 5 mm and 5e-6 m/s; `SolarRadiation::edges`) and T-0122 (model; its stub and
   goal need the edges and the merged `force.rs`). Then `solar_radiation` in the scenario,
