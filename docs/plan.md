@@ -467,6 +467,9 @@ The lead keeps this file current: update it after every merge.
 - T-0142, T-0143: station `mask_deg` and `availability_utc` in the scenario (exactly one of
   `min_elevation_deg` and `mask_deg`; a strict private pair type, since serde's pair accepts a third TOML
   item); snapshot `VERSION` 6. Events equal a hand-built `Access` run bit for bit.
+- T-0146: `scenarios/leo-stations.toml`: one site as a flat mask, a terrain mask and the terrain mask with
+  two booked windows; through the binary 7, 8 and 4 passes in a day. **Station masks and availability are
+  complete: library, scenario, shipped scenario.**
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -476,8 +479,6 @@ extended-precision reference on the pinned DE440 kernel.
 
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
-- Station masks: library and scenario keys merged; T-0146 (mechanic) `scenarios/leo-stations.toml`; then
-  it is complete.
 - NRLMSISE-00 (ADR 0029: `nrlmsise00` =0.2.0, a new crate with one author, guarded by the pin and the 17
   published cases; `space_weather` usable to 2026-10-25, later epochs need constants or a re-pin). Merged:
   the dataset, the fixtures, the reader. Now T-0145 (test-author): fixtures for the model (published
@@ -636,7 +637,8 @@ checkpoint.
       exponential atmosphere.
 - [x] Solar radiation pressure with eclipse shadowing (ADR 0028; T-0121 to T-0123, T-0127, T-0128, T-0135,
       T-0137, T-0138, T-0141).
-- [ ] Ground infrastructure: stations with masks and availability.
+- [x] Ground infrastructure: stations with masks and availability (ADR 0030; T-0131 to T-0133, T-0142,
+      T-0143, T-0146).
 - [ ] Fidelity profiles: named sets of force models and tolerances selectable per scenario and per vehicle.
 - [ ] Minor bodies configurable from kernels.
 
