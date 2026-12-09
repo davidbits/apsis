@@ -3,10 +3,13 @@
 //!
 //! Tests that read datasets are `#[ignore]`d: the gate runs them when every dataset is cached.
 
-use apsis_core::atmosphere::DragArea;
+use apsis_core::atmosphere::{Drag, DragArea, Exponential};
 use apsis_core::ephemeris::Ephemeris;
+use apsis_core::force::{ForceModel, PointMass};
 use apsis_io::dataset::{locate, manifest};
 use apsis_io::scenario::{AtmosphereModel, ForceTerm, Format, Scenario, ScenarioError, parse};
+use apsis_sim::run::{Plan, Run};
+use apsis_sim::world::WorldState;
 use std::sync::Arc;
 
 const DRAG: &str = "{ drag = { model = \"exponential\" } }";
@@ -28,6 +31,8 @@ central_body = { naif_id = 399 }
 ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
 integrator.dop853 = { rtol = 1e-10, atol = 1e-10, max_steps = 100_000 }
 "#;
+const BURN: &str = "burns = [{ start_utc = \"2025-06-01T13:00:00Z\", duration_s = 600.0, axes = \"rtn\", \
+                    thrust_n = [0.0, 200.0, 0.0], isp_s = 300.0 }]";
 const JSON: &str = r#"{"schema":2,"epoch_utc":"2025-06-01T12:00:00Z","duration_s":21600.0,"output_step_s":600.0,
   "frame_orientation":1,"central_body":{"naif_id":399},"forces":["point_mass",{"gravity_field":{"degree":70}},
   {"drag":{"model":"exponential"}}],"ephemeris":{"kernels":["de440s","earth_bpc"],"gm":"gm_de440","pck":"pck00011"},
@@ -92,6 +97,26 @@ fn ephemeris() -> Arc<Ephemeris> {
 
 fn drags(s: &Scenario) -> Vec<Option<DragArea>> {
     s.plan.world.config().iter().map(|c| c.drag).collect()
+}
+
+/// `plan` run with `PointMass` and a `Drag` of each of `areas` (Cd 2.2) per spacecraft, built by hand.
+fn by_hand(plan: &Plan, areas: &[f64]) -> Vec<WorldState> {
+    let e = ephemeris();
+    let craft = |&area| -> Vec<Box<dyn ForceModel>> {
+        let drag = Drag::new(Arc::new(Exponential), e.clone(), DragArea { coefficient: 2.2, area });
+        vec![Box::new(PointMass { mu: e.gm(399).expect("gm") }), Box::new(drag)]
+    };
+    let forces: Vec<_> = areas.iter().map(craft).collect();
+    samples(plan, &forces)
+}
+
+fn samples(plan: &Plan, forces: &[Vec<Box<dyn ForceModel>>]) -> Vec<WorldState> {
+    let mut run = Run::new(plan.clone(), forces, &[]).expect("run starts");
+    let mut samples = vec![];
+    while let Some(world) = run.next_sample().expect("steps") {
+        samples.push(world.clone());
+    }
+    samples
 }
 
 #[test]
@@ -259,4 +284,33 @@ fn an_unknown_model_or_key_or_a_missing_model_is_the_formats_error_naming_it() {
         panic!("not a JSON error")
     };
     assert!(e.to_string().contains("nrlmsise"), "{e}");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn two_spacecraft_differing_in_area_run_as_the_hand_built_forces_and_the_larger_area_ends_lower() {
+    let forces = format!("[\"point_mass\", {DRAG}]");
+    let keys = |area: f64| format!("drag_coefficient = 2.2\ndrag_area_m2 = {area}");
+    let s = ok(&text(&forces, &[craft("small", &keys(2.0)), craft("large", &keys(20.0))]));
+    let run = samples(&s.plan, &s.forces);
+    assert!(run.len() >= 36, "{} samples", run.len());
+    assert_eq!(run, by_hand(&s.plan, &[2.0, 20.0]));
+    // At 300 km rho is about 2e-11 kg/m^3 (Vallado Table 8-4): over 4 revolutions the semi-major axis falls by
+    // about 0.15 km (2 m^2) and 1.5 km (20 m^2), so the radii differ by over 500 m and the spacecraft by more than that.
+    let [small, large] = run.last().unwrap().spacecraft[..] else { panic!("two spacecraft") };
+    assert!(large.orbit.position.norm() < small.orbit.position.norm() - 500.0);
+    assert!((large.orbit.position - small.orbit.position).norm() > 500.0);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn drag_across_a_finite_burn_uses_the_falling_mass_and_equals_the_hand_built_run() {
+    let s =
+        ok(&text(&format!("[\"point_mass\", {DRAG}]"), &[craft("a", &format!("{KEYS}\n{BURN}"))]));
+    let run = samples(&s.plan, &s.forces);
+    assert!(run.len() >= 36, "{} samples", run.len());
+    assert_eq!(run, by_hand(&s.plan, &[10.0]));
+    // 200 N at isp 300 s burns 200 / (9.80665 * 300) * 600 = 40.8 kg of the 100 kg.
+    let propellant = run.last().unwrap().spacecraft[0].propellant_mass;
+    assert!((59.0..60.0).contains(&propellant), "{propellant}");
 }
