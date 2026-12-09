@@ -457,6 +457,13 @@ The lead keeps this file current: update it after every merge.
 - T-0141: `scenarios/geo-radiation.toml`: two GEO spacecraft, three days in eclipse season, areas 20 and
   400 m^2; through the binary 433 samples each, 6 umbra and 6 penumbra events each, final separation
   23.4 km. **Radiation pressure is complete: library, scenario, shipped scenario.**
+- T-0134: the dataset `space_weather` pinned. T-0136: Orekit fixtures for the drivers (two leap-second rows
+  hold the ADR's values). T-0139, T-0140: `apsis_core::space_weather::{SpaceWeather, Drivers,
+  SpaceWeatherError}` and `time::utc_day` (shares `utc_label` with `format_utc`): all 58 fixture rows exact;
+  99 mutants, none missed. Validator's finding, fixed and pinned: `span()` returned UTC-scale epochs
+  (ADR 0003: ET inside; `end - start` was 27 s short). Decision: no tolerance at slot boundaries; the slot
+  is the UTC time of day exactly. Lesson: an epoch built by adding elapsed time to a UTC midnight is not on
+  a UTC boundary (4.8 us off): build test epochs from UTC labels.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -466,25 +473,22 @@ extended-precision reference on the pinned DE440 kernel.
 
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
-- ADR 0029 (T-0130, merged): NRLMSISE-00 through `nrlmsise00` =0.2.0 (MIT; new crate, one author: the pin
-  and the 17 published cases guard it), CelesTrak `SW-All.txt` pinned as a Wayback capture (usable to
-  2026-10-25; later epochs need constants or a re-pin), 3-hourly ap, `Weather::{Constant, Record}`,
-  snapshot `VERSION` 6 by the ADR (numbers by merge order). Not measured: the 300 km day against Orekit.
-  Tasks, in order (the dataset `space_weather` is pinned: T-0134, fetched with the ADR's hash and size,
-  observed rows 1957-10-01 to 2026-12-04): `SpaceWeather::read_cssi`, `drivers` and
-  `time::utc_day` (pair; needs `lib.rs`, held by T-0122); then `Nrlmsise00` (pair; first use of the crate:
-  owns the root `Cargo.toml`); then the scenario keys; then a shipped scenario. Split generators and
-  fixtures from tests where Orekit is the reference. Lesson: T-0130 overran 80 turns with the prototype
-  capped at two cases: give measurement and write-up to separate tasks.
 - Station masks: T-0142 (tests), then T-0143 (implementer): scenario keys `mask_deg` and
   `availability_utc`, snapshot `VERSION` 6; then a shipped scenario.
-- NRLMSISE-00: fixtures merged (T-0136: 58 rows of `drivers` from Orekit on the pinned file; two rows at
-  the 2016 leap second hold the ADR's values, Orekit being one second early there; Orekit reads the file
-  only up to `END OBSERVED`). T-0139 (tests), then T-0140 (implementer): `SpaceWeather::read_cssi`,
-  `span`, `drivers`, `time::utc_day`. Then `Nrlmsise00` (pair; owns the root `Cargo.toml`), the scenario
-  keys (snapshot `VERSION` 7 by merge order), a shipped scenario. Note for the scenario docs: observed
-  F10.7 holds flare-contaminated days (2011-03-07: 938.6 sfu) and is used as it is, as Orekit does.
-- `scenario.rs` order: T-0135, radiation keys, mask keys, NRLMSISE-00 keys. One open task at a time owns it.
+- NRLMSISE-00 (ADR 0029: `nrlmsise00` =0.2.0, a new crate with one author, guarded by the pin and the 17
+  published cases; `space_weather` usable to 2026-10-25, later epochs need constants or a re-pin). Merged:
+  the dataset, the fixtures, the reader. Now T-0145 (test-author): fixtures for the model (published
+  cases, Orekit points with constant activity and on the record). Then `Nrlmsise00` (tests, then model: the
+  first use of the crate owns the root `Cargo.toml`), the scenario keys, a shipped scenario. Not measured
+  yet: a 300 km day against Orekit. Scenario docs to note: observed F10.7 holds flare-contaminated days
+  (2011-03-07: 938.6 sfu), used as they are, as Orekit does.
+- Fidelity profiles (ADR 0031, T-0144, merged): profiles are defined in the file (`profiles = [{ name,
+  forces, integrator }]`), the top-level pair is `default`, a spacecraft's `profile` selects one; no
+  built-in names; the integrator moves from `Plan` into `SpacecraftConfig`; `Physics::forces` becomes one
+  list per spacecraft; names are not digested; one `VERSION` bump. To build after the mask and NRLMSISE-00
+  keys: (1) mechanic or implementer: `Plan` loses `integrator`, `SpacecraftConfig` gains it, call sites;
+  (2) the scenario pair.
+- `scenario.rs` order: mask keys (T-0143, `VERSION` 6), NRLMSISE-00 keys (7), fidelity profiles (8). One open task at a time owns it.
 - Lesson: reference-test tasks against Orekit (generator, fixtures and tests in one) overran the 60-turn
   limit twice (T-0118, T-0121): split the generator and fixtures from the tests next time.
 - To write, to complete Phase 3 (the user's instruction: finish Phase 3 in full, start no later phase,
