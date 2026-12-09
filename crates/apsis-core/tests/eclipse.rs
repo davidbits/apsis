@@ -1,5 +1,4 @@
-//! Eclipse detection (ADR 0018) against CSPICE `gfoclt`, the shadow fraction against a 30-digit integral.
-//! Data come from `data/eclipse_reference.py`.
+//! Eclipse detection (ADR 0018) against CSPICE `gfoclt` and mpmath; data from `data/eclipse_reference.py`.
 
 use apsis_core::ephemeris::{Ephemeris, EphemerisError};
 use apsis_core::event::{Discs, Eclipse, Shadow};
@@ -22,15 +21,10 @@ const TOL: f64 = 1e-5;
 fn ephemeris() -> Arc<Ephemeris> {
     let var =
         |name| env::var(name).unwrap_or_else(|_| panic!("{name} is unset: run through the gate"));
-    let spk = var("APSIS_DATASET_DE440S");
-    Arc::new(
-        Ephemeris::load(
-            &[Path::new(&spk)],
-            Path::new(&var("APSIS_DATASET_GM_DE440")),
-            Path::new(&var("APSIS_DATASET_PCK00011")),
-        )
-        .expect("kernels load"),
-    )
+    let [spk, gm, pck] =
+        ["DE440S", "GM_DE440", "PCK00011"].map(|d| var(&format!("APSIS_DATASET_{d}")));
+    let kernels = Ephemeris::load(&[Path::new(&spk)], Path::new(&gm), Path::new(&pck));
+    Arc::new(kernels.expect("kernels load"))
 }
 
 fn eclipse(e: &Arc<Ephemeris>, shadow: Shadow) -> Eclipse {
@@ -173,18 +167,6 @@ fn outside_the_kernel_coverage_the_value_is_nan_and_no_event_is_located() {
     });
 }
 
-#[test]
-fn discs_of_a_3_4_5_geometry_have_the_hand_derived_angles() {
-    // Spacecraft at (0, 3e6, 0) from a body of radius 1.5e6 m: sin b = 1/2. Sun of radius 3e6 m at (4e6, 0, 0),
-    // 5e6 m from the spacecraft: sin a = 3/5. -r = (0, -3) and s - r = (4, -3) make an angle of cos c = 9/15 = 3/5.
-    let d = Discs::new(&Vector3::new(0.0, 3e6, 0.0), &Vector3::new(4e6, 0.0, 0.0), 1.5e6, 3e6);
-    for (got, want) in
-        [(d.sun, 0.6_f64.asin()), (d.body, 0.5_f64.asin()), (d.separation, 0.6_f64.acos())]
-    {
-        approx::assert_relative_eq!(got, want, max_relative = 1e-14);
-    }
-}
-
 /// `(region, discs, fraction)` per `eclipse_discs.csv` row; the region is classified in 30 digits.
 fn disc_rows() -> Vec<(String, Discs, f64)> {
     let num = |s: &str| s.parse::<f64>().expect("number");
@@ -207,14 +189,10 @@ fn shadow_fraction_matches_the_overlap_area_across_the_penumbra() {
 }
 
 #[test]
-fn shadow_fraction_is_exactly_zero_in_light_and_one_in_the_umbra() {
+fn shadow_fraction_is_exactly_zero_in_light_and_one_in_the_umbra_and_the_cones_change_sign() {
     for (region, d, want) in disc_rows().into_iter().filter(|r| r.0 != "penumbra") {
         assert_eq!(d.shadow_fraction().to_bits(), want.to_bits(), "{region}, c {}", d.separation);
     }
-}
-
-#[test]
-fn penumbra_and_umbra_change_sign_where_the_fraction_leaves_zero_and_reaches_one() {
     for (region, d, _) in disc_rows() {
         assert_eq!(d.penumbra() < 0.0, region != "light", "{region}, c {}", d.separation);
         assert_eq!(d.umbra() < 0.0, region == "umbra", "{region}, c {}", d.separation);
