@@ -48,8 +48,10 @@ fn impulse(at: Duration, dv: [f64; 3], axes: Axes) -> ImpulsiveManeuver {
 
 /// 60 s output, DOP853 at rtol = atol = 1e-13, ending `end` after the first orbit's epoch.
 fn plan(orbits: &[State], end: Duration, events: Vec<Event>) -> Plan {
-    let config: Arc<[_]> =
-        orbits.iter().map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 800.0 }).collect();
+    let config: Arc<[_]> = orbits
+        .iter()
+        .map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 800.0, drag: None })
+        .collect();
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: 200.0 });
     let world = World::new(config, WorldState { spacecraft: spacecraft.collect() });
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };

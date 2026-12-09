@@ -471,7 +471,7 @@ fn spacecraft(
     check(usable, format!("{key}.propellant_mass_kg"), "must be finite, >= 0")?;
     let events = events(&s, n, (start, end))?;
     let orbit = initial(s.initial_state, mu, start, frame, &key)?;
-    let config = SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg };
+    let config = SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg, drag: None };
     Ok((config, SpacecraftState { orbit, propellant_mass }, events))
 }
 

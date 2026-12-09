@@ -30,7 +30,8 @@ fn orbit(r: f64, k: f64, deg: f64) -> State {
 /// The world of tests/run.rs with 200 kg propellant each and the 300 s burn of tests/burn.rs on spacecraft 0.
 fn plan(dry: f64, burn_start: Epoch) -> Plan {
     let orbits = [orbit(6.878e6, 1.005, 51.6), orbit(26.56e6, 1.0, 55.0), orbit(7e6, 1.3, 63.4)];
-    let config = [dry, DRY, DRY].map(|dry_mass| SpacecraftConfig { name: "s".into(), dry_mass });
+    let config =
+        [dry, DRY, DRY].map(|dry_mass| SpacecraftConfig { name: "s".into(), dry_mass, drag: None });
     let spacecraft = orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 200.0 });
     let thrust = Thrust { force: [10.0, 400.0, -50.0].into(), isp: 300.0, axes: Axes::Rtn };
     let burn = FiniteBurn { start: burn_start, duration: 300 * Unit::Second, thrust };
@@ -170,9 +171,9 @@ fn a_changed_plan_or_forces_is_a_plan_mismatch_and_the_right_plan_still_reads() 
 }
 
 #[test]
-fn version_3_is_written_and_versions_1_and_2_are_refused() {
-    assert_eq!(VERSION, 3);
-    for v in [1, 2] {
+fn version_4_is_written_and_versions_1_2_and_3_are_refused() {
+    assert_eq!(VERSION, 4);
+    for v in [1, 2, 3] {
         let got = rejection(&with_version(&mid_burn(), v));
         assert!(matches!(got, SnapshotError::UnsupportedVersion(w) if w == v), "{v}: {got:?}");
     }

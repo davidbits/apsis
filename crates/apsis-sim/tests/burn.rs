@@ -62,7 +62,8 @@ fn burn_and_impulse() -> (Vec<Event>, Impulse) {
 }
 
 fn plan(orbits: &[State], dry: f64, prop: f64, end: f64, events: Vec<Event>) -> Plan {
-    let config = orbits.iter().map(|_| SpacecraftConfig { name: "s".into(), dry_mass: dry });
+    let config =
+        orbits.iter().map(|_| SpacecraftConfig { name: "s".into(), dry_mass: dry, drag: None });
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: prop });
     let state = WorldState { spacecraft: spacecraft.collect() };
     Plan {

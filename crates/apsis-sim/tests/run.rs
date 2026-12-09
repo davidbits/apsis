@@ -47,8 +47,10 @@ fn three() -> [State; 3] {
 
 /// Dry mass 1 kg, no propellant: point-mass gravity ignores mass, the propagator wants it positive.
 fn world(orbits: &[State]) -> World {
-    let config: Arc<[_]> =
-        orbits.iter().map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 1.0 }).collect();
+    let config: Arc<[_]> = orbits
+        .iter()
+        .map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 1.0, drag: None })
+        .collect();
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: 0.0 });
     World::new(config, WorldState { spacecraft: spacecraft.collect() }).expect("equal lengths")
 }

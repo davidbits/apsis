@@ -141,7 +141,7 @@ fn ephemeris() -> Arc<Ephemeris> {
 #[test]
 fn leo_fixture_fields_equal_the_adr_values() {
     let s = ok(TEXT);
-    let config = SpacecraftConfig { name: "leo".into(), dry_mass: 500.0 };
+    let config = SpacecraftConfig { name: "leo".into(), dry_mass: 500.0, drag: None };
     assert_eq!(s.plan.world.config().to_vec(), [config]);
     let state = SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0 };
     assert_eq!(s.plan.world.state().spacecraft, [state]);
@@ -160,7 +160,8 @@ fn leo_fixture_fields_equal_the_adr_values() {
 #[test]
 fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
     let s = ok(TEXT);
-    let config: Arc<[_]> = Arc::new([SpacecraftConfig { name: "leo".into(), dry_mass: 500.0 }]);
+    let config: Arc<[_]> =
+        Arc::new([SpacecraftConfig { name: "leo".into(), dry_mass: 500.0, drag: None }]);
     let state = vec![SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0 }];
     let by_hand = Plan {
         world: World::new(config, WorldState { spacecraft: state }).unwrap(),
@@ -246,7 +247,8 @@ fn geo_pair_toml_and_json_load_to_equal_plans_with_the_ephemeris_gm() {
     assert_same_plan(&toml, &json);
     let gm = ephemeris().gm(399).unwrap();
     assert_eq!((toml.mu, json.mu), (Some(gm), Some(gm)));
-    let config = |name: &str, dry_mass| SpacecraftConfig { name: name.into(), dry_mass };
+    let config =
+        |name: &str, dry_mass| SpacecraftConfig { name: name.into(), dry_mass, drag: None };
     let names = [config("geo-a", 1500.0), config("geo-b", 2000.0)];
     assert_eq!(toml.plan.world.config().to_vec(), names);
     let (state, start) = (&toml.plan.world.state().spacecraft, epoch("2025-06-01T12:00:00Z"));
