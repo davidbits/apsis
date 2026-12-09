@@ -1,13 +1,18 @@
 //! 24 h propagation of a 6878 km, 51.6 deg orbit, Earth-centred J2000 (ADR 0012); numbers in `docs/benchmarks.md`.
 
+use apsis_core::access::{Access, Station};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass, ThirdBody};
-use apsis_core::propagator::{Integrator, Method, propagate};
+use apsis_core::frame::Geodetic;
+use apsis_core::gravity::{GravityField, Harmonics};
+use apsis_core::propagator::{Integrator, Method, Propagator, propagate};
 use apsis_core::{frame::FrameId, kepler, state::CartesianState};
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{
+    BenchmarkGroup, Criterion, criterion_group, criterion_main, measurement::WallTime,
+};
 use hifitime::Epoch;
 use nalgebra::Vector3;
-use std::{env, hint::black_box, path::Path, sync::Arc};
+use std::{env, fs::File, hint::black_box, io::BufReader, path::Path, sync::Arc};
 
 const MU: f64 = 3.986004418e14;
 const DAY: f64 = 86400.0;
@@ -70,7 +75,69 @@ fn bench(c: &mut Criterion) {
             "skipping dop853_1e-12_sun_moon: APSIS_DATASET_DE440S, APSIS_DATASET_GM_DE440 and APSIS_DATASET_PCK00011 must be set"
         );
     }
+    field_and_access(&mut group, &start, &point_mass, &integrator(methods[2].1));
     group.finish();
+}
+
+fn field_and_access(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    start: &CartesianState,
+    point_mass: &[Box<dyn ForceModel>],
+    integrator: &Integrator,
+) {
+    let names = ["DE440S", "GM_DE440", "PCK00011", "EARTH_BPC", "EGM2008"];
+    let paths = names.map(|n| env::var(format!("APSIS_DATASET_{n}")));
+    if let [Ok(spk), Ok(gm), Ok(pck), Ok(bpc), Ok(egm)] = paths {
+        let ephemeris = Arc::new(
+            Ephemeris::load(&[Path::new(&spk), Path::new(&bpc)], Path::new(&gm), Path::new(&pck))
+                .expect("kernels load"),
+        );
+        let earth = ephemeris.gm(399).expect("Earth GM");
+        let field = |n| {
+            let file = BufReader::new(File::open(&egm).expect("opens"));
+            let harmonics = Harmonics::read_gfc(file, n, n).expect("reads");
+            GravityField::new(Arc::new(harmonics), ephemeris.clone(), 3000)
+        };
+        let with_field = |n| -> Vec<Box<dyn ForceModel>> {
+            vec![Box::new(PointMass { mu: earth }), Box::new(field(n))]
+        };
+        let mut cases = [8, 20, 70]
+            .map(|n| (format!("dop853_1e-12_field_{n}"), with_field(n)))
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mut sun_moon = with_field(20);
+        for body in [10, 301] {
+            sun_moon.push(Box::new(ThirdBody::new(ephemeris.clone(), body).expect("GM known")));
+        }
+        cases.push(("dop853_1e-12_field_20_sun_moon".into(), sun_moon));
+        for (name, forces) in &cases {
+            group.bench_function(name, |b| {
+                b.iter(|| {
+                    propagate(black_box(start), 1.0, None, forces, black_box(integrator), DAY)
+                });
+            });
+        }
+        let location = Geodetic {
+            latitude: 45f64.to_radians(),
+            longitude: 7.5f64.to_radians(),
+            height: 300.0,
+        };
+        let access = Access::new(ephemeris, Station { location, min_elevation: 5f64.to_radians() });
+        group.bench_function("dop853_1e-12_access", |b| {
+            b.iter(|| {
+                let mut p =
+                    Propagator::new(start, 1.0, None, point_mass, integrator, DAY).expect("valid");
+                while !p.step().expect("valid") {
+                    black_box(p.locate(&access).expect("valid"));
+                }
+            });
+        });
+    } else {
+        eprintln!(
+            "skipping the field and access cases: APSIS_DATASET_{} must be set",
+            names.join(", APSIS_DATASET_")
+        );
+    }
 }
 
 criterion_group!(benches, bench);
