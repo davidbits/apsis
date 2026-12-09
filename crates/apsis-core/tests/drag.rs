@@ -1,21 +1,49 @@
 //! Exponential atmosphere and drag (ADR 0027): the table of Vallado's Table 8-4 and Orekit's `DragForce`; data from
 //! `data/drag_reference.py`. Tests that need the Earth kernels are ignored without the datasets.
 
-use apsis_core::atmosphere::{Atmosphere, DragArea, Exponential};
-use apsis_core::frame::{WGS84_INVERSE_FLATTENING, WGS84_RADIUS};
+use apsis_core::atmosphere::{Atmosphere, Drag, DragArea, Exponential};
+use apsis_core::ephemeris::Ephemeris;
+use apsis_core::force::{ForceModel, PointMass, Segment};
+use apsis_core::frame::{FrameId, WGS84_INVERSE_FLATTENING, WGS84_RADIUS};
+use apsis_core::maneuver::{Axes, Thrust};
+use apsis_core::propagator::{Integrator, Method, propagate};
+use apsis_core::state::CartesianState;
 use hifitime::{Duration, Epoch};
-use nalgebra::Vector3;
+use nalgebra::{Vector3, Vector6};
 use serde::{Deserialize, de::value::MapDeserializer};
-use std::f64::consts::E;
+use std::{env, f64::consts::E, path::Path, sync::Arc};
 
 const TABLE: &str = include_str!("data/drag_table.csv");
+const ACCEL: &str = include_str!("data/drag_accel.csv");
+const ARC: &str = include_str!("data/drag_arc.csv");
 /// An epoch for the density tests, which do not use it: 2025-06-01T12:00 TDB, s past J2000 ET.
 const ET0: f64 = 802051200.0;
+/// The Earth orientation kernel's coverage, s past J2000 ET (ADR 0023): 1962-01-20 and 2126-11-03.
+const BPC_FROM: f64 = -1197547158.8155186;
+const BPC_END: f64 = 4002609669.1825094;
 /// WGS 84 polar radius, m: the ellipsoid of the table's heights.
 const POLAR_RADIUS: f64 = WGS84_RADIUS * (1.0 - 1.0 / WGS84_INVERSE_FLATTENING);
 /// Density: the geodetic height is good to 1e-7 m (`frame` tests) and the lowest scale height is 5.4e3 m, so 2e-11
 /// of density; 1e-9 leaves 50 times that and a sphere's height (21 km at the pole, a factor 1.4 at 400 km) far outside.
 const DENSITY_TOL: f64 = 1e-9;
+/// Acceleration against Orekit, ADR 0027's bound: its prototype, whose code T-0119 follows, measured 2.9e-10 to 1.4e-8
+/// over five states and 1.6e-8 at most over these 16, ITRF93 and IERS 2010 being up to 0.9 mm apart in height; 5e-8
+/// is 3.2 times the largest. No height is within 1 m of a base, where the table jumps by up to 5e-6.
+const ACCEL_TOL: f64 = 5e-8;
+/// Scaling by factors of two is exact in binary and a product of a few doubles is a few ulp (2.2e-16 each): 1e-15.
+const SCALE_TOL: f64 = 1e-15;
+
+fn var(name: &str) -> String {
+    env::var(format!("APSIS_DATASET_{name}")).expect("dataset unset: run through the gate")
+}
+
+fn ephemeris() -> Arc<Ephemeris> {
+    let [spk, bpc, gm, pck] = ["DE440S", "EARTH_BPC", "GM_DE440", "PCK00011"].map(var);
+    let kernels =
+        Ephemeris::load(&[Path::new(&spk), Path::new(&bpc)], Path::new(&gm), Path::new(&pck));
+    Arc::new(kernels.expect("kernels load"))
+}
+
 /// ET exactly, to a nanosecond: `Epoch::from_et_seconds` can land 60 ns off.
 fn epoch(et: f64) -> Epoch {
     Epoch::from_et_duration(Duration::from_seconds(et.trunc()) + Duration::from_seconds(et.fract()))
@@ -25,6 +53,44 @@ fn epoch(et: f64) -> Epoch {
 fn rows(csv: &str) -> Vec<Vec<f64>> {
     let line = |l: &str| l.split(',').map(|v| v.parse().expect("number")).collect();
     csv.lines().filter(|l| !l.starts_with('#')).skip(1).map(line).collect()
+}
+
+/// A reference state: `(ET, [r; v] in J2000, mass, Cd, area, Orekit's acceleration, Orekit's with the atmosphere at rest)`.
+type Case = (f64, Vector6<f64>, f64, f64, f64, Vector3<f64>, Vector3<f64>);
+
+fn cases() -> Vec<Case> {
+    let case = |r: Vec<f64>| {
+        let y = Vector6::from_row_slice(&r[1..7]);
+        (
+            r[0],
+            y,
+            r[7],
+            r[8],
+            r[9],
+            Vector3::from_row_slice(&r[12..15]),
+            Vector3::from_row_slice(&r[15..18]),
+        )
+    };
+    rows(ACCEL).into_iter().map(case).collect()
+}
+
+fn segment(et: f64, mass: f64) -> Segment {
+    Segment { epoch: epoch(et), frame: FrameId::EARTH_J2000, mass, thrust: None }
+}
+
+fn drag(e: &Arc<Ephemeris>, coefficient: f64, area: f64) -> Drag {
+    Drag::new(Arc::new(Exponential), Arc::clone(e), DragArea { coefficient, area })
+}
+
+/// `force` on `y` at `t` s into `s`, from a zero accumulator.
+fn acceleration(force: &Drag, s: &Segment, t: f64, y: &Vector6<f64>) -> Vector3<f64> {
+    let mut a = Vector3::zeros();
+    force.accelerate(s, t, y, &mut a);
+    a
+}
+
+fn relative(got: &Vector3<f64>, want: &Vector3<f64>) -> f64 {
+    (got - want).norm() / want.norm()
 }
 
 /// Density, kg/m^3, at geodetic height `h` m over the equator at longitude `lon` rad.
@@ -127,4 +193,142 @@ fn drag_area_deserializes_from_its_two_fields_and_serializes() {
         DragArea::deserialize(map).expect("reads"),
         DragArea { coefficient: 2.2, area: 10.0 }
     );
+}
+
+#[test]
+#[ignore = "datasets: de440s, gm_de440, pck00011, earth_bpc"]
+fn acceleration_matches_orekit_drag_force_at_16_states_from_200_to_900_km() {
+    let (e, cases) = (ephemeris(), cases());
+    assert_eq!(cases.len(), 16);
+    for (et, y, mass, cd, area, want, _) in cases {
+        let got = acceleration(&drag(&e, cd, area), &segment(et, mass), 0.0, &y);
+        let rel = relative(&got, &want);
+        assert!(rel < ACCEL_TOL, "ET {et}, r {:?}: {rel}", y.fixed_rows::<3>(0));
+    }
+}
+
+#[test]
+#[ignore = "datasets: de440s, gm_de440, pck00011, earth_bpc"]
+fn acceleration_opposes_the_velocity_relative_to_the_rotating_atmosphere_not_the_inertial_velocity()
+{
+    let e = ephemeris();
+    for (et, y, mass, cd, area, orekit, inertial) in cases() {
+        // Orekit with the atmosphere at rest is 2.2e-2 to 1.3e-1 from it turning, at least 4e5 times ACCEL_TOL.
+        let gap = relative(&inertial, &orekit);
+        assert!(gap > 2e-2, "ET {et}: the two Orekit accelerations differ by {gap}");
+        let got = acceleration(&drag(&e, cd, area), &segment(et, mass), 0.0, &y);
+        assert!(relative(&got, &orekit) < ACCEL_TOL, "ET {et}: not along -v_rel");
+        assert!(relative(&got, &inertial) > gap / 2.0, "ET {et}: along -v");
+    }
+}
+
+#[test]
+#[ignore = "datasets: de440s, gm_de440, pck00011, earth_bpc"]
+fn acceleration_scales_as_the_drag_coefficient_times_area_over_mass() {
+    let e = ephemeris();
+    let (et, y, mass, cd, area, _, _) = cases().remove(1);
+    let s = segment(et, mass);
+    let base = acceleration(&drag(&e, cd, area), &s, 0.0, &y);
+    let cases = [
+        ("area", acceleration(&drag(&e, cd, 2.0 * area), &s, 0.0, &y), 2.0),
+        ("Cd", acceleration(&drag(&e, 2.0 * cd, area), &s, 0.0, &y), 2.0),
+        ("mass", acceleration(&drag(&e, cd, area), &segment(et, mass / 2.0), 0.0, &y), 2.0),
+        (
+            "Cd and mass",
+            acceleration(&drag(&e, 2.0 * cd, area), &segment(et, 2.0 * mass), 0.0, &y),
+            1.0,
+        ),
+    ];
+    for (what, got, factor) in cases {
+        let rel = relative(&got, &(factor * base));
+        assert!(rel < SCALE_TOL, "{what}: {rel}");
+    }
+}
+
+#[test]
+#[ignore = "datasets: de440s, gm_de440, pck00011, earth_bpc"]
+fn during_a_burn_the_mass_is_the_segments_mass_at_the_time() {
+    let e = ephemeris();
+    let (et, y, mass, cd, area, _, _) = cases().remove(0);
+    let thrust = Thrust { force: Vector3::new(300.0, 0.0, 0.0), isp: 300.0, axes: Axes::Inertial };
+    let burning = Segment { thrust: Some(thrust), ..segment(et, mass) };
+    let t = 600.0;
+    // 0.102 kg/s for 600 s: 6% of the mass, so a mass left at the segment start would be 6% out.
+    let coast = Segment { mass: burning.mass_at(t), ..segment(et, 0.0) };
+    let later = Segment { epoch: coast.epoch + Duration::from_seconds(t), ..coast };
+    let force = drag(&e, cd, area);
+    let got = acceleration(&force, &burning, t, &y);
+    assert!(relative(&got, &acceleration(&force, &later, 0.0, &y)) < SCALE_TOL);
+    assert!(relative(&got, &acceleration(&force, &Segment { mass, ..later }, 0.0, &y)) > 0.05);
+}
+
+#[test]
+#[ignore = "datasets: de440s, gm_de440, pck00011, earth_bpc"]
+fn drag_adds_to_the_acceleration_it_is_given() {
+    let e = ephemeris();
+    let (et, y, mass, cd, area, _, _) = cases().remove(0);
+    let (s, force) = (segment(et, mass), drag(&e, cd, area));
+    let drag_only = acceleration(&force, &s, 0.0, &y);
+    let given = Vector3::new(1e-5, -2e-5, 3e-5);
+    let mut a = given;
+    force.accelerate(&s, 0.0, &y, &mut a);
+    // The sum's rounding is 1e-16 of the larger part, 1e-21 m/s^2: 1e-12 of the drag.
+    assert!((a - given - drag_only).norm() <= 1e-12 * drag_only.norm(), "{a:?}");
+}
+
+#[test]
+#[ignore = "datasets: de440s, gm_de440, pck00011, earth_bpc"]
+fn drag_is_nan_outside_the_earth_kernels_coverage() {
+    let e = ephemeris();
+    let (et, y, mass, cd, area, _, _) = cases().remove(0);
+    for outside in [BPC_FROM - 86400.0, BPC_END + 86400.0] {
+        let mut a = Vector3::new(1e-5, 0.0, 0.0);
+        drag(&e, cd, area).accelerate(&segment(outside, mass), 0.0, &y, &mut a);
+        assert!(a.iter().all(|c| c.is_nan()), "{outside}: {a:?}");
+    }
+    assert!(
+        acceleration(&drag(&e, cd, area), &segment(et, mass), 0.0, &y)
+            .iter()
+            .all(|c| c.is_finite())
+    );
+}
+
+/// Semi-major axis, m, from the vis-viva energy.
+fn semi_major_axis(y: &Vector6<f64>, gm: f64) -> f64 {
+    1.0 / (2.0 / y.fixed_rows::<3>(0).norm() - y.fixed_rows::<3>(3).norm_squared() / gm)
+}
+
+/// One day from a 300 km circle (51.6 deg, DOP853), ADR 0027's bounds: 1 cm on the decay of the semi-major axis (1981 m
+/// in the day) and 0.5 m on the position (147.7 km moved by drag). The prototype was at most 2.4 mm and 0.135 m from
+/// Orekit in the ADR, and 0.5 mm and 0.03 m at any of the 144 states against this fixture.
+#[test]
+#[ignore = "datasets: de440s, gm_de440, pck00011, earth_bpc"]
+fn one_day_decay_from_300_km_matches_orekit() {
+    let e = ephemeris();
+    let gm = e.gm(399).expect("GM");
+    let arc = rows(ARC);
+    let state = |r: &[f64]| Vector6::from_row_slice(&r[1..7]);
+    let centred = |y: &Vector6<f64>| CartesianState {
+        epoch: epoch(arc[0][0]),
+        frame: FrameId::EARTH_J2000,
+        position: y.fixed_rows::<3>(0).into_owned(),
+        velocity: y.fixed_rows::<3>(3).into_owned(),
+    };
+    let forces: Vec<Box<dyn ForceModel>> =
+        vec![Box::new(PointMass { mu: gm }), Box::new(drag(&e, 2.2, 10.0))];
+    let integrator =
+        Integrator { method: Method::Dop853 { rtol: 1e-12, atol: 1e-9 }, max_steps: 1_000_000 };
+    let a0 = semi_major_axis(&state(&arc[0]), gm);
+    let mut now = centred(&state(&arc[0]));
+    for (k, row) in arc.iter().enumerate().skip(1) {
+        now = propagate(&now, 1000.0, None, &forces, &integrator, row[0] - arc[k - 1][0])
+            .expect("propagates");
+        let got = Vector6::from_iterator(now.position.iter().chain(&now.velocity).copied());
+        let (decay, want) = (semi_major_axis(&got, gm) - a0, semi_major_axis(&state(row), gm) - a0);
+        assert!((decay - want).abs() < 1e-2, "state {k}: decay {decay} against {want}");
+        let miss = (got.fixed_rows::<3>(0) - state(row).fixed_rows::<3>(0)).norm();
+        assert!(miss < 0.5, "state {k}: {miss} m");
+    }
+    assert_eq!(arc.len(), 145);
+    assert!(semi_major_axis(&state(&arc[144]), gm) - a0 < -1900.0, "the fixture decays");
 }
