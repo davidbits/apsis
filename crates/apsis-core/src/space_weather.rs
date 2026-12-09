@@ -7,7 +7,7 @@
 )]
 
 use crate::time::utc_day;
-use hifitime::Epoch;
+use hifitime::{Epoch, TimeScale};
 use std::io::BufRead;
 
 /// Why a space-weather file cannot be read.
@@ -110,7 +110,9 @@ impl SpaceWeather {
     /// days before the last, so that every centred mean used is of observed days only.
     #[must_use]
     pub fn span(&self) -> (Epoch, Epoch) {
-        let midnight = |day: i64| Epoch::from_mjd_utc((self.first_day + day) as f64);
+        let midnight = |day: i64| {
+            Epoch::from_mjd_utc((self.first_day + day) as f64).to_time_scale(TimeScale::ET)
+        };
         let (margin, rows) = (MARGIN as i64, self.days.len() as i64);
         (midnight(margin), midnight(rows - margin))
     }
