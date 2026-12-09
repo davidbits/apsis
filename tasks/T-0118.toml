@@ -45,6 +45,6 @@ accept = [
   "acceleration (ignored without data): 12 or more states between 200 and 900 km, inclinations including retrograde and polar, match Orekit within 5e-8 relative; the direction opposes v_rel = v - w x r and not v (a case where the two differ by more than the tolerance is named)",
   "the acceleration scales exactly as Cd A / m: doubling the area, doubling Cd or halving the mass doubles it within a few ulp; during a burn the mass is Segment::mass_at(t), checked at t > 0 with a thrust",
   "decay (ignored without data): one day from the ADR's 300 km orbit with point mass and drag matches the fixture: semi-major axis decay within 1 cm, end position within 0.5 m",
-  "Drag adds to the acceleration passed in (a non-zero a is kept); outside the Earth kernel's coverage it gives NaN; DragArea round-trips through serde",
+  "Drag adds to the acceleration passed in (a non-zero a is kept); outside the Earth kernel's coverage it gives NaN; DragArea deserialises from its two field names and implements Serialize (a bound; the serialised text is pinned in apsis-io)",
   "cargo xtask verify passes on task/T-0118",
 ]
