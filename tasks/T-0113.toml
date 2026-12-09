@@ -1,0 +1,33 @@
+title = "Stations and access detectors in the scenario"
+agent = "implementer"
+owns = ["crates/apsis-io/src/scenario.rs"]
+max_lines = 100
+tests = "T-0112"
+goal = """
+Implement the scenario part of ADR 0026 (`docs/adr/0026-ground-stations-and-access.md`: read all of it) in
+`crates/apsis-io/src/scenario.rs`, against the tests in `crates/apsis-io/tests/{stations,detectors}.rs`,
+which task T-0112 wrote and you cannot edit; every other test passes untouched. Start your branch on those
+tests as the `worker-report` skill says. The public API is exactly the stub
+`tasks/T-0113.stub/crates/apsis-io/src/scenario.rs`, with its doc comments: `DetectorTerm { name, kind }`,
+`DetectorKind { Eclipse { body, shadow }, Access(Station) }`.
+
+Decided: an optional top-level `stations` list in the private file mirror (`name`, `latitude_deg`,
+`longitude_deg`, `height_m`, `min_elevation_deg`, all required, unknown keys denied); a detector entry is one
+of `eclipse` or `access = { station }`. The checks, their keys and the refusals are those listed in
+`tasks/T-0112.toml` under "Decided by the lead": follow them to the letter (stations are checked even when
+unused and need no ephemeris then; an access detector's name is its station's; refusals at
+`stations[i].<key>`, `detectors[i].access.station` and `detectors[i].access.ephemeris`). Build each access
+detector with `apsis_core::access::{Access, Station}` (degrees to radians with `f64::to_radians`), one per
+spacecraft as the eclipse detectors are; coverage at the start and the end is tested as for eclipses, by
+asking the ephemeris (`rotation(3000, ..)` and the Earth's state for the scenario's frame). Do not touch
+`apsis-sim`: the snapshot `VERSION` 3 of the ADR is task T-0114. Keep the eclipse path's behaviour and
+messages. If a test looks wrong, report `BLOCKED` with the test name and the evidence. Run
+`cargo xtask mutants` once; probe by hand what it could not reach (each probe must pass fmt). If the work
+cannot fit `max_lines` without dropping clarity, report `BLOCKED` with the number needed.
+"""
+accept = [
+  "every apsis-io test passes with the T-0112 tests unmodified, and every other workspace test passes untouched",
+  "the public API of scenario.rs is exactly the stub's",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason",
+  "cargo xtask verify passes on task/T-0113",
+]
