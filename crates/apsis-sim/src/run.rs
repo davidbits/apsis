@@ -419,8 +419,12 @@ mod tests {
         let frame = FrameId::EARTH_J2000;
         let orbit =
             CartesianState { epoch, frame, position: position.into(), velocity: velocity.into() };
-        let config =
-            [0.0, 1.0].map(|dry_mass| SpacecraftConfig { name: "s".into(), dry_mass, drag: None });
+        let config = [0.0, 1.0].map(|dry_mass| SpacecraftConfig {
+            name: "s".into(),
+            dry_mass,
+            drag: None,
+            radiation: None,
+        });
         let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0 }; 2];
         let thrust = Thrust { force: [1.0, 0.0, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
         let burn = FiniteBurn { start: epoch, duration: Unit::Second * 1, thrust };

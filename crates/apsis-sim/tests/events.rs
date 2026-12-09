@@ -50,7 +50,12 @@ fn impulse(at: Duration, dv: [f64; 3], axes: Axes) -> ImpulsiveManeuver {
 fn plan(orbits: &[State], end: Duration, events: Vec<Event>) -> Plan {
     let config: Arc<[_]> = orbits
         .iter()
-        .map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 800.0, drag: None })
+        .map(|_| SpacecraftConfig {
+            name: "s".into(),
+            dry_mass: 800.0,
+            drag: None,
+            radiation: None,
+        })
         .collect();
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: 200.0 });
     let world = World::new(config, WorldState { spacecraft: spacecraft.collect() });

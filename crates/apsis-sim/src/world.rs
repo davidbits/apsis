@@ -1,6 +1,7 @@
 //! The simulated world: immutable configuration and mutable state per spacecraft (ADR 0013).
 
 use apsis_core::atmosphere::DragArea;
+use apsis_core::radiation::RadiationArea;
 use apsis_core::state::CartesianState;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -18,6 +19,8 @@ pub struct SpacecraftConfig {
     pub dry_mass: f64,
     /// What the spacecraft presents to the atmosphere; `None` when no drag force acts on it (ADR 0027).
     pub drag: Option<DragArea>,
+    /// What the spacecraft presents to sunlight; `None` when no radiation pressure acts on it (ADR 0028).
+    pub radiation: Option<RadiationArea>,
 }
 
 /// Changing state of a spacecraft.
@@ -85,8 +88,12 @@ mod tests {
         let (epoch, frame, v) = (Epoch::from_et_seconds(0.0), FrameId::EARTH_J2000, [0.0; 3]);
         let orbit = CartesianState { epoch, frame, position: v.into(), velocity: v.into() };
         let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0 }; n];
-        let config =
-            (0..n).map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 1.0, drag: None });
+        let config = (0..n).map(|_| SpacecraftConfig {
+            name: "s".into(),
+            dry_mass: 1.0,
+            drag: None,
+            radiation: None,
+        });
         World::new(config.collect(), WorldState { spacecraft }).unwrap()
     }
 

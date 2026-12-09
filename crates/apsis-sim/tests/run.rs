@@ -49,7 +49,7 @@ fn three() -> [State; 3] {
 fn world(orbits: &[State]) -> World {
     let config: Arc<[_]> = orbits
         .iter()
-        .map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 1.0, drag: None })
+        .map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 1.0, drag: None, radiation: None })
         .collect();
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: 0.0 });
     World::new(config, WorldState { spacecraft: spacecraft.collect() }).expect("equal lengths")
