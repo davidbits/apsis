@@ -247,3 +247,10 @@ fn values_in_a_frame_centred_off_the_earth_equal_the_earth_centred_ones() {
         }
     }
 }
+
+#[test]
+fn station_and_geodetic_implement_serialize() {
+    fn serialize<T: serde::Serialize>() {}
+    serialize::<Station>();
+    serialize::<Geodetic>();
+}
