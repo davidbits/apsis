@@ -8,7 +8,7 @@ owns = [
   "crates/apsis-io/src/scenario.rs",
   "crates/apsis-io/tests/*.rs",
 ]
-max_lines = 50
+max_lines = 60
 goal = """
 ADR 0028 (`docs/adr/0028-solar-radiation-pressure.md`) puts what a spacecraft presents to sunlight in its
 configuration, beside `drag`. Make exactly this change, with no behaviour beyond it (the same change was made for drag:
