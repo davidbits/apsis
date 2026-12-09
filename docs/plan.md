@@ -251,6 +251,15 @@ The lead keeps this file current: update it after every merge.
   old result. Known limit of the mutation run: the 22 whole-body mutants of functions returning the `Res`
   alias do not compile (cargo-mutants writes `Res::new(..)`), so no return-a-constant mutant runs in
   `propagator.rs`; the validator covered them by reasoning.
+- T-0081, T-0082: state events in the run (ADR 0021): `Detector`, `StateEvent`, `Run::events`, a `detectors`
+  argument on `Run::new` and `resume` (`&[]` at every existing call site). Detectors observe only: samples and
+  checkpoints are bit-identical with and without them. Three validation rounds; resume bit-identical in 7
+  probe plans (three integrators, depleted burns, maneuvers on and just before samples, chained resumes);
+  eclipse events delivered within 1e-5 s of `gfoclt`. Lead decision beyond the ADR: the first `next_sample`
+  call that returns `None` advances the whole world to the plan's end, as `finish` does (the first version left
+  the orbit at the last sample with propellant from the end). Side effect: when a sample falls in a segment's
+  first step, a checkpoint's `step_start.h` is 0.0 instead of the first step size; old snapshots restore
+  identically, `VERSION` stays 1. Not yet reachable from the scenario file or the CLI.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -260,11 +269,8 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
   records, checkpoint).
-- T-0081 (test-author), then T-0082 (implementer): detectors in the run per ADR 0021 (`Detector`,
-  `StateEvent`, `Run::events`; `&[]` added at every `Run::new` and `resume` call site in three crates).
-  T-0080 is merged; validate with `numerics-validator`.
-- To write after T-0082 (it owns the CLI `lib.rs` until then): the CLI pair for `--snapshot-every`, `--from`
-  and `apsis replay` (ADR 0022).
+- T-0083 (test-author), then T-0084 (implementer): `--snapshot-every`, `--from` and `apsis replay` in the
+  CLI per ADR 0022.
 
 ## Next
 
