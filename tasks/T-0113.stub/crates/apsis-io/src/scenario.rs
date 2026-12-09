@@ -288,3 +288,293 @@ struct Maneuver {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Burn {
+    start_utc: String,
+    duration_s: f64,
+    #[serde(with = "AxesDef")]
+    axes: Axes,
+    thrust_n: Vector3<f64>,
+    isp_s: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "Axes", rename_all = "snake_case")]
+enum AxesDef {
+    Inertial,
+    Rtn,
+}
+
+impl IntegratorSpec {
+    /// The integrator, and the control that fails first if it is unusable.
+    fn parts(self) -> (Integrator, &'static str) {
+        let (method, max_steps, controls) = match self {
+            // A fixed step is bounded by the duration, so it needs no step budget.
+            Self::Rk4 { step_s } => {
+                (Method::Rk4 { step: step_s }, usize::MAX, [("step_s", step_s); 2])
+            }
+            Self::Dopri5 { rtol, atol, max_steps } => {
+                (Method::Dopri5 { rtol, atol }, max_steps, [("rtol", rtol), ("atol", atol)])
+            }
+            Self::Dop853 { rtol, atol, max_steps } => {
+                (Method::Dop853 { rtol, atol }, max_steps, [("rtol", rtol), ("atol", atol)])
+            }
+        };
+        let last = if matches!(method, Method::Rk4 { .. }) { "step_s" } else { "max_steps" };
+        let bad = controls.iter().find(|c| !positive(c.1)).map_or(last, |c| c.0);
+        (Integrator { method, max_steps }, bad)
+    }
+}
+
+type Res<T> = Result<T, ScenarioError>;
+
+fn invalid(key: impl Into<String>, reason: &'static str) -> ScenarioError {
+    ScenarioError::Invalid { key: key.into(), reason }
+}
+
+fn check(ok: bool, key: impl Into<String>, reason: &'static str) -> Res<()> {
+    if ok { Ok(()) } else { Err(invalid(key, reason)) }
+}
+
+fn positive(x: f64) -> bool {
+    x.is_finite() && x > 0.0
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+}
+
+fn utc(key: String, text: &str) -> Res<Epoch> {
+    parse_utc(text).map_err(|source| ScenarioError::Time { key, source })
+}
+
+fn initial(
+    s: InitialState,
+    mu: Option<f64>,
+    epoch: Epoch,
+    frame: FrameId,
+    at: &str,
+) -> Res<CartesianState> {
+    let bad = |key: &str, ok, why| check(ok, format!("{at}.initial_state.{key}"), why);
+    let (position, velocity) = match s {
+        InitialState::Cartesian { position_m, velocity_m_s } => (position_m, velocity_m_s),
+        InitialState::Keplerian(k) => {
+            let mu =
+                mu.ok_or_else(|| invalid(format!("{at}.initial_state.keplerian"), "needs a GM"))?;
+            let (a, e, i) = (k.semi_major_axis_m, k.eccentricity, k.inclination_deg);
+            let ecc = e.is_finite() && e >= 0.0 && e.total_cmp(&1.0).is_ne();
+            bad("keplerian.eccentricity", ecc, "must be finite, >= 0, not 1")?;
+            let sign = a.is_finite() && a * (1.0 - e) > 0.0;
+            bad("keplerian.semi_major_axis_m", sign, "must be > 0 if e < 1, < 0 if e > 1")?;
+            bad("keplerian.inclination_deg", (0.0..=180.0).contains(&i), "must be in [0, 180]")?;
+            bad("keplerian.raan_deg", k.raan_deg.is_finite(), "must be finite")?;
+            bad("keplerian.arg_periapsis_deg", k.arg_periapsis_deg.is_finite(), "must be finite")?;
+            let nu = k.true_anomaly_deg.to_radians();
+            bad("keplerian.true_anomaly_deg", 1.0 + e * nu.cos() > 0.0, "is beyond the asymptote")?;
+            let elements = KeplerianElements {
+                semi_major_axis: a,
+                eccentricity: e,
+                inclination: i.to_radians(),
+                raan: k.raan_deg.to_radians(),
+                arg_periapsis: k.arg_periapsis_deg.to_radians(),
+                true_anomaly: nu,
+            };
+            return Ok(to_cartesian(&elements, mu, epoch, frame));
+        }
+    };
+    // A norm is finite exactly when every component is, short of squares overflowing near 1e154.
+    bad("cartesian.position_m", positive(position.norm()), "must be finite, nonzero")?;
+    bad("cartesian.velocity_m_s", velocity.norm().is_finite(), "must be finite")?;
+    Ok(CartesianState { epoch, frame, position, velocity })
+}
+
+fn de<T: DeserializeOwned>(text: &str, format: Format) -> Res<T> {
+    Ok(match format {
+        Format::Toml => toml::from_str(text)?,
+        Format::Json => serde_json::from_str(text)?,
+    })
+}
+
+/// The maneuvers and burns of spacecraft `n` as events, each inside the run `[start, end]`.
+fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
+    let id = SpacecraftId(u32::try_from(n).map_err(|_| RunError::InvalidPlan)?);
+    let inside = |from: Epoch, to: Epoch| run.0 <= from && to <= run.1;
+    let mut events = vec![];
+    for (i, m) in s.maneuvers.iter().enumerate() {
+        let key = format!("spacecraft[{n}].maneuvers[{i}]");
+        let epoch = utc(format!("{key}.epoch_utc"), &m.epoch_utc)?;
+        check(m.delta_v_m_s.norm().is_finite(), format!("{key}.delta_v_m_s"), "must be finite")?;
+        check(inside(epoch, epoch), format!("{key}.epoch_utc"), "is outside the run")?;
+        let maneuver = ImpulsiveManeuver { epoch, delta_v: m.delta_v_m_s, axes: m.axes };
+        events.push(Event::Maneuver(id, maneuver));
+    }
+    let mut burns: Vec<(Epoch, Epoch)> = vec![];
+    for (i, b) in s.burns.iter().enumerate() {
+        let key = format!("spacecraft[{n}].burns[{i}]");
+        let start = utc(format!("{key}.start_utc"), &b.start_utc)?;
+        check(positive(b.duration_s), format!("{key}.duration_s"), "must be finite and positive")?;
+        check(positive(b.isp_s), format!("{key}.isp_s"), "must be finite and positive")?;
+        check(positive(b.thrust_n.norm()), format!("{key}.thrust_n"), "must be finite, nonzero")?;
+        let duration = Duration::from_seconds(b.duration_s);
+        let stop = start + duration;
+        check(inside(start, stop), &key, "is outside the run")?;
+        check(
+            burns.iter().all(|&(a, z)| z <= start || stop <= a),
+            &key,
+            "overlaps an earlier burn",
+        )?;
+        burns.push((start, stop));
+        let thrust = Thrust { force: b.thrust_n, isp: b.isp_s, axes: b.axes };
+        events.push(Event::Burn(id, FiniteBurn { start, duration, thrust }));
+    }
+    Ok(events)
+}
+
+fn load_ephemeris(e: &EphemerisSpec) -> Res<Arc<Ephemeris>> {
+    let kernels = e.kernels.iter().map(|k| dataset::locate(k)).collect::<Result<Vec<_>, _>>()?;
+    let kernels: Vec<_> = kernels.iter().map(PathBuf::as_path).collect();
+    let load = Ephemeris::load(&kernels, &dataset::locate(&e.gm)?, &dataset::locate(&e.pck)?);
+    Ok(Arc::new(load?))
+}
+
+/// Spacecraft `n`, checked against the `taken` names before it, as its config, start state and events.
+fn spacecraft(
+    s: Spacecraft,
+    n: usize,
+    taken: &[SpacecraftConfig],
+    (mu, frame, start, end): (Option<f64>, FrameId, Epoch, Epoch),
+) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
+    let key = format!("spacecraft[{n}]");
+    let new = taken.iter().all(|c| c.name != s.name) && s.name != "events";
+    let name = "must be unique, of [A-Za-z0-9_-], not `events`";
+    check(new && valid_name(&s.name), format!("{key}.name"), name)?;
+    let mass = "must be finite and positive";
+    check(positive(s.dry_mass_kg), format!("{key}.dry_mass_kg"), mass)?;
+    let propellant_mass = s.propellant_mass_kg;
+    let usable = propellant_mass.is_finite() && propellant_mass >= 0.0;
+    check(usable, format!("{key}.propellant_mass_kg"), "must be finite, >= 0")?;
+    let events = events(&s, n, (start, end))?;
+    let orbit = initial(s.initial_state, mu, start, frame, &key)?;
+    let config = SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg };
+    Ok((config, SpacecraftState { orbit, propellant_mass }, events))
+}
+
+type Field = (ForceTerm, Arc<Harmonics>, Arc<Ephemeris>);
+
+/// The file's one `gravity_field` force, checked against ADR 0025: its term, and the field read once for all spacecraft.
+fn harmonics(
+    f: &File,
+    ephemeris: Option<&Arc<Ephemeris>>,
+    frame: FrameId,
+    (start, end): (Epoch, Epoch),
+) -> Res<Option<Field>> {
+    let mut fields = (f.forces.iter().enumerate()).filter_map(|(i, x)| match *x {
+        Force::GravityField { degree, order } => Some((i, degree, order.unwrap_or(degree))),
+        _ => None,
+    });
+    let Some((i, degree, order)) = fields.next() else { return Ok(None) };
+    if let Some((j, ..)) = fields.next() {
+        return Err(invalid(format!("forces[{j}]"), "repeats the gravity field"));
+    }
+    let key = format!("forces[{i}]");
+    let e = ephemeris.ok_or_else(|| invalid(&key, "needs an ephemeris"))?;
+    check(f.forces.contains(&Force::PointMass), &key, "needs point_mass in the list")?;
+    // ITRF93 (3000) is the orientation of the dataset `egm2008`.
+    let covered = [start, end].iter().all(|&at| e.rotation(3000, at).is_ok());
+    check(frame.centre == 399 && covered, &key, "needs Earth, with ITRF93 over the run")?;
+    let path = dataset::locate("egm2008")?;
+    let io = |source| ScenarioError::Io { path: path.clone(), source };
+    let file = BufReader::new(fs::File::open(&path).map_err(io)?);
+    let at = |name| format!("{key}.gravity_field.{name}");
+    check(order <= degree, at("order"), "must be <= degree")?;
+    let harmonics = Harmonics::read_gfc(file, degree, order).map_err(|e| match e {
+        GravityError::Io(source) => io(source),
+        _ => invalid(at("degree"), "must be in 2..=2190 in a readable field"),
+    });
+    let h = Arc::new(harmonics?);
+    let term = ForceTerm::GravityField { degree, order, gm: h.gm, radius: h.radius };
+    Ok(Some((term, h, Arc::clone(e))))
+}
+
+type Models = (Vec<Vec<Box<dyn ForceModel>>>, Vec<ForceTerm>);
+
+/// The file's forces for every spacecraft, and each force's description from the same values.
+fn build(
+    f: &File,
+    ephemeris: Option<&Arc<Ephemeris>>,
+    mu: Option<f64>,
+    frame: FrameId,
+    (start, end): (Epoch, Epoch),
+) -> Res<Models> {
+    let field = harmonics(f, ephemeris, frame, (start, end))?;
+    let model = |i, force| -> Res<(Box<dyn ForceModel>, ForceTerm)> {
+        let key = format!("forces[{i}]");
+        Ok(match (force, &ephemeris, &field) {
+            (Force::PointMass, ..) => {
+                let mu = mu.ok_or_else(|| invalid(key, "the central body has no GM"))?;
+                (Box::new(PointMass { mu }), ForceTerm::PointMass { mu })
+            }
+            (Force::ThirdBody(body), Some(e), _) => {
+                let covered = [start, end].iter().all(|&at| e.state(body, frame, at).is_ok());
+                check(covered, key, "is not covered by the ephemeris")?;
+                (
+                    Box::new(ThirdBody::new(Arc::clone(e), body)?),
+                    ForceTerm::ThirdBody { body, gm: e.gm(body)? },
+                )
+            }
+            (Force::ThirdBody(_), None, _) => return Err(invalid(key, "needs an ephemeris")),
+            (Force::GravityField { .. }, _, Some((term, h, e))) => {
+                (Box::new(GravityField::new(Arc::clone(h), Arc::clone(e), 3000)), *term)
+            }
+            (Force::GravityField { .. }, _, None) => return Err(invalid(key, "has no field")),
+        })
+    };
+    let built = (f.spacecraft.iter())
+        .map(|_| f.forces.iter().enumerate().map(|(i, &force)| model(i, force)).collect())
+        .collect::<Res<Vec<Vec<_>>>>()?;
+    let terms = built[0].iter().map(|m| m.1).collect();
+    let forces: Vec<Vec<_>> =
+        built.into_iter().map(|v| v.into_iter().map(|m| m.0).collect()).collect();
+    Ok((forces, terms))
+}
+
+type Detectors = (Vec<Vec<Detector>>, Vec<DetectorTerm>);
+
+/// The file's detectors for every spacecraft, and each one's description from the same values.
+fn detectors(
+    f: &File,
+    ephemeris: Option<&Arc<Ephemeris>>,
+    frame: FrameId,
+    (start, end): (Epoch, Epoch),
+) -> Res<Detectors> {
+    unimplemented!()
+}
+
+/// Parses and validates scenario text, and builds its plan and forces.
+pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
+    let found = de::<Header>(text, format)?.schema;
+    if found != SCHEMA {
+        return Err(ScenarioError::Version { found });
+    }
+    let f: File = de(text, format)?;
+    let start = utc("epoch_utc".into(), &f.epoch_utc)?;
+    let (duration_s, step_s) = (f.duration_s, f.output_step_s);
+    check(positive(duration_s), "duration_s", "must be finite and positive")?;
+    check(step_s > 0.0 && step_s <= duration_s, "output_step_s", "must be in (0, duration_s]")?;
+    // A point mass needs an inertial frame; NAIF id 1 is J2000.
+    check(f.frame_orientation == 1, "frame_orientation", "must be 1 (J2000)")?;
+    check(!f.spacecraft.is_empty(), "spacecraft", "must name at least one spacecraft")?;
+    let is_field = |x| matches!(x, Force::GravityField { .. });
+    let repeated =
+        f.forces.iter().enumerate().any(|(i, x)| !is_field(*x) && f.forces[..i].contains(x));
+    check(!repeated, "forces", "must not repeat a force")?;
+    let frame = FrameId { centre: f.central_body.naif_id, orientation: f.frame_orientation };
+    for (i, force) in f.forces.iter().enumerate() {
+        check(*force != Force::ThirdBody(frame.centre), format!("forces[{i}]"), "is the centre")?;
+    }
+    let (given, key) = (f.central_body.mu_m3_s2, "central_body.mu_m3_s2");
+    check(given.is_none_or(positive), key, "must be finite and positive")?;
+    check(f.ephemeris.is_none() || given.is_none(), key, "is set by the ephemeris GM")?;
+    let ephemeris = f.ephemeris.as_ref().map(load_ephemeris).transpose()?;
+    let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
+    let end = start + Duration::from_seconds(duration_s);
+    let (forces, terms) = build(&f, ephemeris.as_ref(), mu, frame, (start, end))?;
