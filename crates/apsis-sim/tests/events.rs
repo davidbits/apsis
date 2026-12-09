@@ -1,0 +1,219 @@
+//! State events in the run (ADR 0021): time-only detectors with exact roots, and eclipses against `gfoclt`.
+
+use apsis_core::ephemeris::Ephemeris;
+use apsis_core::event::{Eclipse, Shadow};
+use apsis_core::force::{ForceModel, PointMass, Segment};
+use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
+use apsis_core::propagator::{EventFunction, Integrator, Method};
+use apsis_core::{frame::FrameId, kepler, state::CartesianState as State};
+use apsis_sim::run::{Detector, Plan, Run, RunCheckpoint, RunError, StateEvent};
+use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use hifitime::{Duration, Epoch, Unit};
+use nalgebra::{Vector3, Vector6};
+use std::{env, path::Path, sync::Arc};
+
+const MU: f64 = 3.986004418e14;
+/// The bounds of `tests/run.rs` for its LEO (m, m/s); these runs last minutes, not 24 h, so they are generous.
+const POSITION_TOL: f64 = 1e-4;
+const VELOCITY_TOL: f64 = 1e-6;
+/// The reference's trust for the LEO and GEO of `apsis-core/tests/eclipse.rs` only (ADR 0018).
+const ECLIPSE_TOL: f64 = 1e-5;
+const LEO: [f64; 6] = [6878000.0, 0.0, 0.0, 0.0, 4728.601724414744, 5966.010587791389];
+const GEO: [f64; 6] = [42164169.6, 0.0, 0.0, 0.0, 3074.6600761238974, 0.0];
+
+fn start() -> Epoch {
+    Epoch::from_et_seconds(1e8)
+}
+
+fn secs(n: f64) -> Duration {
+    n * Unit::Second
+}
+
+/// Radius `r` m at `k` times circular speed, inclination `deg`, velocity perpendicular to the radius.
+fn orbit(r: f64, k: f64, deg: f64) -> State {
+    let (v, i) = (k * (MU / r).sqrt(), deg.to_radians());
+    let velocity = Vector3::new(0.0, v * i.cos(), v * i.sin());
+    State { epoch: start(), frame: FrameId::EARTH_J2000, position: Vector3::x() * r, velocity }
+}
+
+fn three() -> [State; 3] {
+    [orbit(6.878e6, 1.005, 51.6), orbit(26.56e6, 1.0, 55.0), orbit(7e6, 1.3, 63.4)]
+}
+
+/// A maneuver of spacecraft 0, `at` after `start()`.
+fn impulse(at: Duration, dv: [f64; 3], axes: Axes) -> ImpulsiveManeuver {
+    ImpulsiveManeuver { epoch: start() + at, delta_v: dv.into(), axes }
+}
+
+/// 60 s output, DOP853 at rtol = atol = 1e-13, ending `end` after the first orbit's epoch.
+fn plan(orbits: &[State], end: Duration, events: Vec<Event>) -> Plan {
+    let config: Arc<[_]> =
+        orbits.iter().map(|_| SpacecraftConfig { name: "s".into(), dry_mass: 800.0 }).collect();
+    let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: 200.0 });
+    let world = World::new(config, WorldState { spacecraft: spacecraft.collect() });
+    let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
+    let (integrator, schedule) =
+        (Integrator { method, max_steps: 1_000_000 }, Schedule::new(events));
+    Plan {
+        world: world.expect("lengths"),
+        end: orbits[0].epoch + end,
+        output: secs(60.0),
+        integrator,
+        schedule,
+    }
+}
+
+fn forces(n: usize, mu: f64) -> Vec<Vec<Box<dyn ForceModel>>> {
+    (0..n).map(|_| vec![Box::new(PointMass { mu }) as Box<dyn ForceModel>]).collect()
+}
+
+/// A function of seconds since `start()` and the state.
+type Value = dyn Fn(f64, &Vector6<f64>) -> f64 + Send + Sync;
+struct Func(Box<Value>);
+
+impl EventFunction for Func {
+    fn value(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> f64 {
+        (self.0)((s.epoch - start()).to_seconds() + t, y)
+    }
+}
+
+fn det(id: u32, f: impl Fn(f64, &Vector6<f64>) -> f64 + Send + Sync + 'static) -> Detector {
+    Detector { id, function: Box::new(Func(Box::new(f))) }
+}
+
+/// Zero exactly `at` s after `start()`, from negative if `rising`, else from positive.
+fn cross(id: u32, at: f64, rising: bool) -> Detector {
+    let sign = if rising { 1.0 } else { -1.0 };
+    det(id, move |tau, _| sign * (tau - at))
+}
+
+type Dets = Vec<Vec<Detector>>;
+
+/// One list per entry: `cross(id, at, rising)` of each (id, at, rising).
+fn lists<const N: usize>(roots: [&[(u32, f64, bool)]; N]) -> Dets {
+    roots.iter().map(|r| r.iter().map(|&(i, at, up)| cross(i, at, up)).collect()).collect()
+}
+
+struct Driven {
+    calls: Vec<(Option<WorldState>, Vec<StateEvent>)>,
+    /// Before the first call and after each.
+    checkpoints: Vec<RunCheckpoint>,
+    end: WorldState,
+}
+
+/// Calls up to the first `None`, then two more, which deliver nothing.
+fn drive(plan: Plan, mu: f64, dets: &[Vec<Detector>], from: Option<RunCheckpoint>) -> Driven {
+    let (f, fresh) = (forces(plan.world.state().spacecraft.len(), mu), from.is_none());
+    let mut run = match from {
+        None => Run::new(plan, &f, dets),
+        Some(cp) => Run::resume(plan, &f, dets, cp),
+    }
+    .expect("valid plan");
+    assert!(!fresh || run.events().is_empty(), "events before the first call");
+    let (mut calls, mut checkpoints) = (vec![], vec![run.checkpoint()]);
+    while calls.last().is_none_or(|c: &(Option<_>, _)| c.0.is_some()) {
+        calls.push((run.next_sample().expect("propagates").cloned(), run.events().to_vec()));
+        checkpoints.push(run.checkpoint());
+    }
+    for _ in 0..2 {
+        assert!(run.next_sample().expect("propagates").is_none() && run.events().is_empty());
+    }
+    Driven { calls, checkpoints, end: run.finish().expect("propagates").state().clone() }
+}
+
+fn samples(d: &Driven) -> Vec<&Option<WorldState>> {
+    d.calls.iter().map(|c| &c.0).collect()
+}
+
+fn all_events(d: &Driven) -> Vec<&StateEvent> {
+    d.calls.iter().flat_map(|c| &c.1).collect()
+}
+
+/// `want` is (spacecraft, detector, rising, root in s after `start()`) in order.
+fn assert_events(got: &[StateEvent], want: &[(u32, u32, bool, f64)]) {
+    let have: Vec<_> = got.iter().map(|e| (e.spacecraft.0, e.detector, e.rising)).collect();
+    assert_eq!(have, want.iter().map(|w| (w.0, w.1, w.2)).collect::<Vec<_>>());
+    for (e, w) in got.iter().zip(want) {
+        // The epoch is the nanosecond at or below the root; 1e-12 s covers f64 rounding of seconds below 1e3.
+        let below = w.3 - (e.state.epoch - start()).to_seconds();
+        assert!((-1e-12..1e-9 + 1e-12).contains(&below), "root {}", w.3);
+    }
+}
+
+/// The event's state is the unperturbed Kepler orbit's at its epoch.
+fn on_the_coasting_orbit(e: &StateEvent) -> bool {
+    let from = three()[e.spacecraft.0 as usize];
+    let want = kepler::propagate(&from, MU, (e.state.epoch - from.epoch).to_seconds());
+    e.state.frame == from.frame
+        && (e.state.position - want.position).norm() < POSITION_TOL
+        && (e.state.velocity - want.velocity).norm() < VELOCITY_TOL
+}
+
+#[test]
+fn detectors_change_no_sample_checkpoint_or_final_state_with_an_impulse_and_a_burn() {
+    let thrust = Thrust { force: [10.0, 400.0, -50.0].into(), isp: 300.0, axes: Axes::Rtn };
+    let burn = FiniteBurn { start: start() + secs(3600.5), duration: secs(300.0), thrust };
+    let at = secs(7633.0) + 123_456_789 * Unit::Nanosecond;
+    let impulse = impulse(at, [0.0, 10.0, 0.0], Axes::Rtn);
+    let events =
+        vec![Event::Maneuver(SpacecraftId(0), impulse), Event::Burn(SpacecraftId(1), burn)];
+    let p = plan(&three(), secs(43_200.0), events);
+    let dets: Dets =
+        (0..3).map(|i| vec![det(0, |_, y| y[2]), cross(1, 5000.5 + f64::from(i), true)]).collect();
+    let (with, without) = (drive(p.clone(), MU, &dets, None), drive(p, MU, &[], None));
+    assert!(all_events(&with).len() > 10, "the detectors must fire for this to test anything");
+    assert_eq!(samples(&with), samples(&without));
+    assert_eq!((&with.checkpoints, &with.end), (&without.checkpoints, &without.end));
+}
+
+#[test]
+fn each_call_delivers_the_events_after_the_previous_call_and_at_or_before_its_own_in_order() {
+    // Samples at 0 to 180 s; the end at 200 s is off the grid, so the call that returns `None` covers (180, 200].
+    // Root 150.0000000007 is 0.7 ns: truncation gives 150 s, rounding would not. Order: epoch, spacecraft, place.
+    #[rustfmt::skip]
+    let dets = lists([
+        &[(7, 30.0, true), (8, 60.0, false), (9, 120.5, true), (2, 120.5, false), (10, 190.25, false),
+          (11, 200.0, true), (12, 200.5, true), (13, 150.0000000007, true)],
+        &[(3, 120.5, true)],
+        &[(4, 110.0, true), (1, 120.5, false)],
+    ]);
+    let calls = drive(plan(&three(), secs(200.0), vec![]), MU, &dets, None).calls;
+    #[rustfmt::skip]
+    let want = [
+        vec![],
+        vec![(0, 7, true, 30.0), (0, 8, false, 60.0)],
+        vec![],
+        vec![(2, 4, true, 110.0), (0, 9, true, 120.5), (0, 2, false, 120.5), (1, 3, true, 120.5),
+             (2, 1, false, 120.5), (0, 13, true, 150.0000000007)],
+        vec![(0, 10, false, 190.25), (0, 11, true, 200.0)],
+    ];
+    assert_eq!(calls.len(), want.len());
+    for (k, (call, want)) in calls.iter().zip(&want).enumerate() {
+        assert_eq!(call.0.is_some(), k < 4, "call {k}");
+        assert_events(&call.1, want);
+        assert!(call.1.iter().all(on_the_coasting_orbit));
+    }
+}
+
+#[test]
+fn a_root_at_a_maneuver_epoch_is_reported_once_with_the_state_before_it_and_a_velocity_jump_is_no_event()
+ {
+    // A retrograde 1000 m/s takes the speed from 7.65 to 6.65 km/s: g = speed - 7000 jumps sign, and it does not
+    // come back within the 83 s to 120 s left (the speed gains about 80 m/s).
+    for (at, call) in [(secs(600.0), 10), (secs(637.0) + 123_456_789 * Unit::Nanosecond, 11)] {
+        let burn = impulse(at, [0.0, -1000.0, 0.0], Axes::Rtn);
+        let speed = det(2, |_, y| y.fixed_rows::<3>(3).norm() - 7000.0);
+        let dets =
+            vec![vec![cross(1, (burn.epoch - start()).to_seconds(), true), speed], vec![], vec![]];
+        let p = plan(&three(), secs(720.0), vec![Event::Maneuver(SpacecraftId(0), burn)]);
+        let calls = drive(p, MU, &dets, None).calls;
+        let found: Vec<_> =
+            calls.iter().enumerate().flat_map(|(k, c)| c.1.iter().map(move |e| (k, e))).collect();
+        let [(k, e)] = found[..] else { panic!("{at}: {} events", found.len()) };
+        let sample = calls[k].0.as_ref().expect("a sample").spacecraft[0].orbit;
+        assert_eq!((k, e.detector), (call, 1), "{at}");
+        assert!(on_the_coasting_orbit(e), "{at}: the state before the maneuver");
+        assert!((sample.velocity - e.state.velocity).norm() > 900.0, "{at}: the sample holds it");
+    }
+}
