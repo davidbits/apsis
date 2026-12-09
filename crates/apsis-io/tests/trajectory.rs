@@ -48,7 +48,8 @@ fn written(format: (Write, Read), frame: FrameId, states: &[SpacecraftState]) ->
 /// Epoch ET duration, frame and every float bit, propellant last: what a lossless round trip must keep.
 fn bits(states: &[SpacecraftState]) -> Vec<(Duration, FrameId, Vec<u64>)> {
     let key = |s: &SpacecraftState| {
-        let floats = s.orbit.to_vector().iter().chain([&s.propellant_mass]).map(|x| x.to_bits());
+        let orbit = s.orbit.to_vector();
+        let floats = orbit.iter().chain([&s.propellant_mass]).map(|x| x.to_bits());
         (s.orbit.epoch.to_et_duration(), s.orbit.frame, floats.collect())
     };
     states.iter().map(key).collect()

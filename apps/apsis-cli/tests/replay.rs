@@ -86,7 +86,7 @@ fn read(path: &Path) -> Vec<State> {
 }
 
 fn write(path: &Path, states: &[State]) {
-    let (file, frame) = (fs::File::create(path).expect("create record"), states[0].frame);
+    let (file, frame) = (fs::File::create(path).expect("create record"), states[0].orbit.frame);
     match path.extension().and_then(|e| e.to_str()) {
         Some("bin") => trajectory::write_binary(file, frame, states),
         _ => trajectory::write_csv(file, frame, states),
