@@ -470,6 +470,9 @@ The lead keeps this file current: update it after every merge.
 - T-0146: `scenarios/leo-stations.toml`: one site as a flat mask, a terrain mask and the terrain mask with
   two booked windows; through the binary 7, 8 and 4 passes in a day. **Station masks and availability are
   complete: library, scenario, shipped scenario.**
+- T-0151: the integrator moved from `Plan` into `SpacecraftConfig` (ADR 0031, step 1); `restore` gives each
+  track its own; two spacecraft with different integrators in one run equal each alone, bit for bit, also
+  after restore; snapshot `VERSION` 7 (version byte, digest and checksum changed, the body the same).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -489,11 +492,9 @@ extended-precision reference on the pinned DE440 kernel.
 - Fidelity profiles (ADR 0031, T-0144, merged): profiles are defined in the file (`profiles = [{ name,
   forces, integrator }]`), the top-level pair is `default`, a spacecraft's `profile` selects one; no
   built-in names; the integrator moves from `Plan` into `SpacecraftConfig`; `Physics::forces` becomes one
-  list per spacecraft; names are not digested; one `VERSION` bump. To build after the mask and NRLMSISE-00
-  keys: (1) mechanic or implementer: `Plan` loses `integrator`, `SpacecraftConfig` gains it, call sites;
-  (2) the scenario pair.
-- `scenario.rs` order (one open task at a time): T-0151 (integrator per spacecraft, `VERSION` 7), then the
-  NRLMSISE-00 keys, the profiles keys, minor bodies, line of sight; each bumps `VERSION` by one at merge.
+  list per spacecraft; names are not digested; one `VERSION` bump. Step 1 merged (T-0151); step 2 is T-0153, the scenario keys.
+- `scenario.rs` order (one open task at a time): the profiles keys (T-0153, `VERSION` 8), then the
+  NRLMSISE-00 keys, minor bodies, line of sight; each bumps `VERSION` by one at merge.
 - Minor bodies (ADR 0032, T-0149, merged): a kernel is a manifest dataset or a user file `{ path, sha256 }`;
   new dataset `mar099s` (Phobos, Deimos; 67 594 240 bytes, sha256 997dc93b...e4e1ff: the ADR has it whole);
   `ephemeris.bodies` gives a GM or radius the constants lack; `Ephemeris::load` must refuse a segment not in
