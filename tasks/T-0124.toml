@@ -8,7 +8,7 @@ owns = [
   "crates/apsis-io/src/scenario.rs",
   "crates/apsis-io/tests/scenario.rs",
 ]
-max_lines = 40
+max_lines = 50
 goal = """
 ADR 0027 (`docs/adr/0027-atmosphere-and-drag.md`) puts a spacecraft's drag properties in its configuration.
 Make exactly this change, with no behaviour beyond it:
