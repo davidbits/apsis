@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-core/tests/data/radiation_reference.py",
   "crates/apsis-core/tests/data/radiation_*.csv",
 ]
-max_lines = 410
+max_lines = 450
 goal = """
 Write the tests that define correct for the `apsis_core` part of ADR 0028
 (`docs/adr/0028-solar-radiation-pressure.md`: read all of it; the Decision and the `apsis_core` lines of its
@@ -31,6 +31,13 @@ The ADR measured the no-restart decision at GEO only: add a LEO arc (one day or 
 `leo-24h` orbit with point mass and SRP, about 15 eclipses a day) against Orekit (which restarts at the edges)
 and report the difference; the tolerance you set must be justified by the measurement, and if the LEO arc
 differs by more than 1 cm a day report `BLOCKED` with the numbers, since that reopens the ADR's decision.
+Amended after T-0123 and T-0128 (ADR 0028 as it stands now governs; the paragraph above on the LEO arc is
+history): a step now ends on each shadow edge. `SolarRadiation::edges()` returns two event functions, the
+penumbra and umbra values about the segment's centre (NaN about the Sun). The arcs run through `Propagator`
+with the force's edges at rtol = atol = 1e-13 and hold the ADR's tolerances: GEO 0.1 mm and 1e-8 m/s, LEO
+5 mm and 5e-6 m/s (the fixture itself holds 1.9 mm of Orekit's error: do not regenerate it unless the ADR
+says so). Add: `edges()` has two entries whose values equal `Eclipse`'s penumbra and umbra values for the
+centre at states in light, penumbra and umbra, and are NaN about the Sun.
 Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0121/`, never `/tmp`. A commit may add at most
 300 Rust lines. Do not trim tests or comments to fit `max_lines`: if it does not fit, report the number.
 The tests run against no implementation until T-0122: you may check them against a scratch implementation
@@ -41,6 +48,7 @@ accept = [
   "accelerations (ignored without data): 12 or more states against Orekit: LEO and GEO in light within 1e-13 relative, at least four in penumbra at different depths within 1e-9, at least two in umbra exactly zero, a lunar-orbit state (centre 301) behind and beside the Moon, a heliocentric state (centre 10, nu = 1)",
   "the shadow is the Eclipse detector's: at the instants where Eclipse's penumbra and umbra values change sign along an orbit, the force's lit fraction leaves 1 and reaches 0 (bounds stated)",
   "the acceleration scales exactly as Cr A / m, uses Segment::mass_at(t) during a burn, adds to a non-zero a, and is NaN outside the ephemeris coverage; SolarRadiation::new fails with NoRadius(10) on an ephemeris without the Sun's radius; RadiationArea deserialises from its two field names and implements Serialize",
-  "arcs (ignored without data): the ADR's 3-day GEO arc with point mass, Sun, Moon and SRP within 1 cm and 1e-6 m/s at every sample; a LEO arc of one day or more within a tolerance derived from its measured difference, reported",
+  "arcs (ignored without data): the ADR's 3-day GEO arc with point mass, Sun, Moon and SRP within 0.1 mm and 1e-8 m/s at every sample; the one-day LEO arc within 5 mm and 5e-6 m/s",
+  "edges() has two entries equal to Eclipse's penumbra and umbra values for the centre, NaN about the Sun",
   "cargo xtask verify passes on task/T-0121",
 ]

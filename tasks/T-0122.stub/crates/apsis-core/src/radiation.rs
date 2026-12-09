@@ -2,6 +2,7 @@
 #![allow(unused, clippy::all, clippy::pedantic, missing_docs)]
 
 use crate::ephemeris::{Ephemeris, EphemerisError};
+use crate::event::EventFunction;
 use crate::force::{ForceModel, Segment};
 use nalgebra::{Vector3, Vector6};
 use serde::{Deserialize, Serialize};
@@ -23,11 +24,14 @@ pub struct RadiationArea {
 /// spacecraft, the Sun being the apparent Sun seen from the segment's centre (light time and first-order
 /// aberration, as [`crate::event::Eclipse`]) and nu the lit fraction of the Sun's disc behind the central
 /// body, 1 when the centre is the Sun. The mass is [`Segment::mass_at`]. Adds NaN when the Sun or the
-/// central body's radius is not available.
+/// central body's radius is not available. Its edges are the penumbra and umbra values of
+/// [`crate::event::Eclipse`] about the segment's centre (NaN about the Sun, which cuts nothing), so a step
+/// ends on each shadow edge.
 pub struct SolarRadiation {
     ephemeris: Arc<Ephemeris>,
     cr_area: f64,
     sun_radius: f64,
+    edges: [Box<dyn EventFunction>; 2],
 }
 
 impl SolarRadiation {
@@ -43,5 +47,9 @@ impl SolarRadiation {
 impl ForceModel for SolarRadiation {
     fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
         unimplemented!()
+    }
+
+    fn edges(&self) -> &[Box<dyn EventFunction>] {
+        &self.edges
     }
 }

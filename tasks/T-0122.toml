@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-core/src/event.rs",
   "crates/apsis-core/src/lib.rs",
 ]
-max_lines = 110
+max_lines = 150
 tests = "T-0121"
 goal = """
 Implement the `apsis_core` part of ADR 0028 (`docs/adr/0028-solar-radiation-pressure.md`: read all of it; the
@@ -22,8 +22,13 @@ Option<Vector3<f64>>` and call it from both, so the force and the detector share
 results do not change by a bit (its tests pin them). `accelerate`: d = r - s, nu = 1 -
 `Discs::new(r, s, radius(centre), sun_radius).shadow_fraction()` (nu = 1 and d = r when the centre is the
 Sun), `a += nu L / (4 pi c) cr_area / s.mass_at(t) d / |d|^3`; NaN added when the Sun or the centre's radius
-is not found. c is the speed of light already used in `event.rs` (one constant, not two). No step
-boundaries, no events. The ADR author's prototype is in `/home/davidyoung/claude-scratch/apsis-T-0120/` (not
+is not found. c is the speed of light already used in `event.rs` (one constant, not two).
+`edges` (the trait method T-0128 added to `ForceModel`: the propagator ends a step where one changes sign)
+returns two event functions: the penumbra and the umbra value of the centre's shadow, the same `Discs` the
+force uses (`penumbra()` and `umbra()`, as `Eclipse::value` does), about `s.frame.centre` whatever it is,
+NaN when the centre is the Sun or a lookup fails (a NaN edge cuts nothing), `max_check` 60 s. `Eclipse` is
+built for one body, so these are private types in `radiation.rs` or `Eclipse` values reached through a shared
+`pub(crate)` function in `event.rs`: choose the smaller, with one shadow computation, not two. The ADR author's prototype is in `/home/davidyoung/claude-scratch/apsis-T-0120/` (not
 merged; write to this repo's style and the `simplify` skill). The scenario's `solar_radiation` force and the
 spacecraft keys are a later task: do not touch `apsis-io` or `apsis-sim`. If a reference test looks wrong,
 report `BLOCKED` with the test name, the row and the measured value. Run `cargo xtask mutants` once; probe by
@@ -32,7 +37,7 @@ more, report the number. Run a full green `cargo xtask verify` after your last c
 """
 accept = [
   "every test in crates/apsis-core/tests/radiation.rs passes, unmodified, and every existing test passes untouched",
-  "the public API of radiation.rs is exactly the stub's; lib.rs gains only the module line; event.rs changes only by the shared pub(crate) apparent_sun",
+  "the public API of radiation.rs is exactly the stub's; lib.rs gains only the module line; event.rs changes only by shared pub(crate) items",
   "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
   "cargo xtask verify passes on task/T-0122, run after the last commit",
 ]
