@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-core/tests/data/earth_reference.py",
   "crates/apsis-core/tests/data/earth_*.csv",
 ]
-max_lines = 230
+max_lines = 245
 goal = """
 Write the tests that define correct for Earth orientation (ADR 0023, `docs/adr/0023-earth-orientation.md`: read
 all of it; the Decision and its Rust block are the specification, and the Why records the prototype you
