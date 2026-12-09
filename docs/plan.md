@@ -383,6 +383,8 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+- T-0117 (architect): ADR 0027 density interface, exponential atmosphere and drag. NRLMSISE-00 and
+  space weather are the ADR after it.
 - T-0115 (mechanic): a station and an access detector in `scenarios/leo-gravity.toml`.
 - T-0116 (implementer): benchmark rows for the gravity field (8, 20, 70) and the access detector.
 
