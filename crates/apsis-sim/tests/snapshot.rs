@@ -196,8 +196,9 @@ fn resume_from_three_samples_in_the_burn_gives_the_same_propellant_in_memory_and
         assert!(f64::from_bits(want[k - 1]) < 200.0, "sample {} is in the burn", k - 1);
         assert_eq!(cp.world.spacecraft[0].propellant_mass.to_bits(), want[k - 1]);
         let from_file = read(&snapshot(&cp)[..], &base(), &mus()).expect("own snapshot reads");
-        for at in [cp, from_file] {
-            let rest = propellant_bits(Run::resume(base(), &f, &[], at).expect("valid checkpoint"));
+        for from in [cp, from_file] {
+            let rest =
+                propellant_bits(Run::resume(base(), &f, &[], from).expect("valid checkpoint"));
             assert_eq!(rest, want[k..], "resumed at {k}");
         }
     }

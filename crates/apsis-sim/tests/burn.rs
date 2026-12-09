@@ -332,12 +332,13 @@ fn a_coasting_spacecraft_keeps_its_propellant_and_the_checkpoint_has_the_sample_
 #[test]
 fn finish_after_the_last_sample_gives_the_world_finish_alone_gives_for_a_burn_cut_by_the_end() {
     let events = vec![burn_on(0, burn(600.5, 3000.0))];
-    let alone = run_one(events.clone(), 1230.0, PROP).pop().expect("final");
     let f = forces(1);
+    let fresh = Run::new(plan(&[orbit(LEO)], DRY, PROP, 1230.0, events.clone()), &f, &[]);
+    let alone = fresh.expect("valid").finish().expect("propagates").state().clone();
     let mut run = Run::new(plan(&[orbit(LEO)], DRY, PROP, 1230.0, events), &f, &[]).expect("valid");
     while run.next_sample().expect("propagates").is_some() {}
     let end = run.finish().expect("propagates").state().clone();
-    assert_eq!(bits(from_ref(&end), 0), bits(&[alone], 0));
+    assert_eq!(bits(from_ref(&end), 0), bits(from_ref(&alone), 0));
     assert_abs_diff_eq!(
         end.spacecraft[0].propellant_mass,
         PROP - mdot() * 629.5,
