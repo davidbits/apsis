@@ -313,6 +313,34 @@ fn the_none_call_advances_the_world_to_the_end_as_finish_does() {
 }
 
 #[test]
+fn step_start_is_the_start_of_the_step_that_holds_the_last_sample() {
+    // Rk4 at 25 s: steps end at 25, 50, 75, ... A sample is read from the first step ending at or after it, and
+    // `step_start` is that step's start: 60 in [50, 75] gives 50; 120 in [100, 125] gives 100; 180 in [175, 200]
+    // gives 175; 240 in [225, 250] gives 225. Spacecraft 1 restarts at its maneuver at 100 s, so local time is
+    // t - 100: 120 is local 20, in [0, 25], gives 0; 180 is local 80, in [75, 100], gives 75.
+    let kick = impulse(secs(100.0), [0.0, 1.0, 0.0], Axes::Rtn);
+    let mut p = plan(&three()[..2], secs(300.0), vec![Event::Maneuver(SpacecraftId(1), kick)]);
+    p.integrator.method = Method::Rk4 { step: 25.0 };
+    let f = forces(2, MU);
+    let mut run = Run::new(p, &f, &[]).expect("valid plan");
+    let step_start = |run: &Run, i: usize| run.checkpoint().spacecraft[i].step_start;
+    let bits = |x: f64| x.to_bits();
+    assert_eq!(bits(step_start(&run, 0).t), bits(0.0));
+    let mut seen = vec![];
+    for _ in 0..5 {
+        assert!(run.next_sample().expect("propagates").is_some());
+        let epoch = run.checkpoint().spacecraft[1].segment.epoch;
+        seen.push((step_start(&run, 0), step_start(&run, 1).t, epoch));
+    }
+    assert_eq!((bits(seen[0].0.t), bits(seen[0].1)), (bits(0.0), bits(0.0)), "after sample 0");
+    let own: Vec<_> = seen[1..].iter().map(|s| (bits(s.0.t), bits(s.0.h))).collect();
+    let want = [(50.0, 25.0), (100.0, 25.0), (175.0, 25.0), (225.0, 25.0)];
+    assert_eq!(own, want.map(|(t, h)| (bits(t), bits(h))));
+    assert_eq!((bits(seen[2].1), bits(seen[3].1)), (bits(0.0), bits(75.0)));
+    assert_eq!(seen[2].2, start() + secs(100.0), "the new segment starts at the maneuver");
+}
+
+#[test]
 fn detectors_that_are_not_one_list_per_spacecraft_are_an_invalid_plan() {
     let (p, f) = (plan(&three(), secs(120.0), vec![]), forces(3, MU));
     let cp = Run::new(p.clone(), &f, &[]).expect("valid plan").checkpoint();
