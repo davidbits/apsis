@@ -454,6 +454,9 @@ The lead keeps this file current: update it after every merge.
   order: which key is named when the ephemeris is missing and the spacecraft keys are bad too. Lesson: the
   separation of two GEO spacecraft under different SRP swings with orbit phase (0 to 3 km over 36 h): bound
   the peak, not the end.
+- T-0141: `scenarios/geo-radiation.toml`: two GEO spacecraft, three days in eclipse season, areas 20 and
+  400 m^2; through the binary 433 samples each, 6 umbra and 6 penumbra events each, final separation
+  23.4 km. **Radiation pressure is complete: library, scenario, shipped scenario.**
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -473,9 +476,8 @@ extended-precision reference on the pinned DE440 kernel.
   owns the root `Cargo.toml`); then the scenario keys; then a shipped scenario. Split generators and
   fixtures from tests where Orekit is the reference. Lesson: T-0130 overran 80 turns with the prototype
   capped at two cases: give measurement and write-up to separate tasks.
-- Station masks, next: scenario keys `mask_deg` and `availability_utc` (pair, on `scenario.rs` after the
-  radiation keys; snapshot `VERSION` 6), then a shipped scenario.
-- Radiation pressure: T-0141 (mechanic) `scenarios/geo-radiation.toml`; then it is complete.
+- Station masks: T-0142 (tests), then T-0143 (implementer): scenario keys `mask_deg` and
+  `availability_utc`, snapshot `VERSION` 6; then a shipped scenario.
 - NRLMSISE-00: fixtures merged (T-0136: 58 rows of `drivers` from Orekit on the pinned file; two rows at
   the 2016 leap second hold the ADR's values, Orekit being one second early there; Orekit reads the file
   only up to `END OBSERVED`). T-0139 (tests), then T-0140 (implementer): `SpaceWeather::read_cssi`,
@@ -625,7 +627,8 @@ checkpoint.
       Ap). Reference: NRL reference outputs.
 - [x] Atmospheric drag force model (ADR 0027; T-0118, T-0119, T-0124 to T-0126, T-0129), with the
       exponential atmosphere.
-- [ ] Solar radiation pressure with eclipse shadowing.
+- [x] Solar radiation pressure with eclipse shadowing (ADR 0028; T-0121 to T-0123, T-0127, T-0128, T-0135,
+      T-0137, T-0138, T-0141).
 - [ ] Ground infrastructure: stations with masks and availability.
 - [ ] Fidelity profiles: named sets of force models and tolerances selectable per scenario and per vehicle.
 - [ ] Minor bodies configurable from kernels.
