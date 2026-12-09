@@ -428,8 +428,10 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- **Scope now (user: continue):** finish drag and solar radiation pressure (library, scenario, shipped
-  scenario each), then stop and ask before opening the rest of Phase 3.
+- **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
+  earlier pause after drag and radiation pressure is lifted.
+- T-0130 (architect): ADR 0029, NRLMSISE-00 and space-weather data. T-0131 (architect): ADR 0030, station
+  masks and availability.
 - T-0127 (tests, approved, branch `task/T-0127` tip a8f70cc) and T-0128 (numerics-engineer, **BLOCKED,
   one commit on `task/T-0128`**, worktree `.claude/worktrees/agent-abcd9c0bccd75ed56`, agent
   `abcd9c0bccd75ed56`): steps end on a force's edges (amended ADR 0028). State: every `edges.rs` test and
