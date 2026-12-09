@@ -445,6 +445,15 @@ The lead keeps this file current: update it after every merge.
   GEO arc within 0.1 mm, one-day LEO arc (60 edges) within 5 mm, where it missed by 0.65 m before steps
   ended on edges. Known: no test has a step spanning a whole shadow pass (the 60 s value is pinned by
   assertion only).
+- T-0135: `SpacecraftConfig.radiation`, snapshot `VERSION` 5 (versions 1 to 4 refused).
+- T-0137, T-0138: radiation pressure in the scenario (ADR 0028): `"solar_radiation"` in `forces`, any centre
+  with radii or the Sun; `radiation_coefficient`, `radiation_area_m2`; `ForceTerm::SolarRadiation` (last
+  variant, no `VERSION` change). A two-spacecraft GEO run across 6 shadow edges, a run with drag as well and
+  the force's place in the list equal hand-built runs bit for bit. The key checks are one function shared
+  with drag. Not testable through a scenario: the Sun's radius missing (every pinned `pck` has it). Untested
+  order: which key is named when the ephemeris is missing and the spacecraft keys are bad too. Lesson: the
+  separation of two GEO spacecraft under different SRP swings with orbit phase (0 to 3 km over 36 h): bound
+  the peak, not the end.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -466,9 +475,7 @@ extended-precision reference on the pinned DE440 kernel.
   capped at two cases: give measurement and write-up to separate tasks.
 - Station masks, next: scenario keys `mask_deg` and `availability_utc` (pair, on `scenario.rs` after the
   radiation keys; snapshot `VERSION` 6), then a shipped scenario.
-- Radiation pressure: `SpacecraftConfig.radiation` and snapshot `VERSION` 5 are merged (T-0135). T-0137
-  (tests), then T-0138 (implementer): the scenario's `"solar_radiation"` and spacecraft keys; then a
-  shipped scenario.
+- Radiation pressure: T-0141 (mechanic) `scenarios/geo-radiation.toml`; then it is complete.
 - NRLMSISE-00: fixtures merged (T-0136: 58 rows of `drivers` from Orekit on the pinned file; two rows at
   the 2016 leap second hold the ADR's values, Orekit being one second early there; Orekit reads the file
   only up to `END OBSERVED`). T-0139 (tests), then T-0140 (implementer): `SpaceWeather::read_cssi`,
