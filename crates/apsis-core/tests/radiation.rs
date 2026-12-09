@@ -401,6 +401,8 @@ fn a_day_of_leo_with_about_fifteen_eclipses_matches_orekit() {
 fn the_edges_are_eclipses_penumbra_and_umbra_values_and_nan_about_the_sun() {
     let (e, f) = (ephemeris(), force(AREA));
     assert_eq!(f.edges().len(), 2);
+    // ADR 0028: 60 s, so every shadow pass of at least that long is seen inside a step.
+    assert!(f.edges().iter().all(|g| g.max_check().to_bits() == 60.0_f64.to_bits()));
     // The states of the acceleration fixture: light, penumbra and umbra about the Earth and the Moon, and the Sun.
     for row in rows(include_str!("data/radiation_accel.csv")) {
         let centre: i32 = row[1].parse().expect("NAIF id");
