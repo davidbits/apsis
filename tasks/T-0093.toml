@@ -1,0 +1,54 @@
+title = "ADR 0025: Earth gravity field"
+agent = "architect"
+owns = ["docs/adr/0025-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how Apsis computes the non-spherical gravity of the Earth (and later other bodies): J2, then
+J3 and J4, then spherical harmonics of configurable degree and order up to EGM2008 (`docs/plan.md`, Phase 3;
+`BRIEF.md`, environment and fidelity). ADR 0023 gives the body-fixed axes: `Ephemeris::rotation(3000, epoch)`
+returns the J2000-to-ITRF93 matrix R, and its doc comment fixes the use: a = R^T field(R r); it also bounds
+the rotation error for a degree-70 field. Read ADRs 0002, 0004, 0006, 0007, 0008, 0016, 0020 and 0023,
+`crates/apsis-core/src/{force,ephemeris,frame}.rs`, `crates/apsis-io/datasets.toml` and
+`crates/apsis-io/src/scenario.rs` (the `forces` list and `ForceTerm`).
+
+Decide, with exact Rust signatures in a code block:
+1. Library or own code (`library-first`): check at most four candidates for spherical-harmonic gravity in Rust
+   (for example `nyx-space`'s harmonics, `satkit`, `egm2008`-style crates; anything maintained with a passing
+   licence) for accuracy, the largest degree, allocation per call and dependency weight; or decide on our own
+   recursion and name it (Cunningham or Montenbruck and Gill's V/W recursion, Pines for the poles, fully
+   normalised coefficients) with the reason no crate serves.
+2. One model or two: whether J2 to J4 are a zonal special case of the harmonic model (degree n, order 0) or a
+   separate closed form, and what a scenario writes for each.
+3. The coefficient dataset: which file (EGM2008 from NGA or ICGEM `.gfc`, tide system, its GM and reference
+   radius, which must be used with the coefficients instead of the DE440 GM), the exact manifest entry in the
+   format of `datasets.toml` (url, version, retrieved, sha256, size, licence), how much of the 2190-degree file
+   is read and kept for degree and order N, and who parses it (`apsis-io` or `apsis-core`).
+4. The force model: its struct, constructor and errors, how it gets R at each evaluation (cost: one rotation
+   per stage; whether the central term stays in `PointMass` or moves into the field so GM is not counted
+   twice or mismatched), what happens outside the Earth kernel's coverage inside `accelerate`, which cannot
+   fail (ADR 0018's eclipse returns NaN), and how the scenario's `forces` list and `ForceTerm` name it.
+5. The reference for the tests: which authoritative values the model is checked against at degree 2, 4, 20 and
+   70 (candidates: Orekit or GMAT if either can be made to run on this machine; `pyshtools` or ICGEM's
+   calculation service for accelerations at given ITRF points; Vallado's J2 examples; Montenbruck and Gill
+   exercise values), and the tolerance each supports.
+
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0093/` (never `/tmp`; start each command with `cd` to
+the absolute path; path dependency on `/home/davidyoung/projects/apsis/crates/apsis-core`; kernels in
+`$HOME/.cache/apsis/`; a Python venv of your own for the reference): the acceleration at 20 ITRF93 points
+(LEO to GEO radius, both poles, the equator) at degree and order 2, 20 and 70 against the reference you chose,
+largest relative difference; the cost of one evaluation at each degree; and a 24 h LEO propagation with the
+70 x 70 field in J2000 through `Ephemeris::rotation`, reporting wall time against point mass alone and the
+position difference from the J2-only run. One prototype, these cases: then decide and write.
+Write the ADR from the `library-first` template, at most 60 lines.
+Out of scope: tides (solid, ocean, pole), time-variable gravity, other bodies' fields (state only that the
+design admits them), the gravity gradient for covariance, drag and SRP.
+"""
+accept = [
+  "docs/adr/0025-*.md exists, follows the template and is at most 60 lines",
+  "the ADR decides library or own recursion, with each candidate checked and the one reason it lost, and any crate as an exact [workspace.dependencies] line",
+  "the ADR gives the exact dataset manifest entry, the GM and reference radius used, and the tide system",
+  "a code block gives the force model's struct, constructor, errors and scenario keys, and states how the central term is counted once",
+  "the ADR names the test references for degree 2, 4, 20 and 70 with the tolerance each supports",
+  "the ADR records the prototype result: largest relative acceleration difference per degree, cost per evaluation, and the 24 h propagation's wall time and difference",
+  "cargo xtask verify passes on task/T-0093",
+]
