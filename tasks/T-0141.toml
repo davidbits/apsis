@@ -1,0 +1,55 @@
+title = "Ship a GEO scenario with solar radiation pressure"
+agent = "mechanic"
+owns = ["scenarios/geo-radiation.toml"]
+max_lines = 0
+goal = """
+The scenario file now accepts solar radiation pressure (ADR 0028). Add one shipped scenario that uses it.
+Create `scenarios/geo-radiation.toml` with exactly this content (the test
+`apps/apsis-cli/tests/scenarios.rs` picks up every file in `scenarios/` and needs no change):
+
+# Two GEO spacecraft for three days in eclipse season under solar radiation pressure: the sail-like one drifts.
+schema = 2
+epoch_utc = "2025-03-19T00:00:00Z"      # near the equinox: one eclipse a day behind the Earth
+duration_s = 259200.0                   # ET (TDB) seconds, as are all durations
+output_step_s = 600.0
+frame_orientation = 1                   # NAIF id, J2000; the frame centre is the central body
+central_body = { naif_id = 399 }        # mu_m3_s2 here only without `ephemeris`; else Ephemeris::gm
+# Radiation pressure falls to zero in the Earth's umbra and a step ends on each shadow edge (ADR 0028).
+forces = ["point_mass", { third_body = 10 }, { third_body = 301 }, "solar_radiation"]
+ephemeris = { kernels = ["de440s"], gm = "gm_de440", pck = "pck00011" }
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+detectors = [{ eclipse = { name = "umbra", body = 399, shadow = "umbra" } },
+  { eclipse = { name = "penumbra", body = 399, shadow = "penumbra" } }]
+
+[[spacecraft]]                          # SpacecraftId(0)
+name = "compact"                        # unique, [A-Za-z0-9_-]+: it names the output file
+dry_mass_kg = 2000.0
+propellant_mass_kg = 0.0
+radiation_coefficient = 1.3             # Cr: 1 absorbs, 2 mirrors; required when `forces` has solar_radiation
+radiation_area_m2 = 20.0                # m^2 facing the Sun
+initial_state.keplerian = { semi_major_axis_m = 42164137.0, eccentricity = 0.0002, inclination_deg = 0.05,
+  raan_deg = 0.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+
+[[spacecraft]]                          # SpacecraftId(1): the same orbit and mass, twenty times the area
+name = "sail"
+dry_mass_kg = 2000.0
+propellant_mass_kg = 0.0
+radiation_coefficient = 1.3
+radiation_area_m2 = 400.0
+initial_state.keplerian = { semi_major_axis_m = 42164137.0, eccentricity = 0.0002, inclination_deg = 0.05,
+  raan_deg = 0.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+
+Then run `cargo xtask verify` (it fetches the datasets and its gate runs the scenarios test). If validation
+or the run refuses the file, report `BLOCKED` with the error text and do not change the content. In your
+report give, from a run of the binary the gate leaves under `target/`
+(`target/debug/apsis run scenarios/geo-radiation.toml --out /home/davidyoung/claude-scratch/apsis-T-0141/geo-radiation.csv`,
+with the `APSIS_DATASET_*` environment the gate uses; never `/tmp`): the stdout; the number of rows of the
+events file per detector name and spacecraft (`cut` and `sort | uniq -c`, not the whole file); and the
+distance in metres between the two spacecraft's final positions. Commit as
+`feat(scenarios): ship a GEO scenario with solar radiation pressure`.
+"""
+accept = [
+  "scenarios/geo-radiation.toml exists with exactly the content given",
+  "cargo xtask verify passes on task/T-0141, the scenarios test included",
+  "the report gives the run's stdout, the event counts and the final separation",
+]
