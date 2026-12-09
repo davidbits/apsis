@@ -348,25 +348,8 @@ fn edges_of_two_functions_in_one_step_each_end_one_in_order() {
 fn restoring_from_any_checkpoint_gives_the_remaining_steps_bit_for_bit() {
     let (forces, _) = square_wave();
     let dt = T0 + f64::from(WAVES + 1) * PERIOD;
-    let segment = Segment { epoch: start().epoch, frame: start().frame, mass: 1.0, thrust: None };
     for method in methods(7.0) {
-        let (whole, state) = run(&forces, method, dt);
-        let mut p = propagator(&forces, method, dt);
-        for taken in 1..whole.len() {
-            assert!(!p.step().unwrap());
-            let at = p.checkpoint();
-            let restored =
-                Propagator::restore(segment, &forces, &integrator(method), dt, at).unwrap();
-            let (rest, got) = finish(restored);
-            assert_eq!(rest, whole[taken..], "{method:?} after {taken} steps");
-            assert_eq!(got, state, "{method:?} after {taken} steps");
-        }
-        // The last checkpoint is the segment's end: the restored propagator is finished, on the same state.
-        assert!(p.step().unwrap());
-        let at = p.checkpoint();
-        let mut last = Propagator::restore(segment, &forces, &integrator(method), dt, at).unwrap();
-        assert!(last.step().unwrap(), "{method:?}");
-        assert_eq!(last.state(), state, "{method:?}");
+        assert_restores_bit_for_bit(&forces, method, dt, &format!("{method:?}"));
     }
 }
 
@@ -435,11 +418,13 @@ fn a_retaken_step_that_lands_an_ulp_past_its_edge_does_not_cut_it_again() {
 
 #[test]
 fn an_edge_within_rounding_of_a_steps_natural_end_ends_one_step_on_it() {
-    // RK4 at 70 s ends steps at 70 and 980 s, and the segment at 1000 s. An edge a few ulp either side of each
-    // is cut, or is the end itself: one step ends on it, the state is exact and no step is retaken twice.
+    // RK4 at 70 s ends steps at 70 and 980 s, and the segment at 1000 s. An edge a few ulp either side of 70
+    // or 980, or from the segment's end on, is cut or is the end itself: one step ends on it, the state is
+    // exact and no step is retaken twice. Under the margin before the end it is not cut (the next test).
     for d in [1.0, -1.0] {
         for end in [70.0_f64, 980.0, DT] {
-            for k in [-3.0, -1.0, 0.0, 1.0, 3.0] {
+            let before = if end < DT { vec![-3.0, -1.0] } else { vec![] };
+            for k in before.into_iter().chain([0.0, 1.0, 3.0]) {
                 let te = end + k * end * f64::EPSILON;
                 let edge = g(INF, move |t, _| d * t - te);
                 let (ends, state) = run1(&ramp_of(&edge), vec![edge], methods(70.0)[0], d * DT);
@@ -469,6 +454,12 @@ fn assert_restores_bit_for_bit(forces: &Forces, method: Method, dt: f64, case: &
         let (rest, got) = finish(restored.expect(case));
         assert_eq!((rest, got), (whole[taken..].to_vec(), state), "{case}: after {taken} steps");
     }
+    // The last checkpoint is the segment's end: the restored propagator is finished, on the same state.
+    assert!(p.step().expect(case), "{case}");
+    let at = p.checkpoint();
+    let mut last = Propagator::restore(segment, forces, &integrator(method), dt, at).expect(case);
+    assert!(last.step().expect(case), "{case}");
+    assert_eq!(last.state(), state, "{case}");
 }
 
 #[test]
