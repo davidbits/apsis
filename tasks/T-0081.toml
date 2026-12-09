@@ -8,7 +8,7 @@ owns = [
   "crates/apsis-io/tests/scenario.rs",
   "apps/apsis-cli/tests/slice.rs",
 ]
-max_lines = 290
+max_lines = 370
 goal = """
 Write the tests that define correct for state events in the run (ADR 0021,
 `docs/adr/0021-state-events-in-the-run.md`: read all of it; the Decision paragraph is the specification and the
