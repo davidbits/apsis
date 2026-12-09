@@ -8,7 +8,7 @@ owns = [
   "crates/apsis-io/src/scenario.rs",
   "crates/apsis-io/tests/scenario.rs",
 ]
-max_lines = 60
+max_lines = 110
 goal = """
 ADR 0031 (`docs/adr/0031-fidelity-profiles.md`: read all of it) lets each spacecraft have its own
 integrator. This task is its first step only, a move with no new scenario key: `Plan` (`crates/apsis-sim/src/run.rs`)
