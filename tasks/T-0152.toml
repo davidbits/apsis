@@ -1,0 +1,36 @@
+title = "Pin the Mars satellites kernel"
+agent = "mechanic"
+owns = ["crates/apsis-io/datasets.toml", "crates/apsis-io/src/dataset.rs"]
+max_lines = 6
+goal = """
+ADR 0032 (`docs/adr/0032-minor-bodies-from-kernels.md`) pins NAIF's `mar099s.bsp` (Phobos and Deimos) as the
+dataset `mar099s`. Add its entry to `crates/apsis-io/datasets.toml` in the file's order (alphabetical by
+table name), with the keys the other entries have and exactly these values:
+
+[mar099s]
+url = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/satellites/mar099s.bsp"
+version = "mar099s.bsp, NAIF 2025-06-02, Phobos 401 and Deimos 402 about the Mars barycentre"
+retrieved = <the UTC time of your fetch, to the second, as the other entries write it>
+valid_from = "1995-01-01T00:00:00 ET"
+valid_to = "2050-01-01T00:00:00 ET"
+sha256 = "997dc93ba640e476da7a494d2237dcdeb145e528db37be8ccee588c615e4e1ff"
+size_bytes = 67594240
+licence = "NAIF rules of use: free use, unmodified redistribution (naif.jpl.nasa.gov/naif/rules.html)"
+
+Nothing reads it yet: the loader is a later task. In `crates/apsis-io/src/dataset.rs` change only the unit
+test that lists the pinned datasets: add `mar099s` to its expected keys and bring its name and any count up
+to date. No other change to that file.
+
+Then run `cargo xtask fetch` and `cargo xtask verify`. In your report give the path the file was fetched to,
+its SHA-256 as `sha256sum` prints it and its size in bytes (both must equal the entry's), and the coverage
+the ADR's prototype printed for the kernel if a file under `/home/davidyoung/claude-scratch/apsis-T-0149/`
+states it (grep for it; do not compute it). If the fetch fails or the hash or size differs, report `BLOCKED`
+with the exact message and change nothing else. Scratch files under
+`/home/davidyoung/claude-scratch/apsis-T-0152/`, never `/tmp`. Commit as
+`feat(apsis-io): pin the Mars satellites kernel`.
+"""
+accept = [
+  "crates/apsis-io/datasets.toml has the mar099s entry with the values given",
+  "cargo xtask fetch downloads it and its hash and size match; the report gives them",
+  "cargo xtask verify passes on task/T-0152",
+]
