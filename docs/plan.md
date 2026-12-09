@@ -492,7 +492,19 @@ extended-precision reference on the pinned DE440 kernel.
   list per spacecraft; names are not digested; one `VERSION` bump. To build after the mask and NRLMSISE-00
   keys: (1) mechanic or implementer: `Plan` loses `integrator`, `SpacecraftConfig` gains it, call sites;
   (2) the scenario pair.
-- `scenario.rs` order: NRLMSISE-00 keys (`VERSION` 7), fidelity profiles (8). Free now. One open task at a time owns it.
+- `scenario.rs` order (one open task at a time): T-0151 (integrator per spacecraft, `VERSION` 7), then the
+  NRLMSISE-00 keys, the profiles keys, minor bodies, line of sight; each bumps `VERSION` by one at merge.
+- Minor bodies (ADR 0032, T-0149, merged): a kernel is a manifest dataset or a user file `{ path, sha256 }`;
+  new dataset `mar099s` (Phobos, Deimos; 67 594 240 bytes, sha256 997dc93b...e4e1ff: the ADR has it whole);
+  `ephemeris.bodies` gives a GM or radius the constants lack; `Ephemeris::load` must refuse a segment not in
+  J2000 or of a type anise does not evaluate (anise 0.10.6 returns an ecliptic kernel's values as J2000,
+  silently; Horizons' type 21 is unsupported). To build: (1) mechanic: pin `mar099s`; (2) pair in
+  `apsis-core`: `load` refusals, `Body`, `with_bodies`, positions against CSPICE; (3) pair: scenario keys.
+- Line of sight between spacecraft (ADR 0033, T-0150, merged): a pair detector in the run loop; `advance`
+  steps the track whose step ends earliest; ellipsoid grown by a margin; events gain `other`,
+  `EVENTS_VERSION` 2. Three tasks with their owned files: `/home/davidyoung/claude-scratch/apsis-T-0150/tasks.txt`
+  (tests with the call-site edits, model, scenario and output); after T-0151 on `run.rs`. The reference
+  script must print the tangent-height rate per crossing (the accuracy argument needs 20 m/s or more).
 - Lesson: reference-test tasks against Orekit (generator, fixtures and tests in one) overran the 60-turn
   limit twice (T-0118, T-0121): split the generator and fixtures from the tests next time.
 - To write, to complete Phase 3 (the user's instruction: finish Phase 3 in full, start no later phase,
