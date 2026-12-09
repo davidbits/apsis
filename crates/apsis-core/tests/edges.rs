@@ -179,6 +179,8 @@ fn a_step_ends_on_a_time_or_state_edge_in_both_directions_and_the_final_state_is
                 let case = format!("d = {d}, edge at {te}, {method:?}");
                 let (ends, state) = run1(&acc, vec![edge.clone()], method, d * DT);
                 assert_eq!(ends_at(&ends, te, tol), 1, "{case}: {ends:?}");
+                let after = ends.iter().filter(|e| d * (*e - te) > tol && d * (*e - te) < MARGIN);
+                assert_eq!(after.count(), 0, "{case}: a step ends within the margin after it");
                 assert!(miss(&state, &want) <= BOUND, "{case}: miss {}", miss(&state, &want));
                 if let Method::Rk4 { step } = method {
                     // RK4 goes on from the edge with its configured step.
@@ -198,15 +200,17 @@ fn a_step_ends_on_a_time_or_state_edge_in_both_directions_and_the_final_state_is
 }
 
 #[test]
-fn the_step_after_an_edge_leaves_it_and_the_run_finishes() {
-    // The step that ends on an edge is followed by one that starts on its zero: no other step ends within the
-    // margin after it, and the run is not stuck on the edge.
+fn an_adaptive_step_after_an_edge_is_not_shorter_than_the_margin_and_the_run_does_not_crawl() {
+    // The step after an edge starts on its zero. Cutting at the same edge again would leave a step under
+    // the margin; a restart that grows 10x a step reaches the end of the 876 s that remain within 20 steps.
     for d in [1.0, -1.0] {
         for (acc, edge, te, tol) in single_edges(d) {
-            for method in methods(70.0) {
-                let (ends, _) = run1(&acc, vec![edge.clone()], method, d * DT);
-                let near = ends.iter().filter(|e| d * (*e - te) >= -tol && d * (*e - te) < MARGIN);
-                assert_eq!(near.count(), 1, "d = {d}, edge at {te}, {method:?}: {ends:?}");
+            for method in &methods(70.0)[1..] {
+                let (ends, _) = run1(&acc, vec![edge.clone()], *method, d * DT);
+                let at = ends.iter().position(|e| (e - te).abs() <= tol).unwrap();
+                let case = format!("d = {d}, edge at {te}, {method:?}: {ends:?}");
+                assert!((ends[at + 1] - ends[at]).abs() >= MARGIN, "{case}");
+                assert!(ends.len() - at <= 20, "{case}");
             }
         }
     }
@@ -235,22 +239,26 @@ fn nan_and_zero_at_the_start_cut_nothing() {
         // The force has its kink 30 s on; the declared edge is not that function.
         let acc = ramps(d, vec![(d * 30.0, 1.0)]);
         let late = move |t: f64| d * t - 30.0;
-        let edges = [
+        // Each case with the methods it holds for: the others take a first step that may be shorter than 30 s,
+        // and a later step may then legitimately cross the 30 s edge.
+        let cases = [
             // NaN once any time has passed: the first step ends on NaN, whatever its length.
-            ("NaN at the end", g(INF, move |t, _| if t.abs() > 1e-9 { f64::NAN } else { late(t) })),
+            (
+                "NaN at the end",
+                g(INF, move |t, _| if t.abs() > 1e-9 { f64::NAN } else { late(t) }),
+                3,
+            ),
             // NaN at the start of the first step.
             (
                 "NaN at the start",
                 g(INF, move |t, _| if t.abs() < 1e-9 { f64::NAN } else { late(t) }),
+                1,
             ),
             // Zero at the start of the first step, crossing 30 s on inside it.
-            ("zero at the start", g(INF, move |t, _| t * (t - 30.0 * d))),
+            ("zero at the start", g(INF, move |t, _| t * (t - 30.0 * d)), 1),
         ];
-        for (name, edge) in edges {
-            // The other two start the 70 s first step of RK4 on their edge.
-            for method in
-                methods(70.0).into_iter().take(if name == "NaN at the end" { 3 } else { 1 })
-            {
+        for (name, edge, methods_used) in cases {
+            for method in methods(70.0).into_iter().take(methods_used) {
                 let declared = run1(&acc, vec![edge.clone()], method, d * DT);
                 let undeclared = run1(&acc, vec![], method, d * DT);
                 assert_eq!(declared, undeclared, "{name}, d = {d}, {method:?}");
