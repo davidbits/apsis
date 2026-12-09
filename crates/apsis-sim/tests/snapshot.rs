@@ -170,10 +170,12 @@ fn a_changed_plan_or_forces_is_a_plan_mismatch_and_the_right_plan_still_reads() 
 }
 
 #[test]
-fn version_2_is_written_and_version_1_is_refused() {
-    assert_eq!(VERSION, 2);
-    let got = rejection(&with_version(&mid_burn(), 1));
-    assert!(matches!(got, SnapshotError::UnsupportedVersion(1)), "{got:?}");
+fn version_3_is_written_and_versions_1_and_2_are_refused() {
+    assert_eq!(VERSION, 3);
+    for v in [1, 2] {
+        let got = rejection(&with_version(&mid_burn(), v));
+        assert!(matches!(got, SnapshotError::UnsupportedVersion(w) if w == v), "{v}: {got:?}");
+    }
 }
 
 /// Spacecraft 0's propellant, bit patterns, at each remaining sample and in the final world.
