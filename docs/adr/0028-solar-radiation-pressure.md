@@ -10,8 +10,8 @@ the Sun or the centre's radius. s is ADR 0018's apparent Sun from the centre (s 
 the centre occults: nu = 1 - `Discs::new(r, s, radius(centre), radius(10)).shadow_fraction()`, 1 about the Sun. **A step
 ends on each shadow edge** (amended by T-0123): the force's edges are the `Eclipse` penumbra and umbra values about
 `s.frame.centre` (60 s `max_check`, none about the Sun); an accepted step crossing one `EDGE_MARGIN` or more after its
-start is retaken from its start, DOP853 re-initialised, to end on the first. Nothing is stored: `Checkpoint`, `Run`, ADR
-0021's detectors (never cutting) and the ADR 0019 digest are unchanged. Cr and the Sun-facing area are a spacecraft's,
+start and before the segment's end (T-0128) is retaken to end on the first. Nothing is stored: `Checkpoint`, `Run`,
+ADR 0021's detectors and the ADR 0019 digest are unchanged. Cr and the Sun-facing area are a spacecraft's,
 beside `drag`; mass `s.mass_at(t)`. Snapshot `VERSION` 5 after ADR 0027's 4 (one bump if together).
 ```rust
 pub const SOLAR_LUMINOSITY: f64 = 3.828e26; // radiation.rs, W, IAU 2015 B3
