@@ -139,11 +139,20 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn manifest_parses_with_the_seven_pinned_datasets() {
+    fn manifest_parses_with_the_eight_pinned_datasets() {
         let manifest = manifest();
         assert_eq!(
             manifest.keys().collect::<Vec<_>>(),
-            ["de440s", "earth_bpc", "egm2008", "gm_de440", "naif0012", "pck00011", "space_weather"]
+            [
+                "de440s",
+                "earth_bpc",
+                "egm2008",
+                "gm_de440",
+                "mar099s",
+                "naif0012",
+                "pck00011",
+                "space_weather",
+            ]
         );
         for d in manifest.values() {
             let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
