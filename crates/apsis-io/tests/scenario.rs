@@ -9,13 +9,13 @@ use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState, time::parse_utc};
 use apsis_io::dataset::{DatasetError, locate};
-use apsis_io::scenario::{Format, Scenario, ScenarioError, parse};
+use apsis_io::scenario::{Format, Scenario, ScenarioError, load, parse};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
-use std::sync::Arc;
+use std::{fs, path::Path, sync::Arc};
 
 const TEXT: &str = include_str!("../../../scenarios/leo-24h.toml");
 const GEO_TOML: &str = include_str!("../../../scenarios/geo-pair.toml");
@@ -365,4 +365,16 @@ fn ephemeris_scenarios_reject_what_the_cache_cannot_serve() {
     for (text, kind, leaf) in cases {
         rejected(&text, kind, leaf);
     }
+}
+
+#[test]
+fn load_reports_the_extension_and_the_missing_file() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    for name in ["scenario.yaml", "scenario"] {
+        let path = dir.join(name);
+        fs::write(&path, TEXT).unwrap();
+        assert!(matches!(load(&path), Err(ScenarioError::Extension(p)) if p == path), "{name}");
+    }
+    let missing = Path::new("/nonexistent/apsis/scenario.toml");
+    assert!(matches!(load(missing), Err(ScenarioError::Io { path, .. }) if path == missing));
 }
