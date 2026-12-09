@@ -6,7 +6,7 @@ owns = [
   "crates/apsis-io/src/scenario.rs",
   "apps/apsis-cli/src/lib.rs",
 ]
-max_lines = 130
+max_lines = 140
 tests = "T-0081"
 goal = """
 Implement state events in the run as ADR 0021 decides (`docs/adr/0021-state-events-in-the-run.md`: read all of
@@ -25,6 +25,11 @@ Decided, from the ADR:
 - Each `next_sample` call delivers the records after the previous call's point and at or before its own: the
   sample epoch, or the plan's end for the first call that returns `None`, which increments `next_sample` once;
   later calls deliver nothing. `finish` drops undelivered records.
+- Lead decision after the first validation: the first `next_sample` call that returns `None` advances the
+  world to the plan's end, events there applied, exactly as `finish` would: `world()` and
+  `checkpoint().world` then hold orbit and propellant at the end (never an orbit from the last sample with
+  propellant from the end). The doc comments of `next_sample`, `world` and `RunCheckpoint::world` say so; this
+  is the one permitted departure from the stub's text.
 - Order within a call: by epoch, ties by spacecraft id, then by the detector's place in its list.
 - A root at a scheduled event's epoch belongs to the segment ending there (state before the event); each
   segment is searched on its own trajectory, so a jump of g across an event is no event.
