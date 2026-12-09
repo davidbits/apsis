@@ -49,3 +49,13 @@ retrieved = 2026-12-08T19:32:43Z
 sha256 = "3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"
 size_bytes = 131226
 licence = "NAIF rules of use: free use, unmodified redistribution (naif.jpl.nasa.gov/naif/rules.html)"
+
+[space_weather]
+url = "https://web.archive.org/web/20261205174119id_/https://celestrak.org/SpaceData/SW-All.txt"
+version = "CelesTrak SW-All.txt, CSSI v1.2, updated 2026-12-05 17:33:07 UTC, observed 1957-10-01 to 2026-12-04"
+retrieved = 2026-12-09T16:03:29Z
+valid_from = "1957-11-10T00:00:32 ET"
+valid_to = "2026-10-26T00:01:09 ET"
+sha256 = "fbfe0cb1de5d5944798d36a43a76a8ef5a859a0390635417985a3846dcd212c0"
+size_bytes = 3365835
+licence = "CelesTrak; Kp, ap, Ap: GFZ Potsdam, CC BY 4.0 (doi:10.5880/Kp.0001); F10.7: NRCan DRAO; attribute both"
