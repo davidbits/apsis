@@ -1,0 +1,46 @@
+title = "Reference tests for solar radiation pressure"
+agent = "test-author"
+owns = [
+  "crates/apsis-core/tests/radiation.rs",
+  "crates/apsis-core/tests/data/radiation_reference.py",
+  "crates/apsis-core/tests/data/radiation_*.csv",
+]
+max_lines = 340
+goal = """
+Write the tests that define correct for the `apsis_core` part of ADR 0028
+(`docs/adr/0028-solar-radiation-pressure.md`: read all of it; the Decision and the `apsis_core` lines of its
+Rust block are the specification, the Why records the prototype you reproduce), which task T-0122 will
+implement in `crates/apsis-core/src/radiation.rs`. The exact API is the stub
+`tasks/T-0122.stub/crates/apsis-core/src/radiation.rs`: `SOLAR_LUMINOSITY`, `RadiationArea`,
+`SolarRadiation`. `cargo xtask verify` compiles and lints your tests against the stub; they cannot run until
+T-0122 exists. Read ADRs 0015, 0018 and 0021, `crates/apsis-core/src/event.rs` (`Discs`, `Eclipse`: the
+shadow geometry and the apparent Sun the force must share), `crates/apsis-core/tests/{eclipse,drag,gravity}.rs`
+for the house style, the dataset variables and the `#[ignore]` pattern (`de440s`, `gm_de440`, `pck00011`;
+build epochs exactly), and `crates/apsis-io/tests/data/orekit_arc.py` for a working Orekit 13.1.9 set-up
+(environment under `/home/davidyoung/claude-scratch/apsis-T-0093/`).
+
+Reference: Orekit `SolarRadiationPressure` with `IsotropicRadiationSingleCoefficient`, given our pressure
+(the 5-argument constructor with 1 au and L / (4 pi c au^2)) and the apparent Sun through a JPype provider,
+exactly as the ADR's prototype did under `/home/davidyoung/claude-scratch/apsis-T-0120/` (read its scripts;
+write your own committed generator `tests/data/radiation_reference.py`, stating how to run it, with fixtures
+`tests/data/radiation_*.csv` whose headers carry the tool version, the command and the data hashes).
+Tolerances are the ADR's, each with the measured difference beside it. Beyond Orekit, hold the closed form
+directly: in full light at exactly 1 au from the Sun the acceleration is L / (4 pi c au^2) Cr A / m
+(4.5404e-6 N/m^2 times Cr A / m), along Sun to spacecraft.
+The ADR measured the no-restart decision at GEO only: add a LEO arc (one day or more of the
+`leo-24h` orbit with point mass and SRP, about 15 eclipses a day) against Orekit (which restarts at the edges)
+and report the difference; the tolerance you set must be justified by the measurement, and if the LEO arc
+differs by more than 1 cm a day report `BLOCKED` with the numbers, since that reopens the ADR's decision.
+Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0121/`, never `/tmp`. A commit may add at most
+300 Rust lines. Do not trim tests or comments to fit `max_lines`: if it does not fit, report the number.
+The tests run against no implementation until T-0122: you may check them against a scratch implementation
+under your scratch directory, and say so.
+"""
+accept = [
+  "closed form: at 1 au in full light the acceleration equals L / (4 pi c au^2) Cr A / m within a few ulp, directed from the Sun; it falls as 1/d^2 (heliocentric 0.5, 1.5 and 5 au); SOLAR_LUMINOSITY is 3.828e26",
+  "accelerations (ignored without data): 12 or more states against Orekit: LEO and GEO in light within 1e-13 relative, at least four in penumbra at different depths within 1e-9, at least two in umbra exactly zero, a lunar-orbit state (centre 301) behind and beside the Moon, a heliocentric state (centre 10, nu = 1)",
+  "the shadow is the Eclipse detector's: at the instants where Eclipse's penumbra and umbra values change sign along an orbit, the force's lit fraction leaves 1 and reaches 0 (bounds stated)",
+  "the acceleration scales exactly as Cr A / m, uses Segment::mass_at(t) during a burn, adds to a non-zero a, and is NaN outside the ephemeris coverage; SolarRadiation::new fails with NoRadius(10) on an ephemeris without the Sun's radius; RadiationArea deserialises from its two field names and implements Serialize",
+  "arcs (ignored without data): the ADR's 3-day GEO arc with point mass, Sun, Moon and SRP within 1 cm and 1e-6 m/s at every sample; a LEO arc of one day or more within a tolerance derived from its measured difference, reported",
+  "cargo xtask verify passes on task/T-0121",
+]
