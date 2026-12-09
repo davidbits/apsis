@@ -478,7 +478,12 @@ fn an_edge_before_the_segments_end_cuts_from_the_margin_on_and_every_run_restore
                 let before_end = &ends[..ends.len() - 1];
                 assert_eq!(ends_at(before_end, d * te, 1e-4), usize::from(cut), "{case}: {ends:?}");
                 let want = expected(d * DT, &[(1, vec![(d * te, 1.0)])]);
-                assert!(miss(&state, &want) <= BOUND, "{case}: miss {}", miss(&state, &want));
+                // Uncut, the last step of length h runs across the kink, where the acceleration is at most
+                // Q before: its quadrature of a misses by at most h Q before in velocity and h^2 Q before / 2
+                // in position (RK4: h Q before / 6, only its fourth stage sees the ramp).
+                let h = (ends[ends.len() - 1] - ends[ends.len() - 2]).abs();
+                let bound = if cut { BOUND } else { BOUND + Q * before * h * (1.0 + h / 2.0) };
+                assert!(miss(&state, &want) <= bound, "{case}: miss {}", miss(&state, &want));
                 assert_restores_bit_for_bit(&forces, method, d * DT, &case);
             }
         }
