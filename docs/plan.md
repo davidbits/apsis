@@ -231,23 +231,24 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-Nothing is running: no open contract, no worktree.
+- T-0074 (mechanic): `scenarios/lunar-orbit.toml` and `mars-cruise.toml`, and a CLI test that validates and
+  runs every file in `scenarios/`.
+- T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
+  records, checkpoint).
+- T-0076 (architect): ADR 0022 snapshot, resume and replay from the command line (what a recorded run is,
+  the force description for the snapshot digest).
 
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time.
-- Next to write, disjoint from the eclipse work (`apsis-sim`, `apsis-io`, the CLI):
-  - replay of a recorded run, on the snapshot;
-  - after T-0073: the LEO, GEO, lunar and interplanetary scenario files; a CLI command to snapshot and
-    resume (ADR 0019 wants a serialisable force description from the scenario, which `Scenario` lacks);
-  - mission events beyond maneuvers and burns (mode changes, commands): needs a decision on what a mode is
-    before Phase 6 subsystems exist.
+- Waiting on a decision or another phase:
+  - mission events beyond maneuvers and burns (mode changes, commands): a mode has no meaning before Phase 6
+    subsystems; proposal to the user: move it to Phase 6;
+  - ground tracks, line of sight and access windows need body-fixed axes, which wait for the Phase 3 Earth
+    BPC (ADR 0008); proposal to the user: do them after Earth orientation in Phase 3.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
     consumer;
-  - third bodies and datasets in the scenario schema, with the Phase 2 scenario set (the CLI runs point-mass
-    scenarios only today; N-body is reachable through the library);
-  - the run loop calling `Propagator::locate` (ADR 0011: restore from the step start with `dt` at the root);
   - `kepler::propagate` accuracy on fast hyperbolas (5.4 cm on a 661 s arc, ADR 0014): find the cause;
   - a run-wide `max_steps` budget (today per segment and per resume);
   - a cross-check of the N-body reference against Orekit or GMAT (neither was usable on this machine);
