@@ -224,6 +224,9 @@ The lead keeps this file current: update it after every merge.
   `geo-pair.toml` and `.json`. Known limits: the `apsis-io` commit alone does not build (the CLI follows in
   the next commit); samples do not carry propellant mass to the output files; `Scenario` has no serialisable
   force description, which ADR 0019's snapshot digest needs.
+- T-0074: `scenarios/lunar-orbit.toml` (Moon-centred, Earth and Sun as third bodies) and `mars-cruise.toml`
+  (Sun-centred, Jupiter, Venus and Mars as third bodies, one maneuver); a CLI test validates and runs every
+  file in `scenarios/`. The two orbits are illustrative: no reference trajectory is compared.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -231,8 +234,6 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0074 (mechanic): `scenarios/lunar-orbit.toml` and `mars-cruise.toml`, and a CLI test that validates and
-  runs every file in `scenarios/`.
 - T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
   records, checkpoint).
 - T-0076 (architect): ADR 0022 snapshot, resume and replay from the command line (what a recorded run is,
@@ -349,8 +350,8 @@ solutions, in the gate.
 - [x] Eclipse detection (umbra and penumbra) as integrator events (ADR 0018; T-0063 to T-0071). Reference:
       CSPICE `gfoclt`. Open: the run loop reacting to located events.
 - [ ] Ground tracks, line of sight and ground-station access windows. Reference: Orekit access intervals.
-- [ ] Scenario definitions for LEO, GEO, lunar and interplanetary cases; JSON alongside TOML. Includes third
-      bodies and datasets in the schema (a schema bump, ADR 0009), so the CLI can run N-body scenarios.
+- [x] Scenario definitions for LEO, GEO, lunar and interplanetary cases; JSON alongside TOML (ADR 0020;
+      T-0072 to T-0074).
 - [x] World-state snapshot and restore; versioned checkpoint format (ADR 0019; T-0066, T-0067). Open: a CLI
       command to write and resume from one.
 - [ ] Replay of a recorded run. Reference: bit-identical output on one platform.
