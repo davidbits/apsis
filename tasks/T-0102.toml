@@ -1,7 +1,7 @@
 title = "State-events CSV file"
 agent = "implementer"
 owns = ["crates/apsis-io/src/trajectory.rs"]
-max_lines = 70
+max_lines = 95
 tests = "T-0101"
 goal = """
 Implement the events file of ADR 0024 (`docs/adr/0024-state-events-and-mass-in-output.md`: read all of it; the
