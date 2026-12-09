@@ -352,8 +352,8 @@ fn finish_after_the_last_sample_gives_the_world_finish_alone_gives_for_a_burn_cu
 
 /// Burn 1 (600.5 s to 900.5 s) with the impulse at 800.5 s, then burn 2 from 910.5 s at exactly 0.125 kg/s
 /// (as in the depletion test) for 2000 s: it depletes the tank. Samples 11 to 15 (660 s to 900 s) fall in burn 1,
-/// 16 (960 s) on in burn 2. Burn 1 leaves 200 - 0.1370624 * 300 = 158.88128 kg, so burn 2 stops
-/// at 910.5 + 158.88128 / 0.125 = 910.5 + 1271.05023 = 2181.55023 s.
+/// 16 (960 s) on in burn 2. Burn 1 leaves 200 - 0.1370624 * 300 = 158.8812792 kg, so burn 2 stops
+/// at 910.5 + 158.8812792 / 0.125 = 910.5 + 1271.05023 = 2181.55023 s.
 fn two_burns() -> (Vec<Event>, FiniteBurn) {
     let force = [0.0, 0.125 * 300.0 * G0, 0.0].into();
     let b2 =
@@ -417,8 +417,9 @@ fn the_second_burn_accelerates_at_its_thrust_over_the_mass_burn_one_left() {
     let (events, b2) = two_burns();
     let run = run_one(events, 3000.0, PROP);
     // Reference: the state at 910.5 s chained through `propagate`, then 49.5 s of thrust at m = 800 + 158.88128 kg.
-    // A mass of 800 + 200 kg or of 800 + 158.95 kg (sample 15) changes the 18.98 m/s gained by 4.1 % = 0.78 m/s or
-    // 7.1e-5 = 1.4e-3 m/s, far above the 1e-6 m/s of `near` (and 1e-4 m for position).
+    // A mass of 800 + 200 kg changes the 18.98 m/s gained by 4.1 %, 0.78 m/s; a mass of 800 + 158.95 kg
+    // (sample 15) changes it by 7.1e-5 of it, 1.4e-3 m/s. Both are far above the 1e-6 m/s of `near`
+    // (and 1e-4 m for position).
     let (start, _) = chain(&b1, Some(i), b2.start);
     let reference =
         propagate(&start, DRY + left(), Some(b2.thrust), &forces(1)[0], &integrator(), 49.5);
