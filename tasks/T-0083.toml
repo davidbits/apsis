@@ -1,0 +1,32 @@
+title = "Tests for snapshot, resume and replay from the command line"
+agent = "test-author"
+owns = ["apps/apsis-cli/tests/replay.rs"]
+max_lines = 300
+goal = """
+Write the tests that define correct for ADR 0022 (`docs/adr/0022-snapshot-resume-replay-cli.md`: read all of
+it; the Decision paragraph and its `text` block are the specification, to the letter): `apsis run` with
+`--snapshot-every <s>` and `--from <stem>.<k>.snp`, and `apsis replay <scenario> --record <stem>.<ext>
+[--from <snp>]`. Task T-0084 implements it in `apps/apsis-cli/src/lib.rs`; the library's public API
+(`apsis_cli::execute`) does not change, so the stub `tasks/T-0084.stub/apps/apsis-cli/src/lib.rs` only marks
+that the tests cannot run until T-0084 exists (`cargo xtask verify` compiles and lints against it).
+New file `apps/apsis-cli/tests/replay.rs` (with a `//!` line), in the style and with the helper pattern of
+`apps/apsis-cli/tests/slice.rs` (read it: `execute` for stdout, the built binary for exit codes and stderr,
+files under the workspace `target/`, dataset tests `#[ignore = "dataset: de440s"]`). Use a distinct file stem
+per test so tests can run in parallel.
+
+Fixtures: `scenarios/leo-24h.toml` (no kernels; shorten it by writing an edited copy under `target/` where a
+test needs a short run) and `scenarios/geo-pair.toml` (kernels; finite burn 2025-06-03T00:00 to 00:20 UTC on
+`geo-a`; the ADR's prototype snapshot is mid-burn after sample 217 with interval 130200 s). The reference is
+the uninterrupted run: bytes of the files and of stdout must be equal, not close.
+A commit may add at most 300 Rust lines.
+"""
+accept = [
+  "snapshots do not disturb: run with --snapshot-every writes trajectory files and stdout byte-identical to the same run without the flag, plus `<stem>.<k>.snp` files whose k are exactly those the ADR's rule gives (the first sample at or after each start + j s, k = samples written); no file named `<stem>.<ext>` exists",
+  "resume: for each snapshot of a leo run (CSV and binary), copying the record aside, running with --from that snapshot rewrites each trajectory file byte-identical to the whole run's and prints the same stdout (`N samples` counts the k kept); it also does so when the record on disk was first truncated to exactly k samples, and when it holds more than k",
+  "resume mid-burn (ignored without data): geo-pair with --snapshot-every 130200 gives `<stem>.218.snp`; a second process with --from it leaves all files, CSV and binary, byte-identical to the whole run",
+  "replay: after a run, `apsis replay <scenario> --record <stem>.<ext>` prints `identical <stem>.<name>.<ext> <N> samples` per spacecraft and exits 0, with and without --from a snapshot, and modifies no file (bytes and count of files in the directory unchanged); after one byte of sample i of a record is changed it exits 1 with `<file> differs from sample <i>` on stderr",
+  "refusals, exit 1 and no trajectory file changed: --from with a scenario whose mass is edited, and (ignored without data) whose force list lost a third body; --from a snapshot whose byte is flipped; a record file missing; a record file holding fewer than k samples; --from a path that is not a snapshot",
+  "usage, exit 2: --snapshot-every 0, negative, nan and inf; replay without --record; a record extension that is neither .csv nor .bin",
+  "pacing: --speed with --from does not change the output files",
+  "cargo xtask verify passes on task/T-0083",
+]
