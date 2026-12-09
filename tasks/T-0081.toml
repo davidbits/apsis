@@ -1,0 +1,47 @@
+title = "Reference tests for state events in the run"
+agent = "test-author"
+owns = [
+  "crates/apsis-sim/tests/events.rs",
+  "crates/apsis-sim/tests/run.rs",
+  "crates/apsis-sim/tests/burn.rs",
+  "crates/apsis-sim/tests/snapshot.rs",
+  "crates/apsis-io/tests/scenario.rs",
+  "apps/apsis-cli/tests/slice.rs",
+]
+max_lines = 290
+goal = """
+Write the tests that define correct for state events in the run (ADR 0021,
+`docs/adr/0021-state-events-in-the-run.md`: read all of it; the Decision paragraph is the specification and the
+Why records the prototype you reproduce). Task T-0082 implements it; the exact API is the stub
+`tasks/T-0082.stub/crates/apsis-sim/src/run.rs` (`Detector`, `StateEvent`, the `detectors` argument of
+`Run::new` and `Run::resume`, `Run::events`, with doc comments). `cargo xtask verify` compiles and lints your
+branch against the stubs; the tests cannot run until T-0082 exists.
+
+Do two things:
+1. Call sites, mechanical: add `&[]` as the detectors argument to every `Run::new` and `Run::resume` call in the
+   test files you own (`apsis-sim` `run.rs`, `burn.rs`, `snapshot.rs`; `apsis-io` `scenario.rs`; `apsis-cli`
+   `slice.rs`). Change nothing else in them, with one exception: the ADR makes the first `next_sample` call
+   that returns `None` count in `RunCheckpoint::next_sample`; if an existing assertion pins that counter after
+   the end, update it and say so in the report.
+2. New file `crates/apsis-sim/tests/events.rs` (with a `//!` line), in the style of `tests/run.rs` and
+   `crates/apsis-core/tests/eclipse.rs` (read both; copy the helpers you need). Two kinds of detector:
+   functions of time alone with exact roots (no data needed), and `apsis_core::event::Eclipse` on the LEO and
+   GEO of `eclipse.rs` against `crates/apsis-core/tests/data/eclipse_events.csv` (reach it with
+   `concat!(env!("CARGO_MANIFEST_DIR"), "/../apsis-core/tests/data/...")`; dataset tests use the `#[ignore]`
+   pattern of `eclipse.rs`). Tolerance for the eclipse times: 1e-5 s, the reference's trust, for these two
+   orbits only (ADR 0018). `StateEvent::state.epoch` is the nanosecond at or below the root, so compare times
+   with that truncation in mind and state it in a comment.
+The ADR author's prototype is `/home/davidyoung/claude-scratch/apsis-T-0075/src/main.rs` (cases P0 and P1).
+A commit may add at most 300 Rust lines.
+"""
+accept = [
+  "every existing test in the five migrated files is unchanged except for the added argument (and the counter exception, reported)",
+  "observation only: for the three-spacecraft world of tests/run.rs with a maneuver and a burn, samples, checkpoints after every sample and the final world are == with detectors on every spacecraft and with none",
+  "delivery: with time-only detectors whose roots are known exactly, each next_sample call delivers exactly the events after the previous call's epoch and at or before its own, a root exactly at a sample epoch is delivered with that sample, events() is empty before the first call and after a call with no roots, the first None call delivers the events between the last sample and an off-grid end, later calls deliver nothing",
+  "order: events of one call are sorted by epoch, ties by spacecraft id then by the detector's place in its list; detector ids and rising are the caller's and the root's; state is the dense-output state at the root (for a time-only detector, equal to the uninterrupted trajectory's state there within the propagation tolerance of tests/run.rs)",
+  "scheduled events: a root at a maneuver's epoch is reported once, with the state before the maneuver, in the call whose sample is at or after it; a detector whose function jumps sign only because of the maneuver (for example on velocity) reports no event at the jump",
+  "resume: for the prototype's P1 case reduced to time-only detectors, resuming from the checkpoint after every call gives the same samples and the same events as the uninterrupted run, none twice and none missing; resuming with other detectors reports only events after the checkpoint",
+  "eclipses (ignored without data): umbra and penumbra detectors on the LEO and the GEO in one world, 24 h, 60 s output: every fixture event is delivered once within 1e-5 s, with entries falling and exits rising, and the samples are == to the run without detectors",
+  "invalid: a detectors slice that is neither empty nor one list per spacecraft is InvalidPlan",
+  "cargo xtask verify passes on task/T-0081",
+]

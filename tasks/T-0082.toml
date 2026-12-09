@@ -1,0 +1,49 @@
+title = "State events in the run"
+agent = "implementer"
+owns = [
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-io/src/scenario.rs",
+  "apps/apsis-cli/src/lib.rs",
+]
+max_lines = 130
+tests = "T-0081"
+goal = """
+Implement state events in the run as ADR 0021 decides (`docs/adr/0021-state-events-in-the-run.md`: read all of
+it; the Decision paragraph is the specification, to the letter) in `crates/apsis-sim/src/run.rs`, against the
+tests in `crates/apsis-sim/tests/events.rs` and the migrated call sites in the other test files, which task
+T-0081 wrote and you cannot edit. Start your branch on those tests as the `worker-report` skill says. The public
+API is exactly the stub `tasks/T-0082.stub/crates/apsis-sim/src/run.rs`, with its doc comments: `Detector`,
+`StateEvent`, the `detectors` argument of `Run::new` and `Run::resume`, `Run::events`.
+`Propagator::locate` already returns every sign change of the last step with its direction (read its doc).
+
+Decided, from the ADR:
+- After each accepted step a track calls `locate` for each of its detectors and keeps the records (state from
+  `interpolate` at the root; epoch = segment epoch + the root, truncated to the nanosecond by hifitime) until
+  delivery. Detectors never end a segment, change a step or enter the checkpoint: samples and checkpoints
+  with and without detectors are bit-identical, and `snapshot::VERSION` stays 1.
+- Each `next_sample` call delivers the records after the previous call's point and at or before its own: the
+  sample epoch, or the plan's end for the first call that returns `None`, which increments `next_sample` once;
+  later calls deliver nothing. `finish` drops undelivered records.
+- Order within a call: by epoch, ties by spacecraft id, then by the detector's place in its list.
+- A root at a scheduled event's epoch belongs to the segment ending there (state before the event); each
+  segment is searched on its own trajectory, so a jump of g across an event is no event.
+- Resume retakes the step from `step_start`, finds the same roots, and drops those at or before the last
+  delivery point, derived from `next_sample` once and cached (comparing `Epoch`s on every call cost 37 % in the
+  prototype).
+- `detectors` is `&[]` or one list per spacecraft, else `InvalidPlan`.
+Other files: add `&[]` to the `Run::new` and `Run::resume` calls in `crates/apsis-sim/src/snapshot.rs` (its
+unit tests), `crates/apsis-io/src/scenario.rs` and `apps/apsis-cli/src/lib.rs`, and correct the doc comment on
+`Scenario` that shows the call; nothing else there. The ADR's prototype is
+`/home/davidyoung/claude-scratch/apsis-T-0075/src/main.rs` (not merged; write to this repo's style). If a test
+looks wrong, report `BLOCKED` with the test name and your evidence. Run `cargo xtask mutants` once; if a
+looping mutant interrupts it, do not rerun: report the mutants finished and probe the rest of your changed
+lines by hand.
+"""
+accept = [
+  "every test in crates/apsis-sim/tests/events.rs passes, unmodified, and every other test passes untouched",
+  "the public API of run.rs is exactly the stub's; the other three files change only at the Run::new and Run::resume calls and the one doc comment",
+  "the pinned-bytes snapshot unit test passes unchanged (VERSION 1)",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0082",
+]
