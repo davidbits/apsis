@@ -276,20 +276,16 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
   records, checkpoint).
+- T-0086 (architect): ADR 0024 state events and propellant mass in the scenario file and the CLI output
+  (the Phase 2 loose ends).
 - T-0085 (architect): ADR 0023 Earth orientation and body-fixed axes (Phase 3's first item, and what the
   two Phase 2 items still open wait for or sit beside).
 
 ## Next
 
 - Only one open task may own a given `lib.rs` or the root `Cargo.toml` at a time.
-- Phase 2 is done except two items, both proposed to the user for a later phase (below). Loose ends inside
-  Phase 2, to write next: detectors in the scenario schema and an events output file from the CLI (state
-  events are reachable through the library only); propellant mass in the output files.
-- Waiting on a decision or another phase:
-  - mission events beyond maneuvers and burns (mode changes, commands): a mode has no meaning before Phase 6
-    subsystems; proposal to the user: move it to Phase 6;
-  - ground tracks, line of sight and access windows need body-fixed axes, which wait for the Phase 3 Earth
-    BPC (ADR 0008); proposal to the user: do them after Earth orientation in Phase 3.
+- Phase 2 is complete but for its loose ends: detectors in the scenario schema and an events output file
+  from the CLI (state events are reachable through the library only); propellant mass in the output files.
 - Carried over from Phase 1 by decision:
   - body-fixed and ecliptic axes wait for the Phase 3 Earth BPC (ADR 0008); LVLH beside RTN with its first
     consumer;
@@ -388,10 +384,12 @@ solutions, in the gate.
 - [x] Propulsion: finite-duration burns, thrust and specific impulse, mass depletion (ADR 0016; T-0053 to
       T-0059; in the scenario schema since T-0073). Reference: the rocket equation and an independent
       integration; GMAT was not usable.
-- [ ] Mission events driven by the scheduler: maneuvers, mode changes, commands.
+- [x] Mission events driven by the scheduler: maneuvers and burns (ADR 0015, 0016). Mode changes and
+      commands moved to Phase 6 by the user's decision: a mode has no meaning before subsystems exist.
 - [x] Eclipse detection (umbra and penumbra) as integrator events (ADR 0018; T-0063 to T-0071). Reference:
       CSPICE `gfoclt`. Open: the run loop reacting to located events.
-- [ ] Ground tracks, line of sight and ground-station access windows. Reference: Orekit access intervals.
+- Ground tracks, line of sight and access windows: moved to Phase 3 by the user's decision (they need
+  Earth-fixed axes).
 - [x] Scenario definitions for LEO, GEO, lunar and interplanetary cases; JSON alongside TOML (ADR 0020;
       T-0072 to T-0074).
 - [x] World-state snapshot and restore; versioned checkpoint format (ADR 0019, 0022; T-0066, T-0067, T-0083,
@@ -409,6 +407,8 @@ checkpoint.
       A and B parsing. UT1 through `hifitime` with an explicit range check: its lookup does not interpolate and
       returns zero outside the table. The BPC is 8.2 mas (0.25 m at the equator) from the IERS 2010 rotation:
       check that against the Phase 3 tolerance first. Reference: SPICE frame transformations.
+- [ ] Ground tracks, line of sight and ground-station access windows, after Earth orientation (moved from
+      Phase 2). Reference: Orekit access intervals, or CSPICE where Orekit is not usable.
 - [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008.
       Reference: EGM reference cases; GMAT or Orekit.
 - [ ] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion (F10.7,
@@ -464,6 +464,8 @@ continuously predicts its future state.
 - [ ] Attitude control: reaction wheels and thrusters, actuator limits, sensor noise, control laws.
 - [ ] Subsystems with configurable fidelity: power generation and battery, thermal, communications, data
       storage, flight-software modes, failures.
+- [ ] Mode changes and commands as scheduled mission events, with the flight-software modes above (moved
+      from Phase 2).
 - [ ] Constraint evaluation: power, access, thermal and orbital limits.
 - [ ] Launch vehicles on the same entity model: stages, engines, propellant, changing mass and inertia.
 - [ ] Ascent: thrust curves and throttle, drag, guidance programs, staging, fairing separation, payload
