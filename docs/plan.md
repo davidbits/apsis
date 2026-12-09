@@ -274,6 +274,7 @@ The lead keeps this file current: update it after every merge.
   against IERS 2010 in the measured span; predicted epochs carry 10 to 55 m at the surface, so tests use
   measured epochs and operations load a newer kernel. NAIF moves the file to `a_old_versions/` at each
   yearly reissue: the manifest url must follow (sha256 unchanged). Ecliptic axes stay refused.
+- T-0087: `earth_bpc` pinned in `datasets.toml` (31 MB, fetched and verified against the pin); five datasets.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -285,10 +286,8 @@ extended-precision reference on the pinned DE440 kernel.
   records, checkpoint).
 - T-0086 (architect): ADR 0024 state events and propellant mass in the scenario file and the CLI output
   (the Phase 2 loose ends).
-- T-0087 (mechanic): pin `earth_bpc` in the dataset manifest.
 - T-0088 (test-author), then T-0089 (numerics-engineer): `FrameId::EARTH_ITRF93`, `Ephemeris::rotation`,
   ITRF93 in `state` and `transform`, `geodetic` (ADR 0023), against CSPICE `sxform`, `xf2rav`, `recgeo`.
-  T-0089 needs T-0087 merged (the gate then sets `APSIS_DATASET_EARTH_BPC`).
 
 ## Next
 
