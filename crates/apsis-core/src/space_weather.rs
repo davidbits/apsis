@@ -128,9 +128,8 @@ impl SpaceWeather {
         if !(MARGIN..self.days.len().saturating_sub(MARGIN)).contains(&day) {
             return None;
         }
-        // An inserted leap second is second 86400 of its day: still the day's last slot. An epoch built by
-        // adding hours to a midnight in ET lands a few ns before its boundary: 1 us is taken as on it.
-        let slot = 8 * day + (((seconds + 1e-6) / 10_800.0) as usize).min(7);
+        // An inserted leap second is second 86400 of its day: still the day's last slot.
+        let slot = 8 * day + ((seconds / 10_800.0) as usize).min(7);
         let ap = |s: usize| self.days[s / 8].ap[s % 8];
         let mean = |back: usize| (0..8).map(|j| ap(slot - back - j)).sum::<f64>() / 8.0;
         Some(Drivers {
