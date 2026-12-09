@@ -2,13 +2,14 @@
 
 use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::{force::Segment, frame::FrameId, propagator::EventFunction};
-use hifitime::Duration;
+use hifitime::{Duration, Epoch};
 use nalgebra::{Vector3, Vector6};
 use serde::Serialize;
 use std::sync::Arc;
 
-const C: f64 = 299_792_458.0;
-const SUN: i32 = 10;
+/// Speed of light, m/s.
+pub(crate) const C: f64 = 299_792_458.0;
+pub(crate) const SUN: i32 = 10;
 
 /// The Sun and an occulting body as discs seen from a spacecraft (Montenbruck and Gill 2000, 3.4.2), rad.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,16 +96,21 @@ impl Eclipse {
     fn discs(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> Option<Discs> {
         // `Duration::from_seconds` panics on a non-finite `t`, which an adaptive step reaches after a NaN.
         let epoch = s.epoch + t.is_finite().then(|| Duration::from_seconds(t))?;
-        let at = |id, f, back| Some(self.ephemeris.state(id, f, epoch - back).ok()?.position);
         let mut r = y.fixed_rows::<3>(0).into_owned();
         if s.frame.centre != self.body {
-            r -= at(self.body, s.frame, Duration::ZERO)?;
+            r -= self.ephemeris.state(self.body, s.frame, epoch).ok()?.position;
         }
         let from_body = FrameId { centre: self.body, orientation: s.frame.orientation };
-        let distance = at(SUN, from_body, Duration::ZERO)?.norm();
-        let sun = at(SUN, from_body, Duration::from_seconds(distance / C))?.normalize() * distance;
+        let sun = apparent_sun(&self.ephemeris, from_body, epoch)?;
         Some(Discs::new(&r, &sun, self.body_radius, self.sun_radius))
     }
+}
+
+/// The Sun from `from`'s centre, m: its direction at `epoch` less the light time, its distance at `epoch`.
+pub(crate) fn apparent_sun(e: &Ephemeris, from: FrameId, epoch: Epoch) -> Option<Vector3<f64>> {
+    let at = |back| Some(e.state(SUN, from, epoch - back).ok()?.position);
+    let distance = at(Duration::ZERO)?.norm();
+    Some(at(Duration::from_seconds(distance / C))?.normalize() * distance)
 }
 
 impl EventFunction for Eclipse {
