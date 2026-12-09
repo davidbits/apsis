@@ -1,0 +1,38 @@
+title = "SpacecraftConfig carries the drag area; snapshot VERSION 4"
+agent = "mechanic"
+owns = [
+  "crates/apsis-sim/src/world.rs",
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/tests/*.rs",
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/tests/scenario.rs",
+]
+max_lines = 40
+goal = """
+ADR 0027 (`docs/adr/0027-atmosphere-and-drag.md`) puts a spacecraft's drag properties in its configuration.
+Make exactly this change, with no behaviour beyond it:
+1. `crates/apsis-sim/src/world.rs`: `SpacecraftConfig` gains a last field
+   `/// What the spacecraft presents to the atmosphere; `None` when no drag force acts on it (ADR 0027).`
+   `pub drag: Option<apsis_core::atmosphere::DragArea>,` (import the type as the file imports others).
+2. Every `SpacecraftConfig { .. }` literal in the workspace gains `drag: None`: `crates/apsis-sim/src/{run,
+   snapshot,world}.rs`, `crates/apsis-sim/tests/{burn,events,run,snapshot}.rs`, `crates/apsis-io/src/scenario.rs`
+   and `crates/apsis-io/tests/scenario.rs` (find them with grep; change nothing else in those files).
+3. The plan's encoding changes, so `crates/apsis-sim/src/snapshot.rs` gets `pub const VERSION: u16 = 4;`, and
+   the pinned byte literal of the unit test `the_bytes_of_a_fixed_snapshot_are_pinned` changes: run the gate,
+   read the failure, and set the literal to the bytes it prints. Only the version bytes, the one added byte
+   per spacecraft for the `None`, and the trailing checksum may differ: check that by comparing old and new
+   and say so in the report. In `crates/apsis-sim/tests/snapshot.rs` the test that asserts `VERSION` is 3 and
+   refuses versions 1 and 2 asserts 4 and refuses 1, 2 and 3, each with its own number.
+4. Any other pinned text or digest in the tests you own that the new field changes (a serde_json text of a
+   `SpacecraftConfig` or a plan): update the literal to what the gate prints, and list each in the report.
+If a test in a file you do not own fails, report `BLOCKED` with its name and do not edit it.
+Commit as `feat(apsis-sim)!: carry the drag area in the spacecraft config` with a body line stating the
+snapshot version; one commit unless the 300-line limit forces a split. Run a full green `cargo xtask verify`
+after the last commit.
+"""
+accept = [
+  "SpacecraftConfig has the drag field last, every literal sets drag: None, and no other behaviour changes",
+  "snapshot::VERSION is 4; versions 1, 2 and 3 are refused by number; the pinned literal differs only as stated",
+  "cargo xtask verify passes on task/T-0124, run after the last commit",
+]

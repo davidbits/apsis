@@ -16,6 +16,7 @@
 #![allow(unused, clippy::all, clippy::pedantic, missing_docs)]
 
 pub mod access;
+pub mod atmosphere;
 pub mod elements;
 pub mod ephemeris;
 pub mod event;
