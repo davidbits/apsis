@@ -1,0 +1,21 @@
+# LEO, 3 days: Earth point mass plus the EGM2008 field to 20 x 20, Sun and Moon; umbra and penumbra events.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"      # the initial state of every spacecraft is at this epoch
+duration_s = 259200.0                   # ET (TDB) seconds, as are all durations
+output_step_s = 60.0
+frame_orientation = 1                   # NAIF id, J2000; the frame centre is the central body
+central_body = { naif_id = 399 }        # mu_m3_s2 here only without `ephemeris`; else Ephemeris::gm
+# The field has no central term: `point_mass` supplies it. `order` defaults to `degree`.
+forces = ["point_mass", { gravity_field = { degree = 20 } }, { third_body = 10 }, { third_body = 301 }]
+# `earth_bpc` gives the Earth-fixed axes the field turns with.
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+detectors = [{ eclipse = { name = "umbra", body = 399, shadow = "umbra" } },
+  { eclipse = { name = "penumbra", body = 399, shadow = "penumbra" } }]  # written to <stem>.events.csv
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+
+[[spacecraft]]                          # SpacecraftId(0)
+name = "leo"                            # unique, [A-Za-z0-9_-]+: it names the output file
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.01, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
