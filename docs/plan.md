@@ -209,6 +209,13 @@ The lead keeps this file current: update it after every merge.
   Known limits: a tiny positive `max_check` gives a huge part count, not an error (`Eclipse` returns a fixed
   60 s); only the first sign change in a step is reported; Rk4 dense output is cubic Hermite (2 s off on a
   600 s step of an e = 0.3 orbit).
+- T-0070, T-0071: `apsis_core::event` (ADR 0018): `Discs` (penumbra, umbra, shadow fraction), `Shadow`,
+  `Eclipse` as an `EventFunction` with the apparent Sun and `max_check` 60 s. Validated. Against CSPICE
+  `gfoclt` with a light-time-corrected Sun: all 60 LEO boundary times and the 4 GEO ones within 1e-5 s (the
+  reference's trust; holds for those two orbits); shadow fraction against `mpmath` to 1e-13; 93 mutants, none
+  missed. Lead decision beyond the ADR: an annular eclipse gives the area ratio b^2/a^2. Known limits: the
+  Sun is looked up at t - tau in the segment's axes, wrong by about 2 deg if rotating axes are ever allowed
+  (J2000 only today); eclipses are located by tests calling `locate`, the run loop does not yet (carried).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -216,9 +223,6 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0070 (test-author), then T-0071 (numerics-engineer): `apsis_core::event` (`Discs`, `Shadow`, `Eclipse`)
-  per ADR 0018; reference `gfoclt` with the light-time-corrected Sun and `mpmath` for the shadow fraction, as
-  committed fixtures. T-0071 owns `apsis-core/src/lib.rs`.
 - T-0072 (test-author), then T-0073 (implementer): scenario schema 2 per ADR 0020 in `apsis-io` and the
   multi-spacecraft CLI, in one pair because `Scenario` changes shape under the CLI. Lead decisions: `ephemeris`
   gains a required `pck` name; output files are `<out stem>.<name>.<ext>` always; stdout is `N samples` then
@@ -337,8 +341,8 @@ solutions, in the gate.
       usable. Burns are scheduled by the run and propellant written back (T-0058, T-0059). Open: burns
       and masses in the scenario schema.
 - [ ] Mission events driven by the scheduler: maneuvers, mode changes, commands.
-- [ ] Eclipse detection (umbra and penumbra) as integrator events, on the state-event machinery
-      (`EventFunction`, `Propagator::locate`: done, T-0047). Reference: GMAT or Orekit eclipse times.
+- [x] Eclipse detection (umbra and penumbra) as integrator events (ADR 0018; T-0063 to T-0071). Reference:
+      CSPICE `gfoclt`. Open: the run loop reacting to located events.
 - [ ] Ground tracks, line of sight and ground-station access windows. Reference: Orekit access intervals.
 - [ ] Scenario definitions for LEO, GEO, lunar and interplanetary cases; JSON alongside TOML. Includes third
       bodies and datasets in the schema (a schema bump, ADR 0009), so the CLI can run N-body scenarios.
