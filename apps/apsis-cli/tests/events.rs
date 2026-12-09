@@ -15,7 +15,9 @@ const HEADER: &str = "# apsis-events 1 399 1\n\
 const SPACECRAFT: [&str; 2] = ["geo-a", "geo-b"];
 const DETECTORS: [&str; 2] = ["umbra", "penumbra"];
 const LEO_EVERY: &str = "50000";
+/// One snapshot of the eclipse run, at sample 434 (130 200 s), 600 s into its burn.
 const EVERY: &str = "130200";
+/// geo-pair in eclipse season for 3 days, its maneuver and burn at their offsets.
 const SEASON: [(&str, &str); 5] = [
     ("\"2025-06-01T12:00:00Z\"", "\"2025-03-18T12:00:00Z\""),
     ("2025-06-02T00:00:00Z", "2025-03-19T00:00:00Z"),
@@ -104,8 +106,10 @@ fn encode(events: &[StateEvent]) -> Vec<u8> {
     bytes
 }
 
+/// The eclipse scenario and what the library alone gives for it.
 struct Season {
     scenario: PathBuf,
+    /// The same scenario without detectors.
     bare: PathBuf,
     /// Every `Run::events()` after every `next_sample` call, in delivery order.
     events: Vec<StateEvent>,
@@ -134,6 +138,7 @@ fn season(name: &str) -> anyhow::Result<Season> {
         let kept = events.iter().filter(|e| keep(e.state.epoch));
         kept.map(|e| (e.spacecraft.0, e.detector, e.rising)).collect()
     };
+    // Entry and exit of both detectors on both spacecraft: 8 keys on each side of the snapshot.
     assert_eq!((keys(&|t| t <= cut).len(), keys(&|t| t > cut).len()), (8, 8));
     Ok(Season { scenario, bare, events, samples: epochs.len(), cut })
 }
@@ -145,6 +150,7 @@ fn assert_same_files(got: &Path, want: &Path, label: &str) {
     }
 }
 
+/// `apsis replay` of the record: exit 0, the trajectory lines then the events line, no file changed.
 fn assert_replays(scenario: &Path, out: &Path, from: Option<&Path>, who: &[&str], n: [usize; 2]) {
     let before = files(parent(out));
     let o = cli(&replay_words(scenario, out, from));
@@ -224,6 +230,7 @@ fn snapshots_change_nothing_and_a_second_process_resumes_mid_burn_byte_identical
 -> anyhow::Result<()> {
     let s = season("ev_resume")?;
     let cut: Vec<_> = s.events.iter().filter(|e| e.state.epoch <= s.cut).copied().collect();
+    assert!(!cut.is_empty() && cut.len() < s.events.len(), "events on both sides of the snapshot");
     for ext in ["csv", "bin"] {
         let (want, src) = (record("ev_rw", ext), record("ev_rs", ext));
         run(&s.scenario, &want, &[])?;
@@ -247,11 +254,12 @@ fn snapshots_change_nothing_and_a_second_process_resumes_mid_burn_byte_identical
 }
 
 type Edit = fn(&mut StateEvent);
-const FIELDS: [(&str, Edit); 5] = [
+const FIELDS: [(&str, Edit); 6] = [
     ("epoch", |e| e.state.epoch += Unit::Nanosecond),
     ("spacecraft", |e| e.spacecraft.0 ^= 1),
     ("detector", |e| e.detector ^= 1),
     ("rising", |e| e.rising = !e.rising),
+    ("vz", |e| e.state.velocity.z = f64::from_bits(e.state.velocity.z.to_bits() + 1)),
     ("x", |e| e.state.position.x = f64::from_bits(e.state.position.x.to_bits() + 1)),
 ];
 
