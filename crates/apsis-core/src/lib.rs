@@ -19,6 +19,7 @@ pub mod ephemeris;
 pub mod event;
 pub mod force;
 pub mod frame;
+pub mod gravity;
 pub mod kepler;
 pub mod lambert;
 pub mod maneuver;
