@@ -188,11 +188,7 @@ fn the_field_is_refused_without_point_mass_for_another_centre_or_without_earth_o
     let no_bpc = leo(&field(70, 70), &[(KERNELS, "kernels = [\"de440s\"]")]);
     let past = leo(&field(70, 70), &[("duration_s = 86400.0", "duration_s = 3.7e9")]);
     for text in [no_bpc, past] {
-        match refused(&text) {
-            ScenarioError::Invalid { key, .. } => assert_eq!(key, "forces[1]", "{text}"),
-            ScenarioError::Ephemeris(_) => {}
-            other => panic!("{other:?}\n{text}"),
-        }
+        refused_at(&text, "forces[1]");
     }
 }
 
@@ -204,20 +200,13 @@ fn bad_degree_order_and_repeats_are_refused_at_their_keys() {
     refused_at(&leo(&field(2191, 0), &[]), "forces[1].gravity_field.degree");
     ok(&leo(&field(2, 2), &[]));
     let twice = format!("[\"point_mass\", {FIELD}, {FIELD}]");
-    let ScenarioError::Invalid { key, .. } = refused(&leo(&twice, &[])) else {
-        panic!("not Invalid")
-    };
-    // The ADR does not say which of the two entries carries the error.
-    assert!(["forces[1]", "forces[2]"].contains(&key.as_str()), "{key}");
+    refused_at(&leo(&twice, &[]), "forces[2]");
 }
 
 #[test]
 #[ignore = "dataset: de440s, earth_bpc, egm2008"]
 fn an_unknown_key_inside_gravity_field_is_refused_naming_it() {
     let forces = "[\"point_mass\", { gravity_field = { degree = 2, order = 0, colour = 1 } }]";
-    match refused(&leo(forces, &[])) {
-        ScenarioError::Invalid { key, .. } => assert_eq!(key, "forces[1].gravity_field.colour"),
-        ScenarioError::Toml(e) => assert!(e.to_string().contains("colour"), "{e}"),
-        other => panic!("{other:?}"),
-    }
+    let ScenarioError::Toml(e) = refused(&leo(forces, &[])) else { panic!("not a TOML error") };
+    assert!(e.to_string().contains("colour"), "{e}");
 }
