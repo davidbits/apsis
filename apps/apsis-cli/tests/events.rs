@@ -176,7 +176,7 @@ fn a_run_without_detectors_leaves_the_two_header_lines_for_csv_and_bin() -> anyh
         assert_eq!(fs::read_to_string(events(&out))?, HEADER, "{ext}");
         let first = "1441 samples\nfinal leo 2025-06-02T12:00:00.";
         assert!(stdout.starts_with(first) && stdout.lines().count() == 2, "{ext}: {stdout}");
-        let want = [named(&out, "leo"), events(&out)].map(|p| text(&p).to_owned());
+        let want = [events(&out), named(&out, "leo")].map(|p| text(&p).to_owned());
         assert!(files(parent(&out)).into_keys().eq(want), "{ext}: files written");
     }
     Ok(())
@@ -275,23 +275,31 @@ fn replay_reports_the_first_changed_event_and_counts_a_length_difference_from_th
         assert_replays(&s.scenario, &out, from.map(PathBuf::as_path), &SPACECRAFT, [s.samples, n]);
     }
     let more = [&s.events[..], &s.events[n - 1..]].concat();
-    let mut cases = vec![("fewer", s.events[..n - 1].to_vec(), n - 1), ("more", more, n)];
+    let mut cases = vec![("fewer", s.events[..n - 1].to_vec(), n - 1, n - 1), ("more", more, n, n)];
     for (field, edit) in FIELDS {
         let mut changed = s.events.clone();
         edit(&mut changed[n / 3]);
         edit(&mut changed[n - 1]);
-        cases.push((field, changed, n / 3));
+        cases.push((field, changed, n / 3, n - 1));
     }
-    for (label, changed, first) in cases {
+    for (label, changed, whole, after_cut) in cases {
         fs::write(events(&out), encode(&changed))?;
         let before = files(parent(&out));
-        for from in [None, Some(&snap)] {
+        for (from, first) in [(None, whole), (Some(&snap), after_cut)] {
             let o = cli(&replay_words(&s.scenario, &out, from.map(PathBuf::as_path)));
             let want = format!("{} differs from event {first}", events(&out).display());
             assert_eq!(o.status.code(), Some(1), "{label} {from:?}");
             assert!(String::from_utf8(o.stderr)?.contains(&want), "{label} {from:?}");
             assert!(files(parent(&out)) == before, "{label} {from:?}: replay wrote");
         }
+    }
+    // With --from the record's events at or before the cut are taken as they are (ADR 0022 for samples).
+    assert!(s.events[n / 3].state.epoch <= s.cut);
+    for (_, edit) in FIELDS.iter().filter(|(f, _)| *f != "epoch") {
+        let mut changed = s.events.clone();
+        edit(&mut changed[n / 3]);
+        fs::write(events(&out), encode(&changed))?;
+        assert_replays(&s.scenario, &out, Some(&snap), &SPACECRAFT, [s.samples, n]);
     }
     Ok(())
 }
