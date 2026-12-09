@@ -38,6 +38,6 @@ accept = [
   "max_check is 60.0; a pass check with the sampling at the default interval does not miss the shortest pass in the fixture",
   "outside the Earth kernel's coverage and for a non-finite t the value is NaN and no event is reported",
   "an off-centre segment (frame centre 301 or the solar-system barycentre, same physical orbit) gives the same value within a stated bound, since the detector takes the spacecraft from the Earth's centre",
-  "Station and Geodetic serialise (serde_json text pinned for one Station)",
+  "Station and Geodetic implement serde::Serialize, held at compile time by a bound in a test (serde is a dependency of apsis-core; the serialised text is pinned later in apsis-io, where the digest is)",
   "cargo xtask verify passes on task/T-0110",
 ]
