@@ -1,13 +1,17 @@
 title = "Pin the space-weather dataset"
 agent = "mechanic"
-owns = ["crates/apsis-io/datasets.toml"]
-max_lines = 0
+owns = ["crates/apsis-io/datasets.toml", "crates/apsis-io/src/dataset.rs"]
+max_lines = 6
 goal = """
 ADR 0029 (`docs/adr/0029-nrlmsise00-and-space-weather.md`) pins CelesTrak's `SW-All.txt` as the dataset
 `space_weather`. Add its entry to `crates/apsis-io/datasets.toml`, keeping the file's order (alphabetical by
 table name if that is the file's order, else at the end), with exactly the keys and values of the
 `[space_weather]` table in the ADR's TOML block (url, version, retrieved, valid_from, valid_to, sha256,
 size_bytes, licence). Nothing reads it yet: the reader is a later task.
+
+In `crates/apsis-io/src/dataset.rs` change only the unit test that lists the pinned datasets
+(`manifest_parses_with_the_six_pinned_datasets`): add `space_weather` to its expected keys and bring its name
+and any count up to date. No other change to that file.
 
 Then run `cargo xtask fetch` and `cargo xtask verify`. In your report give: the path the file was fetched to,
 its SHA-256 as `sha256sum` prints it (it must equal the entry's) and its size in bytes; and the first data
