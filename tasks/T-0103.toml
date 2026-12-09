@@ -1,0 +1,50 @@
+title = "Tests for state events from the command line"
+agent = "test-author"
+owns = [
+  "apps/apsis-cli/tests/events.rs",
+  "apps/apsis-cli/tests/replay.rs",
+  "apps/apsis-cli/tests/slice.rs",
+  "apps/apsis-cli/tests/scenarios.rs",
+]
+max_lines = 330
+goal = """
+Write the tests that define correct for the command-line part of ADR 0024
+(`docs/adr/0024-state-events-and-mass-in-output.md`: read all of it; the Decision's sentences from "`apsis run`
+always writes `<stem>.events.csv`" to its end are the specification, to the letter), which task T-0104
+implements in `apps/apsis-cli/src/lib.rs`. `apsis_cli::execute` keeps its signature (the stub
+`tasks/T-0104.stub/apps/apsis-cli/src/lib.rs` only lets the tests compile; `cargo xtask verify` compiles and
+lints against it and the tests cannot run until T-0104 exists). Everything the CLI needs exists: a scenario's
+optional `detectors` list gives `Scenario::detectors` and `Physics::detectors` (names), `Run::events()` after
+each `next_sample` call including the one that returns `None` (ADR 0021), and
+`apsis_io::trajectory::{write_events_csv, read_events_csv}`. Read ADRs 0021 and 0022,
+`apps/apsis-cli/tests/{replay,slice}.rs` (helpers, distinct stems per test, files under `target/`, the
+`#[ignore = "dataset: de440s"]` pattern), `crates/apsis-io/tests/{detectors,events}.rs` and
+`scenarios/geo-pair.toml`.
+
+New tests go in a new file `apps/apsis-cli/tests/events.rs` (with a `//!` line). In the other three files
+change only what the new behaviour forces (a run now leaves one more file, `<stem>.events.csv`, and replay
+prints one more line), and list every changed assertion in your report; no existing intent may be dropped.
+Fixtures: `scenarios/leo-24h.toml` has no ephemeris, so no detectors: its events file is the two header lines.
+For eclipses use an edited copy of `scenarios/geo-pair.toml` under `target/`, moved to 2025-03-18T12:00 UTC
+with the ADR's two detectors (umbra and penumbra of body 399), keeping its maneuver and burn at their offsets;
+the ADR's prototype got 56 events over the full run at 300 s output and resumed mid-burn from `<stem>.435.snp`
+with 12 events kept (use a shorter run if it still has at least one entry and one exit per detector and
+spacecraft before and after the snapshot; derive expectations from the library, not from those counts).
+References: for content, the same scenario run through the library (`Run::new(plan, &forces, &detectors)`,
+collecting `events()` after every call) and written with `write_events_csv`: the CLI's file must equal those
+bytes; for resume and replay, the uninterrupted CLI run, byte for byte.
+Lead decisions where the ADR is silent: the stdout of `apsis run` is unchanged; `apsis replay` prints the
+events line after the trajectory lines; replay reads and compares the events file even when the scenario has
+no detectors; a missing events file is an error (exit 1) for `--from` and for `replay`, before anything is
+written. A commit may add at most 300 Rust lines.
+"""
+accept = [
+  "always written: a leo-24h run leaves `<stem>.events.csv` holding exactly the two header lines, for --out .csv and .bin alike (the events file is CSV in both); stdout is unchanged",
+  "content (ignored without data): the eclipse scenario's events file equals, byte for byte, the library's events written with write_events_csv, spacecraft and detector names from the scenario, with at least one entry and one exit per detector and spacecraft; the trajectory files equal those of the same scenario without detectors",
+  "snapshots (ignored without data): with --snapshot-every the final events file and trajectories are byte-identical to the run without the flag",
+  "resume (ignored without data): from a snapshot taken mid-burn with events before and after it, a second process with --from leaves the events file and every trajectory byte-identical to the whole run's, CSV and binary; also when the record's events file was first cut to the events at or before sample k - 1's epoch, and when it holds the whole run's events",
+  "replay: `identical <stem>.events.csv <N> events` is printed after the trajectory lines (N = 0 for leo-24h), with and without --from, and no file is modified; (ignored without data) after one field of event i is changed in the record, replay exits 1 with `<stem>.events.csv differs from event <i>` on stderr; a record with one event fewer or one more counts from the shorter length",
+  "refusals, exit 1 and no file changed: --from when `<stem>.events.csv` is missing; replay when it is missing; --from with a scenario whose detector is renamed or re-shadowed (ignored without data; the snapshot digest refuses it)",
+  "every existing test in replay.rs, slice.rs and scenarios.rs passes with only the forced changes (file counts, the extra replay line)",
+  "cargo xtask verify passes on task/T-0103",
+]
