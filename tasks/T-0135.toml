@@ -11,8 +11,8 @@ owns = [
 max_lines = 50
 goal = """
 ADR 0028 (`docs/adr/0028-solar-radiation-pressure.md`) puts what a spacecraft presents to sunlight in its
-configuration, beside `drag`. Make exactly this change, with no behaviour beyond it (commit c0f8a3a-style
-precedent: `git log --grep "carry the drag area"` shows the same change for drag):
+configuration, beside `drag`. Make exactly this change, with no behaviour beyond it (the same change was made for drag:
+`git log --grep "carry the drag area"` shows it):
 1. `crates/apsis-sim/src/world.rs`: `SpacecraftConfig` gains a last field
    `/// What the spacecraft presents to sunlight; `None` when no radiation pressure acts on it (ADR 0028).`
    `pub radiation: Option<apsis_core::radiation::RadiationArea>,` (import the type as the file imports
