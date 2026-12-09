@@ -217,3 +217,117 @@ fn a_root_at_a_maneuver_epoch_is_reported_once_with_the_state_before_it_and_a_ve
         assert!((sample.velocity - e.state.velocity).norm() > 900.0, "{at}: the sample holds it");
     }
 }
+
+/// P1 of ADR 0021 with time-only detectors: a 0 m/s maneuver off the grid on spacecraft 0 (a segment restart)
+/// and an end off the grid; 16 roots, one at the maneuver's epoch and two in the tail.
+fn p1() -> (Plan, impl Fn() -> Dets) {
+    let zero = impulse(secs(457.0) + 123_456_789 * Unit::Nanosecond, [0.0; 3], Axes::Inertial);
+    let root = (zero.epoch - start()).to_seconds();
+    let plan = plan(&three()[..2], secs(14_390.0), vec![Event::Maneuver(SpacecraftId(0), zero)]);
+    let dets = move || {
+        let first = [(0, root, true), (1, 5000.5, false), (2, 14_350.5, true), (3, 14_390.0, true)];
+        let mut d = lists([&first, &[(4, root, false), (5, 9000.0, true)]]);
+        d[1].extend((0..10).map(|k| cross(10 + k, 1000.25 + 1400.5 * f64::from(k), k % 2 == 0)));
+        d
+    };
+    (plan, dets)
+}
+
+#[test]
+fn resume_from_the_checkpoint_after_every_call_gives_the_same_samples_and_events() {
+    let (p, dets) = p1();
+    let want = drive(p.clone(), MU, &dets(), None);
+    assert_eq!(all_events(&want).len(), 16, "none missing in the straight run");
+    for (k, cp) in want.checkpoints.iter().take(want.calls.len()).enumerate() {
+        let rest = drive(p.clone(), MU, &dets(), Some(cp.clone()));
+        assert_eq!(rest.calls, want.calls[k..], "resumed before call {k}");
+        assert_eq!((&rest.checkpoints[1..], &rest.end), (&want.checkpoints[k + 1..], &want.end));
+    }
+}
+
+#[test]
+fn resume_under_other_detectors_reports_only_events_after_the_checkpoint() {
+    let other = || {
+        lists([
+            &[(20, 100.5, true), (21, 7000.25, false), (22, 14_000.5, true)],
+            &[(23, 3000.0, true)],
+        ])
+    };
+    let (p, dets) = p1();
+    let (first, want) = (drive(p.clone(), MU, &dets(), None), drive(p.clone(), MU, &other(), None));
+    assert_eq!(all_events(&want).len(), 4);
+    for k in [0, 1, 60, 61, 120, 240] {
+        let rest = drive(p.clone(), MU, &other(), Some(first.checkpoints[k].clone()));
+        assert_eq!(rest.calls, want.calls[k..], "resumed before call {k}");
+    }
+}
+
+#[test]
+fn detectors_that_are_not_one_list_per_spacecraft_are_an_invalid_plan() {
+    let (p, f) = (plan(&three(), secs(120.0), vec![]), forces(3, MU));
+    let cp = Run::new(p.clone(), &f, &[]).expect("valid plan").checkpoint();
+    for n in [1, 2, 4] {
+        let dets: Dets = (0..n).map(|_| vec![]).collect();
+        let (new, resumed) =
+            (Run::new(p.clone(), &f, &dets), Run::resume(p.clone(), &f, &dets, cp.clone()));
+        assert_eq!(
+            [new.err(), resumed.err()],
+            [Some(RunError::InvalidPlan), Some(RunError::InvalidPlan)]
+        );
+    }
+    assert!(Run::new(p, &f, &(0..3).map(|_| vec![]).collect::<Dets>()).is_ok());
+}
+
+const EVENTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../apsis-core/tests/data/eclipse_events.csv"
+));
+
+/// Exit (`true`, rising) or entry (`false`) and time, s after the epoch, of `shadow` for `case`, apparent Sun.
+fn fixture(case: &str, shadow: &str) -> Vec<(bool, f64)> {
+    let key = format!("{case},apparent,{shadow},");
+    let rows = EVENTS.lines().filter_map(|l| l.strip_prefix(&key)?.split_once(','));
+    rows.map(|(edge, t)| (edge == "exit", t.parse().expect("number"))).collect()
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn leo_and_geo_eclipses_in_one_run_match_gfoclt_and_leave_the_samples_unchanged() {
+    let var =
+        |d| env::var(format!("APSIS_DATASET_{d}")).expect("dataset unset: run through the gate");
+    let [spk, gm, pck] = ["DE440S", "GM_DE440", "PCK00011"].map(var);
+    let loaded = Ephemeris::load(&[Path::new(&spk)], Path::new(&gm), Path::new(&pck));
+    let e = Arc::new(loaded.expect("kernels load"));
+    let (epoch, frame) =
+        (Epoch::from_et_seconds(795_700_800.0), FrameId { centre: 399, orientation: 1 });
+    let at = |y: [f64; 6]| {
+        let v = |r: std::ops::Range<usize>| Vector3::from_column_slice(&y[r]);
+        State { epoch, frame, position: v(0..3), velocity: v(3..6) }
+    };
+    let p = plan(&[at(LEO), at(GEO)], 24 * Unit::Hour, vec![]);
+    let shadows = || [Shadow::Umbra, Shadow::Penumbra].into_iter().zip(0..);
+    let eclipse = |s| Box::new(Eclipse::new(e.clone(), 399, s).expect("radius known"));
+    let dets: Dets = (0..2)
+        .map(|_| shadows().map(|(s, id)| Detector { id, function: eclipse(s) }).collect())
+        .collect();
+    let mu = e.gm(399).expect("GM");
+    let (with, without) = (drive(p.clone(), mu, &dets, None), drive(p, mu, &[], None));
+    assert_eq!(samples(&with), samples(&without));
+    for (sc, case) in ["leo", "geo"].into_iter().enumerate() {
+        for ((_, id), shadow) in shadows().zip(["umbra", "penumbra"]) {
+            let mine = |e: &&StateEvent| (e.spacecraft.0 as usize, e.detector) == (sc, id);
+            let got: Vec<_> = all_events(&with).into_iter().filter(mine).collect();
+            let want = fixture(case, shadow);
+            assert_eq!(got.len(), want.len(), "{case} {shadow}");
+            for (g, (rising, time)) in got.iter().zip(&want) {
+                // The event epoch is up to 1 ns below the root, far inside the tolerance.
+                let found = (g.state.epoch - epoch).to_seconds();
+                assert_eq!(g.rising, *rising, "{case} {shadow} at {time}");
+                assert!(
+                    (found - time).abs() < ECLIPSE_TOL,
+                    "{case} {shadow}: {found}, gfoclt {time}"
+                );
+            }
+        }
+    }
+}
