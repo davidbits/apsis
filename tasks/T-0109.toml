@@ -1,0 +1,49 @@
+title = "Cross-check a multi-day LEO arc against Orekit"
+agent = "test-author"
+owns = [
+  "crates/apsis-io/tests/orekit_arc.rs",
+  "crates/apsis-io/tests/data/orekit_arc.py",
+  "crates/apsis-io/tests/data/orekit_arc_*.csv",
+]
+max_lines = 160
+goal = """
+The Phase 3 milestone (`docs/plan.md`) is that high-fidelity Earth-orbit propagation matches GMAT or Orekit
+over multi-day arcs within a stated tolerance; so far only accelerations were compared with Orekit (ADR 0025).
+Write the test that compares a whole propagated arc: an Apsis run against an Orekit 13.1.9 numerical
+propagation of the same orbit under the same forces. No model changes: this task adds a test, a committed
+generator and its fixture; it is validated by `numerics-validator` and merges alone.
+
+The arc: the orbit and epoch of `scenarios/leo-gravity.toml` (read it; a = 6878 km, e = 0.01, i = 51.6 deg,
+2025-06-01T12:00 UTC, J2000 axes, Earth-centred), 3 days, in two force sets, each its own fixture
+`crates/apsis-io/tests/data/orekit_arc_<set>.csv` (ET seconds and state in m and m/s at 600 s spacing):
+`field`: Earth point mass plus the EGM2008 field to 20 x 20, nothing else; `full`: the same plus Sun and Moon
+point masses. Build the Apsis side from scenario text in the test (as `crates/apsis-io/tests/gravity.rs`
+does; no detectors, DOP853 at rtol = atol = 1e-12), with the datasets `de440s`, `gm_de440`, `pck00011`,
+`earth_bpc` and `egm2008` (`#[ignore]` pattern of that file).
+
+The Orekit side is the work: make its model equal Apsis's, term by term, and state each choice in the
+generator: the same EGM2008 coefficients (tide-free, no tides added), the central GM Apsis uses (the DE440
+value from `Ephemeris::gm(399)`, not EGM2008's), the same reference radius for the field, inertial frame
+EME2000 against Apsis's J2000 (say what the frame bias is and whether you removed it), the Earth-fixed frame
+(Orekit's ITRF from IERS EOP against Apsis's ITRF93 from the pinned BPC: ADR 0023 measured 8.2 mas between
+the two rotations; use the closest Orekit option and say which EOP it used), time scale (TDB or TT against
+ET), and for `full` the Sun and Moon positions and GMs (Orekit's own DE ephemeris files if its data set has
+them, and which DE). Orekit 13.1.9 ran under `/home/davidyoung/claude-scratch/apsis-T-0093/` (`venv`,
+`ref/orekit_ref.py`): reuse that environment; work under `/home/davidyoung/claude-scratch/apsis-T-0109/`,
+never `/tmp`. Commit the generator as `tests/data/orekit_arc.py` with how to run it.
+
+This is a measurement before it is a test. Report the position difference at the end and its largest value
+over the arc, split into radial, along-track and cross-track, for both sets, and explain the dominant term
+from the model differences you could not remove (the 8.2 mas rotation is about 0.27 m at this radius and
+moves the field; a GM difference grows along-track linearly). Then set the test's tolerance at a stated
+margin over what you measured and explained. If the difference is larger than 10 m at 3 days in either set
+and you cannot attribute it, do not write a loose tolerance: report `BLOCKED` with the numbers and the
+decomposition, since that would be a finding about a model.
+"""
+accept = [
+  "tests/data/orekit_arc.py regenerates both fixtures and states every model choice named in the goal; the fixtures carry the tool version, the command and the dataset hashes in a header comment",
+  "the test compares the Apsis run with each fixture at every fixture epoch, position and velocity, with tolerances derived in comments from the measured differences and their attributed causes",
+  "the report gives, for both sets, the end and largest position differences in radial, along-track and cross-track components, and the attribution",
+  "the test fails if the gravity field is dropped from the Apsis side and if the field is rotated with the transposed matrix (state how you checked, by hand probes on a scratch copy or by the size of the effect against the tolerance)",
+  "cargo xtask verify passes on task/T-0109",
+]
