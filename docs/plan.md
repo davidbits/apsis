@@ -346,6 +346,14 @@ The lead keeps this file current: update it after every merge.
   failure after a successful open).
 - T-0108: `scenarios/leo-gravity.toml`: 3-day LEO, 20 x 20 field, Sun and Moon, umbra and penumbra
   detectors; 4321 samples and 182 events through the binary.
+- T-0107: ADR 0026 ground stations and access. A station is a WGS 84 point and a minimum elevation;
+  `Access` is an event function (geometric elevation minus the mask, no light time, no refraction,
+  `max_check` 60 s); scenario `stations` and `{ access = { station } }` detectors; `DetectorTerm { name,
+  kind }` so snapshot `VERSION` 3; line of sight between spacecraft deferred to its first consumer (a
+  detector sees one track); ground tracks stay with consumers (`transform` then `geodetic`). Prototype
+  against CSPICE `gfposc`: 7 of 7 passes, starts and ends within 1.1e-7 s. Left out by decision: light time
+  (6.4 to 7.7 ms per boundary at LEO, sign by link direction) and refraction (2.0 to 3.4 s; equal to a lower
+  geometric mask).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -353,7 +361,11 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0107 (architect): ADR 0026 ground stations, access windows and ground tracks.
+- T-0110 (test-author), then T-0111 (numerics-engineer): `apsis_core::access` (`Station`, `Access`) and
+  `Geodetic::itrf93` (ADR 0026) against CSPICE `georec` and `gfposc`; validate with `numerics-validator`.
+  Then to write: `stations` and the `access` detector in the scenario, `DetectorTerm { name, kind }`,
+  snapshot `VERSION` 3 (apsis-io `scenario.rs`, apsis-sim `snapshot.rs`), and a shipped scenario with a
+  station.
 - T-0109 (test-author; validate with `numerics-validator`): a 3-day LEO arc against an Orekit 13.1.9
   propagation, field only and with Sun and Moon (the Phase 3 milestone check for what exists so far).
 - To write: a benchmark line for the gravity field in `docs/benchmarks.md`.
@@ -481,8 +493,9 @@ checkpoint.
 
 - [x] Earth orientation: ITRF93 from NAIF's combined Earth BPC, pinned in the manifest (ADR 0023; T-0087 to
       T-0089). No UT1 in Phase 3. Reference: CSPICE frame transformations.
-- [ ] Ground tracks, line of sight and ground-station access windows, after Earth orientation (moved from
-      Phase 2). Reference: Orekit access intervals, or CSPICE where Orekit is not usable.
+- [ ] Ground-station access windows (ADR 0026; in progress T-0110, T-0111). Ground tracks: by decision left
+      to consumers through `transform` and `geodetic` (T-0089, tested against CSPICE). Line of sight between
+      spacecraft: deferred by ADR 0026 to its first consumer. Reference: CSPICE `gfposc`.
 - [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
       (ADR 0025; T-0098 to T-0100, T-0105, T-0106, T-0108; open: a benchmark, the Orekit arc T-0109).
       Reference: EGM reference cases; GMAT or Orekit.
