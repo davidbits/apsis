@@ -464,6 +464,9 @@ The lead keeps this file current: update it after every merge.
   (ADR 0003: ET inside; `end - start` was 27 s short). Decision: no tolerance at slot boundaries; the slot
   is the UTC time of day exactly. Lesson: an epoch built by adding elapsed time to a UTC midnight is not on
   a UTC boundary (4.8 us off): build test epochs from UTC labels.
+- T-0142, T-0143: station `mask_deg` and `availability_utc` in the scenario (exactly one of
+  `min_elevation_deg` and `mask_deg`; a strict private pair type, since serde's pair accepts a third TOML
+  item); snapshot `VERSION` 6. Events equal a hand-built `Access` run bit for bit.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -473,8 +476,8 @@ extended-precision reference on the pinned DE440 kernel.
 
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
-- Station masks: T-0142 (tests), then T-0143 (implementer): scenario keys `mask_deg` and
-  `availability_utc`, snapshot `VERSION` 6; then a shipped scenario.
+- Station masks: library and scenario keys merged; T-0146 (mechanic) `scenarios/leo-stations.toml`; then
+  it is complete.
 - NRLMSISE-00 (ADR 0029: `nrlmsise00` =0.2.0, a new crate with one author, guarded by the pin and the 17
   published cases; `space_weather` usable to 2026-10-25, later epochs need constants or a re-pin). Merged:
   the dataset, the fixtures, the reader. Now T-0145 (test-author): fixtures for the model (published
@@ -488,7 +491,7 @@ extended-precision reference on the pinned DE440 kernel.
   list per spacecraft; names are not digested; one `VERSION` bump. To build after the mask and NRLMSISE-00
   keys: (1) mechanic or implementer: `Plan` loses `integrator`, `SpacecraftConfig` gains it, call sites;
   (2) the scenario pair.
-- `scenario.rs` order: mask keys (T-0143, `VERSION` 6), NRLMSISE-00 keys (7), fidelity profiles (8). One open task at a time owns it.
+- `scenario.rs` order: NRLMSISE-00 keys (`VERSION` 7), fidelity profiles (8). Free now. One open task at a time owns it.
 - Lesson: reference-test tasks against Orekit (generator, fixtures and tests in one) overran the 60-turn
   limit twice (T-0118, T-0121): split the generator and fixtures from the tests next time.
 - To write, to complete Phase 3 (the user's instruction: finish Phase 3 in full, start no later phase,
