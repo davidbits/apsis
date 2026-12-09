@@ -4,7 +4,7 @@ use anyhow::Context;
 use apsis_core::frame::FrameId;
 use apsis_io::{scenario, trajectory};
 use apsis_sim::run::{Run, StateEvent};
-use hifitime::Epoch;
+use hifitime::{Epoch, Unit};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{ffi::OsString, fs, path::Path, path::PathBuf, process::Command};
 
@@ -113,6 +113,7 @@ struct Season {
     bare: PathBuf,
     /// Every `Run::events()` after every `next_sample` call, in delivery order.
     events: Vec<StateEvent>,
+    samples: usize,
     /// The epoch of sample k - 1, k the snapshot's.
     cut: Epoch,
 }
@@ -139,7 +140,7 @@ fn season(name: &str) -> anyhow::Result<Season> {
     };
     // Entry and exit of both detectors on both spacecraft: 8 keys on each side of the snapshot.
     assert_eq!((keys(&|t| t <= cut).len(), keys(&|t| t > cut).len()), (8, 8));
-    Ok(Season { scenario, bare, events, cut })
+    Ok(Season { scenario, bare, events, samples: epochs.len(), cut })
 }
 
 fn assert_same_files(got: &Path, want: &Path, label: &str) {
@@ -248,6 +249,68 @@ fn snapshots_change_nothing_and_a_second_process_resumes_mid_burn_byte_identical
             assert_eq!(o.status.code(), Some(0), "{ext} {kept}");
             assert_same_files(&out, &want, &format!("{ext} {kept}"));
         }
+    }
+    Ok(())
+}
+
+type Edit = fn(&mut StateEvent);
+const FIELDS: [(&str, Edit); 6] = [
+    ("epoch", |e| e.state.epoch += Unit::Nanosecond),
+    ("spacecraft", |e| e.spacecraft.0 ^= 1),
+    ("detector", |e| e.detector ^= 1),
+    ("rising", |e| e.rising = !e.rising),
+    ("x", |e| e.state.position.x = f64::from_bits(e.state.position.x.to_bits() + 1)),
+    ("vz", |e| e.state.velocity.z = f64::from_bits(e.state.velocity.z.to_bits() + 1)),
+];
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn replay_reports_the_first_changed_event_and_counts_a_length_difference_from_the_shorter()
+-> anyhow::Result<()> {
+    let s = season("ev_replay")?;
+    let (out, n) = (record("ev_replay_run", "csv"), s.events.len());
+    run(&s.scenario, &out, &["--snapshot-every", EVERY])?;
+    let snap = snapshot(&out);
+    for from in [None, Some(&snap)] {
+        assert_replays(&s.scenario, &out, from.map(PathBuf::as_path), &SPACECRAFT, [s.samples, n]);
+    }
+    let more = [&s.events[..], &s.events[n - 1..]].concat();
+    let mut cases = vec![("fewer", s.events[..n - 1].to_vec(), n - 1), ("more", more, n)];
+    for (field, edit) in FIELDS {
+        let mut changed = s.events.clone();
+        edit(&mut changed[n / 3]);
+        edit(&mut changed[n - 1]);
+        cases.push((field, changed, n / 3));
+    }
+    for (label, changed, first) in cases {
+        fs::write(events(&out), encode(&changed))?;
+        let before = files(parent(&out));
+        for from in [None, Some(&snap)] {
+            let o = cli(&replay_words(&s.scenario, &out, from.map(PathBuf::as_path)));
+            let want = format!("{} differs from event {first}", events(&out).display());
+            assert_eq!(o.status.code(), Some(1), "{label} {from:?}");
+            assert!(String::from_utf8(o.stderr)?.contains(&want), "{label} {from:?}");
+            assert!(files(parent(&out)) == before, "{label} {from:?}: replay wrote");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn from_is_refused_for_a_renamed_or_re_shadowed_detector() -> anyhow::Result<()> {
+    let s = season("ev_digest")?;
+    let out = record("ev_digest_run", "csv");
+    run(&s.scenario, &out, &["--snapshot-every", EVERY])?;
+    let snap = snapshot(&out);
+    let cases = [
+        ("renamed", ("name = \"umbra\"", "name = \"umbra2\"")),
+        ("re-shadowed", ("shadow = \"umbra\"", "shadow = \"penumbra\"")),
+    ];
+    for (label, edit) in cases {
+        let changed = edited(&s.scenario, &[edit], &parent(&out).join(format!("{label}.toml")))?;
+        let words = ["run", text(&changed), "--out", text(&out), "--from", text(&snap)];
+        assert_refused(parent(&out), &words, label);
     }
     Ok(())
 }
