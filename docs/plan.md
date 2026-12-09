@@ -478,6 +478,14 @@ The lead keeps this file current: update it after every merge.
   and 16 on the pinned record (5e-8); validator VALID. No fixture sits on a height where the model steps
   (160, 200, 240, 250, 300, 320, 450 km: 2.8e-4 at 300 km). Longitude and solar time enter only through
   sines and cosines, so their range does not matter.
+- T-0152: the dataset `mar099s` pinned (ADR 0032's hash and size).
+- T-0156: Orekit fixtures for the milestone arc, `orekit_arc_{srp,drag,all}.csv` (the generator still gives
+  `field` and `full` byte for byte). Effect at the end against the same orbit without the force: srp 104 m
+  (3 d), drag 140 km (300 km, 1 d, constant activity), all 447 km (400 km, 3 d, the record through the
+  2024-05 storm; SRP alone 64 m). Orekit differs only by ITRF against ITRF93 (density 3.9e-8, air velocity
+  4.7e-10); its own error is 3 mm. The 300 km orbit crosses the model's 300 km step each revolution; Orekit
+  needed a minimum step of 1e-6 s at the record's 3 h steps. The Rust tests follow the NRLMSISE-00 keys:
+  notes in `/home/davidyoung/claude-scratch/apsis-lead/T-0156-report.txt`.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
