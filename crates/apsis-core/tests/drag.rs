@@ -292,6 +292,18 @@ fn drag_is_nan_outside_the_earth_kernels_coverage() {
     );
 }
 
+#[test]
+#[ignore = "datasets: de440s, gm_de440, pck00011, earth_bpc"]
+fn drag_is_nan_without_panicking_at_a_non_finite_time() {
+    let e = ephemeris();
+    let (et, y, mass, cd, area, _, _) = cases().remove(0);
+    for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut a = Vector3::new(1e-5, 0.0, 0.0);
+        drag(&e, cd, area).accelerate(&segment(et, mass), t, &y, &mut a);
+        assert!(a.iter().all(|c| c.is_nan()), "t {t}: {a:?}");
+    }
+}
+
 /// Semi-major axis, m, from the vis-viva energy.
 fn semi_major_axis(y: &Vector6<f64>, gm: f64) -> f64 {
     1.0 / (2.0 / y.fixed_rows::<3>(0).norm() - y.fixed_rows::<3>(3).norm_squared() / gm)
