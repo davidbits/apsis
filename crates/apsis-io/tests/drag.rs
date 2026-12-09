@@ -5,7 +5,7 @@
 
 use apsis_core::atmosphere::{Drag, DragArea, Exponential};
 use apsis_core::ephemeris::Ephemeris;
-use apsis_core::force::{ForceModel, PointMass};
+use apsis_core::force::{ForceModel, PointMass, ThirdBody};
 use apsis_io::dataset::{locate, manifest};
 use apsis_io::scenario::{AtmosphereModel, ForceTerm, Format, Scenario, ScenarioError, parse};
 use apsis_sim::run::{Plan, Run};
@@ -308,4 +308,26 @@ fn drag_across_a_finite_burn_uses_the_falling_mass_and_equals_the_hand_built_run
     // 200 N at isp 300 s burns 200 / (9.80665 * 300) * 600 = 40.8 kg of the 100 kg.
     let propellant = run.last().unwrap().spacecraft[0].propellant_mass;
     assert!((59.0..60.0).contains(&propellant), "{propellant}");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn drag_keeps_its_place_in_the_force_list_of_the_run() {
+    let forces = format!("[{DRAG}, \"point_mass\", {{ third_body = 301 }}]");
+    let s = ok(&text(&forces, &[craft("a", KEYS)]));
+    let e = ephemeris();
+    let area = DragArea { coefficient: 2.2, area: 10.0 };
+    let by_order = |drag_at: usize| {
+        let mut list: Vec<Box<dyn ForceModel>> = vec![
+            Box::new(PointMass { mu: e.gm(399).expect("gm") }),
+            Box::new(ThirdBody::new(e.clone(), 301).expect("moon")),
+        ];
+        list.insert(drag_at, Box::new(Drag::new(Arc::new(Exponential), e.clone(), area)));
+        samples(&s.plan, &[list])
+    };
+    let run = samples(&s.plan, &s.forces);
+    assert!(run.len() >= 36, "{} samples", run.len());
+    assert_eq!(run, by_order(0));
+    // Floating-point sums depend on the order of the terms: the test can fail.
+    assert_ne!(run, by_order(2));
 }
