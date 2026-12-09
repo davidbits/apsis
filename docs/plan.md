@@ -377,8 +377,8 @@ extended-precision reference on the pinned DE440 kernel.
 ## In progress
 
 - T-0112 (test-author), then T-0113 (implementer): `stations` and `{ access = { station } }` detectors in
-  the scenario, `DetectorTerm { name, kind }` (ADR 0026, scenario part). T-0114 (mechanic): snapshot
-  `VERSION` 3. Then to write: a shipped scenario with a station (and a CLI check of its events file).
+  the scenario, `DetectorTerm { name, kind }` (ADR 0026, scenario part). Snapshot `VERSION` 3 is merged
+  (T-0114: versions 1 and 2 refused by number). Then to write: a shipped scenario with a station (and a CLI check of its events file).
 - To write: a benchmark line for the gravity field in `docs/benchmarks.md`.
 
 ## Next
