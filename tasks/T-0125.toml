@@ -1,7 +1,7 @@
 title = "Tests for drag in the scenario"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/drag.rs"]
-max_lines = 300
+max_lines = 340
 goal = """
 Write the tests that define correct for the scenario part of ADR 0027
 (`docs/adr/0027-atmosphere-and-drag.md`: read all of it; its TOML example, its Refusals lines and the
