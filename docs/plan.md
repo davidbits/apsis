@@ -312,6 +312,7 @@ The lead keeps this file current: update it after every merge.
 - T-0096, T-0097: trajectory format version 2 (ADR 0024): `propellant_kg` as the last CSV column and an f64
   at byte 56 of 64-byte binary records; writers take and readers return `SpacecraftState`; version 1 files
   are refused. The CLI writes, resumes and replays it; replay's comparison includes the propellant.
+- T-0098: `egm2008` pinned in `datasets.toml` (252 MB, fetched and verified against the pin); six datasets.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -319,10 +320,8 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0098 (mechanic): pin `egm2008` (ICGEM `.gfc`, 252 MB) in the dataset manifest.
 - T-0099 (test-author), then T-0100 (numerics-engineer): `apsis_core::gravity` (`Harmonics`, `GravityField`;
-  ADR 0025) against Orekit and mpmath fixtures; validate with `numerics-validator`. T-0100 needs T-0098
-  merged. Then to write: `ForceTerm::GravityField` and `gravity_field` in the scenario's `forces` (apsis-io
+  ADR 0025) against Orekit and mpmath fixtures; validate with `numerics-validator`. Then to write: `ForceTerm::GravityField` and `gravity_field` in the scenario's `forces` (apsis-io
   `scenario.rs`; snapshot `VERSION` bump), and a scenario that uses it.
 - T-0101 (test-author), then T-0102 (implementer): the events CSV (`write_events_csv`, `read_events_csv`,
   `EVENTS_VERSION`, `TrajectoryError::UnknownName`; ADR 0024).
