@@ -278,12 +278,38 @@ fn resume_after_a_last_sample_on_the_end_delivers_the_none_call_and_counts_it_on
 fn resume_after_none_stays_at_the_end_and_delivers_nothing() {
     let dets = lists([&[(1, 100.5, true), (2, 190.5, true)], &[], &[]]);
     let p = plan(&three(), secs(200.0), vec![]);
-    let cp = drive(p.clone(), MU, &dets, None).checkpoints.pop().expect("a checkpoint");
+    let mut done = drive(p.clone(), MU, &dets, None);
+    let cp = done.checkpoints.pop().expect("a checkpoint");
     let f = forces(3, MU);
     let mut run = Run::resume(p, &f, &dets, cp.clone()).expect("valid checkpoint");
-    assert_eq!(run.checkpoint(), cp);
+    assert_eq!((run.checkpoint(), run.world().state()), (cp.clone(), &done.end));
     assert!(run.next_sample().expect("propagates").is_none() && run.events().is_empty());
     assert_eq!(run.checkpoint(), cp, "the counter does not grow");
+}
+
+#[test]
+fn the_none_call_advances_the_world_to_the_end_as_finish_does() {
+    // The burn (185 s to 195 s) ends between the last sample (180 s) and the end (200 s), where a maneuver acts.
+    let thrust = Thrust { force: [10.0, 400.0, -50.0].into(), isp: 300.0, axes: Axes::Rtn };
+    let burn = FiniteBurn { start: start() + secs(185.0), duration: secs(10.0), thrust };
+    let last = Event::Maneuver(SpacecraftId(0), impulse(secs(200.0), [0.0, 10.0, 0.0], Axes::Rtn));
+    let p = plan(&three(), secs(200.0), vec![Event::Burn(SpacecraftId(0), burn), last]);
+    let f = forces(3, MU);
+    let want = Run::new(p.clone(), &f, &[]).and_then(Run::finish).expect("valid plan");
+    let mut run = Run::new(p.clone(), &f, &[]).expect("valid plan");
+    while let Some(sample) = run.next_sample().expect("propagates").cloned() {
+        assert_eq!(run.world().state(), &sample);
+    }
+    let orbit = want.state().spacecraft[0];
+    assert!(
+        orbit.orbit.epoch == p.end && orbit.propellant_mass < 200.0,
+        "the end world has the burn"
+    );
+    assert_eq!(run.world().state(), want.state());
+    assert_eq!(run.checkpoint().world, *want.state());
+    let cp = run.checkpoint();
+    assert!(run.next_sample().expect("propagates").is_none());
+    assert_eq!((run.world().state(), run.checkpoint()), (want.state(), cp));
 }
 
 #[test]
