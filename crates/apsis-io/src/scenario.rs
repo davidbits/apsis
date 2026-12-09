@@ -530,13 +530,13 @@ fn harmonics(
     Ok(Some((term, h, Arc::clone(e))))
 }
 
-/// Each spacecraft's `DragArea` from its keys, checked against ADR 0027 with the file's one `drag` force; all `None` without it.
+/// Each spacecraft's `DragArea` from its keys, checked against ADR 0027 with the file's one `drag` force; none without it.
 fn drag_areas(
     f: &File,
     ephemeris: Option<&Arc<Ephemeris>>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
-) -> Res<Vec<Option<DragArea>>> {
+) -> Res<Vec<DragArea>> {
     let mut drags = (f.forces.iter().enumerate()).filter(|(_, x)| matches!(x, Force::Drag { .. }));
     let first = drags.next().map(|(i, _)| i);
     if let Some((j, _)) = drags.next() {
@@ -552,7 +552,7 @@ fn drag_areas(
                 return Err(invalid(key, "needs a drag force"));
             }
         }
-        return Ok(vec![None; f.spacecraft.len()]);
+        return Ok(vec![]);
     };
     let key = format!("forces[{i}]");
     // ITRF93 (3000) turns the atmosphere with the Earth; `build` refuses a missing ephemeris.
@@ -567,7 +567,7 @@ fn drag_areas(
                 ok.ok_or_else(|| invalid(key, "must be finite and positive"))
             };
             let (coefficient, area) = (need(ck, c)?, need(ak, a)?);
-            Ok(Some(DragArea { coefficient, area }))
+            Ok(DragArea { coefficient, area })
         })
         .collect()
 }
@@ -581,17 +581,19 @@ fn build(
     mu: Option<f64>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
-    drags: &[Option<DragArea>],
+    drags: &[DragArea],
 ) -> Res<Models> {
     let field = harmonics(f, ephemeris, frame, (start, end))?;
     let model = |n: usize, i, force| -> Res<(Box<dyn ForceModel>, ForceTerm)> {
         let key = format!("forces[{i}]");
         Ok(match (force, &ephemeris, &field) {
             (Force::Drag { model }, Some(e), _) => {
-                let area = drags[n].ok_or_else(|| invalid(key, "has no drag area"))?;
                 let AtmosphereModel::Exponential = model;
                 let atmosphere: Arc<dyn Atmosphere> = Arc::new(Exponential);
-                (Box::new(Drag::new(atmosphere, Arc::clone(e), area)), ForceTerm::Drag { model })
+                (
+                    Box::new(Drag::new(atmosphere, Arc::clone(e), drags[n])),
+                    ForceTerm::Drag { model },
+                )
             }
             (Force::PointMass, ..) => {
                 let mu = mu.ok_or_else(|| invalid(key, "the central body has no GM"))?;
@@ -739,7 +741,8 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
         .collect();
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
     for (n, s) in f.spacecraft.into_iter().enumerate() {
-        let (c, state, events) = spacecraft(s, n, &config, drags[n], (mu, frame, start, end))?;
+        let (c, state, events) =
+            spacecraft(s, n, &config, drags.get(n).copied(), (mu, frame, start, end))?;
         config.push(c);
         states.push(state);
         schedule.extend(events);
