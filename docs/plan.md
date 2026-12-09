@@ -337,6 +337,13 @@ The lead keeps this file current: update it after every merge.
   events file is an error for `--from` and `replay`; with `--from`, replay verifies only what comes after
   the snapshot (samples from k, events after the cut): an edit before it is not seen, a full replay sees it.
   **ADR 0024 is complete: the Phase 2 loose ends are closed.**
+- T-0105, T-0106: `gravity_field` in the scenario's `forces` (ADR 0025): `{ gravity_field = { degree, order
+  } }` beside `point_mass` for central body 399, from `egm2008` fixed to ITRF93; `ForceTerm::GravityField`
+  (last variant) and the dataset hash in `Physics`. A scenario's run equals the hand-built library run bit
+  for bit at 2 x 0 and 8 x 8. Lead decisions: `order` defaults to `degree`; no snapshot `VERSION` bump (the
+  ADR noted one: the new variant is last, so no existing digest changes); refusals at `forces[i]` or
+  `forces[i].gravity_field.<key>`. One accepted untested line: the `GravityError::Io` mapping (a read
+  failure after a successful open).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -345,9 +352,10 @@ extended-precision reference on the pinned DE440 kernel.
 ## In progress
 
 - T-0107 (architect): ADR 0026 ground stations, access windows and ground tracks.
-- T-0105 (test-author), then T-0106 (implementer): `gravity_field` in the scenario's `forces`,
-  `ForceTerm::GravityField` (ADR 0025, scenario part). Then to write: a shipped scenario that uses it
-  (`scenarios/`, with `apps/apsis-cli/tests/scenarios.rs`), and a benchmark line in `docs/benchmarks.md`.
+- T-0108 (mechanic): `scenarios/leo-gravity.toml` (20 x 20 field, Sun and Moon, eclipse detectors).
+- To write: a benchmark line for the gravity field in `docs/benchmarks.md`; a cross-check of a multi-day
+  LEO arc against Orekit (the Phase 3 milestone), now that Orekit 13.1.9 runs on this machine
+  (`/home/davidyoung/claude-scratch/apsis-T-0093/`).
 
 ## Next
 
@@ -475,7 +483,7 @@ checkpoint.
 - [ ] Ground tracks, line of sight and ground-station access windows, after Earth orientation (moved from
       Phase 2). Reference: Orekit access intervals, or CSPICE where Orekit is not usable.
 - [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
-      (ADR 0025; core model T-0098 to T-0100 done; open: the scenario key, a shipped scenario).
+      (ADR 0025; T-0098 to T-0100, T-0105, T-0106; open: a shipped scenario, a benchmark, the Orekit arc).
       Reference: EGM reference cases; GMAT or Orekit.
 - [ ] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion (F10.7,
       Ap). Reference: NRL reference outputs.
