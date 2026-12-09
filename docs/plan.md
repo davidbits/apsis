@@ -260,6 +260,13 @@ The lead keeps this file current: update it after every merge.
   the orbit at the last sample with propellant from the end). Side effect: when a sample falls in a segment's
   first step, a checkpoint's `step_start.h` is 0.0 instead of the first step size; old snapshots restore
   identically, `VERSION` stays 1. Not yet reachable from the scenario file or the CLI.
+- T-0083, T-0084: `apsis run --snapshot-every <s>` and `--from <stem>.<k>.snp`, and `apsis replay <scenario>
+  --record <stem>.<ext> [--from <snp>]` (ADR 0022). Output after a resume, also mid-burn in a second process,
+  is byte-identical to the uninterrupted run in CSV and binary; replay reports the first differing sample;
+  an edited mass or force list, a damaged snapshot and a short or missing record are refused. 53 mutants,
+  none missed. Worker's choices where the ADR is silent: `--speed` with `--from` paces from the first
+  resumed sample; with `--snapshot-every` as well, the next snapshot is the first interval multiple after the
+  last kept sample.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -269,8 +276,7 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
   records, checkpoint).
-- T-0083 (test-author), then T-0084 (implementer): `--snapshot-every`, `--from` and `apsis replay` in the
-  CLI per ADR 0022.
+Nothing is running: no open contract, no worktree.
 
 ## Next
 
@@ -385,9 +391,9 @@ solutions, in the gate.
 - [ ] Ground tracks, line of sight and ground-station access windows. Reference: Orekit access intervals.
 - [x] Scenario definitions for LEO, GEO, lunar and interplanetary cases; JSON alongside TOML (ADR 0020;
       T-0072 to T-0074).
-- [x] World-state snapshot and restore; versioned checkpoint format (ADR 0019; T-0066, T-0067). Open: a CLI
-      command to write and resume from one.
-- [ ] Replay of a recorded run. Reference: bit-identical output on one platform.
+- [x] World-state snapshot and restore; versioned checkpoint format (ADR 0019, 0022; T-0066, T-0067, T-0083,
+      T-0084).
+- [x] Replay of a recorded run (ADR 0022; T-0084). Reference: bit-identical output on one platform.
 - [x] Lambert targeting (ADRs 0014, 0017; T-0051, T-0052). Reference: published Lambert test cases (Vallado,
       Curtis, Battin, Der, GMAT) and the Kepler round trip.
 
