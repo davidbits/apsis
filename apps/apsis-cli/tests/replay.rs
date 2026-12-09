@@ -1,7 +1,7 @@
 //! Snapshot, resume and replay from the command line (ADR 0022): every output equals the uninterrupted run's, byte for byte.
 
-use apsis_io::trajectory;
-use apsis_sim::world::SpacecraftState as State;
+use apsis_io::{scenario, trajectory};
+use apsis_sim::{schedule::Event, world::SpacecraftState as State};
 use std::{collections::BTreeMap, ffi::OsString, fs, path::Path, path::PathBuf, process::Command};
 
 const SCENARIOS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios");
@@ -301,11 +301,17 @@ fn geo_pair_resumes_mid_burn_in_a_second_process_and_is_refused_without_the_moon
         for (n, w) in names.iter().zip(&want) {
             assert_eq!(&fs::read(named(&out, n))?, w, "{ext} {n}");
         }
-        // Sample 217 (130200 s) is mid-burn, sample 219 after it: 300 - mdot * 1200 s, mdot = 10 / (300 g0).
-        let track = read(&named(&out, "geo-a"));
-        assert!(track[217].propellant_mass < 299.0, "{ext}: mid-burn mass");
-        let burnt = 300.0 - 10.0 / (300.0 * 9.80665) * 1200.0;
-        assert!((track[219].propellant_mass - burnt).abs() < 1e-9, "{ext}: mass after the burn");
+        // Sample 217 (130200 s) is mid-burn: 300 - mdot (t - t_start), mdot = F / (isp g0), within 2 ulp of
+        // the 1800 kg total mass (ulp = 2^-52 * 1024), as slice.rs pins for every burn sample.
+        let loaded = scenario::load(&geo)?;
+        let Some(Event::Burn(_, burn)) =
+            loaded.plan.schedule.events().iter().copied().find(|e| matches!(e, Event::Burn(..)))
+        else {
+            anyhow::bail!("no burn")
+        };
+        let mid = read(&named(&out, "geo-a"))[217];
+        let closed = 300.0 - 10.0 / (300.0 * 9.80665) * (mid.orbit.epoch - burn.start).to_seconds();
+        assert!((mid.propellant_mass - closed).abs() <= 2.0 * f64::EPSILON * 1024.0, "{ext}");
         let replay = cli(&replay_words(&geo, &out, Some(&from)));
         let lines = names.map(|n| format!("identical {} 1009 samples\n", named(&out, n).display()));
         assert_eq!(String::from_utf8(replay.stdout)?, lines.concat(), "{ext}");
