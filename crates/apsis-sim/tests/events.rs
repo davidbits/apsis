@@ -264,6 +264,29 @@ fn resume_under_other_detectors_reports_only_events_after_the_checkpoint() {
 }
 
 #[test]
+fn resume_after_a_last_sample_on_the_end_delivers_the_none_call_and_counts_it_once() {
+    let dets = || lists([&[(1, 100.5, true), (2, 180.0, false)], &[], &[]]);
+    let p = plan(&three(), secs(180.0), vec![]);
+    let want = drive(p.clone(), MU, &dets(), None);
+    assert_eq!(want.calls.len(), 5, "samples at 0 to 180 s, then `None`");
+    let rest = drive(p, MU, &dets(), Some(want.checkpoints[4].clone()));
+    assert_eq!(rest.calls, want.calls[4..]);
+    assert_eq!(rest.checkpoints, want.checkpoints[4..]);
+}
+
+#[test]
+fn resume_after_none_stays_at_the_end_and_delivers_nothing() {
+    let dets = lists([&[(1, 100.5, true), (2, 190.5, true)], &[], &[]]);
+    let p = plan(&three(), secs(200.0), vec![]);
+    let cp = drive(p.clone(), MU, &dets, None).checkpoints.pop().expect("a checkpoint");
+    let f = forces(3, MU);
+    let mut run = Run::resume(p, &f, &dets, cp.clone()).expect("valid checkpoint");
+    assert_eq!(run.checkpoint(), cp);
+    assert!(run.next_sample().expect("propagates").is_none() && run.events().is_empty());
+    assert_eq!(run.checkpoint(), cp, "the counter does not grow");
+}
+
+#[test]
 fn detectors_that_are_not_one_list_per_spacecraft_are_an_invalid_plan() {
     let (p, f) = (plan(&three(), secs(120.0), vec![]), forces(3, MU));
     let cp = Run::new(p.clone(), &f, &[]).expect("valid plan").checkpoint();
