@@ -20,9 +20,8 @@ const TOL: f64 = 1e-5;
 
 fn ephemeris() -> Arc<Ephemeris> {
     let var =
-        |name| env::var(name).unwrap_or_else(|_| panic!("{name} is unset: run through the gate"));
-    let [spk, gm, pck] =
-        ["DE440S", "GM_DE440", "PCK00011"].map(|d| var(&format!("APSIS_DATASET_{d}")));
+        |d| env::var(format!("APSIS_DATASET_{d}")).expect("dataset unset: run through the gate");
+    let [spk, gm, pck] = ["DE440S", "GM_DE440", "PCK00011"].map(var);
     let kernels = Ephemeris::load(&[Path::new(&spk)], Path::new(&gm), Path::new(&pck));
     Arc::new(kernels.expect("kernels load"))
 }
