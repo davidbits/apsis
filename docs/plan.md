@@ -441,8 +441,12 @@ extended-precision reference on the pinned DE440 kernel.
 
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
-- T-0130 (architect): ADR 0029, NRLMSISE-00 and space-weather data. T-0131 (architect): ADR 0030, station
-  masks and availability.
+- T-0130 (architect): ADR 0029, NRLMSISE-00 and space-weather data.
+- ADR 0030 (T-0131, merged): station masks (azimuth table, linear, wrapping) and availability (UTC windows in
+  the detector's value: events are contacts). T-0132 (tests), then T-0133 (numerics-engineer): the
+  `apsis_core` part and the three call sites; stubs for `access.rs`, the bench and `scenario.rs`. Next task:
+  scenario keys `mask_deg` and `availability_utc`, with a snapshot `VERSION` bump (the number by merge order
+  against radiation pressure's: ADR 0028 says 5, the second to merge takes 6), then a shipped scenario.
 - `apsis_core::radiation`: T-0121 (tests, written; updating: arc tolerances from the amended ADR,
   GEO 0.1 mm and 1e-8 m/s, LEO 5 mm and 5e-6 m/s; `SolarRadiation::edges`) and T-0122 (model; its stub and
   goal need the edges and the merged `force.rs`). Then `solar_radiation` in the scenario,
