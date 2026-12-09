@@ -1,0 +1,60 @@
+title = "Fidelity profiles in the scenario"
+agent = "implementer"
+owns = [
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/tests/profiles.rs",
+  "crates/apsis-io/tests/{scenario,gravity,drag,radiation,detectors,masks,stations}.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/tests/snapshot.rs",
+  "scenarios/constellation-profiles.toml",
+]
+max_lines = 330
+goal = """
+Implement ADR 0031 (`docs/adr/0031-fidelity-profiles.md`: read all of it; it is the specification, with the
+keys, the refusals and their keys, and the public types) in `crates/apsis-io/src/scenario.rs`. Step 1 is
+merged (T-0151): `SpacecraftConfig` holds each spacecraft's `integrator`. This task adds the optional
+`profiles = [{ name, forces, integrator }]` array and a spacecraft's optional `profile`; the top-level
+`forces` and `integrator` are the profile `default`; each spacecraft's force models, area-key checks and
+integrator come from its resolved profile; `Physics::forces` becomes `Vec<Vec<ForceTerm>>`, one resolved
+list per spacecraft in id order; `Physics::datasets` lists a dataset when any resolved list uses it; profile
+names are not in `Physics` or the digest; an unused profile gets the force and integrator checks and nothing
+else. `snapshot::VERSION` goes from 7 to 8 (`crates/apsis-sim/src/snapshot.rs` and its pinned bytes, where
+only the version byte and the checksum may change since that fixture's plan has no `Physics`; if the digest
+bytes change too, say why) and `crates/apsis-sim/tests/snapshot.rs` asserts 8 and refuses 1 to 7.
+
+Existing tests that read `Physics.forces` or pin `Physics` as JSON (`crates/apsis-io/tests/{scenario,gravity,
+drag,radiation,detectors,masks,stations}.rs`): change only what the new shape forces (one list per
+spacecraft), no other expected value. Every shipped scenario parses unchanged and gives the same
+trajectories.
+
+New tests in `crates/apsis-io/tests/profiles.rs`, the reference being the same physics written out (ADR
+0031, Why): (a) for each shipped scenario that needs no dataset, and as data tests for those that do, the
+file against its copy with the top-level pair repeated as a profile named on every spacecraft: equal
+`Physics`, equal plan digest, samples equal bit for bit; (b) a mixed file (three spacecraft: `default`, a
+cheaper profile with another integrator, a profile with drag and its area keys): spacecraft i equals, bit
+for bit, the one-spacecraft file with its profile's pair at top level; (c) two files differing only in
+profile names or in the order of the `profiles` array: equal `Physics` and digests; (d) TOML and JSON forms
+parse to equal scenarios; (e) every refusal of the ADR at its exact key, including the area keys required
+or refused by the spacecraft's own resolved list and the checks an unused profile still gets; (f) the ADR's
+TOML example parses once the placeholders it leaves are filled.
+
+Ship `scenarios/constellation-profiles.toml`: a small LEO constellation (four spacecraft in two planes, one
+day) where one spacecraft uses a precise profile (gravity field degree 20, Sun, Moon, drag with the
+exponential atmosphere, DOP853 at 1e-12) and the others a survey profile (point mass and J2, DOPRI5 at
+1e-9), commented in the style of `scenarios/leo-gravity.toml`. The CLI test picks it up. Give in the report
+the run's stdout from the gate's binary (output under `/home/davidyoung/claude-scratch/apsis-T-0153/`,
+never `/tmp`).
+
+Run `cargo xtask mutants` once and give hand probes with the failing test for each: a spacecraft given
+`default`'s integrator whatever its profile; the area keys checked against `default`'s list; a profile name
+entering `Physics`; an unused profile's forces skipped; `datasets` taken from `default` only. If the 330
+lines do not hold, report the number; do not compress.
+"""
+accept = [
+  "the keys, refusals and types are ADR 0031's; every shipped scenario parses unchanged with unchanged trajectories",
+  "tests (a) to (f) exist and pass, data tests included; existing tests changed only for the new shape of Physics.forces",
+  "snapshot::VERSION is 8, versions 1 to 7 are refused, and the report explains the re-pinned bytes",
+  "scenarios/constellation-profiles.toml runs through the binary; the report gives its stdout",
+  "cargo xtask mutants prints its summary line; each survivor is explained; the hand probes each fail a named test",
+  "cargo xtask verify passes on task/T-0153",
+]
