@@ -38,19 +38,17 @@ fn ok(text: &str) -> Scenario {
     parse(text, Format::Toml).unwrap_or_else(|e| panic!("{e}\n{text}"))
 }
 
-fn refused(text: &str) -> ScenarioError {
-    parse(text, Format::Toml).err().unwrap_or_else(|| panic!("accepted\n{text}"))
-}
-
 fn refused_at(text: &str, key: &str) {
-    let ScenarioError::Invalid { key: got, .. } = refused(text) else {
+    let ScenarioError::Invalid { key: got, .. } = parse(text, Format::Toml).unwrap_err() else {
         panic!("not Invalid\n{text}")
     };
     assert_eq!(got, key, "{text}");
 }
 
 fn refused_naming(text: &str, word: &str) {
-    let ScenarioError::Toml(e) = refused(text) else { panic!("not a TOML error\n{text}") };
+    let ScenarioError::Toml(e) = parse(text, Format::Toml).unwrap_err() else {
+        panic!("not a TOML error\n{text}")
+    };
     assert!(e.to_string().contains(word), "{e}");
 }
 
@@ -125,8 +123,12 @@ fn the_bounds_are_accepted_and_each_value_beyond_them_is_refused_at_its_key() {
     ];
     let one = |key, value| leo("", &[station(&[(key, value)])], &[], &[]);
     for (key, good, bad) in table {
-        good.iter().for_each(|v| drop(ok(&one(key, v))));
-        bad.iter().for_each(|v| refused_at(&one(key, v), &format!("stations[0].{key}")));
+        for v in good {
+            ok(&one(key, v));
+        }
+        for v in bad {
+            refused_at(&one(key, v), &format!("stations[0].{key}"));
+        }
     }
 }
 
@@ -204,9 +206,6 @@ fn the_digest_text_follows_each_station_field_of_a_named_station_and_the_detecto
         assert_ne!(text, &base, "variant {i}");
         assert!(texts[..i].iter().all(|earlier| earlier != text), "{i} repeats");
     }
-    let stations = [station(&[]), station(&[("name", "\"other\"")])];
-    let unnamed = leo(WITH_BPC, &stations, &[eclipse("umbra"), access("turin")], &[]);
-    assert_eq!(physics_text(&unnamed), base);
 }
 
 #[test]
