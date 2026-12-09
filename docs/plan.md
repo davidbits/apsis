@@ -294,6 +294,12 @@ The lead keeps this file current: update it after every merge.
   A scenario's detectors deliver the same events bit for bit as hand-built ones. Refused at
   `detectors[i].eclipse.{ephemeris,body,name,shadow}`; a spacecraft named `events` is refused. The CLI
   still passes no detectors to the run.
+- T-0090, T-0091: propellant at each sample (ADR 0024): every sample's world carries
+  `(p0 - mdot dt).max(0.0)` from the segment start; `SpacecraftCheckpoint::propellant` (last field); snapshot
+  `VERSION` 2. Validated twice: the closed form, resume bit-identical, segment ends bit-identical to before.
+  Known: after a depletion stop the tank holds 0 to mdot x 1 ns (ADR 0016 truncates the stop to the
+  nanosecond), exactly 0 only when p/mdot is a whole nanosecond. Lesson: a hand probe that fails the fmt step
+  never reaches the tests; probes must be formatted first.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -301,13 +307,12 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0090 (test-author, reviewed), then T-0091 (implementer): propellant at each sample,
-  `SpacecraftCheckpoint::propellant`, snapshot `VERSION` 2 (ADR 0024, `apsis-sim` part); validate with
-  `numerics-validator`.
 - T-0093 (architect): ADR 0025 Earth gravity field (J2 to spherical harmonics, EGM2008).
-- To write after T-0091 (ADR 0024, in this order): trajectory version 2 and the events CSV
-  (apsis-io `trajectory.rs`, with the CLI call sites since `write_csv` changes its item type); the CLI
-  writing `<stem>.events.csv`, with `--from` and `replay` over it.
+- T-0096 (test-author), then T-0097 (implementer): trajectory format version 2 with `propellant_kg`, and
+  the CLI writing it (ADR 0024, trajectory part).
+- To write after T-0097 (ADR 0024, in this order): the events CSV (`write_events_csv`, `read_events_csv`,
+  `EVENTS_VERSION`, `TrajectoryError::UnknownName` in apsis-io `trajectory.rs`); then the CLI passing the
+  scenario's detectors to the run and writing `<stem>.events.csv`, with `--from` and `replay` over it.
 
 ## Next
 
