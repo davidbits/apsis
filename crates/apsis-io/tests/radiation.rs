@@ -3,13 +3,20 @@
 //!
 //! Tests that read datasets are `#[ignore]`d: the gate runs them when every dataset is cached.
 
+use apsis_core::atmosphere::{Drag, DragArea, Exponential};
 use apsis_core::ephemeris::Ephemeris;
-use apsis_core::radiation::RadiationArea;
+use apsis_core::event::{Eclipse, Shadow};
+use apsis_core::force::{ForceModel, PointMass, Segment, ThirdBody};
+use apsis_core::propagator::EventFunction;
+use apsis_core::radiation::{RadiationArea, SolarRadiation};
 use apsis_io::dataset::{locate, manifest};
-use apsis_io::scenario::{ForceTerm, Format, Scenario, ScenarioError, parse};
+use apsis_io::scenario::{AtmosphereModel, ForceTerm, Format, Scenario, ScenarioError, parse};
+use apsis_sim::run::{Plan, Run};
+use apsis_sim::world::WorldState;
 use std::sync::Arc;
 
 const SRP: &str = "\"solar_radiation\"";
+const DRAG: &str = "{ drag = { model = \"exponential\" } }";
 const KEYS: &str = "radiation_coefficient = 1.5\nradiation_area_m2 = 20.0";
 const POINT_MASS: &str = "[\"point_mass\"]";
 // Earth, Moon and Sun GM of gm_de440, m^3/s^2, as pinned in tests/gravity.rs and tests/scenario.rs.
@@ -92,6 +99,49 @@ fn radiations(s: &Scenario) -> Vec<Option<RadiationArea>> {
 
 fn area(coefficient: f64, area: f64) -> RadiationArea {
     RadiationArea { coefficient, area }
+}
+
+fn srp(e: &Arc<Ephemeris>, area: RadiationArea) -> Box<dyn ForceModel> {
+    Box::new(SolarRadiation::new(e.clone(), area).expect("radii known"))
+}
+
+fn samples(plan: &Plan, forces: &[Vec<Box<dyn ForceModel>>]) -> Vec<WorldState> {
+    let mut run = Run::new(plan.clone(), forces, &[]).expect("run starts");
+    std::iter::from_fn(|| run.next_sample().expect("steps").cloned()).collect()
+}
+
+/// `plan` run with a `PointMass` of `centre` and then the forces `extra` builds for spacecraft `i`.
+fn by_hand(
+    plan: &Plan,
+    centre: i32,
+    extra: impl Fn(&Arc<Ephemeris>, usize) -> Vec<Box<dyn ForceModel>>,
+) -> Vec<WorldState> {
+    let e = ephemeris();
+    let forces: Vec<_> = (0..plan.world.config().len())
+        .map(|i| {
+            let mut list: Vec<Box<dyn ForceModel>> =
+                vec![Box::new(PointMass { mu: e.gm(centre).expect("gm") })];
+            list.extend(extra(&e, i));
+            list
+        })
+        .collect();
+    samples(plan, &forces)
+}
+
+/// Two GEO spacecraft at -x of Earth, 500 kg dry and 100 kg propellant, `areas` m^2 facing the Sun (Cr 1.5), and
+/// `forces`, from 2025-03-18T12:00Z, 36 h: eclipse season, the Sun near +x, so they start in the umbra.
+fn geo(forces: &str, areas: &[f64]) -> String {
+    let head = replaced(HEAD, "2025-06-01T12:00:00Z", "2025-03-18T12:00:00Z");
+    let head = replaced(&head, "21600.0", "129600.0");
+    let craft = |i: usize, a: f64| {
+        format!(
+            "[[spacecraft]]\nname = \"g{i}\"\ndry_mass_kg = 500.0\npropellant_mass_kg = 100.0\n\
+             radiation_coefficient = 1.5\nradiation_area_m2 = {a:?}\n\
+             initial_state.cartesian = {{ position_m = [-42164137.0, 0.0, 0.0], velocity_m_s = [0.0, -3074.6599, 0.0] }}\n"
+        )
+    };
+    let crafts: String = areas.iter().enumerate().map(|(i, &a)| craft(i, a)).collect();
+    format!("{head}forces = {forces}\n{crafts}")
 }
 
 #[test]
@@ -238,4 +288,105 @@ fn an_unknown_force_name_is_the_formats_error_naming_it() {
         panic!("not a TOML error")
     };
     assert!(e.to_string().contains("solar_pressure"), "{e}");
+}
+
+/// Sign changes of the umbra and penumbra values of the Earth's shadow along the first spacecraft's samples.
+fn shadow_edges(e: &Arc<Ephemeris>, run: &[WorldState]) -> usize {
+    let inside: Vec<[bool; 2]> = run
+        .iter()
+        .map(|w| {
+            let o = w.spacecraft[0].orbit;
+            let s = Segment { epoch: o.epoch, frame: o.frame, mass: 600.0, thrust: None };
+            [Shadow::Penumbra, Shadow::Umbra].map(|shadow| {
+                Eclipse::new(e.clone(), 399, shadow).expect("radii").value(&s, 0.0, &o.to_vector())
+                    < 0.0
+            })
+        })
+        .collect();
+    inside.windows(2).map(|w| (0..2).filter(|&k| w[0][k] != w[1][k]).count()).sum()
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn two_geo_spacecraft_differing_in_area_run_as_the_hand_built_forces_across_the_shadow_edges() {
+    let s = ok(&geo(&format!("[\"point_mass\", {SRP}]"), &[2.0, 40.0]));
+    let run = samples(&s.plan, &s.forces);
+    assert_eq!(run.len(), 217);
+    let hand = by_hand(&s.plan, 399, |e, i| vec![srp(e, area(1.5, [2.0, 40.0][i]))]);
+    assert_eq!(run, hand);
+    // Starting in the umbra at -x, the first spacecraft leaves the umbra and then the penumbra within the
+    // first hour, re-enters both near +23 h and leaves both near +24.5 h: six edges, each ending a step.
+    assert_eq!(shadow_edges(&ephemeris(), &run), 6);
+    // The acceleration differs by 4.54e-6 N/m^2 * 1.5 * 38 m^2 / 600 kg = 4.3e-7 m/s^2 in light (1 au, Cr and
+    // L as in ADR 0028), over about 33 h of light: more than half of it, 1/2 a t^2 > 1 km.
+    let [small, large] = run.last().unwrap().spacecraft[..] else { panic!("two spacecraft") };
+    assert!((large.orbit.position - small.orbit.position).norm() > 1000.0);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn solar_radiation_keeps_its_place_in_the_force_list_of_the_run() {
+    let forces = format!("[{SRP}, {{ third_body = 301 }}, \"point_mass\"]");
+    let s = ok(&geo(&forces, &[20.0]));
+    let by_order = |srp_at: usize| {
+        let e = ephemeris();
+        let mut list: Vec<Box<dyn ForceModel>> = vec![
+            Box::new(ThirdBody::new(e.clone(), 301).expect("moon")),
+            Box::new(PointMass { mu: e.gm(399).expect("gm") }),
+        ];
+        list.insert(srp_at, srp(&e, area(1.5, 20.0)));
+        samples(&s.plan, &[list])
+    };
+    let run = samples(&s.plan, &s.forces);
+    assert_eq!(run.len(), 217);
+    assert_eq!(run, by_order(0));
+    // The pressure and the Moon (2e-7 and 7e-6 m/s^2) are summed before the point mass (0.22 m/s^2): their sum
+    // rounds on a finer grid than adding each to the point mass, so the order shows in the bits. A list
+    // [moon, point_mass, pressure] adds the pressure to 0.22 m/s^2, rounded to its ulp of 2.8e-17.
+    assert_ne!(run, by_order(2));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn a_heliocentric_scenario_with_solar_radiation_runs_as_the_hand_built_forces() {
+    let sun = replaced(&one(&format!("[\"point_mass\", {SRP}]")), "naif_id = 399", "naif_id = 10");
+    let sun = replaced(&sun, "21600.0", "864000.0");
+    let sun = replaced(&sun, "6678137.0", "149597870700.0");
+    let s = ok(&sun);
+    let run = samples(&s.plan, &s.forces);
+    assert_eq!(run.len(), 145);
+    assert_eq!(run, by_hand(&s.plan, 10, |e, _| vec![srp(e, area(1.5, 20.0))]));
+    // 4.54e-6 N/m^2 * 1.5 * 20 m^2 / 600 kg = 2.3e-7 m/s^2 for 10 d: 1/2 a t^2 is 85 km, so well over 1 km
+    // from the point mass alone.
+    let bare = by_hand(&s.plan, 10, |_, _| vec![]);
+    let (last, bare_last) = (run.last().unwrap(), bare.last().unwrap());
+    let apart = (last.spacecraft[0].orbit.position - bare_last.spacecraft[0].orbit.position).norm();
+    assert!(apart > 1000.0, "{apart}");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn drag_and_solar_radiation_together_equal_the_hand_built_run_bit_for_bit() {
+    let forces = format!("[\"point_mass\", {DRAG}, {SRP}]");
+    let keys = |a: f64, r: f64| {
+        format!(
+            "drag_coefficient = 2.2\ndrag_area_m2 = {a:?}\nradiation_coefficient = 1.5\nradiation_area_m2 = {r:?}"
+        )
+    };
+    let text = text(&forces, &[craft("a", &keys(2.0, 5.0)), craft("b", &keys(20.0, 30.0))]);
+    let text = replaced(&text, "kernels = [\"de440s\"]", "kernels = [\"de440s\", \"earth_bpc\"]");
+    let s = ok(&text);
+    assert_eq!(radiations(&s), [Some(area(1.5, 5.0)), Some(area(1.5, 30.0))]);
+    let run = samples(&s.plan, &s.forces);
+    assert!(run.len() >= 36, "{} samples", run.len());
+    let hand = by_hand(&s.plan, 399, |e, i| {
+        let drag = DragArea { coefficient: 2.2, area: [2.0, 20.0][i] };
+        vec![
+            Box::new(Drag::new(Arc::new(Exponential), e.clone(), drag)),
+            srp(e, area(1.5, [5.0, 30.0][i])),
+        ]
+    });
+    assert_eq!(run, hand);
+    assert_eq!(s.physics.forces[1], ForceTerm::Drag { model: AtmosphereModel::Exponential });
+    assert_eq!(s.physics.forces[2], ForceTerm::SolarRadiation);
 }
