@@ -41,11 +41,10 @@ fn fixture(csv: &str) -> Vec<[f64; 7]> {
     csv.lines().filter(|l| !l.starts_with(['#', 'e'])).map(numbers).collect()
 }
 
-/// The scenario without detectors, sampled every 600 s, with `SUN_MOON` removed from its forces if `field_only`.
+/// The scenario run without detectors, sampled every 600 s, with `SUN_MOON` removed from its forces if `field_only`.
 fn apsis(field_only: bool) -> Vec<[f64; 7]> {
-    let text = SCENARIO.lines().filter(|l| !l.contains("eclipse")).collect::<Vec<_>>().join("\n");
-    assert!(text.contains("output_step_s = 60.0") && text.contains(SUN_MOON));
-    let text = text.replace("output_step_s = 60.0", "output_step_s = 600.0");
+    assert!(SCENARIO.contains("output_step_s = 60.0") && SCENARIO.contains(SUN_MOON));
+    let text = SCENARIO.replace("output_step_s = 60.0", "output_step_s = 600.0");
     let text = if field_only { text.replace(SUN_MOON, "") } else { text };
     let s = parse(&text, Format::Toml).expect("scenario parses");
     let mut run = Run::new(s.plan.clone(), &s.forces, &[]).expect("run starts");
