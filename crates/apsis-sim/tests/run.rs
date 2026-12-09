@@ -283,13 +283,9 @@ fn each_spacecraft_integrates_with_its_own_method_as_it_would_alone_and_resumes(
     let state = WorldState { spacecraft: vec![alone[0].world.state().spacecraft[0]; 2] };
     let both =
         Plan { world: World::new(config, state).expect("equal lengths"), ..alone[0].clone() };
-    let (samples, last) = run_world(both.clone());
+    let samples = run_world(both.clone()).0;
     for (i, p) in alone.into_iter().enumerate() {
-        let (own, own_last) = run_world(p);
-        assert_eq!(
-            bits(&with_end(&samples, &last), i..i + 1),
-            bits(&with_end(&own, &own_last), 0..1)
-        );
+        assert_eq!(bits(&samples, i..i + 1), bits(&run_world(p).0, 0..1));
     }
     assert_resumes_identically(&both);
 }

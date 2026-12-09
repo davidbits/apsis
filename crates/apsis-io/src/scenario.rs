@@ -500,8 +500,7 @@ fn spacecraft(
     n: usize,
     taken: &[SpacecraftConfig],
     (drags, radiations): (&[DragArea], &[RadiationArea]),
-    (mu, frame, (start, end)): (Option<f64>, FrameId, (Epoch, Epoch)),
-    integrator: Integrator,
+    (mu, frame, (start, end), integrator): (Option<f64>, FrameId, (Epoch, Epoch), Integrator),
 ) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
     let key = format!("spacecraft[{n}]");
     let new = taken.iter().all(|c| c.name != s.name) && s.name != "events";
@@ -872,14 +871,8 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let (integrator, bad) = f.integrator.parts();
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
     for (n, s) in f.spacecraft.into_iter().enumerate() {
-        let (c, state, events) = spacecraft(
-            s,
-            n,
-            &config,
-            (&drags, &radiations),
-            (mu, frame, (start, end)),
-            integrator,
-        )?;
+        let at = (mu, frame, (start, end), integrator);
+        let (c, state, events) = spacecraft(s, n, &config, (&drags, &radiations), at)?;
         config.push(c);
         states.push(state);
         schedule.extend(events);

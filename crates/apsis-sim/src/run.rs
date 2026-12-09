@@ -9,7 +9,7 @@ use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftId, World, WorldState};
 use apsis_core::force::{ForceModel, Segment};
 use apsis_core::maneuver::{ManeuverError, Thrust};
-use apsis_core::propagator::{Checkpoint, EventFunction, Integrator, PropagationError, Propagator};
+use apsis_core::propagator::{Checkpoint, EventFunction, PropagationError, Propagator};
 use apsis_core::state::CartesianState;
 use hifitime::{Duration, Epoch};
 use serde::{Deserialize, Serialize};
@@ -154,11 +154,12 @@ fn segment_at(
 }
 
 fn restore<'a>(
-    integrator: &Integrator,
+    (plan, id): (&Plan, SpacecraftId),
     forces: &'a [Box<dyn ForceModel>],
     at: &SpacecraftCheckpoint,
 ) -> Result<Propagator<'a>, PropagationError> {
     let dt = (at.segment_end - at.segment.epoch).to_seconds();
+    let integrator = &plan.world.config()[id.0 as usize].integrator;
     Propagator::restore(at.segment, forces, integrator, dt, at.step_start)
 }
 
@@ -201,11 +202,7 @@ impl Track<'_> {
             }
             self.at =
                 segment_at(&self.events, plan.end, &s, dry_mass, left, burn, self.at.next_event);
-            self.propagator = restore(
-                &plan.world.config()[self.id.0 as usize].integrator,
-                self.forces,
-                &self.at,
-            )?;
+            self.propagator = restore((plan, self.id), self.forces, &self.at)?;
         }
         *propellant = self.propellant_at(epoch);
         self.in_segment(epoch)
@@ -325,8 +322,8 @@ impl<'a> Run<'a> {
                     },
                     |t| t[i],
                 );
-                let propagator = restore(&config[i].integrator, &forces[i], &at)?;
                 let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
+                let propagator = restore((&plan, id), &forces[i], &at)?;
                 let detectors = detectors.get(i).map_or(&[][..], Vec::as_slice);
                 let forces = &forces[i];
                 Ok(Track { id, forces, detectors, pending: vec![], events, propagator, at })
@@ -411,7 +408,11 @@ mod tests {
     use super::*;
     use crate::world::{SpacecraftConfig, SpacecraftState};
     use apsis_core::maneuver::{Axes, FiniteBurn};
-    use apsis_core::{force::PointMass, frame::FrameId, propagator::Method};
+    use apsis_core::{
+        force::PointMass,
+        frame::FrameId,
+        propagator::{Integrator, Method},
+    };
     use hifitime::Unit;
 
     #[test]
