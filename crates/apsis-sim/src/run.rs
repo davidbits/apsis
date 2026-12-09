@@ -1,14 +1,15 @@
-//! The run loop over a world (ADRs 0011 and 0015): one track per spacecraft. Samples are read from the dense
+//! The run loop over a world (ADRs 0011, 0015 and 0021): one track per spacecraft. Samples are read from the dense
 //! output of the step that contains them, so they never cut a step and a trajectory is the same at any output
 //! rate and whatever else is in the world. A track's segment ends at its spacecraft's next event epoch or the
 //! plan's end; the propagator lands on it exactly, the events there apply in schedule order, and a new segment
-//! starts from their result.
+//! starts from their result. State-event detectors only observe: after each step a track locates their roots
+//! and holds them until a call to [`Run::next_sample`] delivers them.
 
 use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftId, World, WorldState};
 use apsis_core::force::{ForceModel, Segment};
 use apsis_core::maneuver::{ManeuverError, Thrust};
-use apsis_core::propagator::{Checkpoint, Integrator, PropagationError, Propagator};
+use apsis_core::propagator::{Checkpoint, EventFunction, Integrator, PropagationError, Propagator};
 use apsis_core::state::CartesianState;
 use hifitime::{Duration, Epoch};
 use serde::{Deserialize, Serialize};
@@ -47,12 +48,13 @@ pub struct SpacecraftCheckpoint {
 /// Where a run is: enough, with its `Plan`, to continue bit-identically.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunCheckpoint {
-    /// The world state at the last sample, or the plan's before any. Propellant is as of the end of each
+    /// The world state at the last sample, or the plan's before any; at the plan's end once `next_sample`
+    /// has returned `None`. Propellant is as of the end of each
     /// spacecraft's last thrusting segment, not of the sample.
     pub world: WorldState,
     /// One track per spacecraft, in id order.
     pub spacecraft: Vec<SpacecraftCheckpoint>,
-    /// Index k of the next sample to yield.
+    /// Index k of the next sample to yield; one past the last sample once `next_sample` has returned `None`.
     pub next_sample: u64,
 }
 
@@ -60,9 +62,9 @@ pub struct RunCheckpoint {
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum RunError {
     /// The end is before the start, the output interval is not positive, an event is outside the run or
-    /// names a spacecraft not in the world, the world is empty, its orbit epochs differ, the forces or a
-    /// resumed checkpoint do not have one entry per spacecraft, two burns of one spacecraft overlap, or a
-    /// burn names a spacecraft whose dry mass is not positive.
+    /// names a spacecraft not in the world, the world is empty, its orbit epochs differ, the forces, the
+    /// detectors (unless empty) or a resumed checkpoint do not have one entry per spacecraft, two burns of
+    /// one spacecraft overlap, or a burn names a spacecraft whose dry mass is not positive.
     #[error("invalid plan")]
     InvalidPlan,
     /// The propagator failed.
@@ -73,6 +75,28 @@ pub enum RunError {
     Maneuver(#[from] ManeuverError),
 }
 
+/// A state-event detector: it observes a spacecraft's trajectory and never changes it.
+pub struct Detector {
+    /// Chosen by the caller; copied into every [`StateEvent`] this detector produces.
+    pub id: u32,
+    /// The function whose sign changes are the events.
+    pub function: Box<dyn EventFunction>,
+}
+
+/// One sign change of a detector's function.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StateEvent {
+    /// The spacecraft observed.
+    pub spacecraft: SpacecraftId,
+    /// The [`Detector::id`].
+    pub detector: u32,
+    /// Whether the function went from negative to zero or positive; `false` for the reverse.
+    pub rising: bool,
+    /// The dense-output state at the located root, before any scheduled event at that epoch; its epoch is
+    /// the nanosecond at or below the root.
+    pub state: CartesianState,
+}
+
 /// A run in progress: a pull loop that steps each spacecraft only as far as the next sample needs.
 pub struct Run<'a> {
     plan: Plan,
@@ -80,11 +104,25 @@ pub struct Run<'a> {
     world: World,
     tracks: Vec<Track<'a>>,
     next_sample: u64,
+    events: Vec<StateEvent>,
+    /// The last delivery point, derived from `next_sample` once: `Epoch` compares are ET conversions.
+    delivered: Option<Epoch>,
+    /// Whether a call has already returned `None`.
+    done: bool,
+}
+
+/// Sample `k`'s epoch.
+fn sample_epoch(plan: &Plan, start: Epoch, k: u64) -> Epoch {
+    start + plan.output * i64::try_from(k).unwrap_or(i64::MAX)
 }
 
 /// One spacecraft's segment loop: its propagator, its own events and its position in them.
 struct Track<'a> {
+    id: SpacecraftId,
     forces: &'a [Box<dyn ForceModel>],
+    detectors: &'a [Detector],
+    /// Located state events not yet delivered, in epoch order.
+    pending: Vec<StateEvent>,
     events: Vec<Event>,
     propagator: Propagator<'a>,
     at: SpacecraftCheckpoint,
@@ -167,8 +205,13 @@ impl Track<'_> {
         // Seconds since the segment epoch; at `segment_end` this is the propagator's `dt`, bit for bit.
         let t = (epoch - self.at.segment.epoch).to_seconds();
         while self.propagator.checkpoint().t < t {
-            self.at.step_start = self.propagator.checkpoint();
+            // A retaken step keeps its original start: `restore` clamps its step size to the segment end.
+            let before = self.propagator.checkpoint();
+            if before.t > self.at.step_start.t {
+                self.at.step_start = before;
+            }
             self.propagator.step()?;
+            self.locate()?;
         }
         let reached = self.propagator.checkpoint();
         let y = if reached.t == t { reached.y } else { self.propagator.interpolate(t)? };
@@ -179,26 +222,56 @@ impl Track<'_> {
             velocity: y.fixed_rows::<3>(3).into(),
         })
     }
+
+    /// Keeps every root of every detector in the step just taken, by epoch, then the detector's place.
+    fn locate(&mut self) -> Result<(), PropagationError> {
+        let seg = self.at.segment;
+        let mut found = Vec::new();
+        for (d, det) in self.detectors.iter().enumerate() {
+            for (t, rising) in self.propagator.locate(&*det.function)? {
+                let y = self.propagator.interpolate(t)?;
+                let state = CartesianState {
+                    epoch: seg.epoch + Duration::from_seconds(t),
+                    frame: seg.frame,
+                    position: y.fixed_rows::<3>(0).into(),
+                    velocity: y.fixed_rows::<3>(3).into(),
+                };
+                let event = StateEvent { spacecraft: self.id, detector: det.id, rising, state };
+                found.push((d, event));
+            }
+        }
+        found.sort_by_key(|(d, e)| (e.state.epoch, *d));
+        self.pending.extend(found.into_iter().map(|(_, e)| e));
+        Ok(())
+    }
 }
 
 impl<'a> Run<'a> {
-    /// Starts `plan` at its world; `forces[i]` act on `SpacecraftId(i)`.
-    pub fn new(plan: Plan, forces: &'a [Vec<Box<dyn ForceModel>>]) -> Result<Self, RunError> {
-        Self::build(plan, forces, None)
+    /// Starts `plan` at its world; `forces[i]` act on `SpacecraftId(i)` and `detectors[i]` observe it
+    /// (`&[]` for no detectors at all).
+    pub fn new(
+        plan: Plan,
+        forces: &'a [Vec<Box<dyn ForceModel>>],
+        detectors: &'a [Vec<Detector>],
+    ) -> Result<Self, RunError> {
+        Self::build(plan, forces, detectors, None)
     }
 
-    /// Continues `plan` from a [`Run::checkpoint`] of a run with the same plan and forces.
+    /// Continues `plan` from a [`Run::checkpoint`] of a run with the same plan and forces. The detectors
+    /// may differ: events are reported from the checkpoint on, none twice and none missing.
     pub fn resume(
         plan: Plan,
         forces: &'a [Vec<Box<dyn ForceModel>>],
+        detectors: &'a [Vec<Detector>],
         at: RunCheckpoint,
     ) -> Result<Self, RunError> {
-        Self::build(plan, forces, Some(at))
+        Self::build(plan, forces, detectors, Some(at))
     }
 
     fn build(
         plan: Plan,
         forces: &'a [Vec<Box<dyn ForceModel>>],
+        detectors: &'a [Vec<Detector>],
         at: Option<RunCheckpoint>,
     ) -> Result<Self, RunError> {
         let (orbits, config) = (&plan.world.state().spacecraft, plan.world.config());
@@ -211,6 +284,7 @@ impl<'a> Run<'a> {
             || orbits.iter().any(|o| o.orbit.epoch != start)
             || !plan.schedule.events().iter().all(placed)
             || forces.len() != n
+            || !(detectors.is_empty() || detectors.len() == n)
             || at.as_ref().is_some_and(|a| a.spacecraft.len() != n);
         if invalid {
             return Err(RunError::InvalidPlan);
@@ -240,23 +314,48 @@ impl<'a> Run<'a> {
                     |t| t[i],
                 );
                 let propagator = restore(&plan, &forces[i], &at)?;
-                Ok(Track { forces: &forces[i], events, propagator, at })
+                let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
+                let detectors = detectors.get(i).map_or(&[][..], Vec::as_slice);
+                let forces = &forces[i];
+                Ok(Track { id, forces, detectors, pending: vec![], events, propagator, at })
             })
             .collect::<Result<_, RunError>>()?;
         let world = world.map_err(|_| RunError::InvalidPlan)?;
-        Ok(Self { plan, start, world, tracks, next_sample })
+        let delivered = next_sample.checked_sub(1).map(|k| sample_epoch(&plan, start, k));
+        let done = delivered.is_some_and(|e| e > plan.end);
+        let delivered = delivered.map(|e| e.min(plan.end));
+        Ok(Self { plan, start, world, tracks, next_sample, events: vec![], delivered, done })
     }
 
     /// The world state at the next sample epoch, events at it applied; `None` once past the plan's end.
+    /// The first call that returns `None` advances the world to the plan's end as [`Run::finish`] does.
+    /// Each call also delivers the state events after the previous call's epoch and at or before its own
+    /// (the plan's end for the first call that returns `None`), to read with [`Run::events`].
     pub fn next_sample(&mut self) -> Result<Option<&WorldState>, RunError> {
-        let k = i64::try_from(self.next_sample).unwrap_or(i64::MAX);
-        let epoch = self.start + self.plan.output * k;
-        if epoch > self.plan.end {
+        self.events.clear();
+        if self.done {
             return Ok(None);
         }
-        self.advance(epoch)?;
-        self.next_sample += 1;
-        Ok(Some(self.world.state()))
+        let epoch = sample_epoch(&self.plan, self.start, self.next_sample);
+        let past = epoch > self.plan.end;
+        let point = if past { self.plan.end } else { epoch };
+        self.advance(point)?;
+        for track in &mut self.tracks {
+            let m = track.pending.partition_point(|e| e.state.epoch <= point);
+            let from = self.delivered;
+            let due = track.pending.drain(..m).filter(|e| from.is_none_or(|d| e.state.epoch > d));
+            self.events.extend(due);
+        }
+        self.events.sort_by_key(|e| e.state.epoch);
+        (self.next_sample, self.delivered, self.done) = (self.next_sample + 1, Some(point), past);
+        Ok((!past).then(|| self.world.state()))
+    }
+
+    /// The state events the last [`Run::next_sample`] call delivered: by epoch, then spacecraft id, then
+    /// the detector's place in its list. Empty before the first call.
+    #[must_use]
+    pub fn events(&self) -> &[StateEvent] {
+        &self.events
     }
 
     /// Where the run is, to [`Run::resume`] from.
@@ -269,19 +368,21 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The world at the last sample, or the plan's before any.
+    /// The world at the last sample, or the plan's before any; at the plan's end, events there applied, once
+    /// [`Run::next_sample`] has returned `None`.
     #[must_use]
     pub fn world(&self) -> &World {
         &self.world
     }
 
-    /// The world at the plan's end, after the events there; consumes any samples not yet pulled.
+    /// The world at the plan's end, after the events there; consumes any samples not yet pulled and drops
+    /// undelivered state events.
     pub fn finish(mut self) -> Result<World, RunError> {
         self.advance(self.plan.end)?;
         Ok(self.world)
     }
 
-    /// Writes every spacecraft's orbit at `epoch` into the world, tracks in id order.
+    /// Advances every spacecraft to `epoch`, tracks in id order, and writes its orbit into the world.
     fn advance(&mut self, epoch: Epoch) -> Result<(), RunError> {
         for (id, track) in (0..).map(SpacecraftId).zip(&mut self.tracks) {
             let dry_mass = self.world.config()[id.0 as usize].dry_mass;
@@ -325,7 +426,7 @@ mod tests {
         };
         let forces: Vec<Vec<Box<dyn ForceModel>>> =
             (0..2).map(|_| vec![Box::new(PointMass { mu: 3.986e14 }) as _]).collect();
-        assert_eq!(Run::new(plan(0), &forces).err(), Some(RunError::InvalidPlan));
-        assert!(Run::new(plan(1), &forces).is_ok());
+        assert_eq!(Run::new(plan(0), &forces, &[]).err(), Some(RunError::InvalidPlan));
+        assert!(Run::new(plan(1), &forces, &[]).is_ok());
     }
 }

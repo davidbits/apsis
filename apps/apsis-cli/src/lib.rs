@@ -79,7 +79,7 @@ fn run(
     let start = s.plan.world.state().spacecraft[0].orbit;
     let end = s.plan.end;
     let clock = speed.map_or(ClockMode::Unbounded, |factor| ClockMode::Accelerated { factor });
-    let mut run = Run::new(s.plan, &s.forces)?;
+    let mut run = Run::new(s.plan, &s.forces, &[])?;
     let began = Instant::now();
     let mut tracks = vec![vec![]; names.len()];
     while let Some(sample) = run.next_sample()? {

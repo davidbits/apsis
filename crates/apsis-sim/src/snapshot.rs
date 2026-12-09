@@ -115,7 +115,7 @@ mod tests {
         };
         let forces: Vec<Vec<Box<dyn ForceModel>>> =
             vec![vec![Box::new(PointMass { mu: 3.986e14 })]];
-        let run = Run::new(plan.clone(), &forces).expect("valid plan");
+        let run = Run::new(plan.clone(), &forces, &[]).expect("valid plan");
         let mut bytes = vec![];
         write(&mut bytes, &plan, &vec![3.986e14], &run.checkpoint()).expect("writes to memory");
         assert_eq!(bytes, PINNED);

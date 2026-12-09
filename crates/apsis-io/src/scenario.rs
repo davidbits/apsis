@@ -30,7 +30,7 @@ pub enum Format {
     Json,
 }
 
-/// A validated scenario, ready for `Run::new(plan, &forces)`.
+/// A validated scenario, ready for `Run::new(plan, &forces, &[])`.
 pub struct Scenario {
     /// The world at the start (`spacecraft[i]` is `SpacecraftId(i)`), the end, the output interval, the
     /// integrator and every maneuver and burn as an event.
@@ -472,7 +472,7 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
         integrator,
         schedule: Schedule::new(schedule),
     };
-    Run::new(plan.clone(), &forces)?;
+    Run::new(plan.clone(), &forces, &[])?;
     Ok(Scenario { plan, forces, mu, physics: Physics { forces: terms, datasets } })
 }
 
