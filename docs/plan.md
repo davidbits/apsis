@@ -257,9 +257,11 @@ extended-precision reference on the pinned DE440 kernel.
   records, checkpoint).
 - T-0079 (test-author), then T-0080 (numerics-engineer): `locate` returns every sign change with its
   direction (ADR 0021).
-- To write after T-0080, in this order (both change `Run::new` call sites or the CLI `lib.rs`):
-  the detectors-in-the-run pair (ADR 0021: `run.rs`, call sites in `apsis-sim`, `apsis-io`, the CLI); then
-  the CLI pair for `--snapshot-every`, `--from` and `apsis replay` (ADR 0022).
+- T-0081 (test-author), then T-0082 (implementer): detectors in the run per ADR 0021 (`Detector`,
+  `StateEvent`, `Run::events`; `&[]` added at every `Run::new` and `resume` call site in three crates).
+  Dispatch after T-0080 merges (`locate`'s new return type); validate with `numerics-validator`.
+- To write after T-0082 (it owns the CLI `lib.rs` until then): the CLI pair for `--snapshot-every`, `--from`
+  and `apsis replay` (ADR 0022).
 
 ## Next
 
