@@ -355,21 +355,14 @@ fn bad_values_are_rejected_naming_kind_and_key() {
     }
 }
 
+fn burning(burns: &str) -> String {
+    let burns = format!("burns = [{burns}]\nmaneuvers = [");
+    edited(&[(PROPELLANT, "propellant_mass_kg = 100.0"), ("maneuvers = [", &burns)])
+}
+
 #[test]
-fn bad_structure_and_burns_are_rejected_naming_kind_and_key() {
+fn bad_burns_are_rejected_naming_kind_and_key() {
     let (burn, two) = (burn_text("2025-06-01T13:00:00Z"), burn_text("2025-06-01T13:05:00Z"));
-    let burning = |b: &str| {
-        let burns = format!("burns = [{b}]\nmaneuvers = [");
-        edited(&[(PROPELLANT, "propellant_mass_kg = 100.0"), ("maneuvers = [", &burns)])
-    };
-    let position = |p: &str| {
-        format!(
-            "initial_state.cartesian = {{ position_m = {p}, velocity_m_s = [0.0, 7500.0, 0.0] }}"
-        )
-    };
-    let no_gm = edited(&[(CENTRE, "central_body = { naif_id = 399 }"), ("[\"point_mass\"]", "[]")]);
-    let pck = EPHEMERIS.replace(", pck = \"pck00011\"", "");
-    let (head, table) = TEXT.split_at(TEXT.find(TABLE).unwrap());
     let burns = [
         (burn.replace("600.0", "0.0"), "duration_s"),
         (burn.replace("600.0", "-1.0"), "duration_s"),
@@ -388,6 +381,18 @@ fn bad_structure_and_burns_are_rejected_naming_kind_and_key() {
     for (b, leaf) in burns {
         rejected(&burning(&b), "invalid", leaf);
     }
+}
+
+#[test]
+fn bad_structure_is_rejected_naming_kind_and_key() {
+    let position = |p: &str| {
+        format!(
+            "initial_state.cartesian = {{ position_m = {p}, velocity_m_s = [0.0, 7500.0, 0.0] }}"
+        )
+    };
+    let no_gm = edited(&[(CENTRE, "central_body = { naif_id = 399 }"), ("[\"point_mass\"]", "[]")]);
+    let pck = EPHEMERIS.replace(", pck = \"pck00011\"", "");
+    let (head, table) = TEXT.split_at(TEXT.find(TABLE).unwrap());
     let cases = [
         (burning(&burn_text("2025-06-01T13:00:60Z")), "time", "burns[0].start_utc"),
         (edited(&[("12:00:00Z", "12:00:60Z")]), "time", "epoch_utc"),
