@@ -40,13 +40,11 @@ fn run(scenario: &Path, out: &Path, extra: &[&str]) -> anyhow::Result<Vec<u8>> {
     let mut args: Vec<OsString> =
         vec!["apsis".into(), "run".into(), scenario.into(), "--out".into(), out.into()];
     args.extend(extra.iter().map(OsString::from));
-    let _ = fs::remove_file(out);
     let mut stdout = vec![];
     apsis_cli::execute(args, &mut stdout)?;
     Ok(stdout)
 }
 
-/// The analytical state at `epoch`: coast from the initial state, through the scenario's burn once reached.
 fn initial_and_burn(s: &scenario::Scenario) -> anyhow::Result<(State, ImpulsiveManeuver)> {
     let Event::Maneuver(_, burn) = s.plan.schedule.events()[0] else {
         anyhow::bail!("no maneuver")
@@ -54,6 +52,7 @@ fn initial_and_burn(s: &scenario::Scenario) -> anyhow::Result<(State, ImpulsiveM
     Ok((s.plan.world.state().spacecraft[0].orbit, burn))
 }
 
+/// The analytical state at `epoch`: coast from the initial state, through the scenario's burn once reached.
 fn reference(s: &scenario::Scenario, epoch: Epoch) -> anyhow::Result<State> {
     let coast = |from: &State, to: Epoch| State {
         epoch: to,
@@ -176,12 +175,14 @@ fn geo_pair_validates_and_writes_one_file_per_spacecraft_equal_to_the_library_ru
 -> anyhow::Result<()> {
     for file in ["leo-24h.toml", "geo-pair.toml", "geo-pair.json"] {
         let path = format!("{SCENARIOS}/{file}");
-        assert_eq!(binary(&["validate", &path])?.stdout, format!("ok {path}\n").into_bytes());
+        let validated = binary(&["validate", &path])?;
+        assert_eq!(validated.status.code(), Some(0), "{file}");
+        assert_eq!(validated.stdout, format!("ok {path}\n").into_bytes());
     }
     let (path, out) = (PathBuf::from(format!("{SCENARIOS}/geo-pair.toml")), tmp("geo.bin"));
     let stdout = String::from_utf8(run(&path, &out, &[])?)?;
     let (first, second) = (stdout.find("\nfinal geo-a "), stdout.find("\nfinal geo-b "));
-    assert!(stdout.starts_with("1009 samples\n") && first < second && second.is_some());
+    assert!(stdout.starts_with("1009 samples\n") && first.is_some() && first < second);
     assert!(!out.exists());
     let s = scenario::load(&path)?;
     let (mut run, mut want) = (Run::new(s.plan.clone(), &s.forces)?, vec![vec![], vec![]]);
