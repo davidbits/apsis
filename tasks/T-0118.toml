@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-core/tests/data/drag_reference.py",
   "crates/apsis-core/tests/data/drag_*.csv",
 ]
-max_lines = 340
+max_lines = 350
 goal = """
 Write the tests that define correct for the `apsis_core` part of ADR 0027
 (`docs/adr/0027-atmosphere-and-drag.md`: read all of it; the Decision and the `apsis_core` lines of its Rust
