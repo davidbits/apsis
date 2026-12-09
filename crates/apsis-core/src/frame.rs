@@ -50,9 +50,9 @@ pub fn geodetic(itrf93: &Vector3<f64>) -> Geodetic {
     let longitude = longitude.to_radians();
     let longitude = if longitude > PI { longitude - TAU } else { longitude };
     if height.is_nan() {
-        // Heikkinen's square root rounds below zero within 0.2 m of the polar axis. There, at p from the
-        // axis, h = |z| - b and the latitude is pi/2 - p / (a^2/b + h), a^2/b the meridian's radius at the
-        // pole: errors of order p^2 / b, under 1e-8 m at 0.2 m.
+        // Heikkinen's square root rounds below zero within a metre of the polar axis, growing with height.
+        // There, at p from the axis, h = |z| - b and the latitude is pi/2 - p / (a^2/b + h), a^2/b the
+        // meridian's radius at the pole: errors of order p^2 / b, under 1e-8 m there.
         let b = WGS84_RADIUS * (1.0 - 1.0 / WGS84_INVERSE_FLATTENING);
         let height = itrf93.z.abs() - b;
         let off = itrf93.xy().norm() / (WGS84_RADIUS * WGS84_RADIUS / b + height);
