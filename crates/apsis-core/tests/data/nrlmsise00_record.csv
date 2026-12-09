@@ -4,6 +4,7 @@
 # each density equals Orekit's with the same drivers taken as constants from the file's own columns (the ADR's definition) to 1e-15 relative, asserted by the generator
 # et_s: TDB seconds since J2000; lat_deg, lon_deg, height_m: the WGS 84 geodetic point the position was computed from
 # positions are in Orekit's ITRF (IERS 2010, full tidal corrections), on the WGS 84 ellipsoid; rotated to ITRF93 (CSPICE pxform J2000 to ITRF93, GCRF taken as J2000, cc87ad1a495c...) the positions move by at most 0.265 m and Orekit's density at them by at most 3.1e-08 relative (ADR 0029 allows 5e-8)
+# no point sits on a height where the model steps (160, 200, 240, 250, 300, 320, 450 km; nrlmsise-00.c gts7): there the density jumps (1e-6 at 250 km, 2.8e-4 at 300 km) and depends on the last bit of the geodetic height, so the 250 and 300 km heights are 250.1 and 300.1 km
 utc,et_s,x_m,y_m,z_m,lat_deg,lon_deg,height_m,density_kg_m3
 2003-10-29T00:00:00,120657664.18247405,6180747.057871196,2249607.95459352,1152360.3658532072,10.0,20.0,300100.0,3.845723351340136e-11
 2003-10-29T06:30:00,120681064.1824771,-916120.8693895076,-5195579.631141085,-4399379.377043646,-40.0,-100.0,500000.0,2.3175926849041925e-12
