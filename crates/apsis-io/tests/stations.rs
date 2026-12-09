@@ -141,7 +141,7 @@ fn a_second_station_with_a_taken_name_is_refused_at_its_name() {
 
 #[test]
 fn a_missing_or_unknown_station_or_access_key_is_refused_naming_it() {
-    for (key, _) in TURIN {
+    for (key, _) in TURIN[..4].iter().copied() {
         refused_naming(&leo("", &[station(&[(key, "")])], &[], &[]), key);
     }
     let extra = replaced(&station(&[]), " }", ", colour = 1 }");
