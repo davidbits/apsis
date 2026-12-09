@@ -39,6 +39,8 @@ pub struct SpacecraftCheckpoint {
     pub segment_end: Epoch,
     /// The propagator checkpoint from before its current step; `resume` retakes that step.
     pub step_start: Checkpoint,
+    /// Propellant mass at the start of the current segment, kg.
+    pub propellant: f64,
     /// Index, among this spacecraft's own events in schedule order, of the next to apply.
     pub next_event: usize,
     /// When the active burn stops, fixed when it started; `None` while coasting.
@@ -49,8 +51,7 @@ pub struct SpacecraftCheckpoint {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunCheckpoint {
     /// The world state at the last sample, or the plan's before any; at the plan's end once `next_sample`
-    /// has returned `None`. Propellant is as of the end of each
-    /// spacecraft's last thrusting segment, not of the sample.
+    /// has returned `None`.
     pub world: WorldState,
     /// One track per spacecraft, in id order.
     pub spacecraft: Vec<SpacecraftCheckpoint>,
@@ -133,15 +134,22 @@ fn segment_at(
     events: &[Event],
     end: Epoch,
     s: &CartesianState,
-    mass: f64,
+    dry_mass: f64,
+    propellant: f64,
     burn: Option<(Thrust, Epoch)>,
     next_event: usize,
 ) -> SpacecraftCheckpoint {
     let burn_stop = burn.map(|b| b.1);
     SpacecraftCheckpoint {
-        segment: Segment { epoch: s.epoch, frame: s.frame, mass, thrust: burn.map(|b| b.0) },
+        segment: Segment {
+            epoch: s.epoch,
+            frame: s.frame,
+            mass: dry_mass + propellant,
+            thrust: burn.map(|b| b.0),
+        },
         segment_end: events.get(next_event).map_or(end, Event::epoch).min(burn_stop.unwrap_or(end)),
         step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 },
+        propellant,
         next_event,
         burn_stop,
     }
@@ -157,8 +165,14 @@ fn restore<'a>(
 }
 
 impl Track<'_> {
+    /// Propellant at `epoch` in the current segment, kg: ADR 0016's stop expression.
+    fn propellant_at(&self, epoch: Epoch) -> f64 {
+        let dt = (epoch - self.at.segment.epoch).to_seconds();
+        (self.at.propellant - self.at.segment.thrust.map_or(0.0, |t| t.mass_flow() * dt)).max(0.0)
+    }
+
     /// The state at `epoch`, after the events at or before it; `epoch` is at or after every earlier request.
-    /// `propellant` is the spacecraft's, written at the end of each thrusting segment.
+    /// `propellant` receives the spacecraft's propellant at `epoch`.
     fn state_at(
         &mut self,
         plan: &Plan,
@@ -173,11 +187,8 @@ impl Track<'_> {
                     && self.at.segment.epoch < self.at.segment_end))
         {
             let mut s = self.in_segment(self.at.segment_end)?;
+            let left = self.propellant_at(self.at.segment_end);
             let seg = self.at.segment;
-            if let Some(t) = seg.thrust {
-                let dt = (self.at.segment_end - seg.epoch).to_seconds();
-                *propellant = (*propellant - t.mass_flow() * dt).max(0.0);
-            }
             let mut burn =
                 (self.at.burn_stop.filter(|&e| e > s.epoch)).zip(seg.thrust).map(|(e, t)| (t, e));
             while let Some(e) = self.events.get(self.at.next_event).filter(|e| e.epoch() == s.epoch)
@@ -185,17 +196,16 @@ impl Track<'_> {
                 match e {
                     Event::Maneuver(_, m) => s = m.apply(&s)?,
                     Event::Burn(_, b) => {
-                        burn = Some(b.stop(*propellant))
-                            .filter(|&e| e > s.epoch)
-                            .map(|e| (b.thrust, e));
+                        burn = Some(b.stop(left)).filter(|&e| e > s.epoch).map(|e| (b.thrust, e));
                     }
                 }
                 self.at.next_event += 1;
             }
-            let mass = dry_mass + *propellant;
-            self.at = segment_at(&self.events, plan.end, &s, mass, burn, self.at.next_event);
+            self.at =
+                segment_at(&self.events, plan.end, &s, dry_mass, left, burn, self.at.next_event);
             self.propagator = restore(plan, self.forces, &self.at)?;
         }
+        *propellant = self.propellant_at(epoch);
         self.in_segment(epoch)
     }
 
@@ -308,8 +318,8 @@ impl<'a> Run<'a> {
                 }
                 let at = tracked.as_ref().map_or_else(
                     || {
-                        let mass = config[i].dry_mass + orbits[i].propellant_mass;
-                        segment_at(&events, plan.end, &orbits[i].orbit, mass, None, 0)
+                        let (dry, p) = (config[i].dry_mass, orbits[i].propellant_mass);
+                        segment_at(&events, plan.end, &orbits[i].orbit, dry, p, None, 0)
                     },
                     |t| t[i],
                 );
