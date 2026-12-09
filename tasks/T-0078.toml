@@ -1,7 +1,7 @@
 title = "The scenario's physics description"
 agent = "implementer"
 owns = ["crates/apsis-io/src/scenario.rs"]
-max_lines = 70
+max_lines = 80
 tests = "T-0077"
 goal = """
 Give `apsis_io::scenario::Scenario` the field `physics: Physics` that ADR 0022 decides
