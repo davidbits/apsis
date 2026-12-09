@@ -426,6 +426,22 @@ fn value_is_the_smaller_of_the_mask_term_and_the_seconds_to_the_nearest_window_e
 
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
+fn inside_a_window_a_nan_mask_term_or_a_nan_position_keeps_the_value_nan() {
+    let e = ephemeris();
+    let s = segment(ET_MASK, EARTH);
+    let nan_position = Vector6::from_element(f64::NAN);
+    // m is NaN for an empty mask, and for a NaN position; w is 1000 s inside the window. `f64::min` would drop the NaN.
+    let cases = [
+        (masked(&[], Some(vec![window(0.0, 2000.0)])), orbit(&e, 1000.0).to_vector()),
+        (masked(&ALPS, Some(vec![window(0.0, 2000.0)])), nan_position),
+    ];
+    for (station, y) in cases {
+        assert!(Access::new(e.clone(), station).value(&s, 1000.0, &y).is_nan());
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
 fn with_windows_a_non_finite_time_or_a_missing_orientation_is_nan_and_no_windows_is_minus_infinity()
 {
     let e = ephemeris();
