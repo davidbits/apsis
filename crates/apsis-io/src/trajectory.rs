@@ -1,18 +1,24 @@
 //! Trajectory export as CSV and fixed-record binary, bit-exact on read-back (ADR 0010, 0024): each sample
-//! is a spacecraft's orbit and its propellant mass at the sample epoch.
+//! is a spacecraft's orbit and its propellant mass at the sample epoch. Also the state events of a run as CSV.
 
 use apsis_core::{frame::FrameId, state::CartesianState};
-use apsis_sim::world::SpacecraftState;
+use apsis_sim::run::StateEvent;
+use apsis_sim::world::{SpacecraftId, SpacecraftState};
 use hifitime::{Duration, Epoch};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 
 /// The format version both writers write and both readers accept.
 pub const VERSION: u16 = 2;
 
+/// The version of the events file the writer writes and the reader accepts.
+pub const EVENTS_VERSION: u16 = 1;
+
 const MAGIC: &[u8; 8] = b"APSISTRJ";
 const CSV_TAG: &str = "# apsis-trajectory";
+const EVENTS_TAG: &str = "# apsis-events";
 const CSV_COLUMNS: [&str; 8] =
     ["et_ns", "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s", "propellant_kg"];
+const EVENT_COLUMNS: &str = "et_ns,spacecraft,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s";
 const RECORD: usize = 64;
 
 /// Why a trajectory cannot be written or read.
@@ -41,6 +47,10 @@ pub enum TrajectoryError {
     /// An epoch does not fit `i64` ET nanoseconds since J2000 (about 1707 to 2292).
     #[error("epoch outside the range of ET nanoseconds in an i64")]
     EpochOutOfRange,
+    /// An event names a spacecraft or detector that is not in the lists given: the name read, or the id
+    /// to be written.
+    #[error("unknown spacecraft or detector {0}")]
+    UnknownName(String),
 }
 
 /// The epoch as `i64` ET nanoseconds since J2000, after checking the sample is in `frame`.
@@ -61,6 +71,25 @@ fn sample(frame: FrameId, et_ns: i64, v: [f64; 7]) -> SpacecraftState {
             velocity: [v[3], v[4], v[5]].into(),
         },
         propellant_mass: v[6],
+    }
+}
+
+/// Reads the `<tag> <version> <centre> <orientation>` line, refusing any version but `want`.
+fn read_header(
+    input: &mut impl BufRead,
+    (tag, want): (&str, u16),
+) -> Result<FrameId, TrajectoryError> {
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    let fields = line.strip_prefix(tag).ok_or(TrajectoryError::NotTrajectory)?.split_whitespace();
+    let fields: Result<Vec<i32>, _> = fields.map(str::parse).collect();
+    let Ok([version, centre, orientation]) = fields.as_deref() else {
+        return Err(TrajectoryError::NotTrajectory);
+    };
+    match u16::try_from(*version) {
+        Ok(v) if v == want => Ok(FrameId { centre: *centre, orientation: *orientation }),
+        Ok(v) => Err(TrajectoryError::UnsupportedVersion(v)),
+        Err(_) => Err(TrajectoryError::NotTrajectory),
     }
 }
 
@@ -86,19 +115,7 @@ pub fn write_csv<'a>(
 /// Reads a CSV trajectory back, bit for bit.
 pub fn read_csv(input: impl Read) -> Result<Vec<SpacecraftState>, TrajectoryError> {
     let mut input = BufReader::new(input);
-    let mut line = String::new();
-    input.read_line(&mut line)?;
-    let mut fields = line
-        .strip_prefix(CSV_TAG)
-        .ok_or(TrajectoryError::NotTrajectory)?
-        .split_whitespace()
-        .map(str::parse::<i32>);
-    let mut next = || fields.next().and_then(Result::ok).ok_or(TrajectoryError::NotTrajectory);
-    let version = u16::try_from(next()?).map_err(|_| TrajectoryError::NotTrajectory)?;
-    if version != VERSION {
-        return Err(TrajectoryError::UnsupportedVersion(version));
-    }
-    let frame = FrameId { centre: next()?, orientation: next()? };
+    let frame = read_header(&mut input, (CSV_TAG, VERSION))?;
     csv::Reader::from_reader(input)
         .deserialize()
         .map(|row| {
@@ -158,4 +175,60 @@ pub fn read_binary(input: impl Read) -> Result<Vec<SpacecraftState>, TrajectoryE
         let v = std::array::from_fn(|k| f64::from_le_bytes(field(k + 1)));
         states.push(sample(frame, et_ns, v));
     }
+}
+
+fn name(list: &[String], id: u32) -> Result<&String, TrajectoryError> {
+    list.get(id as usize).ok_or_else(|| TrajectoryError::UnknownName(id.to_string()))
+}
+
+/// Writes `events`, whose states are all in `frame`, as CSV: the `# apsis-events` line with the version and
+/// the frame, the column line (`et_ns,spacecraft,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s`), one
+/// row each in the order given. `spacecraft[id]` and `detectors[id]` are the names written; `rising` is
+/// `true` or `false`.
+pub fn write_events_csv<'a>(
+    mut out: impl Write,
+    frame: FrameId,
+    spacecraft: &[String],
+    detectors: &[String],
+    events: impl IntoIterator<Item = &'a StateEvent>,
+) -> Result<(), TrajectoryError> {
+    writeln!(
+        out,
+        "{EVENTS_TAG} {EVENTS_VERSION} {} {}\n{EVENT_COLUMNS}",
+        frame.centre, frame.orientation
+    )?;
+    let mut csv = csv::Writer::from_writer(out);
+    for e in events {
+        let (p, v) = (e.state.position, e.state.velocity);
+        let et_ns = checked_et_ns(frame, &e.state)?;
+        let (sc, det) = (name(spacecraft, e.spacecraft.0)?, name(detectors, e.detector)?);
+        csv.serialize((et_ns, sc, det, e.rising, p.x, p.y, p.z, v.x, v.y, v.z))?;
+    }
+    Ok(csv.flush()?)
+}
+
+/// Reads an events file back, bit for bit, mapping each name to its place in `spacecraft` or `detectors`.
+pub fn read_events_csv(
+    input: impl Read,
+    spacecraft: &[String],
+    detectors: &[String],
+) -> Result<Vec<StateEvent>, TrajectoryError> {
+    let mut input = BufReader::new(input);
+    let frame = read_header(&mut input, (EVENTS_TAG, EVENTS_VERSION))?;
+    let id = |list: &[String], name: &str| {
+        let found = list.iter().zip(0..).find_map(|(n, i)| (n == name).then_some(i));
+        found.ok_or_else(|| TrajectoryError::UnknownName(name.into()))
+    };
+    csv::Reader::from_reader(input)
+        .deserialize::<(i64, String, String, bool, f64, f64, f64, f64, f64, f64)>()
+        .map(|row| {
+            let (ns, sc, det, rising, x, y, z, vx, vy, vz) = row?;
+            Ok(StateEvent {
+                spacecraft: SpacecraftId(id(spacecraft, &sc)?),
+                detector: id(detectors, &det)?,
+                rising,
+                state: sample(frame, ns, [x, y, z, vx, vy, vz, 0.0]).orbit,
+            })
+        })
+        .collect()
 }
