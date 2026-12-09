@@ -69,7 +69,7 @@ fn drain(mut run: Run) -> Vec<String> {
 
 fn checkpoints() -> Vec<RunCheckpoint> {
     let f = forces();
-    let mut run = Run::new(base(), &f).expect("valid plan");
+    let mut run = Run::new(base(), &f, &[]).expect("valid plan");
     let mut all = vec![run.checkpoint()];
     while run.next_sample().expect("propagates").is_some() {
         all.push(run.checkpoint());
@@ -106,11 +106,11 @@ fn with_version(bytes: &[u8], v: u16) -> Vec<u8> {
 #[test]
 fn restore_after_every_sample_is_bit_identical_to_the_uninterrupted_run() {
     let f = forces();
-    let want = drain(Run::new(base(), &f).expect("valid plan"));
+    let want = drain(Run::new(base(), &f, &[]).expect("valid plan"));
     for (k, cp) in checkpoints().into_iter().enumerate() {
         let back = read(&snapshot(&cp)[..], &base(), &mus()).expect("own snapshot reads");
         assert_eq!(back, cp, "checkpoint {k}");
-        let rest = drain(Run::resume(base(), &f, back).expect("valid checkpoint"));
+        let rest = drain(Run::resume(base(), &f, &[], back).expect("valid checkpoint"));
         assert_eq!(rest, want[k..], "resumed from {k}");
     }
 }

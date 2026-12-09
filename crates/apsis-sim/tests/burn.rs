@@ -72,7 +72,9 @@ fn drain(mut run: Run) -> Vec<WorldState> {
 }
 
 fn run_one(events: Vec<Event>, end: f64, prop: f64) -> Vec<WorldState> {
-    drain(Run::new(plan(&[orbit(LEO)], DRY, prop, end, events), &forces(1)).expect("valid plan"))
+    drain(
+        Run::new(plan(&[orbit(LEO)], DRY, prop, end, events), &forces(1), &[]).expect("valid plan"),
+    )
 }
 
 fn pv(s: &State) -> Vec<u64> {
@@ -119,7 +121,8 @@ fn chain(b: &FiniteBurn, impulse: Option<Impulse>, to: Epoch) -> (State, f64) {
 
 fn checked(events: Vec<Event>, end: f64, samples: usize) -> (Option<Epoch>, SpacecraftState) {
     let f = forces(1);
-    let mut run = Run::new(plan(&[orbit(LEO)], DRY, PROP, end, events), &f).expect("valid plan");
+    let mut run =
+        Run::new(plan(&[orbit(LEO)], DRY, PROP, end, events), &f, &[]).expect("valid plan");
     (0..samples).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
     let stop = run.checkpoint().spacecraft[0].burn_stop;
     (stop, run.finish().expect("propagates").state().spacecraft[0])
@@ -197,15 +200,15 @@ fn a_burn_starting_on_a_sample_epoch_is_not_in_that_sample() {
 fn a_spacecraft_without_the_burn_is_alone_and_resume_after_every_sample_is_bit_identical() {
     let p = plan(&[orbit(LEO), orbit(26.56e6)], DRY, PROP, 1500.0, burn_and_impulse().0);
     let (f, alone) = (forces(2), plan(&[orbit(26.56e6)], DRY, PROP, 1500.0, vec![]));
-    let want = drain(Run::new(p.clone(), &f).expect("valid"));
-    assert_eq!(bits(&want, 1), bits(&drain(Run::new(alone, &f[..1]).expect("valid")), 0));
-    let mut run = Run::new(p.clone(), &f).expect("valid");
+    let want = drain(Run::new(p.clone(), &f, &[]).expect("valid"));
+    assert_eq!(bits(&want, 1), bits(&drain(Run::new(alone, &f[..1], &[]).expect("valid")), 0));
+    let mut run = Run::new(p.clone(), &f, &[]).expect("valid");
     let mut checkpoints = vec![run.checkpoint()];
     while run.next_sample().expect("propagates").is_some() {
         checkpoints.push(run.checkpoint());
     }
     for (k, cp) in checkpoints.into_iter().enumerate() {
-        let rest = drain(Run::resume(p.clone(), &f, cp).expect("valid checkpoint"));
+        let rest = drain(Run::resume(p.clone(), &f, &[], cp).expect("valid checkpoint"));
         for i in 0..2 {
             assert_eq!(bits(&rest, i), bits(&want[k..], i), "sample {k} of spacecraft {i}");
         }
@@ -224,7 +227,8 @@ fn overlapping_burns_on_one_spacecraft_and_a_massless_burner_are_invalid_plans()
         (DRY, vec![burn_on(0, a), burn_on(1, b)], false),
     ];
     for (k, (dry, events, invalid)) in cases.into_iter().enumerate() {
-        let err = Run::new(plan(&[orbit(LEO); 2], dry, PROP, 3000.0, events), &forces(2)).err();
+        let err =
+            Run::new(plan(&[orbit(LEO); 2], dry, PROP, 3000.0, events), &forces(2), &[]).err();
         assert_eq!(err, invalid.then_some(RunError::InvalidPlan), "case {k}");
     }
 }
