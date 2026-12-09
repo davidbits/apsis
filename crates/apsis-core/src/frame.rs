@@ -48,11 +48,17 @@ pub fn geodetic(itrf93: &Vector3<f64>) -> Geodetic {
     // latlongalt fails only on a frame without a shape.
     let Ok((latitude, longitude, height)) = at.latlongalt() else { unreachable!() };
     let longitude = longitude.to_radians();
-    Geodetic {
-        latitude: latitude.to_radians(),
-        longitude: if longitude > PI { longitude - TAU } else { longitude },
-        height: height * 1e3,
+    let longitude = if longitude > PI { longitude - TAU } else { longitude };
+    if height.is_nan() {
+        // Heikkinen's square root rounds below zero within 0.2 m of the polar axis. There, at p from the
+        // axis, h = |z| - b and the latitude is pi/2 - p / (a^2/b + h), a^2/b the meridian's radius at the
+        // pole: errors of order p^2 / b, under 1e-8 m at 0.2 m.
+        let b = WGS84_RADIUS * (1.0 - 1.0 / WGS84_INVERSE_FLATTENING);
+        let height = itrf93.z.abs() - b;
+        let off = itrf93.xy().norm() / (WGS84_RADIUS * WGS84_RADIUS / b + height);
+        return Geodetic { latitude: (PI / 2.0 - off).copysign(itrf93.z), longitude, height };
     }
+    Geodetic { latitude: latitude.to_radians(), longitude, height: height * 1e3 }
 }
 
 impl Geodetic {
@@ -73,4 +79,24 @@ fn wgs84() -> Frame {
     let ellipsoid = Ellipsoid::from_spheroid(a, a * (1.0 - 1.0 / WGS84_INVERSE_FLATTENING));
     Frame::new(FrameId::EARTH_ITRF93.centre, FrameId::EARTH_ITRF93.orientation)
         .with_ellipsoid(ellipsoid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geodetic_inverts_itrf93_within_centimetres_of_the_polar_axis() {
+        // 4 to 14 cm from the axis, where Heikkinen's form can be NaN; the bounds are those of `geodetic`
+        // against `recgeo` in tests/earth.rs, and `itrf93` is checked against `georec` in tests/access.rs.
+        let pole = PI / 2.0;
+        for (latitude, height) in
+            [(pole - 1e-8, 0.0), (2e-8 - pole, 4e5), (pole - 1e-9, 3.5786e7), (1e-8 - pole, -400.0)]
+        {
+            let g = Geodetic { latitude, longitude: 1.0, height };
+            let back = geodetic(&g.itrf93());
+            assert!((back.latitude - g.latitude).abs() <= 1e-13, "{g:?} came back {back:?}");
+            assert!((back.height - height).abs() <= 1e-7, "{g:?} came back {back:?}");
+        }
+    }
 }
