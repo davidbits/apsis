@@ -80,17 +80,12 @@ impl SpaceWeather {
                 return Err(bad());
             }
             let value = |i: usize| f[i].parse::<f64>().map_err(|_| bad());
-            let [year, month, day] = [0, 1, 2].map(|i| f[i].parse::<i64>().map_err(|_| bad()));
-            let midnight = Epoch::maybe_from_gregorian_utc(
-                i32::try_from(year?).map_err(|_| bad())?,
-                u8::try_from(month?).map_err(|_| bad())?,
-                u8::try_from(day?).map_err(|_| bad())?,
-                0,
-                0,
-                0,
-                0,
-            )
-            .map_err(|_| bad())?;
+            let date = (f[0].parse(), f[1].parse(), f[2].parse());
+            let (Ok(year), Ok(month), Ok(day)) = date else {
+                return Err(bad());
+            };
+            let midnight =
+                Epoch::maybe_from_gregorian_utc(year, month, day, 0, 0, 0, 0).map_err(|_| bad())?;
             let mjd = utc_day(midnight).0;
             if days.is_empty() {
                 first_day = mjd;
