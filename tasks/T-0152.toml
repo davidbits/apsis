@@ -1,7 +1,7 @@
 title = "Pin the Mars satellites kernel"
 agent = "mechanic"
 owns = ["crates/apsis-io/datasets.toml", "crates/apsis-io/src/dataset.rs"]
-max_lines = 6
+max_lines = 12
 goal = """
 ADR 0032 (`docs/adr/0032-minor-bodies-from-kernels.md`) pins NAIF's `mar099s.bsp` (Phobos and Deimos) as the
 dataset `mar099s`. Add its entry to `crates/apsis-io/datasets.toml` in the file's order (alphabetical by
