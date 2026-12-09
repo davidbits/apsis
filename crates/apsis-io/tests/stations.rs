@@ -39,14 +39,15 @@ fn ok(text: &str) -> Scenario {
 }
 
 fn refused_at(text: &str, key: &str) {
-    let ScenarioError::Invalid { key: got, .. } = parse(text, Format::Toml).unwrap_err() else {
+    let ScenarioError::Invalid { key: got, .. } = parse(text, Format::Toml).err().expect("refused")
+    else {
         panic!("not Invalid\n{text}")
     };
     assert_eq!(got, key, "{text}");
 }
 
 fn refused_naming(text: &str, word: &str) {
-    let ScenarioError::Toml(e) = parse(text, Format::Toml).unwrap_err() else {
+    let ScenarioError::Toml(e) = parse(text, Format::Toml).err().expect("refused") else {
         panic!("not a TOML error\n{text}")
     };
     assert!(e.to_string().contains(word), "{e}");
