@@ -1,5 +1,5 @@
 //! Numerical propagation behind one interface (ADR 0006) on `differential-equations` (ADR 0002), with
-//! state-event location (ADR 0011).
+//! state-event location (ADR 0011, 0021).
 //!
 //! The crate's `step` never stops at the end time, so [`Propagator::step`] cuts the last step as Hairer's DOP853
 //! does: a step that would end within 1 % of `dt` goes to `dt` instead. The crate then sets its time to
@@ -267,29 +267,30 @@ impl<'a> Propagator<'a> {
         self.method.interpolate(t, self.at.t)
     }
 
-    /// Time, s since the segment epoch, of the first sign change of `g` within the last accepted step, in
-    /// the direction of propagation. The step is cut into equal parts no longer than `g.max_check()`, `g`
-    /// is read at their ends (the step ends as accepted, the others from the dense output), and the first
-    /// part with a sign change is bisected to f64 resolution: the result is the first time at which `g` is
-    /// zero or has the sign it has at that part's end. `None` without a sign change, which includes `g` zero
-    /// at a part's start, an even number of crossings inside one part, and a NaN value at either end of it.
-    /// Later sign changes in the same step are not reported: restart the segment at the root (ADR 0011).
+    /// Every sign change of `g` within the last accepted step, in the direction of propagation: the time, s
+    /// since the segment epoch, and whether `g` rises (from negative; `false` from positive). The step is
+    /// cut into equal parts no longer than `g.max_check()`, `g` is read at their ends (the step ends as
+    /// accepted, the others from the dense output), and each part with a sign change is bisected to f64
+    /// resolution: its time is the first at which `g` is zero or has the sign it has at that part's end.
+    /// A part has none when `g` is zero at its start, crosses an even number of times inside it, or is NaN
+    /// at either end. Empty without a sign change. Observing does not disturb the integrator; a crossing
+    /// that changes the dynamics restarts the segment at the root (ADR 0011, 0021).
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
-    pub fn locate(&mut self, g: &dyn EventFunction) -> Res<Option<f64>> {
+    pub fn locate(&mut self, g: &dyn EventFunction) -> Res<Vec<(f64, bool)>> {
         let (start, s, c) = (self.start.ok_or(E::OutsideStep)?, self.rhs.segment, g.max_check());
         let (t0, t1) = (start.t, self.at.t);
         let n = if c > 0.0 { ((t1 - t0).abs() / c).ceil() as usize } else { 1 }.max(1);
-        let mut near = (t0, g.value(&s, t0, &start.y));
+        let (mut near, mut roots) = ((t0, g.value(&s, t0, &start.y)), Vec::new());
         for k in 1..=n {
             let t = if k == n { t1 } else { t0 + k as f64 * (t1 - t0) / n as f64 };
             let y = if k == n { self.at.y } else { self.interpolate(t)? };
             let far = (t, g.value(&s, t, &y));
             if let Some(root) = self.bisect(g, [near, far])? {
-                return Ok(Some(root));
+                roots.push((root, near.1 < 0.0));
             }
             near = far;
         }
-        Ok(None)
+        Ok(roots)
     }
 
     /// [`Propagator::locate`] on one part from (t, g) at its start to (t, g) at its end.
@@ -403,8 +404,8 @@ mod tests {
         let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
         // On the one step [0, 10]: a crossing at 5 before the zero at 10 must not be returned.
         let cases = [
-            (OfT(|t| (t - 5.0) * (t - 10.0)), Some(10.0)),
-            (OfT(|t| if t < 5.0 { f64::NAN } else { t - 10.0 }), None),
+            (OfT(|t| (t - 5.0) * (t - 10.0)), vec![(10.0, false)]),
+            (OfT(|t| if t < 5.0 { f64::NAN } else { t - 10.0 }), vec![]),
         ];
         for (g, want) in cases {
             let mut p = Propagator::new(&leo(), 1.0, None, &[], &i, 10.0).unwrap();
