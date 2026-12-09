@@ -430,3 +430,23 @@ pub fn load(path: &Path) -> Result<Scenario, ScenarioError> {
     let io = |source| ScenarioError::Io { path: path.to_owned(), source };
     parse(&fs::read_to_string(path).map_err(io)?, format)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disjoint_burns_of_one_spacecraft_are_accepted_in_either_order() {
+        let leo = include_str!("../../../scenarios/leo-24h.toml");
+        let leo = leo.replace("propellant_mass_kg = 0.0", "propellant_mass_kg = 100.0");
+        let burn = |at| {
+            format!(
+                "{{ start_utc = \"2025-06-01T{at}Z\", duration_s = 600.0, axes = \"rtn\", thrust_n = [0.0, 0.0, 10.0], isp_s = 300.0 }}"
+            )
+        };
+        for [a, b] in [["13:00:00", "14:00:00"], ["14:00:00", "13:00:00"]] {
+            let text = format!("{leo}\nburns = [{}, {}]\n", burn(a), burn(b));
+            assert!(parse(&text, Format::Toml).is_ok(), "{text}");
+        }
+    }
+}
