@@ -26,5 +26,6 @@ pub mod kepler;
 pub mod lambert;
 pub mod maneuver;
 pub mod propagator;
+pub mod radiation;
 pub mod state;
 pub mod time;
