@@ -11,7 +11,8 @@ Reference: CssiSpaceWeatherData (Orekit 13.1.9) reading the file itself, through
 getDailyFlux, getAverageFlux and getAp (7 values), at each epoch below (UTC; ET is the TDB seconds since J2000).
 
 The ADR's definition is also computed here, straight from the file's own columns by calendar day and 3-hour slot (never
-from Orekit); every row where Orekit differs is printed as DIFFERENCE, and the run fails: a decision for the lead.
+from Orekit); every `orekit` row is asserted equal to it, and the two rows across the leap second take it (`file`), Orekit being one
+second early there.
 SW-All.txt columns (0-based, 33 fields a row): 0-2 year month day, 14-21 Ap of the eight 3-h slots, 22 Ap daily mean,
 30 F10.7 Obs, 31 Ctr81 Obs.
 """
@@ -133,13 +134,18 @@ def orekit(text):
     return [weather.getDailyFlux(d), weather.getAverageFlux(d), *(float(a) for a in weather.getAp(d))]
 
 
-differences, table = [], []
+# Orekit steps by elapsed seconds, one second early across the 2016 leap second; ADR 0029 steps by UTC calendar day and
+# 3-h slot (23:59:60 belongs to 2016-12-31, 02:59:59 is before the 03:00 boundary), so these two rows take the file's values.
+FILE_ROWS = {"2016-12-31T23:59:60", "2017-01-01T02:59:59"}
+table, notes = [], []
 for text in EPOCHS:
     got, want = orekit(text), adr(text)
-    if got != want:
-        differences.append(f"DIFFERENCE {text}: Orekit {got}, ADR {want}")
-    table.append((text, date(text).offsetFrom(J2000_TDB, tdb), *got))
-print(*differences, sep="\n")
+    if text in FILE_ROWS:
+        assert got != want, text
+        notes.append(f"{text} Orekit gives {got}, the file's columns {want}")
+    else:
+        assert got == want, f"{text}: Orekit {got}, file {want}"
+    table.append((text, date(text).offsetFrom(J2000_TDB, tdb), *want, "file" if text in FILE_ROWS else "orekit"))
 
 
 def outside(text):
@@ -157,11 +163,13 @@ header = [
     f"sha256 apsis space_weather (SW-All.txt): {sw_hash}",
     "ap0 the day's Ap, ap1 the 3-h ap of the epoch, ap2 to ap4 the three before, ap5 mean of 12-33 h before, "
     "ap6 mean of 36-57 h before",
+    "Rows with source file take the ADR's definition from the file's own columns, Orekit being one second early across "
+    "the leap second: " + "; ".join(notes),
+    "Orekit read the file up to END OBSERVED plus the markers it needs (see the generator); the sha256 is of the whole file",
     "Just outside the ADR span: " + "; ".join(f"{t} {outside(t)}" for t in OUTSIDE[:2]),
     "Outside the observed rows: " + "; ".join(f"{t} {outside(t)}" for t in OUTSIDE[2:]),
 ]
 (HERE / "space_weather_drivers.csv").write_text(
     "".join(f"# {h}\n" for h in header)
-    + "utc,et_s,f107,f107_average," + ",".join(f"ap{i}" for i in range(7)) + "\n"
-    + "".join(f"{r[0]},{','.join(repr(float(x)) for x in r[1:])}\n" for r in table))
-sys.exit(bool(differences))
+    + "utc,et_s,f107,f107_average," + ",".join(f"ap{i}" for i in range(7)) + ",source\n"
+    + "".join(f"{r[0]},{','.join(repr(float(x)) for x in r[1:-1])},{r[-1]}\n" for r in table))
