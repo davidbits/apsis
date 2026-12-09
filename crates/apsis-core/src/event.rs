@@ -71,6 +71,16 @@ pub enum Shadow {
     Penumbra,
 }
 
+impl Shadow {
+    /// This boundary's value of `d`, rad: negative inside.
+    pub(crate) fn of(self, d: &Discs) -> f64 {
+        match self {
+            Self::Umbra => d.umbra(),
+            Self::Penumbra => d.penumbra(),
+        }
+    }
+}
+
 /// Event function negative while the spacecraft is inside a body's shadow, with the Sun's apparent
 /// direction from the body (light time and first-order aberration). NaN, so no event, when the ephemeris
 /// does not cover the Sun, the body or the frame centre at the time asked.
@@ -92,18 +102,26 @@ impl Eclipse {
         let (body_radius, sun_radius) = (ephemeris.radius(body)?, ephemeris.radius(SUN)?);
         Ok(Self { ephemeris, body, shadow, body_radius, sun_radius })
     }
+}
 
-    fn discs(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> Option<Discs> {
-        // `Duration::from_seconds` panics on a non-finite `t`, which an adaptive step reaches after a NaN.
-        let epoch = s.epoch + t.is_finite().then(|| Duration::from_seconds(t))?;
-        let mut r = y.fixed_rows::<3>(0).into_owned();
-        if s.frame.centre != self.body {
-            r -= self.ephemeris.state(self.body, s.frame, epoch).ok()?.position;
-        }
-        let from_body = FrameId { centre: self.body, orientation: s.frame.orientation };
-        let sun = apparent_sun(&self.ephemeris, from_body, epoch)?;
-        Some(Discs::new(&r, &sun, self.body_radius, self.sun_radius))
+/// The apparent Sun from `body`, m, and the Sun and `body` (radii [body, Sun], m) as [`Discs`] at
+/// `s.epoch + t` s for y = [r; v] in `s.frame`; `None` when `t` is not finite or a lookup fails.
+pub(crate) fn shadow(
+    e: &Ephemeris,
+    body: i32,
+    [body_radius, sun_radius]: [f64; 2],
+    s: &Segment,
+    t: f64,
+    y: &Vector6<f64>,
+) -> Option<(Vector3<f64>, Discs)> {
+    // `Duration::from_seconds` panics on a non-finite `t`, which an adaptive step reaches after a NaN.
+    let epoch = s.epoch + t.is_finite().then(|| Duration::from_seconds(t))?;
+    let mut r = y.fixed_rows::<3>(0).into_owned();
+    if s.frame.centre != body {
+        r -= e.state(body, s.frame, epoch).ok()?.position;
     }
+    let sun = apparent_sun(e, FrameId { centre: body, orientation: s.frame.orientation }, epoch)?;
+    Some((sun, Discs::new(&r, &sun, body_radius, sun_radius)))
 }
 
 /// The Sun from `from`'s centre, m: its direction at `epoch` less the light time, its distance at `epoch`.
@@ -115,8 +133,9 @@ pub(crate) fn apparent_sun(e: &Ephemeris, from: FrameId, epoch: Epoch) -> Option
 
 impl EventFunction for Eclipse {
     fn value(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> f64 {
-        let umbra = self.shadow == Shadow::Umbra;
-        self.discs(s, t, y).map_or(f64::NAN, |d| if umbra { d.umbra() } else { d.penumbra() })
+        let radii = [self.body_radius, self.sun_radius];
+        shadow(&self.ephemeris, self.body, radii, s, t, y)
+            .map_or(f64::NAN, |(_, d)| self.shadow.of(&d))
     }
 
     /// 60 s: every shadow pass of at least 60 s is seen.

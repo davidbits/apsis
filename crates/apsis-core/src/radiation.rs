@@ -1,10 +1,9 @@
 //! Solar radiation pressure on a spacecraft (ADR 0028).
 
 use crate::ephemeris::{Ephemeris, EphemerisError};
-use crate::event::{C, Discs, SUN, Shadow, apparent_sun};
+use crate::event::{C, Discs, SUN, Shadow, shadow};
 use crate::force::{ForceModel, Segment};
 use crate::propagator::EventFunction;
-use hifitime::Duration;
 use nalgebra::{Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 use std::{f64::consts::PI, sync::Arc};
@@ -56,7 +55,7 @@ impl ForceModel for SolarRadiation {
         let (nu, d) = if s.frame.centre == SUN {
             (1.0, r)
         } else {
-            shadow(&self.ephemeris, self.sun_radius, s, t, &r)
+            centre_shadow(&self.ephemeris, self.sun_radius, s, t, y)
                 .map_or((f64::NAN, r), |(sun, discs)| (1.0 - discs.shadow_fraction(), r - sun))
         };
         *a += d
@@ -70,19 +69,15 @@ impl ForceModel for SolarRadiation {
     }
 }
 
-/// The apparent Sun from the segment's centre, m, and the centre's shadow at `s.epoch + t` s for the
-/// position `r`, m, the centre not being the Sun; `None` when a lookup fails.
-fn shadow(
+/// [`shadow`] of the segment's centre, which is not the Sun.
+fn centre_shadow(
     e: &Ephemeris,
     sun_radius: f64,
     s: &Segment,
     t: f64,
-    r: &Vector3<f64>,
+    y: &Vector6<f64>,
 ) -> Option<(Vector3<f64>, Discs)> {
-    // `Duration::from_seconds` panics on a non-finite `t`, which an adaptive step reaches after a NaN.
-    let epoch = s.epoch + t.is_finite().then(|| Duration::from_seconds(t))?;
-    let sun = apparent_sun(e, s.frame, epoch)?;
-    Some((sun, Discs::new(r, &sun, e.radius(s.frame.centre).ok()?, sun_radius)))
+    shadow(e, s.frame.centre, [e.radius(s.frame.centre).ok()?, sun_radius], s, t, y)
 }
 
 /// One boundary of the segment centre's shadow, as [`crate::event::Eclipse`] about that centre.
@@ -97,13 +92,8 @@ impl EventFunction for Edge {
         if s.frame.centre == SUN {
             return f64::NAN;
         }
-        let r = y.fixed_rows::<3>(0).into_owned();
-        shadow(&self.ephemeris, self.sun_radius, s, t, &r).map_or(f64::NAN, |(_, d)| {
-            match self.shadow {
-                Shadow::Penumbra => d.penumbra(),
-                Shadow::Umbra => d.umbra(),
-            }
-        })
+        centre_shadow(&self.ephemeris, self.sun_radius, s, t, y)
+            .map_or(f64::NAN, |(_, d)| self.shadow.of(&d))
     }
 
     /// 60 s, as [`crate::event::Eclipse`]: every shadow pass of at least 60 s is seen.
