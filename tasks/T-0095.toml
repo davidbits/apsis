@@ -1,0 +1,30 @@
+title = "Detectors in the scenario file"
+agent = "implementer"
+owns = ["crates/apsis-io/src/scenario.rs"]
+max_lines = 100
+tests = "T-0094"
+goal = """
+Implement the scenario part of ADR 0024 (`docs/adr/0024-state-events-and-mass-in-output.md`: read all of it;
+the Decision's sentences on `detectors`, its `toml` block and the `apsis_io::scenario` lines of its Rust block
+are the specification, to the letter) in `crates/apsis-io/src/scenario.rs`, against the tests task T-0094 wrote
+in `crates/apsis-io/tests/{detectors,scenario}.rs`, which you cannot edit; every other test in the workspace
+passes untouched. Start your branch on those tests as the `worker-report` skill says. The public API is exactly
+the stub `tasks/T-0095.stub/crates/apsis-io/src/scenario.rs`, with its doc comments (where main's doc text is
+newer than the stub's, main's stays, plus the stub's additions); field order is the stub's, since it is the
+snapshot digest's byte layout.
+
+Decided: `detectors` is an optional top-level list in schema 2; each entry is `{ eclipse = { name, body, shadow
+} }` with unknown keys refused as elsewhere in the file; `detectors[i]` has id `i`; every spacecraft gets its
+own `Detector` built from `apsis_core::event::Eclipse::new(ephemeris, body, shadow)`; `Physics::detectors`
+holds the terms in file order. `load` and `parse` refuse at `detectors[i].eclipse.<key>` as the ADR lists, and
+a spacecraft named `events`. `apps/apsis-cli` still passes `&[]` to the run (a later task wires it): do not
+touch it. If a test looks wrong, report `BLOCKED` with the test name and your evidence. Run
+`cargo xtask mutants` once; if a looping mutant interrupts it, do not rerun: report the mutants finished and
+probe the rest of your changed lines by hand.
+"""
+accept = [
+  "every test in crates/apsis-io/tests passes with the T-0094 tests unmodified, and every other test in the workspace passes untouched",
+  "the public API of scenario.rs is exactly the stub's",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0095",
+]

@@ -1,0 +1,34 @@
+title = "Tests for detectors in the scenario file"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/detectors.rs", "crates/apsis-io/tests/scenario.rs"]
+max_lines = 280
+goal = """
+Write the tests that define correct for the scenario part of ADR 0024
+(`docs/adr/0024-state-events-and-mass-in-output.md`: read all of it; the Decision's sentences on `detectors`,
+its `toml` block and the `apsis_io::scenario` lines of its Rust block are the specification, to the letter),
+which task T-0095 implements in `crates/apsis-io/src/scenario.rs`. The exact API is the stub
+`tasks/T-0095.stub/crates/apsis-io/src/scenario.rs`: `Scenario::detectors: Vec<Vec<Detector>>`,
+`Physics::detectors: Vec<DetectorTerm>`, `DetectorTerm { name, body, shadow }`. `cargo xtask verify` compiles
+and lints your tests against the stub; they cannot run until T-0095 exists. Read ADRs 0018, 0020 and 0021,
+`crates/apsis-io/tests/scenario.rs` (helpers, the dataset `#[ignore]` pattern, how errors are matched by key)
+and `scenarios/geo-pair.toml`.
+
+New tests go in a new file `crates/apsis-io/tests/detectors.rs` (with a `//!` line). In `tests/scenario.rs`
+change only what the new `Physics` field forces: the `Physics { .. }` literals gain `detectors: vec![]`, and
+the pinned `serde_json` text of a `Physics` gains its `detectors` member; say in your report exactly which
+assertions changed. The reference for behaviour is the ADR and, for events, the same detectors built by hand
+(`Eclipse::new` in `Detector { id, function }`) and run through `Run::new`: a scenario's detectors must
+deliver the same `StateEvent`s bit for bit. Eclipses need an epoch in eclipse season: the ADR's prototype used
+`geo-pair.toml` moved to 2025-03-18T12:00 UTC (56 events at 300 s output; you need not reproduce that count:
+a shorter run with at least one entry and one exit per detector is enough, derive the expectation by hand
+construction as above).
+"""
+accept = [
+  "without the key: detectors is one empty list per spacecraft and physics.detectors is empty; schema stays 2 (SCHEMA == 2) and every existing test in tests/scenario.rs passes with only the changes the new field forces",
+  "with the ADR's two-entry example on a two-spacecraft scenario (ignored without data): detectors has two lists of two, ids 0 and 1 in file order; physics.detectors equals the two DetectorTerm values; TOML and JSON forms give equal Physics",
+  "events (ignored without data): a run with scenario.detectors delivers the same StateEvents, bit for bit and in order, as a run with hand-built Eclipse detectors, with at least one entry and one exit per detector; samples equal those of the run without detectors",
+  "refusals, each ScenarioError::Invalid (or the error type the ADR implies) with key `detectors[i].eclipse.<key>` naming the right i and key: no ephemeris table; body 10; a body without radii in the PCK; a body not covered by the kernels at start or end; a repeated name; a name with a character outside [A-Za-z0-9_-] and an empty name; shadow neither umbra nor penumbra (a serde error naming the value is acceptable: assert what the ADR says); an unknown key inside eclipse; an unknown detector kind",
+  "a spacecraft named `events` is refused with a key naming that spacecraft's name, with and without detectors",
+  "digest: two scenarios differing only in a detector's name, body or shadow, or in detector order, have different Physics (assert inequality of the serde_json text); the pinned text of the two-entry Physics is asserted in full",
+  "cargo xtask verify passes on task/T-0094",
+]
