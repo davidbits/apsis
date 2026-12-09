@@ -241,6 +241,11 @@ The lead keeps this file current: update it after every merge.
   drops delivered roots). Prototype: 64 of 64 eclipse events against `gfoclt`, 1392 of 1392 resumes identical;
   4 detectors cost a factor 26 in speed (60 s sampling). Restarting at a root waits for Phase 3 radiation
   pressure.
+- T-0077, T-0078: `Scenario::physics` (ADR 0022): `Physics { forces: Vec<ForceTerm>, datasets }`, built in
+  the same pass as the force models; tests pin its `serde_json` text for `leo-24h` and `geo-pair` (a failure
+  means the snapshot digest changed: bump `snapshot::VERSION`). The last refactor (helper restored, lint
+  allow removed) merged on the gate and the worker's hand-checks, after the reviewer's APPROVE of the form
+  before it.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -250,11 +255,9 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
   records, checkpoint).
-- T-0077 (test-author), then T-0078 (implementer): `Scenario::physics` per ADR 0022. Lead decision: the pin
-  test fixes the `serde_json` text of `Physics`, not postcard bytes.
 - T-0079 (test-author), then T-0080 (numerics-engineer): `locate` returns every sign change with its
   direction (ADR 0021).
-- To write after T-0078 and T-0080, in this order (both change `Run::new` call sites or the CLI `lib.rs`):
+- To write after T-0080, in this order (both change `Run::new` call sites or the CLI `lib.rs`):
   the detectors-in-the-run pair (ADR 0021: `run.rs`, call sites in `apsis-sim`, `apsis-io`, the CLI); then
   the CLI pair for `--snapshot-every`, `--from` and `apsis replay` (ADR 0022).
 
