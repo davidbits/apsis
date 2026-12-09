@@ -1,0 +1,37 @@
+title = "End propagator steps on a force's edges"
+agent = "numerics-engineer"
+owns = ["crates/apsis-core/src/force.rs", "crates/apsis-core/src/propagator.rs"]
+max_lines = 90
+tests = "T-0127"
+goal = """
+Implement the propagator part of the amended ADR 0028 (`docs/adr/0028-solar-radiation-pressure.md`: read all
+of it; "A step ends on each shadow edge", the `ForceModel::edges` and `EDGE_MARGIN` lines and the Edges
+paragraph of the Why are the specification) in `crates/apsis-core/src/{force,propagator}.rs`, against the
+tests in `crates/apsis-core/tests/edges.rs`, which task T-0127 wrote and you cannot edit; every existing
+test passes untouched and bit for bit (forces without edges take the same steps as today). Start your branch
+on those tests as the `worker-report` skill says. `force.rs` is exactly the stub
+`tasks/T-0128.stub/crates/apsis-core/src/force.rs` (the provided `edges` method with its doc comment);
+`Propagator`'s public signatures do not change, `step`'s doc gains the rule, `EDGE_MARGIN` is a private
+`const` of 1e-3 s in `propagator.rs`.
+
+Decided: after an accepted step, for each edge of each force, look for the first sign change at least
+`EDGE_MARGIN` after the step's start, with the sampling and bisection `locate` already does (share that
+code: one root finder, not two); if there is one, retake the step from its start with the integrator
+re-initialised so that it ends on the earliest edge time, as the ADR's prototype does
+(`/home/davidyoung/claude-scratch/apsis-T-0123/proto/`, not merged: write to this repo's style and the
+`simplify` skill). The lead's decisions listed in `tasks/T-0127.toml` under "Decided by the lead" bind you
+too (every `Method`, both directions, NaN and zero-at-start edges cut nothing, a retaken step counts once
+against `steps_left`, `locate` sees the shortened step). Nothing new is stored in `Checkpoint`; restoring
+from any checkpoint continues bit for bit. Do not touch `radiation.rs`, `apsis-sim` or `apsis-io`. If a test
+looks wrong, report `BLOCKED` with the test name and the evidence. Run `cargo xtask mutants` once (the
+`Res` alias makes whole-body mutants in `propagator.rs` unviable: probe by hand what it could not reach,
+each probe passing fmt, and name the failing test for each). Do not compress to fit `max_lines`: if clear
+code needs more, report the number. Run a full green `cargo xtask verify` after your last commit.
+"""
+accept = [
+  "every test in crates/apsis-core/tests/edges.rs passes, unmodified, and every existing workspace test passes untouched",
+  "force.rs is exactly the stub's API; Propagator's public signatures are unchanged",
+  "the report gives the run time of the existing dop853 point-mass benchmark case before and after (no edges: the cost of the check must be nil or stated)",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed or unviable one on the changed lines with the hand probe that covers it",
+  "cargo xtask verify passes on task/T-0128, run after the last commit",
+]

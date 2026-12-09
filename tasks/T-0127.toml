@@ -1,0 +1,48 @@
+title = "Tests for steps that end on a force's edges"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/edges.rs"]
+max_lines = 330
+goal = """
+Write the tests that define correct for the propagator part of the amended ADR 0028
+(`docs/adr/0028-solar-radiation-pressure.md`: read all of it; "A step ends on each shadow edge", the
+`ForceModel::edges` and `EDGE_MARGIN` lines of its Rust block and the Edges paragraph of its Why are the
+specification), which task T-0128 will implement in `crates/apsis-core/src/{force,propagator}.rs`. The exact
+API is the stub `tasks/T-0128.stub/crates/apsis-core/src/force.rs`: the provided method
+`ForceModel::edges(&self) -> &[Box<dyn EventFunction>]`; `Propagator::step` keeps its signature and gains the
+rule: an accepted step in which an edge changes sign `EDGE_MARGIN` (1e-3 s) or more after the step's start is
+retaken from its start so that it ends on the first such edge. `cargo xtask verify` compiles and lints your
+tests against the stub; they cannot run until T-0128 exists. Read ADRs 0011, 0018 and 0021,
+`crates/apsis-core/src/propagator.rs` (`Propagator::{new, restore, step, locate, interpolate}`,
+`Checkpoint`, `EventFunction`, `Method`) and `crates/apsis-core/tests/{propagator,event}.rs` for the house
+style and how steps and `locate` are driven.
+
+No radiation pressure here: the mechanism is tested with synthetic forces whose answer is known in closed
+form, defined in the test file. For example a force that adds a constant acceleration k along x only while
+an edge function g is positive, with g = t - t_e (a time edge) or g = x - x_e (a state edge) and no gravity:
+the motion is piecewise uniformly accelerated and exact to rounding, and an edge inside a step that is not
+honoured leaves an error far above rounding. No datasets are needed.
+
+Decided by the lead, beyond the ADR:
+- The rule holds for every `Method` (DOP853, DOPRI5 and fixed-step RK4: after an edge RK4 goes on with its
+  configured step), and in both directions of propagation.
+- An edge whose value is NaN at either end of a step, or that is zero at the step's start, cuts nothing (as
+  `locate` treats a part); an edge's own `max_check` bounds the sampling inside a step as in `locate`.
+- A retaken step is one accepted step for `steps_left`: the discarded attempt does not count.
+- `Propagator::locate` after a step that ended on an edge sees that step (from its start to the edge).
+- Forces without edges: every existing result stays bit for bit (the existing tests hold this; do not
+  duplicate them).
+Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0127/`, never `/tmp`. A commit may add at most
+300 Rust lines. Do not trim tests or comments to fit `max_lines`: if it does not fit, report the number.
+You may check the tests against the ADR author's prototype in `/home/davidyoung/claude-scratch/apsis-T-0123/`
+and say so.
+"""
+accept = [
+  "a time edge inside the segment: some accepted step ends on it (its end time equals the edge within 1 ulp-scale bound stated), for DOP853, DOPRI5 and RK4, forwards and backwards; the final state matches the closed form within a stated bound near rounding, and the same force without declared edges misses it by a stated factor more (the test names both numbers)",
+  "a state edge (g of position): the same, with the crossing time from the closed form",
+  "many edges (a square wave of 50 or more time edges, and two edges of different functions in one step): every one ends a step, in order, none twice; the number of accepted steps is bounded as stated",
+  "EDGE_MARGIN: after a step ends on an edge the next step leaves it (no step shorter than 1e-3 s is forced by the same edge, and the run finishes); an edge less than 1e-3 s after a step's start is not cut",
+  "NaN and zero-at-start edges cut nothing; a slow edge function with max_check shorter than the step is still found when it crosses twice within one step (the first crossing ends the step)",
+  "determinism: restoring from the Checkpoint at each accepted step and continuing gives the remaining steps bit for bit, edges included; MaxSteps still triggers with edges, a retaken step counting once",
+  "locate on a step that ended on an edge reports a detector's crossing inside that step at the same time as without edges, within a stated bound",
+  "cargo xtask verify passes on task/T-0127",
+]
