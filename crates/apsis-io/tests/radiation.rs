@@ -317,10 +317,18 @@ fn two_geo_spacecraft_differing_in_area_run_as_the_hand_built_forces_across_the_
     // Starting in the umbra at -x, the first spacecraft leaves the umbra and then the penumbra within the
     // first hour, re-enters both near +23 h and leaves both near +24.5 h: six edges, each ending a step.
     assert_eq!(shadow_edges(&ephemeris(), &run), 6);
-    // The acceleration differs by 4.54e-6 N/m^2 * 1.5 * 38 m^2 / 600 kg = 4.3e-7 m/s^2 in light (1 au, Cr and
-    // L as in ADR 0028), over about 33 h of light: more than half of it, 1/2 a t^2 > 1 km.
-    let [small, large] = run.last().unwrap().spacecraft[..] else { panic!("two spacecraft") };
-    assert!((large.orbit.position - small.orbit.position).norm() > 1000.0);
+    // The two differ in acceleration by f = 4.54e-6 N/m^2 * 1.5 * 38 m^2 / 600 kg = 4.3e-7 m/s^2 in light
+    // (1 au, Cr and L as in ADR 0028), fixed in direction and about 3e-5 of the 0.22 m/s^2 of gravity. By
+    // Gauss's equations such a force drifts the eccentricity vector at 3 f / (2 n a) (Vallado 5e, 9.2; n the
+    // mean motion 7.29e-5 rad/s, n a = 3074 m/s at GEO), so over the 8.1e4 s of light before the +23 h shadow
+    // the orbits differ by e a = 3 f t / (2 n) = 716 m, and the position difference swings between about e a
+    // and 2 e a through each revolution; along-track terms only add. The swing makes the separation at one
+    // instant (the end is near a node, 410 m) gives no bound; the bound is on the peak, over 500 m, below the
+    // 716 m, which the along-track terms exceed. There is no upper bound to state (secular along-track growth).
+    let apart =
+        |w: &WorldState| (w.spacecraft[1].orbit.position - w.spacecraft[0].orbit.position).norm();
+    let peak = run.iter().map(apart).fold(0.0, f64::max);
+    assert!(peak > 500.0, "{peak}");
 }
 
 #[test]
