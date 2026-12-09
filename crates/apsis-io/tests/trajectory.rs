@@ -1,38 +1,43 @@
-//! Trajectory export against the byte layout of ADR 0010: hand-built CSV and binary, bit-exact round trips, errors.
+//! Trajectory export against the byte layout of ADR 0010 and 0024 (version 2): hand-built CSV and binary,
+//! bit-exact round trips, errors.
 
 use apsis_core::{frame::FrameId, state::CartesianState};
 use apsis_io::trajectory::{TrajectoryError, read_binary, read_csv, write_binary, write_csv};
+use apsis_sim::world::SpacecraftState;
 use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
 use proptest::prelude::*;
 use std::io::ErrorKind;
 
 const FRAME: FrameId = FrameId::EARTH_J2000;
-const HEADER: &str = "# apsis-trajectory 1 399 1\net_ns,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s\n";
-type Write = fn(&mut Vec<u8>, FrameId, &[CartesianState]) -> Result<(), TrajectoryError>;
-type Read = fn(&[u8]) -> Result<Vec<CartesianState>, TrajectoryError>;
+const HEADER: &str =
+    "# apsis-trajectory 2 399 1\net_ns,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s,propellant_kg\n";
+type Write = fn(&mut Vec<u8>, FrameId, &[SpacecraftState]) -> Result<(), TrajectoryError>;
+type Read = fn(&[u8]) -> Result<Vec<SpacecraftState>, TrajectoryError>;
 const CSV: (Write, Read) = (|o, f, s| write_csv(o, f, s), |i| read_csv(i));
 const BINARY: (Write, Read) = (|o, f, s| write_binary(o, f, s), |i| read_binary(i));
 
-fn state(et_ns: i64, frame: FrameId, v: [f64; 6]) -> CartesianState {
-    CartesianState {
+/// `v` is position, velocity, then propellant.
+fn state(et_ns: i64, frame: FrameId, v: [f64; 7]) -> SpacecraftState {
+    let orbit = CartesianState {
         epoch: Epoch::from_et_duration(Duration::from_truncated_nanoseconds(et_ns)),
         frame,
         position: Vector3::new(v[0], v[1], v[2]),
         velocity: Vector3::new(v[3], v[4], v[5]),
-    }
+    };
+    SpacecraftState { orbit, propellant_mass: v[6] }
 }
 
-const ROWS: [(i64, [f64; 6]); 2] = [
-    (1_500_000_000, [1.0, 2.0, 3.0, 0.5, -0.25, 0.0]),
-    (-2_000_000_000, [4.0, 5.0, 6.0, 7.0, 8.0, 9.0]),
+const ROWS: [(i64, [f64; 7]); 2] = [
+    (1_500_000_000, [1.0, 2.0, 3.0, 0.5, -0.25, 0.0, 12.5]),
+    (-2_000_000_000, [4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.25]),
 ];
-fn samples() -> Vec<CartesianState> {
+fn samples() -> Vec<SpacecraftState> {
     ROWS.iter().map(|&(ns, v)| state(ns, FRAME, v)).collect()
 }
 
 /// Writes twice: the bytes must be a pure function of the samples.
-fn written(format: (Write, Read), frame: FrameId, states: &[CartesianState]) -> Vec<u8> {
+fn written(format: (Write, Read), frame: FrameId, states: &[SpacecraftState]) -> Vec<u8> {
     let (mut out, mut again) = (Vec::new(), Vec::new());
     (format.0)(&mut out, frame, states).expect("writing to a Vec");
     (format.0)(&mut again, frame, states).expect("writing to a Vec");
@@ -40,19 +45,20 @@ fn written(format: (Write, Read), frame: FrameId, states: &[CartesianState]) -> 
     out
 }
 
-/// Epoch ET duration, frame and every float bit: what a lossless round trip must keep.
-fn bits(states: &[CartesianState]) -> Vec<(Duration, FrameId, [u64; 6])> {
-    let key = |s: &CartesianState| {
-        (s.epoch.to_et_duration(), s.frame, s.to_vector().map(f64::to_bits).into())
+/// Epoch ET duration, frame and every float bit, propellant last: what a lossless round trip must keep.
+fn bits(states: &[SpacecraftState]) -> Vec<(Duration, FrameId, Vec<u64>)> {
+    let key = |s: &SpacecraftState| {
+        let floats = s.orbit.to_vector().iter().chain([&s.propellant_mass]).map(|x| x.to_bits());
+        (s.orbit.epoch.to_et_duration(), s.orbit.frame, floats.collect())
     };
     states.iter().map(key).collect()
 }
 
-fn write_errors(frame: FrameId, states: &[CartesianState]) -> [TrajectoryError; 2] {
+fn write_errors(frame: FrameId, states: &[SpacecraftState]) -> [TrajectoryError; 2] {
     [CSV, BINARY].map(|(write, _)| write(&mut Vec::new(), frame, states).expect_err("must fail"))
 }
 
-fn assert_round_trip(frame: FrameId, states: &[CartesianState]) {
+fn assert_round_trip(frame: FrameId, states: &[SpacecraftState]) {
     for format in [CSV, BINARY] {
         let back = (format.1)(&written(format, frame, states)).expect("reading what was written");
         assert_eq!(bits(&back), bits(states));
@@ -60,22 +66,23 @@ fn assert_round_trip(frame: FrameId, states: &[CartesianState]) {
 }
 
 #[test]
-fn csv_of_two_samples_matches_adr_0010() {
-    let rows = "1500000000,1.0,2.0,3.0,0.5,-0.25,0.0\n-2000000000,4.0,5.0,6.0,7.0,8.0,9.0\n";
+fn csv_of_two_samples_matches_adr_0024() {
+    let rows =
+        "1500000000,1.0,2.0,3.0,0.5,-0.25,0.0,12.5\n-2000000000,4.0,5.0,6.0,7.0,8.0,9.0,0.25\n";
     assert_eq!(written(CSV, FRAME, &samples()), format!("{HEADER}{rows}").into_bytes());
 }
 
 #[test]
-fn binary_of_two_samples_matches_adr_0010_layout() {
+fn binary_of_two_samples_matches_adr_0024_layout() {
     let mut want = b"APSISTRJ".to_vec();
-    want.extend([1, 0]);
+    want.extend([2, 0]);
     want.extend(399_i32.to_le_bytes());
     want.extend(1_i32.to_le_bytes());
     for (et_ns, v) in ROWS {
         want.extend(et_ns.to_le_bytes());
         want.extend(v.iter().flat_map(|x| x.to_le_bytes()));
     }
-    assert_eq!(want.len(), 18 + 56 * 2);
+    assert_eq!(want.len(), 18 + 64 * 2);
     assert_eq!(written(BINARY, FRAME, &samples()), want);
 }
 
@@ -93,12 +100,21 @@ fn extreme_floats_and_epochs_round_trip_bit_exactly() {
     assert_round_trip(FRAME, &states);
 }
 
+#[test]
+fn propellant_values_round_trip_bit_exactly() {
+    // Zero, a subnormal, the largest finite value, and 0.1 + 0.2 = 0.30000000000000004 (17 digits).
+    let propellant = [0.0, 5e-324, f64::MAX, 0.1 + 0.2];
+    let states: Vec<_> =
+        propellant.map(|p| state(7, FRAME, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, p])).into();
+    assert_round_trip(FRAME, &states);
+}
+
 proptest! {
     #[test]
     fn arbitrary_trajectories_round_trip_bit_exactly(
         centre: i32,
         orientation: i32,
-        rows in prop::collection::vec((any::<i64>(), prop::array::uniform6(any::<u64>())), 0..8),
+        rows in prop::collection::vec((any::<i64>(), prop::array::uniform7(any::<u64>())), 0..8),
     ) {
         prop_assume!(rows.iter().all(|(_, v)| v.iter().all(|b| !f64::from_bits(*b).is_nan())));
         let frame = FrameId { centre, orientation };
@@ -110,15 +126,15 @@ proptest! {
 #[test]
 fn empty_trajectory_writes_the_header_only_and_reads_back_empty() {
     assert_eq!(written(CSV, FRAME, &[]), HEADER.as_bytes());
-    // Magic, version 1, centre 399 = 0x018f, orientation 1.
-    assert_eq!(written(BINARY, FRAME, &[]), b"APSISTRJ\x01\x00\x8f\x01\x00\x00\x01\x00\x00\x00");
+    // Magic, version 2, centre 399 = 0x018f, orientation 1.
+    assert_eq!(written(BINARY, FRAME, &[]), b"APSISTRJ\x02\x00\x8f\x01\x00\x00\x01\x00\x00\x00");
     assert_round_trip(FRAME, &[]);
 }
 
 #[test]
 fn sample_in_another_frame_is_a_frame_mismatch() {
     let other = FrameId { centre: 10, orientation: 1 };
-    for err in write_errors(FRAME, &[samples()[0], state(0, other, [0.0; 6])]) {
+    for err in write_errors(FRAME, &[samples()[0], state(0, other, [0.0; 7])]) {
         let TrajectoryError::FrameMismatch { expected, found } = err else { panic!("{err:?}") };
         assert_eq!((expected, found), (FRAME, other));
     }
@@ -128,7 +144,8 @@ fn sample_in_another_frame_is_a_frame_mismatch() {
 fn epoch_beyond_i64_nanoseconds_is_out_of_range() {
     // |1e10 s| = 1e19 ns > i64::MAX = 9.22e18 ns.
     for seconds in [1e10, -1e10] {
-        let far = CartesianState { epoch: Epoch::from_et_seconds(seconds), ..samples()[0] };
+        let orbit = CartesianState { epoch: Epoch::from_et_seconds(seconds), ..samples()[0].orbit };
+        let far = SpacecraftState { orbit, ..samples()[0] };
         for err in write_errors(FRAME, &[far]) {
             assert!(matches!(err, TrajectoryError::EpochOutOfRange), "{err:?}");
         }
@@ -144,19 +161,41 @@ fn wrong_magic_or_first_line_is_not_a_trajectory() {
     }
 }
 
+/// Version 1 (ADR 0010) built by hand: one sample, 56-byte record, no propellant.
+const V1_ROW: (i64, [f64; 6]) = (1_500_000_000, [1.0, 2.0, 3.0, 0.5, -0.25, 0.0]);
+
+fn binary_of_version(version: u16, records: &[u8]) -> Vec<u8> {
+    let mut bytes = b"APSISTRJ".to_vec();
+    bytes.extend(version.to_le_bytes());
+    bytes.extend(399_i32.to_le_bytes());
+    bytes.extend(1_i32.to_le_bytes());
+    bytes.extend(records);
+    bytes
+}
+
 #[test]
-fn version_2_is_unsupported_in_both_formats() {
-    let mut binary = written(BINARY, FRAME, &samples());
-    binary[8..10].copy_from_slice(&2_u16.to_le_bytes());
-    for r in [read_csv(b"# apsis-trajectory 2 399 1\n".as_slice()), read_binary(&binary[..])] {
-        assert!(matches!(r, Err(TrajectoryError::UnsupportedVersion(2))), "{r:?}");
+fn versions_other_than_2_are_unsupported_in_both_formats() {
+    let v1_record: Vec<u8> =
+        [V1_ROW.0.to_le_bytes().to_vec(), V1_ROW.1.iter().flat_map(|x| x.to_le_bytes()).collect()]
+            .concat();
+    let v1_csv = "# apsis-trajectory 1 399 1\net_ns,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s\n\
+        1500000000,1.0,2.0,3.0,0.5,-0.25,0.0\n";
+    for (version, csv) in [(1, v1_csv), (3, "# apsis-trajectory 3 399 1\n")] {
+        let binary = binary_of_version(version, &v1_record);
+        for r in [read_csv(csv.as_bytes()), read_binary(&binary[..])] {
+            assert!(
+                matches!(r, Err(TrajectoryError::UnsupportedVersion(v)) if v == version),
+                "{r:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn binary_cut_inside_a_record_is_unexpected_eof() {
     let bytes = written(BINARY, FRAME, &samples());
-    for len in [18 + 56 + 1, 18 + 56 + 55, bytes.len() - 1] {
+    // 56 bytes is a whole version 1 record, still short of a version 2 one.
+    for len in [18 + 64 + 1, 18 + 64 + 63, 18 + 56, bytes.len() - 1] {
         let Err(TrajectoryError::Io(e)) = read_binary(&bytes[..len]) else { panic!("{len}") };
         assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
     }
@@ -164,6 +203,12 @@ fn binary_cut_inside_a_record_is_unexpected_eof() {
 
 #[test]
 fn csv_row_with_a_non_numeric_field_is_an_error() {
-    let text = format!("{HEADER}1500000000,1.0,two,3.0,0.5,-0.25,0.0\n");
+    let text = format!("{HEADER}1500000000,1.0,two,3.0,0.5,-0.25,0.0,12.5\n");
     assert!(read_csv(text.as_bytes()).is_err());
+}
+
+#[test]
+fn csv_row_with_7_fields_is_a_csv_error() {
+    let text = format!("{HEADER}1500000000,1.0,2.0,3.0,0.5,-0.25,0.0\n");
+    assert!(matches!(read_csv(text.as_bytes()), Err(TrajectoryError::Csv(_))));
 }
