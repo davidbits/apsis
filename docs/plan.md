@@ -425,10 +425,9 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- **Paused here at the user's request (2026-12-09).** `main` is green and clean. Nothing is running. On
-  resuming: finish drag and solar radiation pressure (library, scenario, shipped scenario each), then
-  stop again and ask before opening the rest of Phase 3.
-- To write: a shipped scenario with drag (drag in the scenario is merged: T-0125, T-0126).
+- **Scope now (user: continue):** finish drag and solar radiation pressure (library, scenario, shipped
+  scenario each), then stop and ask before opening the rest of Phase 3.
+- T-0129 (mechanic): `scenarios/leo-drag.toml`.
 - T-0127 (tests, approved, branch `task/T-0127` tip a8f70cc) and T-0128 (numerics-engineer, **BLOCKED,
   one commit on `task/T-0128`**, worktree `.claude/worktrees/agent-abcd9c0bccd75ed56`, agent
   `abcd9c0bccd75ed56`): steps end on a force's edges (amended ADR 0028). State: every `edges.rs` test and
