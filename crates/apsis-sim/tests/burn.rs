@@ -19,7 +19,11 @@ const MU: f64 = 3.986004418e14;
 const DRY: f64 = 800.0;
 const PROP: f64 = 200.0;
 const LEO: f64 = 6.878e6;
-/// Two ulp of the total mass, 1000 kg in [512, 1024): one ulp is 512 * `f64::EPSILON` = 2^-43 kg.
+/// Two ulp of the total mass, 1000 kg in [512, 1024): one ulp is 512 * `f64::EPSILON` = 2^-43 kg, so 2.3e-13 kg.
+/// The compared propellant is at most 200 kg, in [128, 256) where one ulp is 2^-45 kg: the bound is up to 8 of
+/// its ulp. It is set on the total mass because T-0090's contract states it so; it covers the mass flow
+/// differing in its last bit from the reference's (about 5e-15 kg over 300 s) and the epoch to seconds
+/// conversion, and is loose enough not to fail on the run's own rounding.
 const TWO_ULP: f64 = 2.0 * 512.0 * f64::EPSILON;
 
 fn at(s: f64) -> Epoch {
