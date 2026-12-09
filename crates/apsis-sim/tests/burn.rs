@@ -19,7 +19,7 @@ const MU: f64 = 3.986004418e14;
 const DRY: f64 = 800.0;
 const PROP: f64 = 200.0;
 const LEO: f64 = 6.878e6;
-/// Two ulp of the total mass, 1000 kg in [512, 1024): one ulp is 512 * f64::EPSILON = 2^-43 kg.
+/// Two ulp of the total mass, 1000 kg in [512, 1024): one ulp is 512 * `f64::EPSILON` = 2^-43 kg.
 const TWO_ULP: f64 = 2.0 * 512.0 * f64::EPSILON;
 
 fn at(s: f64) -> Epoch {
@@ -243,7 +243,7 @@ fn mdot() -> f64 {
     162_600_f64.sqrt() / (300.0 * G0)
 }
 
-/// Propellant at the sample's epoch: p0 - mdot (t - t_start), the stop expression of ADR 0016.
+/// Propellant at the sample's epoch: `p0 - mdot (t - t_start)`, the stop expression of ADR 0016.
 fn assert_on_line(w: &WorldState, b: &FiniteBurn, (p0, flow): (f64, f64)) {
     let s = &w.spacecraft[0];
     let want = p0 - flow * (s.orbit.epoch - b.start).to_seconds();
