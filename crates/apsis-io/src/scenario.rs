@@ -467,13 +467,10 @@ fn harmonics(
     let io = |source| ScenarioError::Io { path: path.clone(), source };
     let file = BufReader::new(fs::File::open(&path).map_err(io)?);
     let at = |name| format!("{key}.gravity_field.{name}");
+    check(order <= degree, at("order"), "must be <= degree")?;
     let harmonics = Harmonics::read_gfc(file, degree, order).map_err(|e| match e {
         GravityError::Io(source) => io(source),
-        GravityError::Truncation { .. } if order > degree => {
-            invalid(at("order"), "must be <= degree")
-        }
-        GravityError::Truncation { .. } => invalid(at("degree"), "must be in 2..=2190"),
-        _ => invalid(at("degree"), "is not a readable field"),
+        _ => invalid(at("degree"), "must be in 2..=2190 in a readable field"),
     });
     Ok(Some(Arc::new(harmonics?)))
 }
