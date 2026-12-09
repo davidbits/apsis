@@ -418,6 +418,9 @@ The lead keeps this file current: update it after every merge.
   hand probes, all caught after one test was added for drag's place in the force list. Lesson: a sum with
   one large term before or between two small ones is the same in every bit in either order; an order test
   must add the small terms first.
+- T-0129: `scenarios/leo-drag.toml`: two spacecraft from one 300 km orbit for a day, areas 2 and 20 m^2,
+  point mass, 8 x 8 field and drag; through the binary 1441 samples each, final radii 6676.35 and
+  6671.99 km. **Drag is complete: library, scenario, shipped scenario.**
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -427,7 +430,6 @@ extended-precision reference on the pinned DE440 kernel.
 
 - **Scope now (user: continue):** finish drag and solar radiation pressure (library, scenario, shipped
   scenario each), then stop and ask before opening the rest of Phase 3.
-- T-0129 (mechanic): `scenarios/leo-drag.toml`.
 - T-0127 (tests, approved, branch `task/T-0127` tip a8f70cc) and T-0128 (numerics-engineer, **BLOCKED,
   one commit on `task/T-0128`**, worktree `.claude/worktrees/agent-abcd9c0bccd75ed56`, agent
   `abcd9c0bccd75ed56`): steps end on a force's edges (amended ADR 0028). State: every `edges.rs` test and
@@ -588,7 +590,8 @@ checkpoint.
       Reference: EGM reference cases; GMAT or Orekit.
 - [ ] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion (F10.7,
       Ap). Reference: NRL reference outputs.
-- [ ] Atmospheric drag force model.
+- [x] Atmospheric drag force model (ADR 0027; T-0118, T-0119, T-0124 to T-0126, T-0129), with the
+      exponential atmosphere.
 - [ ] Solar radiation pressure with eclipse shadowing.
 - [ ] Ground infrastructure: stations with masks and availability.
 - [ ] Fidelity profiles: named sets of force models and tolerances selectable per scenario and per vehicle.
