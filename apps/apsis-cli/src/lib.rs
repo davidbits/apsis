@@ -1,4 +1,4 @@
-//! The `apsis` command line (ADR 0012, 0022): `validate`, `run` with snapshots and resume, and `replay`.
+//! The `apsis` command line (ADR 0012, 0022, 0024): `validate`, `run` with snapshots and resume, and `replay`.
 //!
 //! ```
 //! let mut out = vec![];
@@ -8,11 +8,11 @@
 //! # Ok::<(), anyhow::Error>(())
 //! ```
 use anyhow::{Context, bail};
-use apsis_core::frame::FrameId;
+use apsis_core::{frame::FrameId, state::CartesianState};
 use apsis_io::scenario::{self, Scenario};
 use apsis_io::trajectory;
 use apsis_sim::clock::ClockMode;
-use apsis_sim::run::Run;
+use apsis_sim::run::{Run, StateEvent};
 use apsis_sim::snapshot;
 use apsis_sim::world::SpacecraftState as State;
 use clap::{Parser, Subcommand};
@@ -125,12 +125,42 @@ fn read_track(out: &Output, path: &Path) -> anyhow::Result<Vec<State>> {
     read.with_context(|| path.display().to_string())
 }
 
-fn write_tracks(out: &Output, s: &Scenario, tracks: &[Vec<State>]) -> anyhow::Result<()> {
-    let frame = s.plan.world.state().spacecraft[0].orbit.frame;
+fn frame(s: &Scenario) -> FrameId {
+    s.plan.world.state().spacecraft[0].orbit.frame
+}
+
+fn events_path(out: &Output) -> PathBuf {
+    out.path.with_extension("events.csv")
+}
+
+fn detector_names(s: &Scenario) -> Vec<String> {
+    s.physics.detectors.iter().map(|d| d.name.clone()).collect()
+}
+
+fn encode_events(s: &Scenario, events: &[StateEvent]) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = vec![];
+    trajectory::write_events_csv(&mut bytes, frame(s), &names(s), &detector_names(s), events)?;
+    Ok(bytes)
+}
+
+fn read_events(s: &Scenario, path: &Path) -> anyhow::Result<Vec<StateEvent>> {
+    let file = File::open(path).with_context(|| path.display().to_string())?;
+    trajectory::read_events_csv(file, &names(s), &detector_names(s))
+        .with_context(|| path.display().to_string())
+}
+
+fn write_tracks(
+    out: &Output,
+    s: &Scenario,
+    tracks: &[Vec<State>],
+    events: &[StateEvent],
+) -> anyhow::Result<()> {
+    let mut files = vec![(events_path(out), encode_events(s, events)?)];
     for (name, states) in names(s).iter().zip(tracks) {
-        let path = track_path(out, name);
-        fs::write(&path, encode(out, frame, states)?)
-            .with_context(|| path.display().to_string())?;
+        files.push((track_path(out, name), encode(out, frame(s), states)?));
+    }
+    for (path, bytes) in files {
+        fs::write(&path, bytes).with_context(|| path.display().to_string())?;
     }
     Ok(())
 }
@@ -146,12 +176,13 @@ fn propagate(
     from: Option<&Path>,
     speed: Option<f64>,
     every: Option<f64>,
-) -> anyhow::Result<Vec<Vec<State>>> {
+) -> anyhow::Result<(Vec<Vec<State>>, Vec<StateEvent>)> {
     let start = s.plan.world.state().spacecraft[0].orbit;
     let clock = speed.map_or(ClockMode::Unbounded, |factor| ClockMode::Accelerated { factor });
     let mut tracks = vec![vec![]; s.plan.world.config().len()];
+    let mut events = vec![];
     let mut run = match from {
-        None => Run::new(s.plan.clone(), &s.forces, &[])?,
+        None => Run::new(s.plan.clone(), &s.forces, &s.detectors)?,
         Some(path) => {
             let file = File::open(path).with_context(|| path.display().to_string())?;
             let at = snapshot::read(file, &s.plan, &s.physics)
@@ -165,7 +196,10 @@ fn propagate(
                 }
                 track.truncate(k);
             }
-            Run::resume(s.plan.clone(), &s.forces, &[], at)?
+            let cut = tracks[0].last().map(|t| t.orbit.epoch);
+            events = read_events(s, &events_path(out))?;
+            events.retain(|e| cut.is_some_and(|c| e.state.epoch <= c));
+            Run::resume(s.plan.clone(), &s.forces, &s.detectors, at)?
         }
     };
     let elapsed = |t: &State| (t.orbit.epoch - start.epoch).to_seconds();
@@ -177,9 +211,10 @@ fn propagate(
             std::thread::sleep(at.saturating_sub(began.elapsed()));
         }
         tracks.iter_mut().zip(&sample.spacecraft).for_each(|(t, s)| t.push(*s));
+        events.extend_from_slice(run.events());
         let now = (epoch - start.epoch).to_seconds();
         if let Some((e, _)) = due.filter(|&(_, d)| now >= d) {
-            write_tracks(out, s, &tracks)?;
+            write_tracks(out, s, &tracks, &events)?;
             let at = run.checkpoint();
             let path = out.path.with_extension(format!("{}.snp", at.next_sample));
             let file = File::create(&path).with_context(|| path.display().to_string())?;
@@ -188,12 +223,13 @@ fn propagate(
             due = Some((e, next_due(e, now)));
         }
     }
+    events.extend_from_slice(run.events());
     if tracks[0].last().is_some_and(|last| last.orbit.epoch < s.plan.end) {
         let last = run.finish()?;
         tracks.iter_mut().zip(&last.state().spacecraft).for_each(|(t, s)| t.push(*s));
     }
     eprintln!("propagated {} samples in {:?}", tracks[0].len(), began.elapsed());
-    Ok(tracks)
+    Ok((tracks, events))
 }
 
 fn run(
@@ -205,8 +241,8 @@ fn run(
     stdout: &mut impl Write,
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
-    let tracks = propagate(&s, out, from, speed, every)?;
-    write_tracks(out, &s, &tracks)?;
+    let (tracks, events) = propagate(&s, out, from, speed, every)?;
+    write_tracks(out, &s, &tracks, &events)?;
     write!(stdout, "{} samples", tracks[0].len())?;
     for (name, last) in names(&s).iter().zip(tracks.iter().filter_map(|t| t.last())) {
         let (y, mo, d, h, mi, sec, ns) = last.orbit.epoch.to_gregorian_utc();
@@ -218,18 +254,30 @@ fn run(
     Ok(())
 }
 
-/// Whether two states differ in any bit.
-fn differs(a: &State, b: &State) -> bool {
-    let bits = |s: &State| {
-        let o = &s.orbit;
-        o.position
-            .iter()
-            .chain(&o.velocity)
-            .chain([&s.propellant_mass])
-            .map(|x| x.to_bits())
-            .collect::<Vec<_>>()
-    };
-    a.orbit.epoch != b.orbit.epoch || bits(a) != bits(b)
+/// The epoch and every float of a state as bits, so that replay compares exactly.
+fn key(o: &CartesianState, tail: &[f64]) -> impl PartialEq + use<> {
+    let floats = o.position.iter().chain(&o.velocity).chain(tail);
+    (o.epoch, floats.map(|x| x.to_bits()).collect::<Vec<_>>())
+}
+
+/// Prints `identical` when `file` holds `want`; else fails at the first of `old` and `new` that `key` tells apart.
+fn verify<T, K: PartialEq>(
+    file: &Path,
+    want: &[u8],
+    new: &[T],
+    old: impl FnOnce(&Path) -> anyhow::Result<Vec<T>>,
+    key: impl Fn(&T) -> K,
+    noun: &str,
+    stdout: &mut impl Write,
+) -> anyhow::Result<()> {
+    let bytes = fs::read(file).with_context(|| file.display().to_string())?;
+    if bytes == want {
+        return Ok(writeln!(stdout, "identical {} {} {noun}s", file.display(), new.len())?);
+    }
+    let old = old(file)?;
+    let shared = old.len().min(new.len());
+    let at = old.iter().zip(new).position(|(a, b)| key(a) != key(b)).unwrap_or(shared);
+    bail!("{} differs from {noun} {at}", file.display());
 }
 
 fn replay(
@@ -239,21 +287,17 @@ fn replay(
     stdout: &mut impl Write,
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
-    let tracks = propagate(&s, record, from, None, None)?;
-    let frame = s.plan.world.state().spacecraft[0].orbit.frame;
+    let (tracks, events) = propagate(&s, record, from, None, None)?;
     for (name, states) in names(&s).iter().zip(&tracks) {
-        let file = track_path(record, name);
-        let bytes = fs::read(&file).with_context(|| file.display().to_string())?;
-        if bytes == encode(record, frame, states)? {
-            writeln!(stdout, "identical {} {} samples", file.display(), states.len())?;
-        } else {
-            let old = read_track(record, &file)?;
-            let shared = old.len().min(states.len());
-            let at = old.iter().zip(states).position(|(a, b)| differs(a, b)).unwrap_or(shared);
-            bail!("{} differs from sample {at}", file.display());
-        }
+        let want = encode(record, frame(&s), states)?;
+        let old = |p: &Path| read_track(record, p);
+        let key = |t: &State| key(&t.orbit, &[t.propellant_mass]);
+        verify(&track_path(record, name), &want, states, old, key, "sample", stdout)?;
     }
-    Ok(())
+    let key = |e: &StateEvent| ((e.spacecraft.0, e.detector, e.rising), key(&e.state, &[]));
+    let old = |p: &Path| read_events(&s, p);
+    let want = encode_events(&s, &events)?;
+    verify(&events_path(record), &want, &events, old, key, "event", stdout)
 }
 
 #[cfg(test)]
