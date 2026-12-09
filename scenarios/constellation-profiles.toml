@@ -1,0 +1,48 @@
+# LEO constellation, 24 h, two planes of two: one spacecraft on the precise profile, three on the survey one.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"      # the initial state of every spacecraft is at this epoch
+duration_s = 86400.0                    # ET (TDB) seconds, as are all durations
+output_step_s = 60.0
+frame_orientation = 1                   # NAIF id, J2000; the frame centre is the central body
+central_body = { naif_id = 399 }        # mu_m3_s2 here only without `ephemeris`; else Ephemeris::gm
+# `forces` and `integrator` are the profile `default`, the survey: point mass plus J2 (`order` defaults to `degree`).
+forces = ["point_mass", { gravity_field = { degree = 2, order = 0 } }]
+integrator.dopri5 = { rtol = 1e-9, atol = 1e-6, max_steps = 100_000 }
+# A profile has both keys and no inheritance; a spacecraft names one with `profile`, else it has `default`.
+profiles = [{ name = "precise",
+  forces = ["point_mass", { gravity_field = { degree = 20 } }, { third_body = 10 }, { third_body = 301 },
+    { drag = { model = "exponential" } }],
+  integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 } }]
+# `earth_bpc` gives the Earth-fixed axes the field and the atmosphere turn with.
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+
+[[spacecraft]]                          # SpacecraftId(0)
+name = "precise-a"                      # unique, [A-Za-z0-9_-]+: it names the output file
+profile = "precise"                     # its list has drag, so both drag keys are required
+drag_coefficient = 2.2
+drag_area_m2 = 4.0
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.001, inclination_deg = 53.0,
+  raan_deg = 0.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+
+[[spacecraft]]                          # SpacecraftId(1), the default profile: its list has no drag, so no drag keys
+name = "survey-a"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.001, inclination_deg = 53.0,
+  raan_deg = 0.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 180.0 }
+
+[[spacecraft]]                          # SpacecraftId(2), the second plane
+name = "survey-b"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.001, inclination_deg = 53.0,
+  raan_deg = 90.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+
+[[spacecraft]]                          # SpacecraftId(3)
+name = "survey-c"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.001, inclination_deg = 53.0,
+  raan_deg = 90.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 180.0 }
