@@ -354,7 +354,7 @@ fn a_heliocentric_scenario_with_solar_radiation_runs_as_the_hand_built_forces() 
     let sun = replaced(&sun, "6678137.0", "149597870700.0");
     let s = ok(&sun);
     let run = samples(&s.plan, &s.forces);
-    assert_eq!(run.len(), 145);
+    assert_eq!(run.len(), 1441);
     assert_eq!(run, by_hand(&s.plan, 10, |e, _| vec![srp(e, area(1.5, 20.0))]));
     // 4.54e-6 N/m^2 * 1.5 * 20 m^2 / 600 kg = 2.3e-7 m/s^2 for 10 d: 1/2 a t^2 is 85 km, so well over 1 km
     // from the point mass alone.
