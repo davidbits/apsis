@@ -380,7 +380,7 @@ fn a_burn_after_samples_in_an_earlier_one_stops_by_the_propellant_it_left_and_sa
     // 328.95 s; a segment-end update from the sample 15 value, 109.1 s; from 200 kg, 219.3 s.
     let want = b2.start + (left() / 0.125 * 1e9).floor() * Unit::Nanosecond;
     assert!((stop - want).to_seconds().abs() < 2e-9, "{} s", (stop - want).to_seconds());
-    // Samples 16 to 36 (to 2160 s) are on burn 2's line, 37 (2220 s) to 50 (3000 s) and the final world are 0.0.
+    // Samples 16 to 36 (to 2160 s) are on burn 2's line, 37 (2220 s) to 50 (3000 s) and the final world keep one value.
     let run = run_one(events, 3000.0, PROP);
     for w in &run[16..] {
         let dt = (w.spacecraft[0].orbit.epoch - b2.start).to_seconds();
@@ -388,7 +388,11 @@ fn a_burn_after_samples_in_an_earlier_one_stops_by_the_propellant_it_left_and_sa
             assert!(w.spacecraft[0].propellant_mass > 0.0, "{dt} s");
             assert_on_line(w, &b2, (left(), 0.125));
         } else {
-            assert_eq!(w.spacecraft[0].propellant_mass.to_bits(), 0, "{dt} s");
+            // The stop is truncated to the ns below left / 0.125 (158.88128 / 0.125 is not a whole ns), so the tank
+            // keeps between 0 and mdot * 1 ns = 1.25e-10 kg, and every later sample holds that one value.
+            let kept = run.last().expect("final").spacecraft[0].propellant_mass;
+            assert!((0.0..=0.125e-9).contains(&kept), "{kept}");
+            assert_eq!(w.spacecraft[0].propellant_mass.to_bits(), kept.to_bits(), "{dt} s");
         }
     }
 }
