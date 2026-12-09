@@ -344,6 +344,7 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+- T-0107 (architect): ADR 0026 ground stations, access windows and ground tracks.
 - T-0105 (test-author), then T-0106 (implementer): `gravity_field` in the scenario's `forces`,
   `ForceTerm::GravityField` (ADR 0025, scenario part). Then to write: a shipped scenario that uses it
   (`scenarios/`, with `apps/apsis-cli/tests/scenarios.rs`), and a benchmark line in `docs/benchmarks.md`.
