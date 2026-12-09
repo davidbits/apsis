@@ -1,7 +1,7 @@
 title = "Tests for steps that end on a force's edges"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/edges.rs"]
-max_lines = 460
+max_lines = 500
 goal = """
 Write the tests that define correct for the propagator part of the amended ADR 0028
 (`docs/adr/0028-solar-radiation-pressure.md`: read all of it; "A step ends on each shadow edge", the
@@ -27,6 +27,9 @@ Decided by the lead, beyond the ADR:
   configured step), and in both directions of propagation.
 - An edge whose value is NaN at either end of a step, or that is zero at the step's start, cuts nothing (as
   `locate` treats a part); an edge's own `max_check` bounds the sampling inside a step as in `locate`.
+- An edge less than `EDGE_MARGIN` before the segment's end cuts nothing (decided after validation of
+  T-0128: a cut there leaves a last step so short that the adaptive methods fail with `StepSizeUnderflow`,
+  and a restored run then differs from the whole run).
 - A retaken step is one accepted step for `steps_left`: the discarded attempt does not count.
 - `Propagator::locate` after a step that ended on an edge sees that step (from its start to the edge).
 - Forces without edges: every existing result stays bit for bit (the existing tests hold this; do not
