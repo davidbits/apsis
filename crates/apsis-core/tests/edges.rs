@@ -456,3 +456,40 @@ fn an_edge_within_rounding_of_a_steps_natural_end_ends_one_step_on_it() {
         }
     }
 }
+
+/// Restoring from each accepted step's checkpoint finishes with the rest of `whole` and with `state`.
+fn assert_restores_bit_for_bit(forces: &Forces, method: Method, dt: f64, case: &str) {
+    let (whole, state) = run(forces, method, dt);
+    let segment = Segment { epoch: start().epoch, frame: start().frame, mass: 1.0, thrust: None };
+    let mut p = propagator(forces, method, dt);
+    for taken in 1..whole.len() {
+        assert!(!p.step().expect(case), "{case}");
+        let restored =
+            Propagator::restore(segment, forces, &integrator(method), dt, p.checkpoint());
+        let (rest, got) = finish(restored.expect(case));
+        assert_eq!((rest, got), (whole[taken..].to_vec(), state), "{case}: after {taken} steps");
+    }
+}
+
+#[test]
+fn an_edge_before_the_segments_end_cuts_from_the_margin_on_and_every_run_restores_bit_for_bit() {
+    // An edge under the margin before the end cuts nothing: the run finishes and no step ends on it.
+    let ulp = DT * f64::EPSILON;
+    let cases = [(ulp, false), (3.0 * ulp, false), (10.0 * ulp, false), (1e-9, false)];
+    for (before, cut) in cases.into_iter().chain([(0.5 * MARGIN, false), (2.0 * MARGIN, true)]) {
+        for d in [1.0, -1.0] {
+            let te = DT - before;
+            let edge = g(INF, move |t, _| d * t - te);
+            let forces = vec![kick(1, &ramp_of(&edge), vec![edge])];
+            for method in methods(70.0) {
+                let case = format!("d = {d}, edge {before} s before the end, {method:?}");
+                let (ends, state) = run(&forces, method, d * DT);
+                let before_end = &ends[..ends.len() - 1];
+                assert_eq!(ends_at(before_end, d * te, 1e-4), usize::from(cut), "{case}: {ends:?}");
+                let want = expected(d * DT, &[(1, vec![(d * te, 1.0)])]);
+                assert!(miss(&state, &want) <= BOUND, "{case}: miss {}", miss(&state, &want));
+                assert_restores_bit_for_bit(&forces, method, d * DT, &case);
+            }
+        }
+    }
+}
