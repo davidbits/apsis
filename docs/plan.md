@@ -313,6 +313,12 @@ The lead keeps this file current: update it after every merge.
   at byte 56 of 64-byte binary records; writers take and readers return `SpacecraftState`; version 1 files
   are refused. The CLI writes, resumes and replays it; replay's comparison includes the propellant.
 - T-0098: `egm2008` pinned in `datasets.toml` (252 MB, fetched and verified against the pin); six datasets.
+- T-0101, T-0102: the events CSV (ADR 0024): `write_events_csv`, `read_events_csv`, `EVENTS_VERSION` 1,
+  `TrajectoryError::UnknownName`. Lead decisions where the ADR is silent: header `# apsis-events <version>
+  <centre> <orientation>`; `rising` as `true` or `false`; names in the spacecraft and detector columns.
+  Lesson: a limit raised on `main` does not reach a model branch stacked on its test branch; rebase the test
+  branch first, or merge through the train (the worker rebuilt its branch on `main` and verify's scope
+  check then failed; the train's own rebase and gate passed).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -323,10 +329,8 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0099 (test-author), then T-0100 (numerics-engineer): `apsis_core::gravity` (`Harmonics`, `GravityField`;
   ADR 0025) against Orekit and mpmath fixtures; validate with `numerics-validator`. Then to write: `ForceTerm::GravityField` and `gravity_field` in the scenario's `forces` (apsis-io
   `scenario.rs`; snapshot `VERSION` bump), and a scenario that uses it.
-- T-0101 (test-author), then T-0102 (implementer): the events CSV (`write_events_csv`, `read_events_csv`,
-  `EVENTS_VERSION`, `TrajectoryError::UnknownName`; ADR 0024).
-- To write after T-0102 (ADR 0024, last step): the CLI passing the scenario's detectors to the run and
-  writing `<stem>.events.csv`, with `--snapshot-every`, `--from` and `replay` over it.
+- T-0103 (test-author), then T-0104 (implementer): the CLI passing the scenario's detectors to the run and
+  writing `<stem>.events.csv`, with `--snapshot-every`, `--from` and `replay` over it (ADR 0024, last step).
 
 ## Next
 
