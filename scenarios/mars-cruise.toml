@@ -1,0 +1,18 @@
+# Mars cruise: one spacecraft heliocentric for 30 days, Sun point mass plus Jupiter, Venus and Mars; one RTN maneuver.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"      # the initial state of every spacecraft is at this epoch
+duration_s = 2592000.0                  # ET (TDB) seconds, as are all durations
+output_step_s = 3600.0
+frame_orientation = 1                   # NAIF id, J2000; the frame centre is the central body
+central_body = { naif_id = 10 }         # mu_m3_s2 comes from Ephemeris::gm
+forces = ["point_mass", { third_body = 5 }, { third_body = 2 }, { third_body = 4 }]  # summed in this order
+ephemeris = { kernels = ["de440s"], gm = "gm_de440", pck = "pck00011" }  # datasets.toml names, never paths
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1_000_000 }
+
+[[spacecraft]]                          # SpacecraftId(0)
+name = "cruise"                         # unique, [A-Za-z0-9_-]+: it names the output file
+dry_mass_kg = 1200.0
+propellant_mass_kg = 300.0
+initial_state.keplerian = { semi_major_axis_m = 1.888e11, eccentricity = 0.2076, inclination_deg = 23.44,
+  raan_deg = 0.0, arg_periapsis_deg = 250.0, true_anomaly_deg = 0.0 }
+maneuvers = [{ epoch_utc = "2025-06-11T12:00:00Z", axes = "rtn", delta_v_m_s = [0.0, 5.0, 0.0] }]
