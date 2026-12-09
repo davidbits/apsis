@@ -1,0 +1,51 @@
+title = "Reference fixtures for NRLMSISE-00"
+agent = "test-author"
+owns = [
+  "crates/apsis-core/tests/data/nrlmsise00_reference.py",
+  "crates/apsis-core/tests/data/nrlmsise00_*.csv",
+]
+max_lines = 0
+goal = """
+Produce the reference fixtures, and only the fixtures, for the tests of ADR 0029's NRLMSISE-00 atmosphere
+(`docs/adr/0029-nrlmsise00-and-space-weather.md`: read all of it; `Nrlmsise00` is an `Atmosphere` giving the
+`gtd7d` total mass density in kg/m^3 at an ITRF93 position and an epoch, with `Weather::Constant(Activity)`
+or `Weather::Record(Arc<SpaceWeather>)`). The Rust tests are the next task and will read your CSVs: write no
+Rust. Read `crates/apsis-core/tests/data/space_weather_reference.py` (merged: a working Orekit 13.1.9 set-up
+on the pinned space-weather file, and how its header is written) and the ADR's prototype under
+`/home/davidyoung/claude-scratch/apsis-T-0130/` (its Orekit `NRLMSISE00` call with UTC, `MEAN` solar time
+and switch 9 = -1, and its run of the 17 published cases). The Orekit environment is under
+`/home/davidyoung/claude-scratch/apsis-T-0093/`.
+
+Three fixtures, each with header comment lines giving the tool and version, the command and the hashes of
+the data used, every number with round-trip precision:
+1. `nrlmsise00_published.csv`: the 17 cases of Brodowski's `nrlmsise-00_test.c` (public domain): for each
+   case its inputs (day of year, seconds, altitude km, latitude, longitude, local solar time, F10.7A, F10.7,
+   ap or the ap array, the switches that differ from the default) and the published outputs as the 7-digit
+   strings of the distributed expected output (`d[0..8]`, `t[0..1]`), kept as text. State the source file,
+   its version or commit and its hash in the header. The generator checks the strings against a build of
+   the C (the prototype has one) and exits non-zero on a difference.
+2. `nrlmsise00_points.csv`: Orekit `NRLMSISE00.getDensity` at 24 or more points with constant activity
+   given through an `NRLMSISE00InputParameters` of your own (as the prototype did): altitudes 150, 250, 400,
+   600 and 900 km; latitudes -80 to 80 deg including the equator; longitudes around the globe; epochs at both
+   solstices and an equinox and at several UTC hours; F10.7 from 70 to 250 with a different 81-day mean; ap 2
+   to 200. Columns: UTC text, ET seconds, the ITRF93 position in m (x, y, z) that Orekit was given, the
+   geodetic latitude, longitude and height it corresponds to (WGS 84, for the reader), f107, f107_average,
+   ap, density in kg/m^3. Say in the header which Orekit frame and Earth model the position was given in and
+   how far its ITRF differs from the repo's ITRF93 (ADR 0029 allows 5e-8 relative on the density for this).
+3. `nrlmsise00_record.csv`: the same call at 12 or more points with the activity taken from the pinned
+   space-weather file through Orekit's `CssiSpaceWeatherData` (as `space_weather_reference.py` does): quiet
+   and storm days (2003-10-29/30, 2024-05-10/11), at 300 and 500 km. Same columns without the three activity
+   columns. Avoid the two leap-second instants where Orekit is one second early.
+
+If Orekit cannot be given the ADR's inputs exactly (the previous day's F10.7, the centred mean, the 3-hourly
+ap history with switch 9 = -1, mean solar time), do not adjust anything: report `BLOCKED` with what differs
+and by how much. Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0145/`, never `/tmp`. Run
+`cargo xtask verify` before reporting.
+"""
+accept = [
+  "the committed generator reproduces the three committed CSVs and its header says how to run it",
+  "nrlmsise00_published.csv holds the 17 cases with inputs and published strings, checked against the C build",
+  "nrlmsise00_points.csv has 24 or more points over the listed ranges; nrlmsise00_record.csv 12 or more on the pinned record",
+  "the report gives, for two points, the density recomputed by the prototype's Rust crate and its relative difference from Orekit",
+  "cargo xtask verify passes on task/T-0145",
+]
