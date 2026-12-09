@@ -354,6 +354,15 @@ The lead keeps this file current: update it after every merge.
   against CSPICE `gfposc`: 7 of 7 passes, starts and ends within 1.1e-7 s. Left out by decision: light time
   (6.4 to 7.7 ms per boundary at LEO, sign by link direction) and refraction (2.0 to 3.4 s; equal to a lower
   geometric mask).
+- T-0109: a 3-day LEO arc against Orekit 13.1.9 (`crates/apsis-io/tests/orekit_arc.rs`, generator and
+  fixtures beside it; validated). Point mass plus EGM2008 20 x 20: largest difference 3.5 cm, 1.0 cm at the
+  end; with Sun and Moon 3.6 cm and 1.05 cm; velocity 3.9e-5 m/s. Almost all along-track, once a day, not
+  growing: Orekit's IERS 2010 ITRF against the BPC's ITRF93 (7.2 mm with the BPC rotation put into Orekit).
+  Test tolerance 0.1 m and 1.2e-4 m/s at 433 epochs. Orekit side in GCRF (EME2000 is 0.15 m further off:
+  the kernels' J2000 is ICRF-aligned). **Known limit, found by the validator:** Apsis integrates a
+  geocentric orbit in TDB seconds; the comparison is at equal elapsed seconds. At the same physical
+  instant (TDB against TT drifts 72 to 85 us over the arc) the two would be about 0.55 m apart
+  along-track. A decision for Phase 5 (real timestamps), or sooner if the user asks.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -366,8 +375,6 @@ extended-precision reference on the pinned DE440 kernel.
   Then to write: `stations` and the `access` detector in the scenario, `DetectorTerm { name, kind }`,
   snapshot `VERSION` 3 (apsis-io `scenario.rs`, apsis-sim `snapshot.rs`), and a shipped scenario with a
   station.
-- T-0109 (test-author; validate with `numerics-validator`): a 3-day LEO arc against an Orekit 13.1.9
-  propagation, field only and with Sun and Moon (the Phase 3 milestone check for what exists so far).
 - To write: a benchmark line for the gravity field in `docs/benchmarks.md`.
 
 ## Next
@@ -497,7 +504,7 @@ checkpoint.
       to consumers through `transform` and `geodetic` (T-0089, tested against CSPICE). Line of sight between
       spacecraft: deferred by ADR 0026 to its first consumer. Reference: CSPICE `gfposc`.
 - [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
-      (ADR 0025; T-0098 to T-0100, T-0105, T-0106, T-0108; open: a benchmark, the Orekit arc T-0109).
+      (ADR 0025; T-0098 to T-0100, T-0105, T-0106, T-0108, T-0109 Orekit arc; open: a benchmark line).
       Reference: EGM reference cases; GMAT or Orekit.
 - [ ] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion (F10.7,
       Ap). Reference: NRL reference outputs.
