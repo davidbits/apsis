@@ -469,8 +469,12 @@ extended-precision reference on the pinned DE440 kernel.
 - Radiation pressure: `SpacecraftConfig.radiation` and snapshot `VERSION` 5 are merged (T-0135). T-0137
   (tests), then T-0138 (implementer): the scenario's `"solar_radiation"` and spacecraft keys; then a
   shipped scenario.
-- NRLMSISE-00: T-0136 (test-author) Orekit fixtures for `SpaceWeather::drivers`; then the reader's tests and
-  model. Snapshot `VERSION` 7 when its scenario keys land (ADR 0029 says 6: numbers go by merge order).
+- NRLMSISE-00: fixtures merged (T-0136: 58 rows of `drivers` from Orekit on the pinned file; two rows at
+  the 2016 leap second hold the ADR's values, Orekit being one second early there; Orekit reads the file
+  only up to `END OBSERVED`). T-0139 (tests), then T-0140 (implementer): `SpaceWeather::read_cssi`,
+  `span`, `drivers`, `time::utc_day`. Then `Nrlmsise00` (pair; owns the root `Cargo.toml`), the scenario
+  keys (snapshot `VERSION` 7 by merge order), a shipped scenario. Note for the scenario docs: observed
+  F10.7 holds flare-contaminated days (2011-03-07: 938.6 sfu) and is used as it is, as Orekit does.
 - `scenario.rs` order: T-0135, radiation keys, mask keys, NRLMSISE-00 keys. One open task at a time owns it.
 - Lesson: reference-test tasks against Orekit (generator, fixtures and tests in one) overran the 60-turn
   limit twice (T-0118, T-0121): split the generator and fixtures from the tests next time.
