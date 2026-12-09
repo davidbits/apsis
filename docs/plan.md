@@ -432,6 +432,19 @@ The lead keeps this file current: update it after every merge.
   Known limit, older than this: the crate's stiffness counters are not in `Checkpoint` (they decide only
   whether a stiffness error is raised). Lesson: a test of a step-size rule must run the adaptive methods,
   not RK4 alone; the reviewer approved what the validator's own probe broke.
+- T-0132, T-0133: station masks and availability in `apsis_core::access` (ADR 0030): `Station { location,
+  mask, availability }` (no longer `Copy`), `Station::min_elevation(azimuth)`; 15 of 15 masked events
+  within 1e-6 s of CSPICE `gfuds`; a one-point mask is the old uniform mask bit for bit; windows turn events
+  into contacts; a NaN mask term stays NaN inside a window. Access benchmark unchanged (4.0 ms). The
+  scenario still builds one-point masks; a snapshot with an access detector made before this is refused as
+  `PlanMismatch` until the `VERSION` bump of the keys task.
+- T-0121, T-0122: `apsis_core::radiation` (ADR 0028): `SOLAR_LUMINOSITY`, `RadiationArea`,
+  `SolarRadiation` with the centre's penumbra and umbra as edges (60 s `max_check`); `event.rs` shares
+  `pub(crate) apparent_sun`, `shadow` and `Shadow::of` with `Eclipse`, whose values are unchanged. Against
+  Orekit 13.1.9 with our pressure and apparent Sun: light 1e-13 relative, penumbra 1e-9, umbra zero; 3-day
+  GEO arc within 0.1 mm, one-day LEO arc (60 edges) within 5 mm, where it missed by 0.65 m before steps
+  ended on edges. Known: no test has a step spanning a whole shadow pass (the 60 s value is pinned by
+  assertion only).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -451,16 +464,13 @@ extended-precision reference on the pinned DE440 kernel.
   owns the root `Cargo.toml`); then the scenario keys; then a shipped scenario. Split generators and
   fixtures from tests where Orekit is the reference. Lesson: T-0130 overran 80 turns with the prototype
   capped at two cases: give measurement and write-up to separate tasks.
-- ADR 0030 (T-0131, merged): station masks (azimuth table, linear, wrapping) and availability (UTC windows in
-  the detector's value: events are contacts). T-0132 (tests), then T-0133 (numerics-engineer): the
-  `apsis_core` part and the three call sites; stubs for `access.rs`, the bench and `scenario.rs`. Next task:
-  scenario keys `mask_deg` and `availability_utc`, with a snapshot `VERSION` bump (the number by merge order
-  against radiation pressure's: ADR 0028 says 5, the second to merge takes 6), then a shipped scenario.
-- `apsis_core::radiation`: T-0121 (tests, written; updating: arc tolerances from the amended ADR,
-  GEO 0.1 mm and 1e-8 m/s, LEO 5 mm and 5e-6 m/s; `SolarRadiation::edges`) and T-0122 (model; its stub and
-  goal need the edges and the merged `force.rs`). Then `solar_radiation` in the scenario,
-  `SpacecraftConfig.radiation`, snapshot `VERSION` 5. ADR 0021's line 10 ("still restarts at the root ...
-  decided with the force that needs it") is answered by ADR 0028: note it there.
+- Station masks, next: scenario keys `mask_deg` and `availability_utc` (pair, on `scenario.rs` after the
+  radiation keys; snapshot `VERSION` 6), then a shipped scenario.
+- Radiation pressure, next: T-0135 (mechanic) `SpacecraftConfig.radiation`, snapshot `VERSION` 5; then the
+  scenario's `"solar_radiation"` and spacecraft keys (pair), then a shipped scenario.
+- NRLMSISE-00: T-0136 (test-author) Orekit fixtures for `SpaceWeather::drivers`; then the reader's tests and
+  model. Snapshot `VERSION` 7 when its scenario keys land (ADR 0029 says 6: numbers go by merge order).
+- `scenario.rs` order: T-0135, radiation keys, mask keys, NRLMSISE-00 keys. One open task at a time owns it.
 - Lesson: reference-test tasks against Orekit (generator, fixtures and tests in one) overran the 60-turn
   limit twice (T-0118, T-0121): split the generator and fixtures from the tests next time.
 - To write, to complete Phase 3 (the user's instruction: finish Phase 3 in full, start no later phase,
