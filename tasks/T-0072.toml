@@ -7,7 +7,7 @@ owns = [
   "scenarios/geo-pair.toml",
   "scenarios/geo-pair.json",
 ]
-max_lines = 380
+max_lines = 470
 goal = """
 Rewrite the scenario tests for schema 2 (ADR 0020, `docs/adr/0020-scenario-schema-2.md`: read all of it; its
 Decision paragraph, annotated example and type block are the specification; ADR 0009 holds where 0020 is
