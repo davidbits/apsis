@@ -150,15 +150,16 @@ fn day(n: i64) -> Epoch {
 #[test]
 fn read_cssi_reads_n_days_into_the_columns_of_the_adr() {
     // Margins of 1 s keep the checks off the ns of the epoch conversion.
-    // Day 50, slot 2 (06:00): slot j of the history is j, so the epoch's slot is 402, then 401, 400, 399; the means
-    // are of 391..=398 (12-33 h before) and 383..=390 (36-57 h before). F10.7 is day 49's, the mean day 50's.
+    // Day 50, slot 2 (06:00 to 09:00), probed at 07:00: an ET sum from midnight is microseconds off the UTC time of day.
+    // Slot j of the history is j: the epoch's slot is 402, then 401, 400, 399; the means are of 391..=398 (12-33 h
+    // before) and 383..=390 (36-57 h before). F10.7 is day 49's, the mean day 50's.
     let weather = read(&text(&days(100))).unwrap();
     let want = Drivers {
         f107: 149.0,
         f107_average: 250.0,
         ap: [351.0, 402.0, 401.0, 400.0, 399.0, 394.5, 386.5],
     };
-    assert_eq!(weather.drivers(day(50) + 6.hours()), Some(want));
+    assert_eq!(weather.drivers(day(50) + 7.hours()), Some(want));
     // 100 rows: usable days 40..60, the 60th excluded.
     let (start, end) = weather.span();
     for (got, n) in [(start, 40), (end, 60)] {
