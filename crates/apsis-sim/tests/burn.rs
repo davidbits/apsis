@@ -2,7 +2,7 @@
 
 use approx::assert_abs_diff_eq;
 use apsis_core::force::{ForceModel, PointMass};
-use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver as Impulse, Thrust};
+use apsis_core::maneuver::{Axes, FiniteBurn, G0, ImpulsiveManeuver as Impulse, Thrust};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, propagator::propagate, state::CartesianState as State};
 use apsis_sim::run::{Plan, Run, RunError};
@@ -16,6 +16,8 @@ const MU: f64 = 3.986004418e14;
 const DRY: f64 = 800.0;
 const PROP: f64 = 200.0;
 const LEO: f64 = 6.878e6;
+/// Two ulp of the total mass, 1000 kg in [512, 1024): one ulp is 512 * f64::EPSILON = 2^-43 kg.
+const TWO_ULP: f64 = 2.0 * 512.0 * f64::EPSILON;
 
 fn at(s: f64) -> Epoch {
     Epoch::from_et_seconds(1e8) + s * Unit::Second
@@ -139,12 +141,12 @@ fn one_burn_ends_on_the_chained_orbit_and_its_samples_follow_the_chain() {
     let last = &run.last().expect("final state").spacecraft[0];
     assert_eq!(pv(&last.orbit), pv(&chain(&b, None, at(1500.0)).0));
     assert_abs_diff_eq!(last.propellant_mass, PROP - b.thrust.mass_flow() * 300.0, epsilon = 1e-12);
-    // Samples 11 to 15 (660 s to 900 s) lie in the thrusting segment: they hold its start propellant.
+    // Samples 11 to 15 (660 s to 900 s) lie in the thrusting segment: they hold the propellant at their epoch.
     for (k, w) in run.iter().enumerate().skip(11) {
         let s = &w.spacecraft[0];
-        let (want, final_prop) = chain(&b, None, s.orbit.epoch);
+        let (want, prop) = chain(&b, None, s.orbit.epoch);
         assert!(near(&s.orbit, &want), "orbit of sample {k}");
-        assert_eq!(s.propellant_mass, if k < 16 { PROP } else { final_prop }, "propellant of {k}");
+        assert_abs_diff_eq!(s.propellant_mass, prop, epsilon = TWO_ULP);
     }
 }
 
@@ -231,4 +233,111 @@ fn overlapping_burns_on_one_spacecraft_and_a_massless_burner_are_invalid_plans()
             Run::new(plan(&[orbit(LEO); 2], dry, PROP, 3000.0, events), &forces(2), &[]).err();
         assert_eq!(err, invalid.then_some(RunError::InvalidPlan), "case {k}");
     }
+}
+
+/// Mass flow of `burn`'s thrust: |F|^2 = 10^2 + 400^2 + 50^2 = 162600 N^2, mdot = |F| / (isp g0) kg/s.
+fn mdot() -> f64 {
+    162_600_f64.sqrt() / (300.0 * G0)
+}
+
+/// Propellant at the sample's epoch: p0 - mdot (t - t_start), the stop expression of ADR 0016.
+fn assert_on_line(w: &WorldState, b: &FiniteBurn, (p0, flow): (f64, f64)) {
+    let s = &w.spacecraft[0];
+    let want = p0 - flow * (s.orbit.epoch - b.start).to_seconds();
+    assert_abs_diff_eq!(s.propellant_mass, want, epsilon = TWO_ULP);
+}
+
+fn propellant(states: &[WorldState], i: usize) -> Vec<f64> {
+    states.iter().map(|w| w.spacecraft[i].propellant_mass).collect()
+}
+
+/// Spacecraft 1 coasts with 150 kg while spacecraft 0 burns from 600.5 s to 900.5 s.
+fn two() -> Plan {
+    let events = vec![burn_on(0, burn(600.5, 300.0))];
+    let mut p = plan(&[orbit(LEO), orbit(26.56e6)], DRY, PROP, 1500.0, events);
+    p.world.spacecraft_mut(SpacecraftId(1)).expect("in world").propellant_mass = 150.0;
+    p
+}
+
+#[test]
+fn samples_in_a_burn_lie_on_the_propellant_line_and_those_around_it_keep_its_ends() {
+    let b = burn(600.5, 300.0);
+    let run = run_one(vec![burn_on(0, b)], 1500.0, PROP);
+    let prop = propellant(&run, 0);
+    // Samples 0 to 10 (to 600 s) precede the burn, 11 to 15 (660 s to 900 s) are inside it, 16 to 25 follow it.
+    assert!(prop[..=10].iter().all(|&p| p == PROP));
+    run[11..=15].iter().for_each(|w| assert_on_line(w, &b, (PROP, mdot())));
+    assert!(prop[10..=16].windows(2).all(|w| w[1] < w[0]));
+    assert!(prop[16..].iter().all(|p| p.to_bits() == prop[26].to_bits()));
+}
+
+#[test]
+fn an_impulse_inside_a_burn_leaves_the_propellant_on_one_line_and_the_checkpoint_at_the_break() {
+    let (events, _) = burn_and_impulse();
+    let b = burn(600.5, 300.0);
+    let run = run_one(events.clone(), 1500.0, PROP);
+    run[11..=15].iter().for_each(|w| assert_on_line(w, &b, (PROP, mdot())));
+    let f = forces(1);
+    let mut run = Run::new(plan(&[orbit(LEO)], DRY, PROP, 1500.0, events), &f, &[]).expect("valid");
+    (0..14).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
+    // After sample 13 (780 s) the segment still starts with the burn; after sample 14 (840 s) at the impulse.
+    assert_eq!(run.checkpoint().spacecraft[0].propellant, PROP);
+    run.next_sample().expect("propagates");
+    let at_break = run.checkpoint().spacecraft[0].propellant;
+    assert_abs_diff_eq!(at_break, PROP - mdot() * 200.0, epsilon = TWO_ULP);
+}
+
+#[test]
+fn a_burn_longer_than_its_propellant_reaches_exactly_zero_and_stays() {
+    // The force is 0.125 isp g0 along the track, so mdot is exactly 0.125 kg/s: 200 kg last 1600 s with no
+    // truncation to the nanosecond, and the tank ends at 2200.5 s on exactly 0.0.
+    let force = [0.0, 0.125 * 300.0 * G0, 0.0].into();
+    let b =
+        FiniteBurn { thrust: Thrust { force, isp: 300.0, axes: Axes::Rtn }, ..burn(600.5, 2000.0) };
+    let run = run_one(vec![burn_on(0, b)], 3000.0, PROP);
+    let zero = |w: &&WorldState| w.spacecraft[0].propellant_mass.to_bits() == 0.0_f64.to_bits();
+    for w in &run[11..] {
+        let dt = (w.spacecraft[0].orbit.epoch - b.start).to_seconds();
+        if dt < 1600.0 {
+            assert!(w.spacecraft[0].propellant_mass > 0.0, "{dt} s");
+            assert_on_line(w, &b, (PROP, 0.125));
+        } else {
+            assert!(zero(&w), "{dt} s");
+        }
+    }
+    // Samples 37 (2220 s) to 50 (3000 s) and the final world.
+    assert_eq!(run.iter().filter(zero).count(), 15);
+}
+
+#[test]
+fn a_coasting_spacecraft_keeps_its_propellant_and_the_checkpoint_has_the_sample_value() {
+    let f = forces(2);
+    let want = drain(Run::new(two(), &f, &[]).expect("valid"));
+    assert!(propellant(&want, 1).iter().all(|p| p.to_bits() == 150.0_f64.to_bits()));
+    let mut run = Run::new(two(), &f, &[]).expect("valid");
+    let start =
+        |run: &Run| run.checkpoint().spacecraft.iter().map(|s| s.propellant).collect::<Vec<_>>();
+    assert_eq!(start(&run), [PROP, 150.0]);
+    (0..14).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
+    // After sample 13 (780 s): the world holds that sample's propellant, the track the segment start's.
+    let cp = run.checkpoint();
+    assert_eq!(propellant(&[cp.world.clone()], 0), propellant(&want[13..14], 0));
+    assert_on_line(&cp.world, &burn(600.5, 300.0), (PROP, mdot()));
+    assert_eq!(start(&run), [PROP, 150.0]);
+}
+
+#[test]
+fn finish_after_the_last_sample_gives_the_world_finish_alone_gives_for_a_burn_cut_by_the_end() {
+    let events = vec![burn_on(0, burn(600.5, 3000.0))];
+    let alone = run_one(events.clone(), 1230.0, PROP).pop().expect("final");
+    let f = forces(1);
+    let mut run = Run::new(plan(&[orbit(LEO)], DRY, PROP, 1230.0, events), &f, &[]).expect("valid");
+    while run.next_sample().expect("propagates").is_some() {}
+    let end = run.finish().expect("propagates").state().clone();
+    assert_eq!(bits(&[end.clone()], 0), bits(&[alone], 0));
+    assert_abs_diff_eq!(
+        end.spacecraft[0].propellant_mass,
+        PROP - mdot() * 629.5,
+        epsilon = TWO_ULP
+    );
 }
