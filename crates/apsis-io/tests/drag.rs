@@ -127,6 +127,7 @@ fn the_adr_example_parses_in_toml_and_json_to_the_expected_physics_and_spacecraf
         ForceTerm::Drag { model: AtmosphereModel::Exponential },
     ];
     assert_eq!(toml.physics.forces, forces);
+    assert_eq!(toml.forces.iter().map(Vec::len).collect::<Vec<_>>(), [3]);
     // Drag reads no dataset: the four kernels, then the field's.
     let names = ["de440s", "earth_bpc", "gm_de440", "pck00011", "egm2008"];
     assert_eq!(toml.physics.datasets, names.map(|n| manifest()[n].sha256.clone()));
@@ -152,6 +153,7 @@ fn drag_keeps_its_place_in_the_list_needs_no_point_mass_and_pins_its_serialised_
     );
     let alone = ok(&one(&format!("[{DRAG}]")));
     assert_eq!(alone.physics.forces, [ForceTerm::Drag { model: AtmosphereModel::Exponential }]);
+    assert_eq!(alone.forces.iter().map(Vec::len).collect::<Vec<_>>(), [1]);
 }
 
 #[test]
@@ -159,10 +161,19 @@ fn without_a_drag_force_the_spacecraft_have_none_and_the_physics_is_unchanged() 
     let s = ok(include_str!("../../../scenarios/leo-24h.toml"));
     assert_eq!(drags(&s), [None]);
     let text = serde_json::to_string(&s.physics).unwrap();
+    // As pinned in tests/scenario.rs.
     assert_eq!(
         text,
         r#"{"forces":[{"PointMass":{"mu":398600441800000.0}}],"datasets":[],"detectors":[]}"#
     );
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn a_scenario_with_forces_but_no_drag_has_no_drag_on_any_spacecraft() {
+    let s = ok(&text(POINT_MASS, &[craft("a", ""), craft("b", "")]));
+    assert_eq!(drags(&s), [None, None]);
+    assert_eq!(s.physics.forces.len(), 1);
 }
 
 #[test]
@@ -187,6 +198,7 @@ fn bad_missing_or_unexpected_spacecraft_keys_are_refused_at_their_key() {
             let given = format!("{key} = {value}\n{other}");
             refused_at(&with_drag(&given), &format!("spacecraft[0].{key}"));
         }
+        // Missing, and the other key alone given.
         refused_at(&with_drag(other), &format!("spacecraft[0].{key}"));
     }
     let both = "drag_coefficient = 0.0\ndrag_area_m2 = 0.0";
