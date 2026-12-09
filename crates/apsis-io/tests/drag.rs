@@ -65,7 +65,7 @@ fn replaced(text: &str, from: &str, to: &str) -> String {
 
 /// `text` without its ephemeris table, the central body giving its own GM: no dataset is read.
 fn plain(text: &str) -> String {
-    let text = replaced(text, HEAD.lines().nth(6).unwrap(), "");
+    let text = replaced(text, HEAD.lines().nth(6).expect("line"), "");
     replaced(&text, "naif_id = 399 }", "naif_id = 399, mu_m3_s2 = 3.986004418e14 }")
 }
 
