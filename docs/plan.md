@@ -216,6 +216,14 @@ The lead keeps this file current: update it after every merge.
   missed. Lead decision beyond the ADR: an annular eclipse gives the area ratio b^2/a^2. Known limits: the
   Sun is looked up at t - tau in the segment's axes, wrong by about 2 deg if rotating axes are ever allowed
   (J2000 only today); eclipses are located by tests calling `locate`, the run loop does not yet (carried).
+- T-0072, T-0073: scenario schema 2 (ADR 0020) in `apsis-io` and the multi-spacecraft CLI. `parse(text,
+  Format)` and `load` (TOML or JSON by extension) build `Scenario { plan, forces, mu }` and check it with
+  `Run::new`; spacecraft with masses, maneuvers and burns; `point_mass` and `third_body` forces; `ephemeris =
+  { kernels, gm, pck }` by dataset name (`pck` is a lead addition to the ADR). The CLI writes
+  `<out stem>.<name>.<ext>` per spacecraft and a `final <name>` line each. Fixtures: `leo-24h.toml` (schema 2),
+  `geo-pair.toml` and `.json`. Known limits: the `apsis-io` commit alone does not build (the CLI follows in
+  the next commit); samples do not carry propellant mass to the output files; `Scenario` has no serialisable
+  force description, which ADR 0019's snapshot digest needs.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -223,11 +231,7 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0072 (test-author), then T-0073 (implementer): scenario schema 2 per ADR 0020 in `apsis-io` and the
-  multi-spacecraft CLI, in one pair because `Scenario` changes shape under the CLI. Lead decisions: `ephemeris`
-  gains a required `pck` name; output files are `<out stem>.<name>.<ext>` always; stdout is `N samples` then
-  a `final <name> ...` line per spacecraft; fixtures `leo-24h.toml` (migrated), `geo-pair.toml` and `.json`.
-  T-0073 owns the root `Cargo.toml` (`serde_json`).
+Nothing is running: no open contract, no worktree.
 
 ## Next
 
