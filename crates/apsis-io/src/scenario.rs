@@ -662,11 +662,11 @@ fn detectors(
                 let covered = |at| e.rotation(3000, at).is_ok() && e.state(399, frame, at).is_ok();
                 let why = "must cover the Earth's orientation and position";
                 check(covered(start) && covered(end), key("ephemeris"), why)?;
-                DetectorKind::Access(station.1)
+                DetectorKind::Access(station.1.clone())
             }
         };
         for list in &mut lists {
-            let function: Box<dyn EventFunction> = match kind {
+            let function: Box<dyn EventFunction> = match kind.clone() {
                 DetectorKind::Eclipse { body, shadow } => {
                     Box::new(Eclipse::new(Arc::clone(e), body, shadow)?)
                 }
@@ -694,7 +694,10 @@ fn stations(f: &File) -> Res<Vec<(&String, Station)>> {
         check(mask.abs() < 90.0, key("min_elevation_deg"), "must be in (-90, 90)")?;
         let (latitude, longitude) = (lat.to_radians(), lon.to_radians());
         let location = Geodetic { latitude, longitude, height: s.height_m };
-        out.push((&s.name, Station { location, min_elevation: mask.to_radians() }));
+        out.push((
+            &s.name,
+            Station { location, mask: vec![(0.0, mask.to_radians())], availability: None },
+        ));
     }
     Ok(out)
 }

@@ -121,7 +121,10 @@ fn field_and_access(
         }
         let (latitude, longitude) = (45f64.to_radians(), 7.5f64.to_radians());
         let location = Geodetic { latitude, longitude, height: 300.0 };
-        let access = Access::new(ephemeris, Station { location, min_elevation: 5f64.to_radians() });
+        let access = Access::new(
+            ephemeris,
+            Station { location, mask: vec![(0.0, 5f64.to_radians())], availability: None },
+        );
         group.bench_function("dop853_1e-12_access", |b| {
             b.iter(|| {
                 let mut p =
