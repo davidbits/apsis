@@ -344,6 +344,8 @@ The lead keeps this file current: update it after every merge.
   ADR noted one: the new variant is last, so no existing digest changes); refusals at `forces[i]` or
   `forces[i].gravity_field.<key>`. One accepted untested line: the `GravityError::Io` mapping (a read
   failure after a successful open).
+- T-0108: `scenarios/leo-gravity.toml`: 3-day LEO, 20 x 20 field, Sun and Moon, umbra and penumbra
+  detectors; 4321 samples and 182 events through the binary.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -352,10 +354,9 @@ extended-precision reference on the pinned DE440 kernel.
 ## In progress
 
 - T-0107 (architect): ADR 0026 ground stations, access windows and ground tracks.
-- T-0108 (mechanic): `scenarios/leo-gravity.toml` (20 x 20 field, Sun and Moon, eclipse detectors).
-- To write: a benchmark line for the gravity field in `docs/benchmarks.md`; a cross-check of a multi-day
-  LEO arc against Orekit (the Phase 3 milestone), now that Orekit 13.1.9 runs on this machine
-  (`/home/davidyoung/claude-scratch/apsis-T-0093/`).
+- T-0109 (test-author; validate with `numerics-validator`): a 3-day LEO arc against an Orekit 13.1.9
+  propagation, field only and with Sun and Moon (the Phase 3 milestone check for what exists so far).
+- To write: a benchmark line for the gravity field in `docs/benchmarks.md`.
 
 ## Next
 
@@ -483,7 +484,7 @@ checkpoint.
 - [ ] Ground tracks, line of sight and ground-station access windows, after Earth orientation (moved from
       Phase 2). Reference: Orekit access intervals, or CSPICE where Orekit is not usable.
 - [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
-      (ADR 0025; T-0098 to T-0100, T-0105, T-0106; open: a shipped scenario, a benchmark, the Orekit arc).
+      (ADR 0025; T-0098 to T-0100, T-0105, T-0106, T-0108; open: a benchmark, the Orekit arc T-0109).
       Reference: EGM reference cases; GMAT or Orekit.
 - [ ] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion (F10.7,
       Ap). Reference: NRL reference outputs.
