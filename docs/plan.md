@@ -466,8 +466,9 @@ extended-precision reference on the pinned DE440 kernel.
   capped at two cases: give measurement and write-up to separate tasks.
 - Station masks, next: scenario keys `mask_deg` and `availability_utc` (pair, on `scenario.rs` after the
   radiation keys; snapshot `VERSION` 6), then a shipped scenario.
-- Radiation pressure, next: T-0135 (mechanic) `SpacecraftConfig.radiation`, snapshot `VERSION` 5; then the
-  scenario's `"solar_radiation"` and spacecraft keys (pair), then a shipped scenario.
+- Radiation pressure: `SpacecraftConfig.radiation` and snapshot `VERSION` 5 are merged (T-0135). T-0137
+  (tests), then T-0138 (implementer): the scenario's `"solar_radiation"` and spacecraft keys; then a
+  shipped scenario.
 - NRLMSISE-00: T-0136 (test-author) Orekit fixtures for `SpaceWeather::drivers`; then the reader's tests and
   model. Snapshot `VERSION` 7 when its scenario keys land (ADR 0029 says 6: numbers go by merge order).
 - `scenario.rs` order: T-0135, radiation keys, mask keys, NRLMSISE-00 keys. One open task at a time owns it.
