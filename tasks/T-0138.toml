@@ -1,7 +1,7 @@
 title = "Solar radiation pressure in the scenario"
 agent = "implementer"
 owns = ["crates/apsis-io/src/scenario.rs"]
-max_lines = 90
+max_lines = 105
 tests = "T-0137"
 goal = """
 Implement the scenario part of ADR 0028 (`docs/adr/0028-solar-radiation-pressure.md`: read all of it) in
