@@ -280,6 +280,13 @@ The lead keeps this file current: update it after every merge.
   version 2 with `propellant_kg` at the sample epoch (readers read 2 only); `SpacecraftCheckpoint::propellant`
   and detectors in the digest, so snapshot `VERSION` 2; a spacecraft named `events` is refused. Prototype:
   every file byte-identical after a mid-burn resume, 56 events, mass within 1 ulp of m0 - mdot t.
+- T-0088, T-0089: Earth-fixed axes (ADR 0023): `FrameId::EARTH_ITRF93`, `Ephemeris::rotation`, ITRF93 in
+  `state` and `transform`, `geodetic` on WGS 84 through `anise`. Validated against CSPICE `sxform`, `pxform`,
+  `xf2rav` and `recgeo` at 23 epochs 1962 to 2026: matrix within 3.8e-14, angular velocity 7.6e-19 rad/s,
+  states 3.4e-14 relative; a 20-point LEO ground track against CSPICE alone. `Lookup` outside coverage and
+  without the kernel (no IAU_EARTH fallback). Known limits: `Epoch::from_et_seconds` (hifitime 4.3.2) lands
+  up to 60 ns off far from J2000, so tests build epochs with `from_et_duration`; mutation testing covered
+  18 of 122 mutants (104 unviable, the `Res` alias item below).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -289,6 +296,14 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
   records, checkpoint).
+- T-0090 (test-author), then T-0091 (implementer): propellant at each sample, `SpacecraftCheckpoint::propellant`,
+  snapshot `VERSION` 2 (ADR 0024, `apsis-sim` part); validate with `numerics-validator`.
+- To write after T-0091 and T-0092 (ADR 0024, in this order): `detectors` and `Physics::detectors` in the
+  scenario (apsis-io `scenario.rs`); trajectory version 2
+  and the events CSV (apsis-io `trajectory.rs`, with the CLI call sites since `write_csv` changes its
+  item type); the CLI writing `<stem>.events.csv`, with `--from` and `replay` over it.
+- T-0092 (mechanic): `Shadow: Serialize`, so the scenario stub of the next pair compiles.
+- T-0093 (architect): ADR 0025 Earth gravity field (J2 to spherical harmonics, EGM2008).
 - T-0090 (test-author), then T-0091 (implementer): propellant at each sample, `SpacecraftCheckpoint::propellant`,
   snapshot `VERSION` 2 (ADR 0024, `apsis-sim` part); validate with `numerics-validator`.
 - To write after T-0091 and T-0089 (ADR 0024, in this order): `Shadow: Serialize` with `detectors` and
@@ -420,10 +435,8 @@ checkpoint.
 
 ### Phase 3 - High-fidelity environment
 
-- [ ] Earth orientation from a pinned, dated JPL Earth BPC through the dataset manifest (ADR 0003), not Bulletin
-      A and B parsing. UT1 through `hifitime` with an explicit range check: its lookup does not interpolate and
-      returns zero outside the table. The BPC is 8.2 mas (0.25 m at the equator) from the IERS 2010 rotation:
-      check that against the Phase 3 tolerance first. Reference: SPICE frame transformations.
+- [x] Earth orientation: ITRF93 from NAIF's combined Earth BPC, pinned in the manifest (ADR 0023; T-0087 to
+      T-0089). No UT1 in Phase 3. Reference: CSPICE frame transformations.
 - [ ] Ground tracks, line of sight and ground-station access windows, after Earth orientation (moved from
       Phase 2). Reference: Orekit access intervals, or CSPICE where Orekit is not usable.
 - [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008.
