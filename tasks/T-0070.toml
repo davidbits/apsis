@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-core/tests/data/eclipse_reference.py",
   "crates/apsis-core/tests/data/eclipse_*.csv",
 ]
-max_lines = 200
+max_lines = 215
 goal = """
 Write the tests that define correct for eclipse detection (ADR 0018, `docs/adr/0018-eclipse-detection.md`:
 read all of it, it is the specification and records the prototype you reproduce), which task T-0071 will
