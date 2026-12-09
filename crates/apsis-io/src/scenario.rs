@@ -209,7 +209,6 @@ enum Force {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 #[serde(rename_all = "snake_case")]
 enum DetectorSpec {
     Eclipse(EclipseSpec),
