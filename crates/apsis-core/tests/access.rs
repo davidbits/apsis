@@ -1,5 +1,6 @@
 //! Ground-station access (ADR 0026) against CSPICE `georec` and `gfposc`; data from `data/access_reference.py`.
 
+use approx::assert_abs_diff_eq;
 use apsis_core::access::{Access, Station};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass, Segment};
@@ -8,7 +9,7 @@ use apsis_core::propagator::{EventFunction, Integrator, Method, Propagator};
 use apsis_core::{kepler, state::CartesianState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Vector3, Vector6};
-use std::{env, f64::consts::PI, path::Path, sync::Arc};
+use std::{env, f64::consts::PI, ops::Range, path::Path, sync::Arc};
 
 const ET0: f64 = 802048000.0;
 const EARTH: FrameId = FrameId::EARTH_J2000;
@@ -33,6 +34,10 @@ const TIME_TOL: f64 = 1e-6;
 /// (about 1e-8 m) and the rotation (1.6e-6 m, ADR 0023) differ by under 2e-6 m, 4e-12 rad over the 5e5 m minimum
 /// range. 1e-9 rad is 250 times that, and a light time error is 7e-6 rad.
 const ELEVATION_TOL: f64 = 1e-9;
+/// 2025-06-01T12:00:00 UTC as ET, s past J2000: the epoch of `data/access_mask_passes.csv`.
+const ET_MASK: f64 = 802051269.1848934;
+/// ADR 0030's mask, (azimuth, elevation) deg: one pass is masked behind the 35 deg point.
+const ALPS: [(f64, f64); 4] = [(20.0, 2.0), (185.0, 5.0), (220.0, 35.0), (255.0, 5.0)];
 
 fn var(name: &str) -> String {
     env::var(format!("APSIS_DATASET_{name}")).expect("dataset unset: run through the gate")
@@ -56,7 +61,7 @@ fn segment(et: f64, frame: FrameId) -> Segment {
 
 fn station((_, lat, lon, height): (f64, f64, f64, f64), mask_deg: f64) -> Station {
     let location = Geodetic { latitude: lat.to_radians(), longitude: lon.to_radians(), height };
-    Station { location, min_elevation: mask_deg.to_radians() }
+    Station { location, mask: vec![(0.0, mask_deg.to_radians())], availability: None }
 }
 
 /// Numbers of the data rows of a reference CSV: comment and column-header lines dropped.
@@ -253,4 +258,185 @@ fn station_and_geodetic_implement_serialize() {
     fn serialize<T: serde::Serialize>() {}
     serialize::<Station>();
     serialize::<Geodetic>();
+}
+
+/// Turin behind `mask_deg`, (azimuth, elevation) deg, and `availability`.
+fn masked(mask_deg: &[(f64, f64)], availability: Option<Vec<Range<Epoch>>>) -> Station {
+    let mask = mask_deg.iter().map(|&(a, e)| (a.to_radians(), e.to_radians())).collect();
+    Station { mask, availability, ..station(TURIN, 0.0) }
+}
+
+/// The window from `a` to `b` s after `ET_MASK`.
+fn window(a: f64, b: f64) -> Range<Epoch> {
+    let at = |t| epoch(ET_MASK) + Duration::from_seconds(t);
+    at(a)..at(b)
+}
+
+/// The `(t, rising)` events over 24 h from `ET_MASK` of `Access` at each of `stations`.
+fn contacts(e: &Arc<Ephemeris>, stations: Vec<Station>) -> Vec<Vec<(f64, bool)>> {
+    let detectors: Vec<_> = stations.into_iter().map(|s| Access::new(e.clone(), s)).collect();
+    let mut found = vec![vec![]; detectors.len()];
+    walk(e, ET_MASK, |p| {
+        for (g, out) in detectors.iter().zip(&mut found) {
+            out.extend(p.locate(g).expect("valid"));
+        }
+    });
+    found
+}
+
+#[test]
+fn min_elevation_is_linear_in_azimuth_between_points_and_wraps_through_two_pi() {
+    let s = masked(&ALPS, None);
+    // Hand interpolation between the points of ADR 0030's mask (Orekit 13.1.9 `ElevationMask` gives 2.48 at 0).
+    let table: [(f64, f64); 10] = [
+        (20.0, 2.0),
+        (185.0, 5.0),
+        (220.0, 35.0),
+        (255.0, 5.0),
+        (102.5, 3.5),
+        (202.5, 20.0),
+        (237.5, 20.0),
+        (0.0, 2.48),
+        (330.0, 3.2),
+        (10.0, 2.24),
+    ];
+    for (az, want) in table {
+        // The degree-to-radian conversions of the table and the points are a few ulp.
+        assert_abs_diff_eq!(s.min_elevation(az.to_radians()), want.to_radians(), epsilon = 1e-14);
+    }
+}
+
+#[test]
+fn min_elevation_of_one_point_is_its_elevation_at_any_azimuth_and_of_none_is_nan() {
+    let one = masked(&[(0.0, 5.0)], None);
+    for az in [0.0, 1.0, PI, 6.0] {
+        assert_eq!(one.min_elevation(az).to_bits(), 5.0_f64.to_radians().to_bits(), "at {az}");
+    }
+    assert!(masked(&[], None).min_elevation(1.0).is_nan());
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn masked_passes_match_gfuds_with_the_pass_behind_the_35_degree_point_split_in_two() {
+    let e = ephemeris();
+    let fixture = rows(include_str!("data/access_mask_passes.csv"));
+    let mut want = vec![];
+    for r in &fixture {
+        want.push((r[0], true));
+        // An end at the span's is the fixture's edge, not a crossing.
+        want.extend((r[1] < 86400.0).then_some((r[1], false)));
+    }
+    assert_eq!(want.len(), 15);
+    let masked_gap = fixture.windows(2).filter(|w| w[1][0] - w[0][1] < 200.0).count();
+    assert_eq!(masked_gap, 1, "one pass is masked for 103.7 s: four crossings");
+    let got = &contacts(&e, vec![masked(&ALPS, None)])[0];
+    assert_eq!(got.len(), want.len(), "located {got:?}, gfuds {want:?}");
+    // TIME_TOL: gfuds stops at one ulp of ET seconds, 1.2e-7 s; the largest difference measured in ADR 0030's
+    // prototype was 1.1e-7 s.
+    for ((t, rising), (w, up)) in got.iter().zip(&want) {
+        assert_eq!(rising, up, "direction at {w}");
+        assert_abs_diff_eq!(t, w, epsilon = TIME_TOL);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn azimuth_runs_from_north_clockwise_so_east_is_ninety_degrees() {
+    let e = ephemeris();
+    let high_east = [(0.0, 5.0), (90.0, 60.0), (180.0, 5.0), (270.0, 5.0)];
+    let high_west = [(0.0, 5.0), (90.0, 5.0), (180.0, 5.0), (270.0, 60.0)];
+    // A spacecraft 1e6 m from Turin at 10 deg elevation, due east (90) or west (270): the value, deg.
+    let cases = [
+        (high_east, 90.0, -50.0),
+        (high_east, 270.0, 5.0),
+        (high_west, 90.0, 5.0),
+        (high_west, 270.0, -50.0),
+    ];
+    let (lat, lon) = (TURIN.1.to_radians(), TURIN.2.to_radians());
+    let up = Vector3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let north = Vector3::new(-lat.sin() * lon.cos(), -lat.sin() * lon.sin(), lat.cos());
+    let east = Vector3::new(-lon.sin(), lon.cos(), 0.0);
+    let (rot, _) = e.rotation(3000, epoch(ET0)).expect("covered");
+    for (mask, az, want) in cases {
+        let az = f64::to_radians(az);
+        let (sin_el, cos_el) = 10.0_f64.to_radians().sin_cos();
+        let rho = 1e6 * (cos_el * (az.sin() * east + az.cos() * north) + sin_el * up);
+        let position = rot.transpose() * (station(TURIN, 0.0).location.itrf93() + rho);
+        let y = Vector6::new(position.x, position.y, position.z, 0.0, 0.0, 0.0);
+        let got = Access::new(e.clone(), masked(&mask, None)).value(&segment(ET0, EARTH), 0.0, &y);
+        assert_abs_diff_eq!(got, f64::to_radians(want), epsilon = ELEVATION_TOL);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_window_edge_inside_a_pass_is_the_contacts_edge_and_other_events_are_unchanged() {
+    let e = ephemeris();
+    // The first window starts inside the first pass (841-1308 s) and ends after the second (6651-7237 s); the
+    // second starts before the third (12593-13196 s) and ends inside it. No other pass is inside a window.
+    let windows = vec![window(1000.0, 9000.0), window(12000.0, 12900.0)];
+    let found = contacts(
+        &e,
+        vec![
+            masked(&ALPS, None),
+            masked(&ALPS, Some(windows)),
+            masked(&ALPS, Some(vec![])),
+            masked(&ALPS, Some(vec![window(-3600.0, 90000.0)])),
+        ],
+    );
+    let [none, got, never, wide] = &found[..] else { unreachable!() };
+    assert_eq!(none.len(), 15);
+    assert_eq!(got.len(), 6, "{got:?}");
+    // TIME_TOL again: the window edges are exact, the root is to adjacent f64 (ADR 0021).
+    assert_abs_diff_eq!(got[0].0, 1000.0, epsilon = TIME_TOL);
+    assert_abs_diff_eq!(got[5].0, 12900.0, epsilon = TIME_TOL);
+    assert_eq!([got[0].1, got[5].1], [true, false]);
+    assert_eq!(
+        got[1..5],
+        none[1..5],
+        "events away from an edge are bit for bit those without windows"
+    );
+    assert_eq!(never.as_slice(), []);
+    assert_eq!(wide, none);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn value_is_the_smaller_of_the_mask_term_and_the_seconds_to_the_nearest_window_edge() {
+    let e = ephemeris();
+    let windows = vec![window(1000.0, 3000.0), window(5000.0, 5500.0)];
+    let without = Access::new(e.clone(), masked(&ALPS, None));
+    let with = Access::new(e.clone(), masked(&ALPS, Some(windows)));
+    let s = segment(ET_MASK, EARTH);
+    // (t, w, w is the smaller): w is the larger of the two windows' smaller distances to an edge, by hand.
+    let table = [
+        (1000.01, 0.01, true),
+        (1200.0, 200.0, false),
+        (4000.0, -1000.0, true),
+        (4900.0, -100.0, true),
+        (5250.0, 250.0, false),
+    ];
+    for (t, w, below) in table {
+        let y = orbit(&e, t).to_vector();
+        let m = without.value(&s, t, &y);
+        assert_eq!(w < m, below, "the case at {t} must pick the term it names: m is {m}");
+        assert_abs_diff_eq!(with.value(&s, t, &y), m.min(w), epsilon = 1e-9);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn with_windows_a_non_finite_time_or_a_missing_orientation_is_nan_and_no_windows_is_minus_infinity()
+{
+    let e = ephemeris();
+    let y = Vector6::from(INIT);
+    for availability in [vec![window(0.0, 86400.0)], vec![]] {
+        let g = Access::new(e.clone(), masked(&ALPS, Some(availability.clone())));
+        for t in [f64::NAN, f64::INFINITY] {
+            assert!(g.value(&segment(ET_MASK, EARTH), t, &y).is_nan(), "at {t}");
+        }
+        assert!(g.value(&segment(BPC_END + 86400.0, EARTH), 0.0, &y).is_nan());
+        let inside = g.value(&segment(ET_MASK, EARTH), 1000.0, &orbit(&e, 1000.0).to_vector());
+        assert_eq!(inside == f64::NEG_INFINITY, availability.is_empty(), "{inside}");
+    }
 }
