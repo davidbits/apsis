@@ -32,7 +32,14 @@ the reader will return `None` there.
 
 Where Orekit's value does not follow the ADR's definition (for example its interpolation of the flux within
 a day, where the ADR steps at UTC midnight), do not adjust anything: report `BLOCKED` with the rows and both
-values, since that is a decision for the lead. Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0136/`,
+values, since that is a decision for the lead. Decided by the lead after the first report: (1) the two rows around the 2016 leap second
+(2016-12-31T23:59:60 and 2017-01-01T02:59:59), where Orekit counts elapsed seconds and steps one second
+early, stay in the CSV with the ADR's values taken from the file's own columns, a `source` column saying
+`file` for them and `orekit` for the rest, and Orekit's values in header comments; the generator asserts that
+every `orekit` row equals the value taken from the file's columns. (2) Orekit cannot parse the pinned file's
+predicted rows: feeding it the file up to `END OBSERVED`, observed rows unchanged, with the markers it needs,
+is accepted and stated in the header.
+Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0136/`,
 never `/tmp`. Run `cargo xtask verify` before reporting.
 """
 accept = [
