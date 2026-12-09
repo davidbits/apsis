@@ -408,8 +408,14 @@ extended-precision reference on the pinned DE440 kernel.
   `Exponential`, `DragArea`, `Drag`; ADR 0027) against the table from two sources and Orekit `DragForce`;
   validate with `numerics-validator`. Then to write: `drag` in the scenario, `SpacecraftConfig.drag`,
   snapshot `VERSION` 4 (apsis-sim and apsis-io), a shipped scenario with drag.
-- To write now: `apsis_core::radiation` (ADR 0028) as a test and model pair, with a LEO arc for the
-  no-restart decision; then `solar_radiation` in the scenario (one snapshot bump with drag if together).
+- T-0121 (test-author), then T-0122 (numerics-engineer): `apsis_core::radiation` (ADR 0028). **On hold:**
+  T-0121 measured the LEO day at 0.65 m from Orekit without restarts at shadow edges (3.5 cm at 1e-14,
+  6.6 cm with restarts; GEO 0.070 mm), which reopens the ADR. T-0123 (architect) amends ADR 0028; then
+  T-0121 sets its arc tolerances from it. T-0122 owns `lib.rs` as T-0119 does: after T-0119 merges, add
+  `pub mod atmosphere;` to `tasks/T-0122.stub/crates/apsis-core/src/lib.rs` before anything verifies
+  against it. Then `solar_radiation` in the scenario (one snapshot bump with drag if together).
+- Lesson: reference-test tasks against Orekit (generator, fixtures and tests in one) overran the 60-turn
+  limit twice (T-0118, T-0121): split the generator and fixtures from the tests next time.
 - To write, to complete Phase 3 (the user's instruction: finish Phase 3 in full, start no later phase,
   defer only what cannot reasonably be built now): the NRLMSISE-00 and space-weather ADR; station masks
   and availability; fidelity profiles; minor bodies from kernels; line of sight between spacecraft (ADR 0026
