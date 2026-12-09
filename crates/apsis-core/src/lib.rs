@@ -27,5 +27,6 @@ pub mod lambert;
 pub mod maneuver;
 pub mod propagator;
 pub mod radiation;
+pub mod space_weather;
 pub mod state;
 pub mod time;
