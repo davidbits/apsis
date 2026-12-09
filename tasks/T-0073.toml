@@ -32,6 +32,9 @@ Lead decisions beyond the ADR:
 - `parse` reads the `schema` key first and returns `Version` for any value but 2 before any other check.
 - `load` and `parse` end by building the `Plan` and the forces and calling `Run::new` on a clone of the plan,
   mapping its error to `ScenarioError::Run`; checks the ADR lists by key (`Invalid { key, .. }`) come before it.
+- Keys of three checks the ADR leaves open: `point_mass` without any GM is `forces[i]` (its index); a
+  Keplerian state without any GM is `spacecraft[i].initial_state.keplerian`; `mu_m3_s2` given together with
+  `ephemeris` is `central_body.mu_m3_s2`. A repeated force is `forces`, as in schema 1.
 - One `Arc<Ephemeris>` is shared by every third-body model of every spacecraft. `forces[i]` holds the file's
   `forces` in order for each spacecraft i: `point_mass` is `PointMass { mu }`, `{ third_body = id }` is
   `ThirdBody` (read `crates/apsis-core/src/force.rs` for its constructor).
