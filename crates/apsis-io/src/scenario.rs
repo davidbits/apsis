@@ -1,15 +1,16 @@
-//! Versioned scenario loading from TOML or JSON (ADR 0009, 0020, 0022, 0024, 0025): a private serde mirror of the file, checked
+//! Versioned scenario loading from TOML or JSON (ADR 0009, 0020, 0022, 0024, 0025, 0026): a private serde mirror of the file, checked
 //! and built into the `Plan` and forces of a run.
 
 use crate::dataset::{self, DatasetError};
+use apsis_core::access::{Access, Station};
 use apsis_core::elements::{KeplerianElements, to_cartesian};
 use apsis_core::ephemeris::{Ephemeris, EphemerisError};
 use apsis_core::event::{Eclipse, Shadow};
 use apsis_core::force::{ForceModel, PointMass, ThirdBody};
-use apsis_core::frame::FrameId;
+use apsis_core::frame::{FrameId, Geodetic};
 use apsis_core::gravity::{GravityError, GravityField, Harmonics};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
-use apsis_core::propagator::{Integrator, Method, Propagator};
+use apsis_core::propagator::{EventFunction, Integrator, Method, Propagator};
 use apsis_core::state::CartesianState;
 use apsis_core::time::{TimeError, parse_utc};
 use apsis_sim::run::{Detector, Plan, Run, RunError};
@@ -62,15 +63,28 @@ pub struct Physics {
     pub detectors: Vec<DetectorTerm>,
 }
 
-/// One eclipse detector of a scenario: its place in the list is its id, its name labels its events.
+/// One detector of a scenario: its place in the list is its id, its name labels its events.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DetectorTerm {
-    /// The name in the events file: unique, `[A-Za-z0-9_-]+`.
+    /// The name in the events file: unique among the detectors, `[A-Za-z0-9_-]+`. An access detector's
+    /// name is its station's.
     pub name: String,
-    /// NAIF id of the occulting body.
-    pub body: i32,
-    /// The shadow boundary watched.
-    pub shadow: Shadow,
+    /// What the detector watches.
+    pub kind: DetectorKind,
+}
+
+/// What a scenario's detector watches (ADR 0024, 0026).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum DetectorKind {
+    /// The shadow of a body: rising is the exit into light.
+    Eclipse {
+        /// NAIF id of the occulting body.
+        body: i32,
+        /// The shadow boundary watched.
+        shadow: Shadow,
+    },
+    /// Visibility from a ground station of the file's `stations`: rising is acquisition.
+    Access(Station),
 }
 
 /// One force of a scenario with the gravitational parameter its model uses, m^3/s^2.
@@ -172,6 +186,8 @@ struct File {
     forces: Vec<Force>,
     #[serde(default)]
     detectors: Vec<DetectorSpec>,
+    #[serde(default)]
+    stations: Vec<StationSpec>,
     ephemeris: Option<EphemerisSpec>,
     integrator: IntegratorSpec,
     spacecraft: Vec<Spacecraft>,
@@ -194,8 +210,26 @@ enum Force {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DetectorSpec {
-    eclipse: EclipseSpec,
+#[serde(rename_all = "snake_case")]
+enum DetectorSpec {
+    Eclipse(EclipseSpec),
+    Access(AccessSpec),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessSpec {
+    station: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StationSpec {
+    name: String,
+    latitude_deg: f64,
+    longitude_deg: f64,
+    height_m: f64,
+    min_elevation_deg: f64,
 }
 
 #[derive(Deserialize)]
@@ -530,25 +564,69 @@ fn detectors(
     frame: FrameId,
     (start, end): (Epoch, Epoch),
 ) -> Res<Detectors> {
+    let stations = stations(f)?;
     let mut terms: Vec<DetectorTerm> = vec![];
     let mut lists: Vec<Vec<Detector>> = f.spacecraft.iter().map(|_| vec![]).collect();
     for ((i, d), id) in f.detectors.iter().enumerate().zip(0..) {
-        let (d, key) = (&d.eclipse, |k| format!("detectors[{i}].eclipse.{k}"));
+        let (what, name) = match d {
+            DetectorSpec::Eclipse(d) => ("eclipse", &d.name),
+            DetectorSpec::Access(a) => ("access", &a.station),
+        };
+        let key = |k| format!("detectors[{i}].{what}.{k}");
         let e = ephemeris.ok_or_else(|| invalid(key("ephemeris"), "needs an ephemeris"))?;
-        let unique = terms.iter().all(|t| t.name != d.name);
-        check(unique && valid_name(&d.name), key("name"), "must be unique, of [A-Za-z0-9_-]")?;
-        let from_body = FrameId { centre: d.body, orientation: frame.orientation };
-        let covered = |at| e.state(d.body, frame, at).is_ok() && e.state(10, from_body, at).is_ok();
-        let usable = d.body != 10 && Eclipse::new(Arc::clone(e), d.body, d.shadow).is_ok();
-        let why = "must have radii, not be the Sun, and be covered by the ephemeris";
-        check(usable && covered(start) && covered(end), key("body"), why)?;
+        let unique = terms.iter().all(|t| t.name != *name);
+        let kind = match d {
+            DetectorSpec::Eclipse(d) => {
+                check(unique && valid_name(name), key("name"), "must be unique, of [A-Za-z0-9_-]")?;
+                let from_body = FrameId { centre: d.body, orientation: frame.orientation };
+                let covered =
+                    |at| e.state(d.body, frame, at).is_ok() && e.state(10, from_body, at).is_ok();
+                let usable = d.body != 10 && Eclipse::new(Arc::clone(e), d.body, d.shadow).is_ok();
+                let why = "must have radii, not be the Sun, and be covered by the ephemeris";
+                check(usable && covered(start) && covered(end), key("body"), why)?;
+                DetectorKind::Eclipse { body: d.body, shadow: d.shadow }
+            }
+            DetectorSpec::Access(_) => {
+                let found = stations.iter().find(|(n, _)| *n == name).filter(|_| unique);
+                let station = found.ok_or_else(|| invalid(key("station"), "unknown or taken"))?;
+                let covered = |at| e.rotation(3000, at).is_ok() && e.state(399, frame, at).is_ok();
+                let why = "must cover the Earth's orientation and position";
+                check(covered(start) && covered(end), key("ephemeris"), why)?;
+                DetectorKind::Access(station.1)
+            }
+        };
         for list in &mut lists {
-            let function = Box::new(Eclipse::new(Arc::clone(e), d.body, d.shadow)?);
+            let function: Box<dyn EventFunction> = match kind {
+                DetectorKind::Eclipse { body, shadow } => {
+                    Box::new(Eclipse::new(Arc::clone(e), body, shadow)?)
+                }
+                DetectorKind::Access(station) => Box::new(Access::new(Arc::clone(e), station)),
+            };
             list.push(Detector { id, function });
         }
-        terms.push(DetectorTerm { name: d.name.clone(), body: d.body, shadow: d.shadow });
+        terms.push(DetectorTerm { name: name.clone(), kind });
     }
     Ok((lists, terms))
+}
+
+/// The file's stations, checked, with their names.
+fn stations(f: &File) -> Res<Vec<(&String, Station)>> {
+    let mut out: Vec<(&String, Station)> = vec![];
+    for (i, s) in f.stations.iter().enumerate() {
+        let key = |k| format!("stations[{i}].{k}");
+        let unique = out.iter().all(|(n, _)| **n != s.name);
+        check(unique && valid_name(&s.name), key("name"), "must be unique, of [A-Za-z0-9_-]")?;
+        let (lat, lon) = (s.latitude_deg, s.longitude_deg);
+        check((-90.0..=90.0).contains(&lat), key("latitude_deg"), "must be in [-90, 90]")?;
+        check((-180.0..=180.0).contains(&lon), key("longitude_deg"), "must be in [-180, 180]")?;
+        check(s.height_m.is_finite(), key("height_m"), "must be finite")?;
+        let mask = s.min_elevation_deg;
+        check(mask.abs() < 90.0, key("min_elevation_deg"), "must be in (-90, 90)")?;
+        let (latitude, longitude) = (lat.to_radians(), lon.to_radians());
+        let location = Geodetic { latitude, longitude, height: s.height_m };
+        out.push((&s.name, Station { location, min_elevation: mask.to_radians() }));
+    }
+    Ok(out)
 }
 
 /// Parses and validates scenario text, and builds its plan and forces.
