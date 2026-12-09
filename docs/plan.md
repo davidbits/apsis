@@ -246,6 +246,11 @@ The lead keeps this file current: update it after every merge.
   means the snapshot digest changed: bump `snapshot::VERSION`). The last refactor (helper restored, lint
   allow removed) merged on the gate and the worker's hand-checks, after the reviewer's APPROVE of the form
   before it.
+- T-0079, T-0080: `Propagator::locate` returns every sign change of the last step in time order with its
+  direction, `Vec<(f64, bool)>` (ADR 0021 amending 0018). Validated; the first element is bit-identical to the
+  old result. Known limit of the mutation run: the 22 whole-body mutants of functions returning the `Res`
+  alias do not compile (cargo-mutants writes `Res::new(..)`), so no return-a-constant mutant runs in
+  `propagator.rs`; the validator covered them by reasoning.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -255,11 +260,9 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0075 (architect): ADR 0021 state events in the run (detectors per spacecraft, restart or observe, event
   records, checkpoint).
-- T-0079 (test-author), then T-0080 (numerics-engineer): `locate` returns every sign change with its
-  direction (ADR 0021).
 - T-0081 (test-author), then T-0082 (implementer): detectors in the run per ADR 0021 (`Detector`,
   `StateEvent`, `Run::events`; `&[]` added at every `Run::new` and `resume` call site in three crates).
-  Dispatch after T-0080 merges (`locate`'s new return type); validate with `numerics-validator`.
+  T-0080 is merged; validate with `numerics-validator`.
 - To write after T-0082 (it owns the CLI `lib.rs` until then): the CLI pair for `--snapshot-every`, `--from`
   and `apsis replay` (ADR 0022).
 
