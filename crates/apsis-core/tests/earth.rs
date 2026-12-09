@@ -37,8 +37,8 @@ fn load(earth: bool) -> Ephemeris {
     let kernels: Vec<&Path> = kernels.iter().map(Path::new).collect();
     Ephemeris::load(&kernels, Path::new(&gm), Path::new(&pck)).expect("kernels load")
 }
-/// ET to a nanosecond: `Epoch::from_et_seconds` can land 60 ns off in 1980, 8.7e-12 rad of rotation.
-/// ET exactly (to a nanosecond, round-tripping to `et`): `Epoch::from_et_seconds` can land 60 ns off in 1980, 8.7e-12 rad of rotation.
+
+/// ET exactly, to a nanosecond: `Epoch::from_et_seconds` can land 60 ns (8.7e-12 rad) off in 1980.
 fn epoch(et: f64) -> Epoch {
     Epoch::from_et_duration(Duration::from_seconds(et.trunc()) + Duration::from_seconds(et.fract()))
 }
@@ -80,14 +80,15 @@ fn rotations() -> Vec<(f64, Matrix3<f64>, Vector3<f64>)> {
 }
 
 #[test]
-fn fixture_epochs_round_trip_to_their_et_bit_for_bit() {
+fn fixture_epochs_are_within_a_nanosecond_of_their_et() {
     let states = rows(include_str!("data/earth_states.csv")).into_iter().map(|r| r[1]);
     for et in states.chain(rotations().into_iter().map(|r| r.0)).chain([
         TRACK_START,
         VALID_FROM,
         VALID_TO,
     ]) {
-        assert_eq!(epoch(et).to_et_seconds().to_bits(), et.to_bits());
+        // One ns, the Epoch's resolution, is 7.3e-14 rad of rotation, inside every tolerance; the fault was 60 ns.
+        assert!((epoch(et).to_et_seconds() - et).abs() <= 1e-9, "{et}");
     }
 }
 
