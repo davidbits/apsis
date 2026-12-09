@@ -98,13 +98,19 @@ fn field_and_access(
             let harmonics = Harmonics::read_gfc(file, n, n).expect("reads");
             GravityField::new(Arc::new(harmonics), ephemeris.clone(), 3000)
         };
-        let cases = [(8, ""), (20, ""), (70, ""), (20, "_sun_moon")].map(|(n, third)| {
+        let table: [(_, _, &[i32]); 4] = [
+            ("dop853_1e-12_field_8", 8, &[]),
+            ("dop853_1e-12_field_20", 20, &[]),
+            ("dop853_1e-12_field_70", 70, &[]),
+            ("dop853_1e-12_field_20_sun_moon", 20, &[10, 301]),
+        ];
+        let cases = table.map(|(name, degree, third_bodies)| {
             let mut forces: Vec<Box<dyn ForceModel>> =
-                vec![Box::new(PointMass { mu: earth }), Box::new(field(n))];
-            for body in [10, 301].into_iter().filter(|_| !third.is_empty()) {
+                vec![Box::new(PointMass { mu: earth }), Box::new(field(degree))];
+            for &body in third_bodies {
                 forces.push(Box::new(ThirdBody::new(ephemeris.clone(), body).expect("GM known")));
             }
-            (format!("dop853_1e-12_field_{n}{third}"), forces)
+            (name, forces)
         });
         for (name, forces) in &cases {
             group.bench_function(name, |b| {
@@ -126,7 +132,9 @@ fn field_and_access(
             });
         });
     } else {
-        eprintln!("skipping the field and access cases: APSIS_DATASET_{names:?} must be set");
+        eprintln!(
+            "skipping the field and access cases: APSIS_DATASET_{{DE440S,GM_DE440,PCK00011,EARTH_BPC,EGM2008}} must be set"
+        );
     }
 }
 
