@@ -319,6 +319,16 @@ The lead keeps this file current: update it after every merge.
   Lesson: a limit raised on `main` does not reach a model branch stacked on its test branch; rebase the test
   branch first, or merge through the train (the worker rebuilt its branch on `main` and verify's scope
   check then failed; the train's own rebase and gate passed).
+- T-0099, T-0100: `apsis_core::gravity` (ADR 0025): `Harmonics::read_gfc` and `acceleration` (normalised
+  Cunningham recursion, no allocation, finite on the pole axis, degrees 2 and up) and the `GravityField`
+  force (R^T field(R r), NaN outside the Earth kernel). Validated: recursion re-derived from Montenbruck and
+  Gill; fixtures from Orekit 13.1.9 and 40-digit mpmath, confirmed by a third independent script to 1e-15
+  at 4 x 0, 4 x 4 and 20 x 20 (not repeated at 70 x 70); tolerances 2e-15 to 1e-14; 24 h J2 node regression
+  within 2e-4 of first-order theory. Lead decision: records must be in strictly increasing (degree, order),
+  else `Record` (the worker had removed the check to clear a missed mutant). Known limits: every line after
+  the header must be a `gfc` record (time-variable fields are refused); the force ignores the segment's
+  axes (scenarios accept J2000 only); fixture files carry no generation date; the 6e-5 pole-drift allowance
+  in the node test is an estimate.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -326,9 +336,9 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0099 (test-author), then T-0100 (numerics-engineer): `apsis_core::gravity` (`Harmonics`, `GravityField`;
-  ADR 0025) against Orekit and mpmath fixtures; validate with `numerics-validator`. Then to write: `ForceTerm::GravityField` and `gravity_field` in the scenario's `forces` (apsis-io
-  `scenario.rs`; snapshot `VERSION` bump), and a scenario that uses it.
+- T-0105 (test-author), then T-0106 (implementer): `gravity_field` in the scenario's `forces`,
+  `ForceTerm::GravityField` (ADR 0025, scenario part). Then to write: a shipped scenario that uses it
+  (`scenarios/`, with `apps/apsis-cli/tests/scenarios.rs`), and a benchmark line in `docs/benchmarks.md`.
 - T-0103 (test-author), then T-0104 (implementer): the CLI passing the scenario's detectors to the run and
   writing `<stem>.events.csv`, with `--snapshot-every`, `--from` and `replay` over it (ADR 0024, last step).
 
@@ -458,7 +468,8 @@ checkpoint.
       T-0089). No UT1 in Phase 3. Reference: CSPICE frame transformations.
 - [ ] Ground tracks, line of sight and ground-station access windows, after Earth orientation (moved from
       Phase 2). Reference: Orekit access intervals, or CSPICE where Orekit is not usable.
-- [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008.
+- [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
+      (ADR 0025; core model T-0098 to T-0100 done; open: the scenario key, a shipped scenario).
       Reference: EGM reference cases; GMAT or Orekit.
 - [ ] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion (F10.7,
       Ap). Reference: NRL reference outputs.
