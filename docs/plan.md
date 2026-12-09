@@ -267,6 +267,13 @@ The lead keeps this file current: update it after every merge.
   none missed. Worker's choices where the ADR is silent: `--speed` with `--from` paces from the first
   resumed sample; with `--snapshot-every` as well, the next snapshot is the first interval multiple after the
   last kept sample.
+- T-0085: ADR 0023 Earth orientation. ITRF93 (orientation 3000) from NAIF's combined Earth BPC, new dataset
+  `earth_bpc` (measured to 2026-08-06, predicted to 2126), in the `kernels` list of `Ephemeris::load`;
+  `Lookup` outside coverage; propagation stays in J2000 axes; `Ephemeris::rotation` for forces and ground
+  tracks; no UT1 in Phase 3; WGS 84 geodetic through `anise`. Budget: 0.25 m at the surface, 1.7 m at GEO
+  against IERS 2010 in the measured span; predicted epochs carry 10 to 55 m at the surface, so tests use
+  measured epochs and operations load a newer kernel. NAIF moves the file to `a_old_versions/` at each
+  yearly reissue: the manifest url must follow (sha256 unchanged). Ecliptic axes stay refused.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -278,8 +285,10 @@ extended-precision reference on the pinned DE440 kernel.
   records, checkpoint).
 - T-0086 (architect): ADR 0024 state events and propellant mass in the scenario file and the CLI output
   (the Phase 2 loose ends).
-- T-0085 (architect): ADR 0023 Earth orientation and body-fixed axes (Phase 3's first item, and what the
-  two Phase 2 items still open wait for or sit beside).
+- T-0087 (mechanic): pin `earth_bpc` in the dataset manifest.
+- T-0088 (test-author), then T-0089 (numerics-engineer): `FrameId::EARTH_ITRF93`, `Ephemeris::rotation`,
+  ITRF93 in `state` and `transform`, `geodetic` (ADR 0023), against CSPICE `sxform`, `xf2rav`, `recgeo`.
+  T-0089 needs T-0087 merged (the gate then sets `APSIS_DATASET_EARTH_BPC`).
 
 ## Next
 
