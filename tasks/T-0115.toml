@@ -1,0 +1,30 @@
+title = "Add a ground station to the shipped LEO gravity scenario"
+agent = "mechanic"
+owns = ["scenarios/leo-gravity.toml"]
+max_lines = 0
+goal = """
+The scenario file now accepts `stations` and access detectors (ADR 0026). Make the shipped
+`scenarios/leo-gravity.toml` use them, with exactly these three edits and nothing else:
+1. Replace the first line with:
+# LEO, 3 days: Earth point mass plus the EGM2008 field to 20 x 20, Sun and Moon; eclipse and station passes.
+2. Directly above the `detectors = [` line insert these two lines:
+stations = [{ name = "turin", latitude_deg = 45.0, longitude_deg = 7.5,   # WGS 84; name unique, [A-Za-z0-9_-]+
+  height_m = 300.0, min_elevation_deg = 5.0 }]   # geometric elevation mask: no refraction, no light time
+3. Replace the second line of the `detectors` list, which is
+  { eclipse = { name = "penumbra", body = 399, shadow = "penumbra" } }]  # written to <stem>.events.csv
+with these two lines:
+  { eclipse = { name = "penumbra", body = 399, shadow = "penumbra" } },
+  { access = { station = "turin" } }]  # rising is acquisition; all written to <stem>.events.csv
+Then run `cargo xtask verify` (it fetches the datasets and its gate runs `apps/apsis-cli/tests/scenarios.rs`
+over every shipped scenario). If validation or the run refuses the file, report `BLOCKED` with the error text
+and do not change the content. In your report give, from a run of the binary the gate leaves under `target/`
+(`target/debug/apsis run scenarios/leo-gravity.toml --out /home/davidyoung/claude-scratch/apsis-T-0115/leo-gravity`,
+with the `APSIS_DATASET_*` environment the gate uses; never `/tmp`): the stdout, the number of lines of the
+events file, and the number of its lines that contain `turin`. Commit as
+`feat(scenarios): add a ground station to the LEO gravity scenario`.
+"""
+accept = [
+  "scenarios/leo-gravity.toml differs from main's by exactly the three edits given",
+  "cargo xtask verify passes on task/T-0115, the scenarios test included",
+  "the report gives the run's stdout and the count of turin events",
+]

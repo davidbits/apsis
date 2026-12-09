@@ -1,0 +1,33 @@
+title = "Benchmark the gravity field and the access detector"
+agent = "implementer"
+owns = ["crates/apsis-core/benches/propagation.rs", "docs/benchmarks.md"]
+max_lines = 60
+goal = """
+`docs/benchmarks.md` has no row for what Phase 3 added. Add benchmark cases to
+`crates/apsis-core/benches/propagation.rs` (read it and `docs/benchmarks.md` first: same orbit, same 24 h,
+same DOP853 at rtol = atol = 1e-12, same Criterion settings and naming style), then run them and add their
+rows to the table:
+- `dop853_1e-12_field_8`: point mass (Earth's GM from `gm_de440.tpc`) plus `GravityField` at degree and order
+  8 (ADR 0025; read `crates/apsis-core/src/gravity.rs` and how `crates/apsis-core/tests/gravity.rs` builds the
+  field from the `egm2008` dataset with the Earth orientation from `earth_bpc`);
+- `dop853_1e-12_field_20` and `dop853_1e-12_field_70`: the same at 20 x 20 and 70 x 70;
+- `dop853_1e-12_field_20_sun_moon`: 20 x 20 plus the Sun and Moon third bodies of the existing case;
+- `dop853_1e-12_access`: the existing point-mass DOP853 case with one `apsis_core::access::Access` event
+  function located over the 24 h through `Propagator::locate` (ADR 0026; station 45 N, 7.5 E, 300 m, mask
+  5 deg; see `crates/apsis-core/tests/access.rs` for how it is driven), so the row shows a detector's cost.
+The cases need the datasets `de440s`, `gm_de440`, `pck00011`, `earth_bpc` and `egm2008` through the same
+`APSIS_DATASET_*` variables the existing cases read (`cargo xtask fetch` caches them and prints the paths);
+load the field once outside the measured closure. Follow the file's existing pattern for a missing dataset.
+Run the benchmark with the command at the top of `docs/benchmarks.md`, extended with the new variables, in
+the background slice; if a hook blocks `cargo bench`, report `BLOCKED` with the hook's message. Update
+`docs/benchmarks.md`: the command line and date, the compiler line if it changed, one row per new case
+(median from Criterion's `estimates.json`, simulated seconds per wall second), and re-measure the existing
+rows in the same run so the table is from one session. Do not change any wording that the new rows do not
+force. Scratch output under `/home/davidyoung/claude-scratch/apsis-T-0116/`, never `/tmp`.
+"""
+accept = [
+  "the five cases exist, named as above, and the existing cases are unchanged",
+  "docs/benchmarks.md has every row measured in one run, with the command that produced them",
+  "the report states the degree-20 field's cost relative to the point-mass DOP853 row and the access case's cost relative to the same row",
+  "cargo xtask verify passes on task/T-0116",
+]
