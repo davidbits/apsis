@@ -98,18 +98,14 @@ fn field_and_access(
             let harmonics = Harmonics::read_gfc(file, n, n).expect("reads");
             GravityField::new(Arc::new(harmonics), ephemeris.clone(), 3000)
         };
-        let with_field = |n| -> Vec<Box<dyn ForceModel>> {
-            vec![Box::new(PointMass { mu: earth }), Box::new(field(n))]
-        };
-        let mut cases = [8, 20, 70]
-            .map(|n| (format!("dop853_1e-12_field_{n}"), with_field(n)))
-            .into_iter()
-            .collect::<Vec<_>>();
-        let mut sun_moon = with_field(20);
-        for body in [10, 301] {
-            sun_moon.push(Box::new(ThirdBody::new(ephemeris.clone(), body).expect("GM known")));
-        }
-        cases.push(("dop853_1e-12_field_20_sun_moon".into(), sun_moon));
+        let cases = [(8, ""), (20, ""), (70, ""), (20, "_sun_moon")].map(|(n, third)| {
+            let mut forces: Vec<Box<dyn ForceModel>> =
+                vec![Box::new(PointMass { mu: earth }), Box::new(field(n))];
+            for body in [10, 301].into_iter().filter(|_| !third.is_empty()) {
+                forces.push(Box::new(ThirdBody::new(ephemeris.clone(), body).expect("GM known")));
+            }
+            (format!("dop853_1e-12_field_{n}{third}"), forces)
+        });
         for (name, forces) in &cases {
             group.bench_function(name, |b| {
                 b.iter(|| {
@@ -117,11 +113,8 @@ fn field_and_access(
                 });
             });
         }
-        let location = Geodetic {
-            latitude: 45f64.to_radians(),
-            longitude: 7.5f64.to_radians(),
-            height: 300.0,
-        };
+        let (latitude, longitude) = (45f64.to_radians(), 7.5f64.to_radians());
+        let location = Geodetic { latitude, longitude, height: 300.0 };
         let access = Access::new(ephemeris, Station { location, min_elevation: 5f64.to_radians() });
         group.bench_function("dop853_1e-12_access", |b| {
             b.iter(|| {
@@ -133,10 +126,7 @@ fn field_and_access(
             });
         });
     } else {
-        eprintln!(
-            "skipping the field and access cases: APSIS_DATASET_{} must be set",
-            names.join(", APSIS_DATASET_")
-        );
+        eprintln!("skipping the field and access cases: APSIS_DATASET_{names:?} must be set");
     }
 }
 
