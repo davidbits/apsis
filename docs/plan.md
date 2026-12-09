@@ -376,6 +376,9 @@ The lead keeps this file current: update it after every merge.
   name is its station's; stations alone need no ephemeris. Not tested: the Earth's position unavailable
   while the orientation is covered (the pinned datasets cannot produce it); with neither an ephemeris nor a
   known station the refusal is at the ephemeris key.
+- T-0115: `scenarios/leo-gravity.toml` gains the station `turin` (5 deg mask) and its access detector:
+  through the binary, 4321 samples, 220 events, 38 of them the station's (19 passes in 3 days); the final
+  state equals the run without the station. The Orekit arc test no longer filters the shipped file by line.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -385,7 +388,6 @@ extended-precision reference on the pinned DE440 kernel.
 
 - T-0117 (architect): ADR 0027 density interface, exponential atmosphere and drag. NRLMSISE-00 and
   space weather are the ADR after it.
-- T-0115 (mechanic): a station and an access detector in `scenarios/leo-gravity.toml`.
 - T-0116 (implementer): benchmark rows for the gravity field (8, 20, 70) and the access detector.
 
 ## Next
@@ -511,7 +513,7 @@ checkpoint.
 
 - [x] Earth orientation: ITRF93 from NAIF's combined Earth BPC, pinned in the manifest (ADR 0023; T-0087 to
       T-0089). No UT1 in Phase 3. Reference: CSPICE frame transformations.
-- [ ] Ground-station access windows (ADR 0026; T-0110 to T-0114; open: a shipped scenario T-0115). Ground tracks: by decision left
+- [ ] Ground-station access windows (ADR 0026; T-0110 to T-0115). Ground tracks: by decision left
       to consumers through `transform` and `geodetic` (T-0089, tested against CSPICE). Line of sight between
       spacecraft: deferred by ADR 0026 to its first consumer. Reference: CSPICE `gfposc`.
 - [ ] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
