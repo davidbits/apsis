@@ -113,7 +113,7 @@ fn field_and_access(
             (name, forces)
         });
         for (name, forces) in &cases {
-            group.bench_function(name, |b| {
+            group.bench_function(*name, |b| {
                 b.iter(|| {
                     propagate(black_box(start), 1.0, None, forces, black_box(integrator), DAY)
                 });
