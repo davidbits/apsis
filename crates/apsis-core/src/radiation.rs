@@ -1,9 +1,4 @@
 //! Solar radiation pressure on a spacecraft (ADR 0028).
-//!
-//! The cannonball model: a = nu L / (4 pi c |d|^2) Cr A / m along d = r - s, from the Sun to the spacecraft,
-//! with L the IAU 2015 B3 nominal solar luminosity (4.5404e-6 N/m^2 at 1 au). The Sun s is the apparent Sun
-//! [`crate::event::Eclipse`] uses, and nu = 1 - [`Discs::shadow_fraction`] of the central body only
-//! (Montenbruck and Gill 2000, 3.4.2). Checked against Orekit 13.1.9 `SolarRadiationPressure`.
 
 use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::event::{C, Discs, SUN, Shadow, apparent_sun};
