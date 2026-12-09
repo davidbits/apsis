@@ -186,7 +186,8 @@ pub struct Propagator<'a> {
 }
 
 /// An edge this close after a step's start, s, is not cut: a retaken step ends within rounding of its edge,
-/// which the next step would otherwise find again (ADR 0028).
+/// which the next step would otherwise find again; nor is one this close before the segment's end, whose
+/// last step would fall under the crate's `1e-14` of the step before it (ADR 0028).
 const EDGE_MARGIN: f64 = 1e-3;
 
 impl<'a> Propagator<'a> {
@@ -243,7 +244,7 @@ impl<'a> Propagator<'a> {
 
     /// Takes one accepted step; `true` once the segment has reached `dt`, exactly. A step in which an edge
     /// of a force ([`ForceModel::edges`]) has a sign change, as [`Propagator::locate`] finds it, 1 ms or
-    /// more after the step's start and before its end is retaken from its start to end on the first such
+    /// more after the step's start, before its end and 1 ms or more before `dt` is retaken from its start to end on the first such
     /// edge, within an ulp, and counts once against `max_steps` (ADR 0028). The next step then takes the
     /// step size the discarded one proposed.
     #[expect(clippy::float_cmp, reason = "landing on dt and advancing t are bit-exact conditions")]
@@ -288,13 +289,15 @@ impl<'a> Propagator<'a> {
     }
 
     /// The first sign change of a force's edge in the last step from `t0`, `EDGE_MARGIN` or more on and
-    /// before both the step's end and `stop`, the edge a retaken step was cut to and may end an ulp past.
+    /// before both the step's end and `stop`, the edge a retaken step was cut to and may end an ulp past,
+    /// and `EDGE_MARGIN` or more before the segment's end.
     fn edge(&mut self, t0: f64, stop: f64) -> Res<Option<f64>> {
-        let (forces, mut roots) = (self.rhs.forces, Vec::new());
+        let (forces, end, mut roots) = (self.rhs.forces, self.end, Vec::new());
         let span = EDGE_MARGIN..(stop - t0).abs().min((self.at.t - t0).abs());
         for g in forces.iter().flat_map(|f| f.edges()) {
             let mut found = self.locate(g.as_ref())?.into_iter().map(|(t, _)| t);
-            roots.extend(found.find(|t| span.contains(&(t - t0).abs())));
+            let cuts = |t: &f64| span.contains(&(t - t0).abs()) && (end - t).abs() >= EDGE_MARGIN;
+            roots.extend(found.find(cuts));
         }
         Ok(roots.into_iter().min_by(|a, b| (a - t0).abs().total_cmp(&(b - t0).abs())))
     }
