@@ -5,7 +5,10 @@ use crate::{frame::FrameId, state::CartesianState};
 use anise::almanac::Almanac;
 use anise::errors::AlmanacError;
 use anise::math::cartesian::CartesianState as AniseState;
-use anise::naif::kpl::{KPLValue, Parameter, parser::parse_file, tpc::TPCItem};
+use anise::naif::{
+    daf::NAIFSummaryRecord,
+    kpl::{KPLValue, Parameter, parser::parse_file, tpc::TPCItem},
+};
 use anise::prelude::Frame;
 use anise::structure::dataset::DataSetError;
 use hifitime::Epoch;
@@ -58,6 +61,29 @@ pub enum EphemerisError {
     /// The kernels do not cover the body, centre or epoch, or the axes need a kernel not loaded.
     #[error("ephemeris lookup")]
     Lookup(#[source] Box<AlmanacError>),
+    /// An SPK segment `load` cannot use: not in J2000 (frame 1), or of a type anise does not evaluate.
+    #[error("body {body} w.r.t. {centre}: SPK type {data_type} in frame {frame}")]
+    Segment {
+        /// NAIF id of the segment's body.
+        body: i32,
+        /// NAIF id of the segment's centre.
+        centre: i32,
+        /// NAIF id of the segment's frame.
+        frame: i32,
+        /// SPK data type of the segment.
+        data_type: i32,
+    },
+}
+
+/// A GM or radius the GM and constants kernels lack for a body (ADR 0032).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Body {
+    /// NAIF id.
+    pub naif_id: i32,
+    /// Gravitational parameter, m^3/s^2.
+    pub gm: Option<f64>,
+    /// Equatorial radius, m.
+    pub radius: Option<f64>,
 }
 
 /// anise works in km and km/s.
@@ -68,6 +94,16 @@ fn anise_frame(frame: FrameId) -> Frame {
 }
 
 impl Ephemeris {
+    /// The same ephemeris with each body's given GM and radius added to those of the kernels.
+    #[must_use]
+    pub fn with_bodies(mut self, bodies: &[Body]) -> Self {
+        for b in bodies {
+            self.gm.extend(b.gm.map(|gm| (b.naif_id, gm)));
+            self.radii.extend(b.radius.map(|radius| (b.naif_id, radius)));
+        }
+        self
+    }
+
     /// Loads the `kernels` (SPKs and binary PCKs such as the Earth orientation kernel, in any order), the
     /// text GM kernel `gm` (NAIF `gm_de440.tpc`) and the text planetary
     /// constants kernel `pck` (NAIF `pck00011.tpc`), of which only the radii are read.
@@ -78,6 +114,24 @@ impl Ephemeris {
                 source: Box::new(e),
             })
         })?;
+        // anise returns a segment in another frame as J2000, and fails at query on a type it lacks; types
+        // 1, 2, 3, 8, 9, 12, 13 are the arms of `translate_to_parent` in anise 0.10.6.
+        let unusable = almanac
+            .spk_data
+            .values()
+            .flat_map(|spk| spk.iter_summary_blocks().flatten().flatten())
+            .find(|s| {
+                !s.is_empty()
+                    && (s.frame_id != 1 || ![1, 2, 3, 8, 9, 12, 13].contains(&s.data_type_i))
+            });
+        if let Some(s) = unusable {
+            return Err(EphemerisError::Segment {
+                body: s.target_id,
+                centre: s.center_id,
+                frame: s.frame_id,
+                data_type: s.data_type_i,
+            });
+        }
         let items = parse_file::<_, TPCItem>(gm, false).map_err(|e| EphemerisError::GmKernel {
             path: gm.to_path_buf(),
             source: Box::new(e),
