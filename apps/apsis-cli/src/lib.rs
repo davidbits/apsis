@@ -9,9 +9,7 @@
 //! ```
 use apsis_io::{scenario, trajectory};
 use apsis_sim::clock::ClockMode;
-use apsis_sim::run::{Plan, Run};
-use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::run::Run;
 use clap::{Parser, Subcommand};
 use std::{ffi::OsString, fs::File, io::Write, path::Path, path::PathBuf, time::Instant};
 
@@ -29,7 +27,7 @@ enum Command {
     /// Propagate a scenario and write its trajectory.
     Run {
         scenario: PathBuf,
-        /// Output file: `.csv` or `.bin`.
+        /// Output file: `.csv` or `.bin`; each spacecraft is written to it with `.<name>` before the extension.
         #[arg(long, value_parser = output_format)]
         out: Output,
         /// Pace the run at this many simulated seconds per wall second.
@@ -77,47 +75,42 @@ fn run(
     stdout: &mut impl Write,
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
-    let forces = [s.force_models()];
-    let (start, frame) = (s.initial.epoch, s.initial.frame);
-    let name = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let config = [SpacecraftConfig { name, dry_mass: 1.0 }];
-    let orbit = SpacecraftState { orbit: s.initial, propellant_mass: 0.0 };
-    let plan = Plan {
-        world: World::new(config.into(), WorldState { spacecraft: vec![orbit] })?,
-        end: start + s.duration,
-        output: s.output_step,
-        integrator: s.integrator,
-        schedule: Schedule::new(
-            s.maneuvers.iter().map(|m| Event::Maneuver(SpacecraftId(0), *m)).collect(),
-        ),
-    };
+    let names: Vec<_> = s.plan.world.config().iter().map(|c| c.name.clone()).collect();
+    let start = s.plan.world.state().spacecraft[0].orbit;
+    let end = s.plan.end;
     let clock = speed.map_or(ClockMode::Unbounded, |factor| ClockMode::Accelerated { factor });
-    let mut run = Run::new(plan, &forces)?;
+    let mut run = Run::new(s.plan, &s.forces)?;
     let began = Instant::now();
-    let mut states = vec![];
+    let mut tracks = vec![vec![]; names.len()];
     while let Some(sample) = run.next_sample()? {
-        let sample = sample.spacecraft[0].orbit;
-        if let Some(at) = clock.release_at(sample.epoch - start) {
+        if let Some(at) = clock.release_at(sample.spacecraft[0].orbit.epoch - start.epoch) {
             std::thread::sleep(at.saturating_sub(began.elapsed()));
         }
-        states.push(sample);
+        tracks.iter_mut().zip(&sample.spacecraft).for_each(|(t, s)| t.push(s.orbit));
     }
-    if states.last().is_some_and(|last| last.epoch < start + s.duration) {
-        states.push(run.finish()?.state().spacecraft[0].orbit);
+    if tracks[0].last().is_some_and(|last| last.epoch < end) {
+        let last = run.finish()?;
+        tracks.iter_mut().zip(&last.state().spacecraft).for_each(|(t, s)| t.push(s.orbit));
     }
-    eprintln!("propagated {} samples in {:?}", states.len(), began.elapsed());
-    let file = File::create(&out.path)?;
-    if out.binary {
-        trajectory::write_binary(file, frame, &states)?;
-    } else {
-        trajectory::write_csv(file, frame, &states)?;
+    let count = tracks[0].len();
+    eprintln!("propagated {count} samples in {:?}", began.elapsed());
+    write!(stdout, "{count} samples")?;
+    let extension = if out.binary { "bin" } else { "csv" };
+    for (name, states) in names.iter().zip(&tracks) {
+        let file = File::create(out.path.with_extension(format!("{name}.{extension}")))?;
+        if out.binary {
+            trajectory::write_binary(file, start.frame, states)?;
+        } else {
+            trajectory::write_csv(file, start.frame, states)?;
+        }
+        if let Some(last) = states.last() {
+            let (y, mo, d, h, mi, sec, ns) = last.epoch.to_gregorian_utc();
+            let (p, v) = (last.position.as_slice(), last.velocity.as_slice());
+            let label = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}.{ns:09}Z");
+            write!(stdout, "\nfinal {name} {label} position {p:?} velocity {v:?}")?;
+        }
     }
-    if let Some(last) = states.last() {
-        let (y, mo, d, h, mi, sec, ns) = last.epoch.to_gregorian_utc();
-        let (p, v) = (last.position.as_slice(), last.velocity.as_slice());
-        let label = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}.{ns:09}Z");
-        writeln!(stdout, "{} samples\nfinal {label} position {p:?} velocity {v:?}", states.len())?;
-    }
+    writeln!(stdout)?;
     Ok(())
 }
 
@@ -126,10 +119,11 @@ mod tests {
     use super::*;
 
     const TARGET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
-    const OFF_STEP: &str = "schema = 1\nepoch_utc = \"2025-06-01T12:00:00Z\"\nduration_s = 2.5\n\
+    const OFF_STEP: &str = "schema = 2\nepoch_utc = \"2025-06-01T12:00:00Z\"\nduration_s = 2.5\n\
         output_step_s = 1.0\nframe_orientation = 1\nforces = [\"point_mass\"]\n\
         central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }\n\
-        integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1000 }\nmaneuvers = []\n\
+        integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1000 }\n\
+        [[spacecraft]]\nname = \"s\"\ndry_mass_kg = 1.0\npropellant_mass_kg = 0.0\n\
         initial_state.cartesian = { position_m = [7.0e6, 0.0, 0.0], velocity_m_s = [0.0, 7.5e3, 0.0] }\n";
 
     #[test]
@@ -138,7 +132,7 @@ mod tests {
         std::fs::write(&path, OFF_STEP)?;
         let mut stdout = vec![];
         execute(["apsis", "run", &path, "--out", &out].map(Into::into), &mut stdout)?;
-        assert!(stdout.starts_with(b"4 samples\nfinal 2025-06-01T12:00:02."));
+        assert!(stdout.starts_with(b"4 samples\nfinal s 2025-06-01T12:00:02."));
         Ok(())
     }
 }
