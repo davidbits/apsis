@@ -15,7 +15,7 @@ use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{fs, io, path::Path, path::PathBuf, sync::Arc};
 
 /// The only schema version this build reads.
@@ -40,6 +40,36 @@ pub struct Scenario {
     /// Gravitational parameter of the central body, m^3/s^2: from the ephemeris when the file names one,
     /// else `central_body.mu_m3_s2`; `None` for a centre without one.
     pub mu: Option<f64>,
+    /// What the forces are made of: the description a snapshot digests beside the plan (ADR 0019, 0022).
+    pub physics: Physics,
+}
+
+/// A serialisable description of everything in a scenario that changes the physics and is not in its
+/// `Plan`. Changing this type or [`ForceTerm`] changes the snapshot digest: bump `snapshot::VERSION`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Physics {
+    /// The file's `forces`, in order, as built for every spacecraft.
+    pub forces: Vec<ForceTerm>,
+    /// Manifest SHA-256 of each `ephemeris` kernel in file order, then of `gm`, then of `pck`; empty
+    /// without an `ephemeris` table.
+    pub datasets: Vec<String>,
+}
+
+/// One force of a scenario with the gravitational parameter its model uses, m^3/s^2.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub enum ForceTerm {
+    /// Point-mass gravity of the central body.
+    PointMass {
+        /// The central body's gravitational parameter.
+        mu: f64,
+    },
+    /// Third-body gravity of NAIF `body`.
+    ThirdBody {
+        /// NAIF id of the body.
+        body: i32,
+        /// The body's gravitational parameter.
+        gm: f64,
+    },
 }
 
 /// Why a scenario cannot be loaded.
@@ -355,6 +385,43 @@ fn spacecraft(
     Ok((config, SpacecraftState { orbit, propellant_mass }, events))
 }
 
+type Models = (Vec<Vec<Box<dyn ForceModel>>>, Vec<ForceTerm>);
+
+/// The file's forces for every spacecraft, and each force's description from the same values.
+fn build(
+    f: &File,
+    ephemeris: Option<&Arc<Ephemeris>>,
+    mu: Option<f64>,
+    frame: FrameId,
+    (start, end): (Epoch, Epoch),
+) -> Res<Models> {
+    let model = |i, force| -> Res<(Box<dyn ForceModel>, ForceTerm)> {
+        let key = format!("forces[{i}]");
+        Ok(match (force, &ephemeris) {
+            (Force::PointMass, _) => {
+                let mu = mu.ok_or_else(|| invalid(key, "the central body has no GM"))?;
+                (Box::new(PointMass { mu }), ForceTerm::PointMass { mu })
+            }
+            (Force::ThirdBody(body), Some(e)) => {
+                let covered = [start, end].iter().all(|&at| e.state(body, frame, at).is_ok());
+                check(covered, key, "is not covered by the ephemeris")?;
+                (
+                    Box::new(ThirdBody::new(Arc::clone(e), body)?),
+                    ForceTerm::ThirdBody { body, gm: e.gm(body)? },
+                )
+            }
+            (Force::ThirdBody(_), None) => return Err(invalid(key, "needs an ephemeris")),
+        })
+    };
+    let built = (f.spacecraft.iter())
+        .map(|_| f.forces.iter().enumerate().map(|(i, &force)| model(i, force)).collect())
+        .collect::<Res<Vec<Vec<_>>>>()?;
+    let terms = built[0].iter().map(|m| m.1).collect();
+    let forces: Vec<Vec<_>> =
+        built.into_iter().map(|v| v.into_iter().map(|m| m.0).collect()).collect();
+    Ok((forces, terms))
+}
+
 /// Parses and validates scenario text, and builds its plan and forces.
 pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let found = de::<Header>(text, format)?.schema;
@@ -381,23 +448,12 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let ephemeris = f.ephemeris.as_ref().map(load_ephemeris).transpose()?;
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let end = start + Duration::from_seconds(duration_s);
-    let model = |i, force| -> Res<Box<dyn ForceModel>> {
-        let key = format!("forces[{i}]");
-        Ok(match (force, &ephemeris) {
-            (Force::PointMass, _) => Box::new(PointMass {
-                mu: mu.ok_or_else(|| invalid(key, "the central body has no GM"))?,
-            }),
-            (Force::ThirdBody(body), Some(e)) => {
-                let covered = [start, end].iter().all(|&at| e.state(body, frame, at).is_ok());
-                check(covered, key, "is not covered by the ephemeris")?;
-                Box::new(ThirdBody::new(Arc::clone(e), body)?)
-            }
-            (Force::ThirdBody(_), None) => return Err(invalid(key, "needs an ephemeris")),
-        })
-    };
-    let forces = (f.spacecraft.iter())
-        .map(|_| f.forces.iter().enumerate().map(|(i, &force)| model(i, force)).collect())
-        .collect::<Res<Vec<Vec<_>>>>()?;
+    let (forces, terms) = build(&f, ephemeris.as_ref(), mu, frame, (start, end))?;
+    let manifest = dataset::manifest();
+    let datasets = (f.ephemeris.iter())
+        .flat_map(|e| e.kernels.iter().chain([&e.gm, &e.pck]))
+        .map(|name| manifest[name].sha256.clone())
+        .collect();
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
     for (n, s) in f.spacecraft.into_iter().enumerate() {
         let (c, state, events) = spacecraft(s, n, &config, (mu, frame, start, end))?;
@@ -417,7 +473,7 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
         schedule: Schedule::new(schedule),
     };
     Run::new(plan.clone(), &forces)?;
-    Ok(Scenario { plan, forces, mu })
+    Ok(Scenario { plan, forces, mu, physics: Physics { forces: terms, datasets } })
 }
 
 /// Reads, parses and validates a scenario file: `.toml` or `.json`.
