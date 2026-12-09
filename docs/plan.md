@@ -403,6 +403,13 @@ The lead keeps this file current: update it after every merge.
   variant, held by two sources that differ in three rows (Vallado's `ATMOSEXP.DAT`: first base 0.010 km,
   900 km band H 181.045, no 1000 km band); lead decision, the printed book not consulted. Band choice
   exactly on a base is untested by design (the table jumps there).
+- T-0123: ADR 0028 amended: a step ends on each shadow edge. T-0121 measured a LEO day 0.65 m from Orekit
+  without restarts; the study showed both tools converge to one arc within 0.2 mm, the error being the step
+  that crosses an edge (not reduced by the tolerance: 1e-11 to 1e-15 gives 7.1 m to 1.2 cm). The force
+  declares its edges, the propagator retakes a crossing step to end on the edge; nothing stored, restore
+  bit for bit at 1358 checkpoints. LEO 2.0 mm (1.9 of it the Orekit fixture's own error), GEO 0.013 mm;
+  cost 37.5 to 66 ms a LEO day. Rejected: step caps, Orekit's restart from dense output (6.6 cm).
+- T-0124: `SpacecraftConfig.drag: Option<DragArea>` (last field), snapshot `VERSION` 4.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -413,10 +420,13 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0125 (test-author), then T-0126 (implementer): drag in the scenario (`{ drag = { model } }`,
   `drag_coefficient`, `drag_area_m2`, `ForceTerm::Drag`, `AtmosphereModel`; ADR 0027). `SpacecraftConfig.drag`
   and snapshot `VERSION` 4 are merged (T-0124). Then a shipped scenario with drag.
-- T-0121 (test-author), then T-0122 (numerics-engineer): `apsis_core::radiation` (ADR 0028). **On hold:**
-  T-0121 measured the LEO day at 0.65 m from Orekit without restarts at shadow edges (3.5 cm at 1e-14,
-  6.6 cm with restarts; GEO 0.070 mm), which reopens the ADR. T-0123 (architect) amends ADR 0028; then
-  T-0121 sets its arc tolerances from it. Then `solar_radiation` in the scenario (one snapshot bump with drag if together).
+- T-0127 (test-author), then T-0128 (numerics-engineer): steps end on a force's edges
+  (`ForceModel::edges`, `EDGE_MARGIN`; amended ADR 0028), tested with synthetic forces in closed form.
+- Then `apsis_core::radiation`: T-0121 (tests, written; to update: arc tolerances from the amended ADR,
+  GEO 0.1 mm and 1e-8 m/s, LEO 5 mm and 5e-6 m/s; `SolarRadiation::edges`) and T-0122 (model; its stub and
+  goal need the edges and the merged `force.rs`). Then `solar_radiation` in the scenario,
+  `SpacecraftConfig.radiation`, snapshot `VERSION` 5. ADR 0021's line 10 ("still restarts at the root ...
+  decided with the force that needs it") is answered by ADR 0028: note it there.
 - Lesson: reference-test tasks against Orekit (generator, fixtures and tests in one) overran the 60-turn
   limit twice (T-0118, T-0121): split the generator and fixtures from the tests next time.
 - To write, to complete Phase 3 (the user's instruction: finish Phase 3 in full, start no later phase,
