@@ -1,0 +1,34 @@
+title = "Gravity field in the scenario file"
+agent = "implementer"
+owns = ["crates/apsis-io/src/scenario.rs"]
+max_lines = 90
+tests = "T-0105"
+goal = """
+Implement the scenario part of ADR 0025 (`docs/adr/0025-earth-gravity-field.md`: read all of it; the Decision's
+last sentences, the `apsis-io` comment lines of its Rust block and the `forces = [...]` line of its `toml`
+block are the specification) in `crates/apsis-io/src/scenario.rs`, against the tests task T-0105 wrote in
+`crates/apsis-io/tests/gravity.rs`, which you cannot edit; every other test in the workspace passes untouched.
+Start your branch on those tests as the `worker-report` skill says. The public API is exactly the stub
+`tasks/T-0106.stub/crates/apsis-io/src/scenario.rs`, with its doc comments (where main's doc text is newer than
+the stub's, main's stays, plus the stub's additions); `ForceTerm::GravityField` is the last variant.
+
+Decided: `forces` accepts `{ gravity_field = { degree, order } }` (`order` optional, default `degree`; unknown
+keys refused as elsewhere); for central body 399 the field is `dataset::locate("egm2008")` read with
+`apsis_core::gravity::Harmonics::read_gfc` at that truncation, shared by `Arc` across spacecraft, in a
+`GravityField::new(harmonics, ephemeris, 3000)`; `Physics::forces` gets `ForceTerm::GravityField { degree,
+order, gm, radius }` with the field's own gm and radius, and `Physics::datasets` the manifest sha256 of
+`egm2008` after the pck's. Refusals at `forces[i]` or `forces[i].gravity_field.<key>` as the tests name them:
+no `ephemeris` table; no `point_mass` in the list; a central body other than 399; `Ephemeris::rotation(3000,
+..)` failing at the run's start or end; a truncation `read_gfc` refuses; a second `gravity_field`.
+`snapshot::VERSION` does not change (lead decision: the new variant is last, so no existing digest changes);
+do not touch `apsis-sim` or `apps/`. If a test looks wrong, report `BLOCKED` with the test name and your
+evidence. Run `cargo xtask mutants` once; if a looping mutant interrupts it, do not rerun: report the mutants
+finished and probe the rest of your changed lines by hand, making sure each probe passes the fmt step and
+reaches the tests.
+"""
+accept = [
+  "every test in crates/apsis-io/tests passes with the T-0105 tests unmodified, and every other test in the workspace passes untouched",
+  "the public API of scenario.rs is exactly the stub's",
+  "cargo xtask mutants prints its summary line with no missed mutant, or the report names each missed one by line with the reason it is equivalent",
+  "cargo xtask verify passes on task/T-0106",
+]
