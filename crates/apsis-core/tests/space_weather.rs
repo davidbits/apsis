@@ -4,8 +4,9 @@
 
 use approx::assert_abs_diff_eq;
 use apsis_core::space_weather::{Drivers, SpaceWeather, SpaceWeatherError};
-use apsis_core::time::{format_utc, parse_utc};
+use apsis_core::time::{format_utc, parse_utc, utc_day};
 use hifitime::{Epoch, TimeScale, TimeUnits};
+use proptest::prelude::*;
 use std::{env, fs::File, io::BufReader};
 
 const DRIVERS: &str = include_str!("data/space_weather_drivers.csv");
@@ -236,5 +237,71 @@ fn read_cssi_of_80_days_or_fewer_has_an_empty_span_and_no_drivers() {
             let epoch = day(-10) + hour.hours();
             assert!(weather.drivers(epoch).is_none(), "{n} days: {}", format_utc(epoch));
         }
+    }
+}
+
+/// `(UTC label, MJD, day of year, seconds)`; the leap second is second 86400.
+const DAYS: [(&str, i64, i32, f64); 6] = [
+    ("2000-01-01T12:00:00", 51544, 1, 43200.0),
+    ("2020-12-31T12:00:00", 59214, 366, 43200.0),
+    ("2016-12-31T23:59:59", 57753, 366, 86399.0),
+    ("2016-12-31T23:59:60", 57753, 366, 86400.0),
+    ("2017-01-01T00:00:00", 57754, 1, 0.0),
+    ("2025-03-14T12:00:00", 60748, 73, 43200.0),
+];
+
+#[test]
+fn utc_day_matches_known_mjd_and_day_of_year() {
+    // MJD of 2000-01-01 is 51544 and of 2017-01-01 57754 (IAU/USNO tables); the leap second belongs to 2016-12-31.
+    // Error: a few ns in the ET round trip; 1e-6 s is far below the whole seconds a wrong day or leap rule gives.
+    for (label, mjd, doy, seconds) in DAYS {
+        let (m, d, s) = utc_day(utc(label));
+        assert_eq!((m, d), (mjd, doy), "{label}");
+        assert_abs_diff_eq!(s, seconds, epsilon = 1e-6);
+    }
+}
+
+#[test]
+fn utc_day_a_microsecond_before_midnight_is_still_that_day() {
+    let (m, d, s) = utc_day(parse_utc("2025-03-14T23:59:59.999999Z").unwrap());
+    assert_eq!((m, d), (60748, 73));
+    assert_abs_diff_eq!(s, 86399.999999, epsilon = 1e-7);
+}
+
+#[test]
+fn utc_day_half_a_second_into_the_leap_second_is_second_86400_point_5() {
+    let (m, d, s) = utc_day(utc("2016-12-31T23:59:60") + 0.5.seconds());
+    assert_eq!((m, d), (57753, 366));
+    assert_abs_diff_eq!(s, 86400.5, epsilon = 1e-6);
+}
+
+/// `utc_day` of `epoch` against the date and time of day of its `format_utc` label.
+fn day_agrees_with_label(epoch: Epoch) -> Result<(), TestCaseError> {
+    let label = format_utc(epoch);
+    let mjd = |date: &str| {
+        parse_utc(&format!("{date}T00:00:00Z")).expect("date").to_mjd_utc_days().round()
+    };
+    let want_mjd = mjd(&label[..10]);
+    let want_doy = want_mjd - mjd(&format!("{}-01-01", &label[..4])) + 1.0;
+    let part = |a: usize, b: usize| label[a..b].parse::<f64>().expect("number");
+    let seconds = part(11, 13) * 3600.0 + part(14, 16) * 60.0 + part(17, 19) + part(20, 29) * 1e-9;
+    let (m, d, s) = utc_day(epoch);
+    prop_assert!(
+        (m as f64 - want_mjd).abs() < 0.5 && (f64::from(d) - want_doy).abs() < 0.5,
+        "{label}: {m} {d}"
+    );
+    prop_assert!((s - seconds).abs() < 1e-6, "{label}: {s}");
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn utc_day_reproduces_the_label_anywhere_since_1972(secs in 0_i64..4_100_000_000, ns in 0_i64..1_000_000_000) {
+        day_agrees_with_label(parse_utc("1972-01-01T00:00:00Z").unwrap() + secs.seconds() + ns.nanoseconds())?;
+    }
+
+    #[test]
+    fn utc_day_reproduces_the_label_across_the_2016_leap_second(ms in -3000_i64..5000) {
+        day_agrees_with_label(utc("2016-12-31T23:59:59") + ms.milliseconds())?;
     }
 }
