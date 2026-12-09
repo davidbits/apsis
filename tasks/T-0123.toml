@@ -1,0 +1,39 @@
+title = "Amend ADR 0028: shadow edges in low orbits"
+agent = "architect"
+owns = ["docs/adr/0028-*.md"]
+max_lines = 0
+goal = """
+ADR 0028 (`docs/adr/0028-solar-radiation-pressure.md`) decided that the propagator does not restart at shadow
+edges, from a 3-day GEO arc (1.64 mm). The reference-test task T-0121 measured the LEO case the ADR left
+open, and it reopens that decision: one day of the `leo-24h` orbit with point mass and radiation pressure
+(60 shadow edges, radiation moves the satellite 36 m) differs from Orekit 13.1.9 by 0.65 m and 7.3e-4 m/s
+without restarts at rtol = atol = 1e-13, by 3.5 cm at 1e-14 (it does not converge with the tolerance), and
+by 6.6 cm with restarts at the 60 edges at 1e-13; point-mass-only arcs agree to 13 um; the GEO arc agrees to
+0.070 mm. The work, scripts and a scratch implementation are in
+`/home/davidyoung/claude-scratch/apsis-T-0121/` and the branch `task/T-0121` (worktree
+`/home/davidyoung/projects/apsis/.claude/worktrees/agent-a2bca0d5ea3594635`: read
+`crates/apsis-core/tests/radiation.rs` and its generator there; do not edit them). The ADR's own prototype is
+in `/home/davidyoung/claude-scratch/apsis-T-0120/`.
+
+Decide one thing and amend the ADR in place (still at most 60 lines, same template; state what changed and
+why in the Why): what Apsis does about shadow edges so that a LEO arc with radiation pressure is correct to a
+stated bound. First establish the truth, since neither tool is it: a convergence study of the LEO day on both
+sides (Apsis with restarts at tightening tolerances; Orekit at tightening tolerances and `EclipseDetector`
+thresholds, and with its penumbra snapping in mind) until you can say what the 6.6 cm is made of and what
+each side converges to. Then choose, with measurements for each candidate you weigh: (a) restarts at the
+shadow edges (where the events come from: the force declares its discontinuities to the propagator or the
+run, or the scenario adds them; what changes in `ForceModel`, `Propagator`, `Run`, the snapshot and
+determinism after restore; ADR 0021 left this to this ADR), (b) a step-size cap while radiation pressure is
+on, (c) no change with a documented error. Physical correctness comes before performance in this project:
+option (c) needs a bound you can defend for LEO over multi-day arcs. Give exact Rust signatures for whatever
+changes, the cost in run time for LEO and GEO, and the tolerances the tests in T-0121 must hold for the GEO
+and LEO arcs (the test worker will be told to set them from your amended ADR).
+Prototype under `/home/davidyoung/claude-scratch/apsis-T-0123/` (never `/tmp`; start each command with `cd`
+to the absolute path). One study, the LEO day and the GEO arc only: then decide and write.
+"""
+accept = [
+  "the amended ADR states what the LEO difference is made of, with the convergence numbers for both tools",
+  "it decides the treatment of shadow edges with exact signatures for every changed public item, the determinism and snapshot consequences, and the run-time cost at LEO and GEO",
+  "it gives the arc tolerances for the reference tests at LEO and GEO, each above a measured difference",
+  "the ADR is at most 60 lines and cargo xtask verify passes on task/T-0123",
+]
