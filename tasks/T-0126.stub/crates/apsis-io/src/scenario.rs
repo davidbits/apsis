@@ -578,3 +578,159 @@ fn detectors(
     frame: FrameId,
     (start, end): (Epoch, Epoch),
 ) -> Res<Detectors> {
+    let stations = stations(f)?;
+    let mut terms: Vec<DetectorTerm> = vec![];
+    let mut lists: Vec<Vec<Detector>> = f.spacecraft.iter().map(|_| vec![]).collect();
+    for ((i, d), id) in f.detectors.iter().enumerate().zip(0..) {
+        let (what, name) = match d {
+            DetectorSpec::Eclipse(d) => ("eclipse", &d.name),
+            DetectorSpec::Access(a) => ("access", &a.station),
+        };
+        let key = |k| format!("detectors[{i}].{what}.{k}");
+        let e = ephemeris.ok_or_else(|| invalid(key("ephemeris"), "needs an ephemeris"))?;
+        let unique = terms.iter().all(|t| t.name != *name);
+        let kind = match d {
+            DetectorSpec::Eclipse(d) => {
+                check(unique && valid_name(name), key("name"), "must be unique, of [A-Za-z0-9_-]")?;
+                let from_body = FrameId { centre: d.body, orientation: frame.orientation };
+                let covered =
+                    |at| e.state(d.body, frame, at).is_ok() && e.state(10, from_body, at).is_ok();
+                let usable = d.body != 10 && Eclipse::new(Arc::clone(e), d.body, d.shadow).is_ok();
+                let why = "must have radii, not be the Sun, and be covered by the ephemeris";
+                check(usable && covered(start) && covered(end), key("body"), why)?;
+                DetectorKind::Eclipse { body: d.body, shadow: d.shadow }
+            }
+            DetectorSpec::Access(_) => {
+                let found = stations.iter().find(|(n, _)| *n == name).filter(|_| unique);
+                let station = found.ok_or_else(|| invalid(key("station"), "unknown or taken"))?;
+                let covered = |at| e.rotation(3000, at).is_ok() && e.state(399, frame, at).is_ok();
+                let why = "must cover the Earth's orientation and position";
+                check(covered(start) && covered(end), key("ephemeris"), why)?;
+                DetectorKind::Access(station.1)
+            }
+        };
+        for list in &mut lists {
+            let function: Box<dyn EventFunction> = match kind {
+                DetectorKind::Eclipse { body, shadow } => {
+                    Box::new(Eclipse::new(Arc::clone(e), body, shadow)?)
+                }
+                DetectorKind::Access(station) => Box::new(Access::new(Arc::clone(e), station)),
+            };
+            list.push(Detector { id, function });
+        }
+        terms.push(DetectorTerm { name: name.clone(), kind });
+    }
+    Ok((lists, terms))
+}
+
+/// The file's stations, checked, with their names.
+fn stations(f: &File) -> Res<Vec<(&String, Station)>> {
+    let mut out: Vec<(&String, Station)> = vec![];
+    for (i, s) in f.stations.iter().enumerate() {
+        let key = |k| format!("stations[{i}].{k}");
+        let unique = out.iter().all(|(n, _)| **n != s.name);
+        check(unique && valid_name(&s.name), key("name"), "must be unique, of [A-Za-z0-9_-]")?;
+        let (lat, lon) = (s.latitude_deg, s.longitude_deg);
+        check((-90.0..=90.0).contains(&lat), key("latitude_deg"), "must be in [-90, 90]")?;
+        check((-180.0..=180.0).contains(&lon), key("longitude_deg"), "must be in [-180, 180]")?;
+        check(s.height_m.is_finite(), key("height_m"), "must be finite")?;
+        let mask = s.min_elevation_deg;
+        check(mask.abs() < 90.0, key("min_elevation_deg"), "must be in (-90, 90)")?;
+        let (latitude, longitude) = (lat.to_radians(), lon.to_radians());
+        let location = Geodetic { latitude, longitude, height: s.height_m };
+        out.push((&s.name, Station { location, min_elevation: mask.to_radians() }));
+    }
+    Ok(out)
+}
+
+/// Parses and validates scenario text, and builds its plan and forces.
+pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
+    let found = de::<Header>(text, format)?.schema;
+    if found != SCHEMA {
+        return Err(ScenarioError::Version { found });
+    }
+    let f: File = de(text, format)?;
+    let start = utc("epoch_utc".into(), &f.epoch_utc)?;
+    let (duration_s, step_s) = (f.duration_s, f.output_step_s);
+    check(positive(duration_s), "duration_s", "must be finite and positive")?;
+    check(step_s > 0.0 && step_s <= duration_s, "output_step_s", "must be in (0, duration_s]")?;
+    // A point mass needs an inertial frame; NAIF id 1 is J2000.
+    check(f.frame_orientation == 1, "frame_orientation", "must be 1 (J2000)")?;
+    check(!f.spacecraft.is_empty(), "spacecraft", "must name at least one spacecraft")?;
+    let is_field = |x| matches!(x, Force::GravityField { .. });
+    let repeated =
+        f.forces.iter().enumerate().any(|(i, x)| !is_field(*x) && f.forces[..i].contains(x));
+    check(!repeated, "forces", "must not repeat a force")?;
+    let frame = FrameId { centre: f.central_body.naif_id, orientation: f.frame_orientation };
+    for (i, force) in f.forces.iter().enumerate() {
+        check(*force != Force::ThirdBody(frame.centre), format!("forces[{i}]"), "is the centre")?;
+    }
+    let (given, key) = (f.central_body.mu_m3_s2, "central_body.mu_m3_s2");
+    check(given.is_none_or(positive), key, "must be finite and positive")?;
+    check(f.ephemeris.is_none() || given.is_none(), key, "is set by the ephemeris GM")?;
+    let ephemeris = f.ephemeris.as_ref().map(load_ephemeris).transpose()?;
+    let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
+    let end = start + Duration::from_seconds(duration_s);
+    let (forces, terms) = build(&f, ephemeris.as_ref(), mu, frame, (start, end))?;
+    let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, (start, end))?;
+    let manifest = dataset::manifest();
+    let field = f.forces.iter().any(|&x| is_field(x)).then_some("egm2008");
+    let datasets = (f.ephemeris.iter())
+        .flat_map(|e| e.kernels.iter().chain([&e.gm, &e.pck]))
+        .map(String::as_str)
+        .chain(field)
+        .map(|name| manifest[name].sha256.clone())
+        .collect();
+    let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
+    for (n, s) in f.spacecraft.into_iter().enumerate() {
+        let (c, state, events) = spacecraft(s, n, &config, (mu, frame, start, end))?;
+        config.push(c);
+        states.push(state);
+        schedule.extend(events);
+    }
+    let (integrator, bad) = f.integrator.parts();
+    let valid = Propagator::new(&states[0].orbit, 1.0, None, &forces[0], &integrator, duration_s);
+    check(valid.is_ok(), format!("integrator.{bad}"), "invalid integrator configuration")?;
+    let world = World::new(config.into(), WorldState { spacecraft: states });
+    let plan = Plan {
+        world: world.map_err(|_| RunError::InvalidPlan)?,
+        end,
+        output: Duration::from_seconds(step_s),
+        integrator,
+        schedule: Schedule::new(schedule),
+    };
+    Run::new(plan.clone(), &forces, &detectors)?;
+    let physics = Physics { forces: terms, datasets, detectors: detector_terms };
+    Ok(Scenario { plan, forces, mu, physics, detectors })
+}
+
+/// Reads, parses and validates a scenario file: `.toml` or `.json`.
+pub fn load(path: &Path) -> Result<Scenario, ScenarioError> {
+    let format = match path.extension().and_then(|e| e.to_str()) {
+        Some("toml") => Format::Toml,
+        Some("json") => Format::Json,
+        _ => return Err(ScenarioError::Extension(path.to_owned())),
+    };
+    let io = |source| ScenarioError::Io { path: path.to_owned(), source };
+    parse(&fs::read_to_string(path).map_err(io)?, format)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disjoint_burns_of_one_spacecraft_are_accepted_in_either_order() {
+        let leo = include_str!("../../../scenarios/leo-24h.toml");
+        let leo = leo.replace("propellant_mass_kg = 0.0", "propellant_mass_kg = 100.0");
+        let burn = |at| {
+            format!(
+                "{{ start_utc = \"2025-06-01T{at}Z\", duration_s = 600.0, axes = \"rtn\", thrust_n = [0.0, 0.0, 10.0], isp_s = 300.0 }}"
+            )
+        };
+        for [a, b] in [["13:00:00", "14:00:00"], ["14:00:00", "13:00:00"]] {
+            let text = format!("{leo}\nburns = [{}, {}]\n", burn(a), burn(b));
+            assert!(parse(&text, Format::Toml).is_ok(), "{text}");
+        }
+    }
+}
