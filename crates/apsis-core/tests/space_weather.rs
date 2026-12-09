@@ -72,7 +72,14 @@ fn span_is_the_adrs_first_and_last_usable_midnights() {
     let (start, end) = pinned().span();
     for (got, text) in [(start, "1957-11-10T00:00:00"), (end, "2026-10-26T00:00:00")] {
         assert_abs_diff_eq!(seconds_between(got, utc(text)), 0.0, epsilon = SPAN_TOL_S);
+        assert_eq!(got.time_scale, TimeScale::ET, "{text}");
     }
+    // Elapsed time: 25187 days (calendar difference of the two dates) of 86400 s, plus TAI - UTC at the end less
+    // its value at the start. That is 37 s (IERS Bulletin C 52, in force since 2017-01-01) minus 0 s, which is
+    // hifitime's value before 1972 (see `format_utc`): the 1972 step of 10 s and the 27 leap seconds since.
+    // ET differs from TAI by 1.7 ms at most at each end (the periodic term), so 5 ms; a span in UTC scale loses
+    // the 37 s.
+    assert_abs_diff_eq!((end - start).to_seconds(), 25187.0 * 86400.0 + 37.0, epsilon = 5e-3);
 }
 
 #[test]
