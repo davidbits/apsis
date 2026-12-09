@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-core/src/frame.rs",
   "crates/apsis-core/src/lib.rs",
 ]
-max_lines = 90
+max_lines = 121
 tests = "T-0110"
 goal = """
 Implement the `apsis_core` part of ADR 0026 (`docs/adr/0026-ground-stations-and-access.md`: read all of it; the
