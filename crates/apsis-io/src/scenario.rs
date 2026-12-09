@@ -1,16 +1,17 @@
-//! Versioned scenario loading from TOML or JSON (ADR 0009, 0020): a private serde mirror of the file, checked
+//! Versioned scenario loading from TOML or JSON (ADR 0009, 0020, 0022, 0024): a private serde mirror of the file, checked
 //! and built into the `Plan` and forces of a run.
 
 use crate::dataset::{self, DatasetError};
 use apsis_core::elements::{KeplerianElements, to_cartesian};
 use apsis_core::ephemeris::{Ephemeris, EphemerisError};
+use apsis_core::event::{Eclipse, Shadow};
 use apsis_core::force::{ForceModel, PointMass, ThirdBody};
 use apsis_core::frame::FrameId;
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method, Propagator};
 use apsis_core::state::CartesianState;
 use apsis_core::time::{TimeError, parse_utc};
-use apsis_sim::run::{Plan, Run, RunError};
+use apsis_sim::run::{Detector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
@@ -30,7 +31,7 @@ pub enum Format {
     Json,
 }
 
-/// A validated scenario, ready for `Run::new(plan, &forces, &[])`.
+/// A validated scenario, ready for `Run::new(plan, &forces, &detectors)`.
 pub struct Scenario {
     /// The world at the start (`spacecraft[i]` is `SpacecraftId(i)`), the end, the output interval, the
     /// integrator and every maneuver and burn as an event.
@@ -42,6 +43,9 @@ pub struct Scenario {
     pub mu: Option<f64>,
     /// What the forces are made of: the description a snapshot digests beside the plan (ADR 0019, 0022).
     pub physics: Physics,
+    /// State-event detectors per spacecraft, each the file's `detectors` in order: `detectors[i][j]` has id
+    /// `j` and observes `SpacecraftId(i)`. Empty lists without the key.
+    pub detectors: Vec<Vec<Detector>>,
 }
 
 /// A serialisable description of everything in a scenario that changes the physics and is not in its
@@ -53,6 +57,19 @@ pub struct Physics {
     /// Manifest SHA-256 of each `ephemeris` kernel in file order, then of `gm`, then of `pck`; empty
     /// without an `ephemeris` table.
     pub datasets: Vec<String>,
+    /// The file's `detectors`, in order; empty without the key.
+    pub detectors: Vec<DetectorTerm>,
+}
+
+/// One eclipse detector of a scenario: its place in the list is its id, its name labels its events.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DetectorTerm {
+    /// The name in the events file: unique, `[A-Za-z0-9_-]+`.
+    pub name: String,
+    /// NAIF id of the occulting body.
+    pub body: i32,
+    /// The shadow boundary watched.
+    pub shadow: Shadow,
 }
 
 /// One force of a scenario with the gravitational parameter its model uses, m^3/s^2.
@@ -141,6 +158,8 @@ struct File {
     frame_orientation: i32,
     central_body: CentralBody,
     forces: Vec<Force>,
+    #[serde(default)]
+    detectors: Vec<DetectorSpec>,
     ephemeris: Option<EphemerisSpec>,
     integrator: IntegratorSpec,
     spacecraft: Vec<Spacecraft>,
@@ -158,6 +177,28 @@ struct CentralBody {
 enum Force {
     PointMass,
     ThirdBody(i32),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DetectorSpec {
+    eclipse: EclipseSpec,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EclipseSpec {
+    name: String,
+    body: i32,
+    #[serde(with = "ShadowDef")]
+    shadow: Shadow,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "Shadow", rename_all = "snake_case")]
+enum ShadowDef {
+    Umbra,
+    Penumbra,
 }
 
 #[derive(Deserialize)]
@@ -269,6 +310,10 @@ fn positive(x: f64) -> bool {
     x.is_finite() && x > 0.0
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+}
+
 fn utc(key: String, text: &str) -> Res<Epoch> {
     parse_utc(text).map_err(|source| ScenarioError::Time { key, source })
 }
@@ -370,10 +415,9 @@ fn spacecraft(
     (mu, frame, start, end): (Option<f64>, FrameId, Epoch, Epoch),
 ) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
     let key = format!("spacecraft[{n}]");
-    let chars = s.name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
-    let new = taken.iter().all(|c| c.name != s.name);
-    let name = "must be unique, of [A-Za-z0-9_-]";
-    check(chars && new && !s.name.is_empty(), format!("{key}.name"), name)?;
+    let new = taken.iter().all(|c| c.name != s.name) && s.name != "events";
+    let name = "must be unique, of [A-Za-z0-9_-], not `events`";
+    check(new && valid_name(&s.name), format!("{key}.name"), name)?;
     let mass = "must be finite and positive";
     check(positive(s.dry_mass_kg), format!("{key}.dry_mass_kg"), mass)?;
     let propellant_mass = s.propellant_mass_kg;
@@ -422,6 +466,36 @@ fn build(
     Ok((forces, terms))
 }
 
+type Detectors = (Vec<Vec<Detector>>, Vec<DetectorTerm>);
+
+/// The file's detectors for every spacecraft, and each one's description from the same values.
+fn detectors(
+    f: &File,
+    ephemeris: Option<&Arc<Ephemeris>>,
+    frame: FrameId,
+    (start, end): (Epoch, Epoch),
+) -> Res<Detectors> {
+    let mut terms: Vec<DetectorTerm> = vec![];
+    let mut lists: Vec<Vec<Detector>> = f.spacecraft.iter().map(|_| vec![]).collect();
+    for ((i, d), id) in f.detectors.iter().enumerate().zip(0..) {
+        let (d, key) = (&d.eclipse, |k| format!("detectors[{i}].eclipse.{k}"));
+        let e = ephemeris.ok_or_else(|| invalid(key("ephemeris"), "needs an ephemeris"))?;
+        let unique = terms.iter().all(|t| t.name != d.name);
+        check(unique && valid_name(&d.name), key("name"), "must be unique, of [A-Za-z0-9_-]")?;
+        let from_body = FrameId { centre: d.body, orientation: frame.orientation };
+        let covered = |at| e.state(d.body, frame, at).is_ok() && e.state(10, from_body, at).is_ok();
+        let usable = d.body != 10 && Eclipse::new(Arc::clone(e), d.body, d.shadow).is_ok();
+        let why = "must have radii, not be the Sun, and be covered by the ephemeris";
+        check(usable && covered(start) && covered(end), key("body"), why)?;
+        for list in &mut lists {
+            let function = Box::new(Eclipse::new(Arc::clone(e), d.body, d.shadow)?);
+            list.push(Detector { id, function });
+        }
+        terms.push(DetectorTerm { name: d.name.clone(), body: d.body, shadow: d.shadow });
+    }
+    Ok((lists, terms))
+}
+
 /// Parses and validates scenario text, and builds its plan and forces.
 pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let found = de::<Header>(text, format)?.schema;
@@ -449,6 +523,7 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let end = start + Duration::from_seconds(duration_s);
     let (forces, terms) = build(&f, ephemeris.as_ref(), mu, frame, (start, end))?;
+    let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, (start, end))?;
     let manifest = dataset::manifest();
     let datasets = (f.ephemeris.iter())
         .flat_map(|e| e.kernels.iter().chain([&e.gm, &e.pck]))
@@ -472,8 +547,9 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
         integrator,
         schedule: Schedule::new(schedule),
     };
-    Run::new(plan.clone(), &forces, &[])?;
-    Ok(Scenario { plan, forces, mu, physics: Physics { forces: terms, datasets } })
+    Run::new(plan.clone(), &forces, &detectors)?;
+    let physics = Physics { forces: terms, datasets, detectors: detector_terms };
+    Ok(Scenario { plan, forces, mu, physics, detectors })
 }
 
 /// Reads, parses and validates a scenario file: `.toml` or `.json`.
