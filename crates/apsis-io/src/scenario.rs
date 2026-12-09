@@ -442,13 +442,15 @@ fn spacecraft(
     Ok((config, SpacecraftState { orbit, propellant_mass }, events))
 }
 
-/// The field of the file's one `gravity_field` force, checked against ADR 0025, read once for all spacecraft.
+type Field = (ForceTerm, Arc<Harmonics>, Arc<Ephemeris>);
+
+/// The file's one `gravity_field` force, checked against ADR 0025: its term, and the field read once for all spacecraft.
 fn harmonics(
     f: &File,
     ephemeris: Option<&Arc<Ephemeris>>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
-) -> Res<Option<Arc<Harmonics>>> {
+) -> Res<Option<Field>> {
     let mut fields = (f.forces.iter().enumerate()).filter_map(|(i, x)| match *x {
         Force::GravityField { degree, order } => Some((i, degree, order.unwrap_or(degree))),
         _ => None,
@@ -472,7 +474,9 @@ fn harmonics(
         GravityError::Io(source) => io(source),
         _ => invalid(at("degree"), "must be in 2..=2190 in a readable field"),
     });
-    Ok(Some(Arc::new(harmonics?)))
+    let h = Arc::new(harmonics?);
+    let term = ForceTerm::GravityField { degree, order, gm: h.gm, radius: h.radius };
+    Ok(Some((term, h, Arc::clone(e))))
 }
 
 type Models = (Vec<Vec<Box<dyn ForceModel>>>, Vec<ForceTerm>);
@@ -501,16 +505,11 @@ fn build(
                     ForceTerm::ThirdBody { body, gm: e.gm(body)? },
                 )
             }
-            (Force::GravityField { degree, order }, Some(e), Some(h)) => {
-                let term = ForceTerm::GravityField {
-                    degree,
-                    order: order.unwrap_or(degree),
-                    gm: h.gm,
-                    radius: h.radius,
-                };
-                (Box::new(GravityField::new(Arc::clone(h), Arc::clone(e), 3000)), term)
+            (Force::ThirdBody(_), None, _) => return Err(invalid(key, "needs an ephemeris")),
+            (Force::GravityField { .. }, _, Some((term, h, e))) => {
+                (Box::new(GravityField::new(Arc::clone(h), Arc::clone(e), 3000)), *term)
             }
-            _ => return Err(invalid(key, "needs an ephemeris")),
+            (Force::GravityField { .. }, _, None) => return Err(invalid(key, "has no field")),
         })
     };
     let built = (f.spacecraft.iter())
@@ -566,9 +565,9 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     // A point mass needs an inertial frame; NAIF id 1 is J2000.
     check(f.frame_orientation == 1, "frame_orientation", "must be 1 (J2000)")?;
     check(!f.spacecraft.is_empty(), "spacecraft", "must name at least one spacecraft")?;
-    let field = |x| matches!(x, Force::GravityField { .. });
+    let is_field = |x| matches!(x, Force::GravityField { .. });
     let repeated =
-        f.forces.iter().enumerate().any(|(i, x)| !field(*x) && f.forces[..i].contains(x));
+        f.forces.iter().enumerate().any(|(i, x)| !is_field(*x) && f.forces[..i].contains(x));
     check(!repeated, "forces", "must not repeat a force")?;
     let frame = FrameId { centre: f.central_body.naif_id, orientation: f.frame_orientation };
     for (i, force) in f.forces.iter().enumerate() {
@@ -583,7 +582,7 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let (forces, terms) = build(&f, ephemeris.as_ref(), mu, frame, (start, end))?;
     let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, (start, end))?;
     let manifest = dataset::manifest();
-    let field = f.forces.iter().any(|&x| field(x)).then_some("egm2008");
+    let field = f.forces.iter().any(|&x| is_field(x)).then_some("egm2008");
     let datasets = (f.ephemeris.iter())
         .flat_map(|e| e.kernels.iter().chain([&e.gm, &e.pck]))
         .map(String::as_str)
