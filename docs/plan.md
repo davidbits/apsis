@@ -410,6 +410,14 @@ The lead keeps this file current: update it after every merge.
   bit for bit at 1358 checkpoints. LEO 2.0 mm (1.9 of it the Orekit fixture's own error), GEO 0.013 mm;
   cost 37.5 to 66 ms a LEO day. Rejected: step caps, Orekit's restart from dense output (6.6 cm).
 - T-0124: `SpacecraftConfig.drag: Option<DragArea>` (last field), snapshot `VERSION` 4.
+- T-0125, T-0126: drag in the scenario (ADR 0027): `{ drag = { model = "exponential" } }`,
+  `drag_coefficient`, `drag_area_m2`, `ForceTerm::Drag` (last variant, no `VERSION` change),
+  `AtmosphereModel`. A two-spacecraft run and a run across a burn equal hand-built runs bit for bit. Lead
+  decisions: both keys required of every spacecraft with drag and refused without it (coefficient checked
+  first); Earth centre and `earth_bpc` needed, point mass not. Mutants mostly unviable (`Res` alias): 18
+  hand probes, all caught after one test was added for drag's place in the force list. Lesson: a sum with
+  one large term before or between two small ones is the same in every bit in either order; an order test
+  must add the small terms first.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -419,9 +427,7 @@ extended-precision reference on the pinned DE440 kernel.
 
 - **Pause point (user's instruction):** stop when drag and solar radiation pressure are finished (library,
   scenario, shipped scenario each). Open nothing else of Phase 3 before the user says to go on.
-- T-0125 (test-author), then T-0126 (implementer): drag in the scenario (`{ drag = { model } }`,
-  `drag_coefficient`, `drag_area_m2`, `ForceTerm::Drag`, `AtmosphereModel`; ADR 0027). `SpacecraftConfig.drag`
-  and snapshot `VERSION` 4 are merged (T-0124). Then a shipped scenario with drag.
+- To write: a shipped scenario with drag (drag in the scenario is merged: T-0125, T-0126).
 - T-0127 (test-author), then T-0128 (numerics-engineer): steps end on a force's edges
   (`ForceModel::edges`, `EDGE_MARGIN`; amended ADR 0028), tested with synthetic forces in closed form.
 - Then `apsis_core::radiation`: T-0121 (tests, written; to update: arc tolerances from the amended ADR,
