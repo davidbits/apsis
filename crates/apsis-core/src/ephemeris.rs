@@ -1,4 +1,5 @@
-//! Planetary ephemerides, gravitational parameters and body radii through `anise` (ADR 0008, 0018).
+//! Planetary ephemerides, gravitational parameters, body radii and Earth orientation through `anise`
+//! (ADR 0008, 0018, 0023).
 
 use crate::{frame::FrameId, state::CartesianState};
 use anise::almanac::Almanac;
@@ -8,6 +9,7 @@ use anise::naif::kpl::{KPLValue, Parameter, parser::parse_file, tpc::TPCItem};
 use anise::prelude::Frame;
 use anise::structure::dataset::DataSetError;
 use hifitime::Epoch;
+use nalgebra::{Matrix3, Vector3};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -66,7 +68,8 @@ fn anise_frame(frame: FrameId) -> Frame {
 }
 
 impl Ephemeris {
-    /// Loads the SPK `kernels`, the text GM kernel `gm` (NAIF `gm_de440.tpc`) and the text planetary
+    /// Loads the `kernels` (SPKs and binary PCKs such as the Earth orientation kernel, in any order), the
+    /// text GM kernel `gm` (NAIF `gm_de440.tpc`) and the text planetary
     /// constants kernel `pck` (NAIF `pck00011.tpc`), of which only the radii are read.
     pub fn load(kernels: &[&Path], gm: &Path, pck: &Path) -> Result<Self, EphemerisError> {
         let almanac = kernels.iter().try_fold(Almanac::default(), |almanac, path| {
@@ -116,7 +119,29 @@ impl Ephemeris {
         self.radii.get(&body).copied().ok_or(EphemerisError::NoRadius(body))
     }
 
-    /// Geometric state of NAIF `body` relative to `frame.centre` in `frame.orientation` axes, m and m/s.
+    /// The rotation from J2000 to `orientation` axes at `epoch`, and the angular velocity of those axes
+    /// relative to J2000, in J2000 axes, rad/s. `Lookup` outside the coverage of the kernel that defines
+    /// the axes.
+    pub fn rotation(
+        &self,
+        orientation: i32,
+        epoch: Epoch,
+    ) -> Result<(Matrix3<f64>, Vector3<f64>), EphemerisError> {
+        let j2000 = FrameId::EARTH_J2000;
+        let to = FrameId { orientation, ..j2000 };
+        let dcm = self.almanac.rotate(anise_frame(j2000), anise_frame(to), epoch).map_err(|e| {
+            EphemerisError::Lookup(Box::new(AlmanacError::Orientation {
+                action: "rotation",
+                source: Box::new(e),
+            }))
+        })?;
+        // anise gives dR/dt R^T = -[R w]x, so R w; inertial axes carry no derivative.
+        let w = dcm.angular_velocity_rad_s().unwrap_or_default();
+        Ok((dcm.rot_mat, dcm.rot_mat.transpose() * w))
+    }
+
+    /// Geometric state of NAIF `body` relative to `frame.centre` in `frame.orientation` axes, m and m/s;
+    /// in rotating axes the velocity is relative to those axes.
     pub fn state(
         &self,
         body: i32,
@@ -137,7 +162,8 @@ impl Ephemeris {
         })
     }
 
-    /// The same state expressed in the frame `to`: another centre, J2000 axes in Phase 1.
+    /// The same state expressed in the frame `to`: another centre, other axes or both; into rotating axes
+    /// the velocity becomes relative to those axes (R v + (dR/dt) r).
     pub fn transform(
         &self,
         state: &CartesianState,
