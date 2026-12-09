@@ -417,6 +417,8 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+- **Pause point (user's instruction):** stop when drag and solar radiation pressure are finished (library,
+  scenario, shipped scenario each). Open nothing else of Phase 3 before the user says to go on.
 - T-0125 (test-author), then T-0126 (implementer): drag in the scenario (`{ drag = { model } }`,
   `drag_coefficient`, `drag_area_m2`, `ForceTerm::Drag`, `AtmosphereModel`; ADR 0027). `SpacecraftConfig.drag`
   and snapshot `VERSION` 4 are merged (T-0124). Then a shipped scenario with drag.
