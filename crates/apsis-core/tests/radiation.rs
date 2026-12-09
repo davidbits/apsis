@@ -161,7 +161,7 @@ fn the_acceleration_is_added_in_light_and_nothing_is_added_in_the_umbra() {
     let f = force(AREA);
     let s = segment(795700869.185603, EARTH, MASS);
     let start = Vector3::new(1.0, 2.0, 3.0);
-    // Directly towards the Sun, and 7 Earth radii behind the Earth on the Sun line; both from the CSV's states.
+    // Two LEO states of the fixture: `leo_light_a` in light and `leo_umbra` in the Earth's umbra.
     let rows = rows(include_str!("data/radiation_accel.csv"));
     for (name, lit) in [("leo_light_a", true), ("leo_umbra", false)] {
         let y: [f64; 3] =
