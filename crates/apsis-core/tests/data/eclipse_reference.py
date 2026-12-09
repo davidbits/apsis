@@ -9,7 +9,7 @@ spacecraft is the analytic two-body motion (prop2b) written to an SPK. The Sun i
 from the Earth by spkezr(LT+S), the apparent direction, in a J2000-axes frame centred on it: gfoclt with no
 correction on it is the conical shadow along that direction. Plain gfoclt "LT" is 0.133 s off in LEO (ADR 0018), so
 it is not used. The geometric Sun (spkezr NONE, gfoclt NONE) is written for the GEO umbra only.
-Discs: the lit fraction of the Sun's disc by numerical integration of the overlap of the two discs, 30 digits.
+Discs: the covered fraction of the Sun's disc by numerical integration of the overlap of the two discs, 30 digits.
 """
 import glob, hashlib, os, sys
 import mpmath as mp
@@ -141,16 +141,21 @@ def discs():
     r_sun, r_earth, au = 695700e3, 6378.1366e3, 1.495978707e11
     a = float(mp.asin(mp.mpf(r_sun) / au))
     rows, worst = [], mp.mpf(0)
-    for name, radius in (("leo", 6878e3), ("geo", 42164169.6)):
-        b = float(mp.asin(mp.mpf(r_earth) / radius))
-        lo, hi = b - a, b + a
+    # "annular": the Moon (1737.4 km) at 3.844e8 m, its disc inside the Sun's when c <= a - b.
+    for name, radius in (("leo", 6878e3), ("geo", 42164169.6), ("annular", 3.844e8)):
+        b = float(mp.asin(mp.mpf(1737.4e3 if name == "annular" else r_earth) / radius))
+        lo, hi = abs(b - a), b + a
         cs = [lo - 1e-3, lo - 1e-9, lo + 1e-9, hi - 1e-9, hi + 1e-9, hi + 1e-3]
+        if name == "annular":
+            cs += [0.0, lo / 3, 2 * lo / 3]
         cs += [lo + (hi - lo) * (k / 30) ** 1.5 for k in range(1, 30)]  # denser at the umbra edge
         cs += [lo + (hi - lo) * (1 - (k / 30) ** 1.5) for k in range(1, 30)]  # and at the light edge
-        for c in sorted(set(cs)):
+        for c in sorted({c for c in cs if c >= 0}):
             mpa, mpb, mpc = mp.mpf(a), mp.mpf(b), mp.mpf(c)
             if mpc >= mpa + mpb:
                 region, f = "light", mp.mpf(0)
+            elif mpc <= mpa - mpb:
+                region, f = "annular", mpb * mpb / (mpa * mpa)
             elif mpc <= mpb - mpa:
                 region, f = "umbra", mp.mpf(1)
             else:
@@ -161,7 +166,7 @@ def discs():
           f"integral vs eq. 3.87 at 30 digits: {mp.nstr(worst, 3)}")
     with open(os.path.join(HERE, "eclipse_discs.csv"), "w") as f:
         f.write(header("Shadow fraction of the Sun's disc (apparent radius a rad, Earth's b, separation c, exact doubles; "
-                       "a from 695700 km at 1 au, b from 6378.1366 km at 6878 km (leo) and 42164.1696 km (geo)); "
+                       "a from 695700 km at 1 au, b from 6378.1366 km at 6878 km (leo) and 42164.1696 km (geo); annular: the Moon, 1737.4 km at 384400 km); "
                        "fraction by mpmath 30 digits from the overlap area of two discs by quadrature"))
         f.write("case,region,a,b,c,fraction\n")
         for name, region, a, b, c, fr in rows:

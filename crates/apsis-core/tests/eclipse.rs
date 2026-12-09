@@ -189,11 +189,27 @@ fn shadow_fraction_matches_the_overlap_area_across_the_penumbra() {
 
 #[test]
 fn shadow_fraction_is_exactly_zero_in_light_and_one_in_the_umbra_and_the_cones_change_sign() {
-    for (region, d, want) in disc_rows().into_iter().filter(|r| r.0 != "penumbra") {
+    for (region, d, want) in
+        disc_rows().into_iter().filter(|r| ["light", "umbra"].contains(&r.0.as_str()))
+    {
         assert_eq!(d.shadow_fraction().to_bits(), want.to_bits(), "{region}, c {}", d.separation);
     }
     for (region, d, _) in disc_rows() {
         assert_eq!(d.penumbra() < 0.0, region != "light", "{region}, c {}", d.separation);
         assert_eq!(d.umbra() < 0.0, region == "umbra", "{region}, c {}", d.separation);
+    }
+}
+
+#[test]
+fn an_annular_eclipse_covers_the_area_ratio_and_just_outside_it_less() {
+    // The body's disc inside the Sun's covers b^2 / a^2 of it (ADR 0018 amendment: the geometric answer); no umbra.
+    for (region, d, want) in disc_rows().into_iter().filter(|r| r.1.body < r.1.sun) {
+        let (got, ratio) = (d.shadow_fraction(), d.body * d.body / (d.sun * d.sun));
+        assert!(d.umbra() > 0.0, "{region}, c {}", d.separation);
+        if region == "annular" {
+            approx::assert_relative_eq!(got, want, max_relative = 1e-15);
+        } else {
+            assert!(got < ratio, "c {}: {got} against {ratio}", d.separation);
+        }
     }
 }
