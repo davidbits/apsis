@@ -361,6 +361,12 @@ fn restoring_from_any_checkpoint_gives_the_remaining_steps_bit_for_bit() {
             assert_eq!(rest, whole[taken..], "{method:?} after {taken} steps");
             assert_eq!(got, state, "{method:?} after {taken} steps");
         }
+        // The last checkpoint is the segment's end: the restored propagator is finished, on the same state.
+        assert!(p.step().unwrap());
+        let at = p.checkpoint();
+        let mut last = Propagator::restore(segment, &forces, &integrator(method), dt, at).unwrap();
+        assert!(last.step().unwrap(), "{method:?}");
+        assert_eq!(last.state(), state, "{method:?}");
     }
 }
 
@@ -405,6 +411,48 @@ fn locate_after_a_step_that_ended_on_an_edge_sees_that_step_only() {
             assert_eq!(p.interpolate(te + 1.0), Err(PropagationError::OutsideStep));
             assert!(!p.step().unwrap());
             assert!(crosses_at(&mut p, 130.0));
+        }
+    }
+}
+
+#[test]
+fn a_retaken_step_that_lands_an_ulp_past_its_edge_does_not_cut_it_again() {
+    // From 0.7 s, 0.7 + (2.701 - 0.7) is 2.701 plus an ulp: the retaken step lands just past its edge, whose
+    // root is then inside the step. The edge ends one step; it is not cut once more.
+    let (first, second) = (0.7, 2.701);
+    assert!(first + (second - first) > second);
+    for d in [1.0, -1.0] {
+        let edges = [first, second].map(|te| g(INF, move |t, _| d * t - te));
+        let acc = ramps(d, vec![(d * first, 1.0), (d * second, 1.0)]);
+        let (ends, state) = run1(&acc, edges.to_vec(), methods(7.0)[0], d * DT);
+        let case = format!("d = {d}: {:?}", &ends[..4]);
+        assert_eq!([first, second].map(|t| ends_at(&ends, d * t, ulps(t))), [1, 1], "{case}");
+        assert!(ends.len() <= 3 + 1000 / 7, "{case}: {} steps", ends.len());
+        let want = expected(d * DT, &[(1, vec![(d * first, 1.0), (d * second, 1.0)])]);
+        assert!(miss(&state, &want) <= BOUND, "{case}: miss {}", miss(&state, &want));
+    }
+}
+
+#[test]
+fn an_edge_within_rounding_of_a_steps_natural_end_ends_one_step_on_it() {
+    // RK4 at 70 s ends steps at 70 and 980 s, and the segment at 1000 s. An edge a few ulp either side of each
+    // is cut, or is the end itself: one step ends on it, the state is exact and no step is retaken twice.
+    for d in [1.0, -1.0] {
+        for end in [70.0_f64, 980.0, DT] {
+            for k in [-3.0, -1.0, 0.0, 1.0, 3.0] {
+                let te = end + k * end * f64::EPSILON;
+                let edge = g(INF, move |t, _| d * t - te);
+                let (ends, state) = run1(&ramp_of(&edge), vec![edge], methods(70.0)[0], d * DT);
+                let case = format!("d = {d}, edge at {te} = {end} + {k} ulp: {ends:?}");
+                if te < DT {
+                    // The segment's own end, last, is within the window of an edge a few ulp before it.
+                    let before_end = &ends[..ends.len() - 1];
+                    assert_eq!(ends_at(before_end, d * te, ulps(te)), 1, "{case}");
+                }
+                assert!(ends.len() <= 16, "{case}");
+                let want = expected(d * DT, &[(1, vec![(d * te, 1.0)])]);
+                assert!(miss(&state, &want) <= BOUND, "{case}: miss {}", miss(&state, &want));
+            }
         }
     }
 }
