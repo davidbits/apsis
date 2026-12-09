@@ -1,0 +1,143 @@
+//! Atmospheric density and drag on an Earth orbit (ADR 0027).
+#![allow(unused, clippy::all, clippy::pedantic, missing_docs)]
+
+use crate::ephemeris::Ephemeris;
+use crate::force::{ForceModel, Segment};
+use crate::frame::{FrameId, geodetic};
+use hifitime::{Duration, Epoch};
+use nalgebra::{Vector3, Vector6};
+use serde::{Deserialize, Serialize};
+use crate::space_weather::SpaceWeather;
+use std::sync::Arc;
+
+/// Vallado 4th ed. (2013), Table 8-4, as `tests/data/drag_table.csv`: base km, rho0 kg/m^3, scale height km.
+const TABLE: [(f64, f64, f64); 28] = [
+    (0.0, 1.225, 7.249),
+    (25.0, 3.899e-2, 6.349),
+    (30.0, 1.774e-2, 6.682),
+    (40.0, 3.972e-3, 7.554),
+    (50.0, 1.057e-3, 8.382),
+    (60.0, 3.206e-4, 7.714),
+    (70.0, 8.77e-5, 6.549),
+    (80.0, 1.905e-5, 5.799),
+    (90.0, 3.396e-6, 5.382),
+    (100.0, 5.297e-7, 5.877),
+    (110.0, 9.661e-8, 7.263),
+    (120.0, 2.438e-8, 9.473),
+    (130.0, 8.484e-9, 12.636),
+    (140.0, 3.845e-9, 16.149),
+    (150.0, 2.07e-9, 22.523),
+    (180.0, 5.464e-10, 29.74),
+    (200.0, 2.789e-10, 37.105),
+    (250.0, 7.248e-11, 45.546),
+    (300.0, 2.418e-11, 53.628),
+    (350.0, 9.518e-12, 53.298),
+    (400.0, 3.725e-12, 58.515),
+    (450.0, 1.585e-12, 60.828),
+    (500.0, 6.967e-13, 63.822),
+    (600.0, 1.454e-13, 71.835),
+    (700.0, 3.614e-14, 88.667),
+    (800.0, 1.17e-14, 124.64),
+    (900.0, 5.245e-15, 181.05),
+    (1000.0, 3.019e-15, 268.0),
+];
+
+/// A model of the Earth's atmospheric mass density.
+pub trait Atmosphere: Send + Sync {
+    /// Mass density, kg/m^3, at `itrf93` m from the Earth's centre in ITRF93 axes at `epoch`; NaN if unknown.
+    fn density(&self, itrf93: &Vector3<f64>, epoch: Epoch) -> f64;
+}
+
+/// The static exponential atmosphere of Vallado, *Fundamentals of Astrodynamics and Applications*, 4th ed.
+/// (2013), Table 8-4: 28 bands with bases from 0 to 1000 km, rho = rho0 exp(-(h - h0) / H) with h the height
+/// above the WGS 84 ellipsoid. The band is the last whose base is at or below h: the first continues below
+/// 0 km and the last above 1000 km. The epoch is not used.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Exponential;
+
+impl Atmosphere for Exponential {
+    fn density(&self, itrf93: &Vector3<f64>, _: Epoch) -> f64 {
+        let h = geodetic(itrf93).height / 1e3;
+        let (h0, rho0, scale) = TABLE[TABLE.partition_point(|b| b.0 <= h).saturating_sub(1)];
+        rho0 * (-(h - h0) / scale).exp()
+    }
+}
+
+/// What a spacecraft presents to the atmosphere.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DragArea {
+    /// Drag coefficient Cd, dimensionless, positive.
+    pub coefficient: f64,
+    /// Area facing the flow, m^2, positive.
+    pub area: f64,
+}
+
+/// Drag of an atmosphere that turns with the Earth, without winds: `-1/2 rho Cd A / m |v_rel| v_rel`
+/// with `v_rel = v - w x r`, for a segment centred on the Earth in J2000 axes. The rotation into ITRF93 and w are
+/// those of [`Ephemeris::rotation`] at the time of the call, the mass is [`Segment::mass_at`]. Adds NaN when
+/// the rotation or the density is not available.
+pub struct Drag {
+    atmosphere: Arc<dyn Atmosphere>,
+    ephemeris: Arc<Ephemeris>,
+    /// Cd A, m^2.
+    cd_area: f64,
+}
+
+impl Drag {
+    /// Drag on a spacecraft presenting `area` to `atmosphere`, with the Earth's orientation from `ephemeris`.
+    #[must_use]
+    pub fn new(atmosphere: Arc<dyn Atmosphere>, ephemeris: Arc<Ephemeris>, area: DragArea) -> Self {
+        Self { atmosphere, ephemeris, cd_area: area.coefficient * area.area }
+    }
+}
+
+impl ForceModel for Drag {
+    fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
+        // `Duration::from_seconds` panics on a non-finite `t`, which an adaptive step reaches after a NaN.
+        let epoch = t.is_finite().then(|| s.epoch + Duration::from_seconds(t));
+        let itrf93 = FrameId::EARTH_ITRF93.orientation;
+        let earth = epoch.and_then(|e| Some((e, self.ephemeris.rotation(itrf93, e).ok()?)));
+        *a += earth.map_or(Vector3::repeat(f64::NAN), |(epoch, (rotation, w))| {
+            let (r, v) = (y.fixed_rows::<3>(0), y.fixed_rows::<3>(3));
+            let v_rel = v - w.cross(&r);
+            let rho = self.atmosphere.density(&(rotation * r), epoch);
+            v_rel * (-0.5 * rho * self.cd_area / s.mass_at(t) * v_rel.norm())
+        });
+    }
+}
+
+/// Constant solar and geomagnetic activity (ADR 0029): observed F10.7 of the previous day and its centred
+/// 81-day mean, sfu, and the daily Ap, 0..=400.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Activity {
+    pub f107: f64,
+    pub f107_average: f64,
+    pub ap: f64,
+}
+
+/// Where `Nrlmsise00` takes its activity from.
+#[derive(Clone, Debug)]
+pub enum Weather {
+    /// The same activity at every epoch, with the daily Ap (switch 9 = 1).
+    Constant(Activity),
+    /// `SpaceWeather::drivers` at the epoch, with the ap history (switch 9 = -1); NaN outside its span.
+    Record(Arc<SpaceWeather>),
+}
+
+/// NRLMSISE-00 total mass density with anomalous oxygen (`gtd7d`), ADR 0029.
+pub struct Nrlmsise00 {
+    weather: Weather,
+}
+
+impl Nrlmsise00 {
+    #[must_use]
+    pub fn new(weather: Weather) -> Self {
+        unimplemented!()
+    }
+}
+
+impl Atmosphere for Nrlmsise00 {
+    fn density(&self, itrf93: &Vector3<f64>, epoch: Epoch) -> f64 {
+        unimplemented!()
+    }
+}
