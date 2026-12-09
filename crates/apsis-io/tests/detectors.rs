@@ -6,7 +6,9 @@
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::event::{Eclipse, Shadow};
 use apsis_io::dataset::locate;
-use apsis_io::scenario::{DetectorTerm, Format, SCHEMA, Scenario, ScenarioError, parse};
+use apsis_io::scenario::{
+    DetectorKind, DetectorTerm, Format, SCHEMA, Scenario, ScenarioError, parse,
+};
 use apsis_sim::run::{Detector, Run, StateEvent};
 use apsis_sim::world::WorldState;
 use std::sync::Arc;
@@ -20,15 +22,16 @@ const EPHEMERIS: &str =
 const ADR: &str = "detectors = [{ eclipse = { name = \"umbra\", body = 399, shadow = \"umbra\" } },\n  \
     { eclipse = { name = \"penumbra\", body = 399, shadow = \"penumbra\" } }]";
 // The forces and datasets of geo-pair.toml (GEO_PHYSICS in scenario.rs), then the two entries as `serde_json`
-// prints the derived `Serialize`: field names as in ADR 0024's `DetectorTerm`, variant names as in `Shadow`.
+// prints the derived `Serialize`: field names as in ADR 0026's `DetectorTerm`, variant names as in `DetectorKind`
+// and `Shadow`.
 const TWO_ENTRY_PHYSICS: &str = concat!(
     r#"{"forces":[{"PointMass":{"mu":398600435507022.7}},{"ThirdBody":{"body":10,"gm":1.3271244004127942e+20}},"#,
     r#"{"ThirdBody":{"body":301,"gm":4902800118457.55}}],"datasets":["#,
     r#""c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2","#,
     r#""924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140","#,
     r#""3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"],"#,
-    r#""detectors":[{"name":"umbra","body":399,"shadow":"Umbra"},"#,
-    r#"{"name":"penumbra","body":399,"shadow":"Penumbra"}]}"#
+    r#""detectors":[{"name":"umbra","kind":{"Eclipse":{"body":399,"shadow":"Umbra"}}},"#,
+    r#"{"name":"penumbra","kind":{"Eclipse":{"body":399,"shadow":"Penumbra"}}}]}"#
 );
 
 fn ok(text: &str) -> Scenario {
@@ -120,7 +123,10 @@ fn two_entries_give_ids_0_and_1_per_spacecraft_and_equal_physics_in_both_formats
         s.detectors.iter().map(|l| l.iter().map(|d| d.id).collect()).collect()
     };
     assert_eq!((ids(&toml), ids(&json)), (vec![vec![0, 1]; 2], vec![vec![0, 1]; 2]));
-    let term = |name: &str, shadow| DetectorTerm { name: name.into(), body: 399, shadow };
+    let term = |name: &str, shadow| DetectorTerm {
+        name: name.into(),
+        kind: DetectorKind::Eclipse { body: 399, shadow },
+    };
     let terms = vec![term("umbra", Shadow::Umbra), term("penumbra", Shadow::Penumbra)];
     assert_eq!(toml.physics.detectors, terms);
     assert_eq!(json.physics, toml.physics);
