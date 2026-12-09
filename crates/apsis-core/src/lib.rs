@@ -15,6 +15,7 @@
 //! ```
 
 pub mod access;
+pub mod atmosphere;
 pub mod elements;
 pub mod ephemeris;
 pub mod event;
