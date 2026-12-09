@@ -130,7 +130,6 @@ fn run(forces: &Forces, method: Method, dt: f64) -> (Vec<f64>, CartesianState) {
     finish(propagator(forces, method, dt))
 }
 
-/// `run` of one kick along y with the declared `edges`.
 fn run1(acc: &G, edges: Vec<G>, method: Method, dt: f64) -> (Vec<f64>, CartesianState) {
     run(&vec![kick(1, acc, edges)], method, dt)
 }
@@ -179,8 +178,8 @@ fn a_step_ends_on_a_time_or_state_edge_in_both_directions_and_the_final_state_is
                 let case = format!("d = {d}, edge at {te}, {method:?}");
                 let (ends, state) = run1(&acc, vec![edge.clone()], method, d * DT);
                 assert_eq!(ends_at(&ends, te, tol), 1, "{case}: {ends:?}");
-                let after = ends.iter().filter(|e| d * (*e - te) > tol && d * (*e - te) < MARGIN);
-                assert_eq!(after.count(), 0, "{case}: a step ends within the margin after it");
+                let soon = |e: &f64| d * (e - te) > tol && d * (e - te) < MARGIN;
+                assert!(!ends.iter().any(soon), "{case}: a step ends within the margin after it");
                 assert!(miss(&state, &want) <= BOUND, "{case}: miss {}", miss(&state, &want));
                 if let Method::Rk4 { step } = method {
                     // RK4 goes on from the edge with its configured step.
@@ -201,16 +200,16 @@ fn a_step_ends_on_a_time_or_state_edge_in_both_directions_and_the_final_state_is
 
 #[test]
 fn an_adaptive_step_after_an_edge_is_not_shorter_than_the_margin_and_the_run_does_not_crawl() {
-    // The step after an edge starts on its zero. Cutting at the same edge again would leave a step under
-    // the margin; a restart that grows 10x a step reaches the end of the 876 s that remain within 20 steps.
+    // Cutting at the same edge again would leave a step under the margin; a restart that grows 10x a step
+    // covers the 876 s that remain within 20 steps.
     for d in [1.0, -1.0] {
         for (acc, edge, te, tol) in single_edges(d) {
             for method in &methods(70.0)[1..] {
                 let (ends, _) = run1(&acc, vec![edge.clone()], *method, d * DT);
                 let at = ends.iter().position(|e| (e - te).abs() <= tol).unwrap();
                 let case = format!("d = {d}, edge at {te}, {method:?}: {ends:?}");
-                assert!((ends[at + 1] - ends[at]).abs() >= MARGIN, "{case}");
-                assert!(ends.len() - at <= 20, "{case}");
+                let long_enough = (ends[at + 1] - ends[at]).abs() >= MARGIN;
+                assert!(long_enough && ends.len() - at <= 20, "{case}");
             }
         }
     }
@@ -248,7 +247,6 @@ fn nan_and_zero_at_the_start_cut_nothing() {
                 g(INF, move |t, _| if t.abs() > 1e-9 { f64::NAN } else { late(t) }),
                 3,
             ),
-            // NaN at the start of the first step.
             (
                 "NaN at the start",
                 g(INF, move |t, _| if t.abs() < 1e-9 { f64::NAN } else { late(t) }),
