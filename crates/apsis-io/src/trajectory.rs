@@ -1,16 +1,19 @@
-//! Trajectory export as CSV and fixed-record binary, bit-exact on read-back (ADR 0010).
+//! Trajectory export as CSV and fixed-record binary, bit-exact on read-back (ADR 0010, 0024): each sample
+//! is a spacecraft's orbit and its propellant mass at the sample epoch.
 
 use apsis_core::{frame::FrameId, state::CartesianState};
+use apsis_sim::world::SpacecraftState;
 use hifitime::{Duration, Epoch};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 
 /// The format version both writers write and both readers accept.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 const MAGIC: &[u8; 8] = b"APSISTRJ";
 const CSV_TAG: &str = "# apsis-trajectory";
-const CSV_COLUMNS: [&str; 7] = ["et_ns", "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s"];
-const RECORD: usize = 56;
+const CSV_COLUMNS: [&str; 8] =
+    ["et_ns", "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s", "propellant_kg"];
+const RECORD: usize = 64;
 
 /// Why a trajectory cannot be written or read.
 #[derive(Debug, thiserror::Error)]
@@ -49,34 +52,39 @@ fn checked_et_ns(frame: FrameId, s: &CartesianState) -> Result<i64, TrajectoryEr
         .map_err(|_| TrajectoryError::EpochOutOfRange)
 }
 
-fn sample(frame: FrameId, et_ns: i64, v: [f64; 6]) -> CartesianState {
-    CartesianState {
-        epoch: Epoch::from_et_duration(Duration::from_truncated_nanoseconds(et_ns)),
-        frame,
-        position: [v[0], v[1], v[2]].into(),
-        velocity: [v[3], v[4], v[5]].into(),
+fn sample(frame: FrameId, et_ns: i64, v: [f64; 7]) -> SpacecraftState {
+    SpacecraftState {
+        orbit: CartesianState {
+            epoch: Epoch::from_et_duration(Duration::from_truncated_nanoseconds(et_ns)),
+            frame,
+            position: [v[0], v[1], v[2]].into(),
+            velocity: [v[3], v[4], v[5]].into(),
+        },
+        propellant_mass: v[6],
     }
 }
 
-/// Writes `states`, all in `frame`, as CSV: the `# apsis-trajectory` line, the column line, one row each.
+/// Writes `samples`, whose orbits are all in `frame`, as CSV: the `# apsis-trajectory` line, the column line
+/// (`et_ns,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s,propellant_kg`), one row each.
 pub fn write_csv<'a>(
     mut out: impl Write,
     frame: FrameId,
-    states: impl IntoIterator<Item = &'a CartesianState>,
+    samples: impl IntoIterator<Item = &'a SpacecraftState>,
 ) -> Result<(), TrajectoryError> {
     writeln!(out, "{CSV_TAG} {VERSION} {} {}", frame.centre, frame.orientation)?;
     let mut csv = csv::Writer::from_writer(out);
     csv.write_record(CSV_COLUMNS)?;
-    for s in states {
-        let (p, v) = (s.position, s.velocity);
-        csv.serialize((checked_et_ns(frame, s)?, p.x, p.y, p.z, v.x, v.y, v.z))?;
+    for s in samples {
+        let (p, v) = (s.orbit.position, s.orbit.velocity);
+        let et_ns = checked_et_ns(frame, &s.orbit)?;
+        csv.serialize((et_ns, p.x, p.y, p.z, v.x, v.y, v.z, s.propellant_mass))?;
     }
     csv.flush()?;
     Ok(())
 }
 
 /// Reads a CSV trajectory back, bit for bit.
-pub fn read_csv(input: impl Read) -> Result<Vec<CartesianState>, TrajectoryError> {
+pub fn read_csv(input: impl Read) -> Result<Vec<SpacecraftState>, TrajectoryError> {
     let mut input = BufReader::new(input);
     let mut line = String::new();
     input.read_line(&mut line)?;
@@ -94,26 +102,27 @@ pub fn read_csv(input: impl Read) -> Result<Vec<CartesianState>, TrajectoryError
     csv::Reader::from_reader(input)
         .deserialize()
         .map(|row| {
-            let (ns, x, y, z, vx, vy, vz) = row?;
-            Ok(sample(frame, ns, [x, y, z, vx, vy, vz]))
+            let (ns, x, y, z, vx, vy, vz, m) = row?;
+            Ok(sample(frame, ns, [x, y, z, vx, vy, vz, m]))
         })
         .collect()
 }
 
-/// Writes `states`, all in `frame`, as the 18-byte header and one 56-byte little-endian record each.
+/// Writes `samples`, whose orbits are all in `frame`, as the 18-byte header and one 64-byte little-endian
+/// record each: ET nanoseconds, position, velocity, then propellant at byte 56.
 pub fn write_binary<'a>(
     out: impl Write,
     frame: FrameId,
-    states: impl IntoIterator<Item = &'a CartesianState>,
+    samples: impl IntoIterator<Item = &'a SpacecraftState>,
 ) -> Result<(), TrajectoryError> {
     let mut out = BufWriter::new(out);
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
     out.write_all(&frame.centre.to_le_bytes())?;
     out.write_all(&frame.orientation.to_le_bytes())?;
-    for s in states {
-        out.write_all(&checked_et_ns(frame, s)?.to_le_bytes())?;
-        for x in s.to_vector().iter() {
+    for s in samples {
+        out.write_all(&checked_et_ns(frame, &s.orbit)?.to_le_bytes())?;
+        for x in s.orbit.to_vector().iter().chain([&s.propellant_mass]) {
             out.write_all(&x.to_le_bytes())?;
         }
     }
@@ -121,7 +130,7 @@ pub fn write_binary<'a>(
 }
 
 /// Reads a binary trajectory back, bit for bit.
-pub fn read_binary(input: impl Read) -> Result<Vec<CartesianState>, TrajectoryError> {
+pub fn read_binary(input: impl Read) -> Result<Vec<SpacecraftState>, TrajectoryError> {
     let mut input = BufReader::new(input);
     let mut header = [0; 18];
     input.read_exact(&mut header)?;

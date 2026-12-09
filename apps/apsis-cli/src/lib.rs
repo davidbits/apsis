@@ -8,12 +8,13 @@
 //! # Ok::<(), anyhow::Error>(())
 //! ```
 use anyhow::{Context, bail};
-use apsis_core::{frame::FrameId, state::CartesianState as State};
+use apsis_core::frame::FrameId;
 use apsis_io::scenario::{self, Scenario};
 use apsis_io::trajectory;
 use apsis_sim::clock::ClockMode;
 use apsis_sim::run::Run;
 use apsis_sim::snapshot;
+use apsis_sim::world::SpacecraftState as State;
 use clap::{Parser, Subcommand};
 use std::{ffi::OsString, fs, fs::File, io::Write, path::Path, path::PathBuf, time::Instant};
 
@@ -167,7 +168,7 @@ fn propagate(
             Run::resume(s.plan.clone(), &s.forces, &[], at)?
         }
     };
-    let elapsed = |t: &State| (t.epoch - start.epoch).to_seconds();
+    let elapsed = |t: &State| (t.orbit.epoch - start.epoch).to_seconds();
     let mut due = every.map(|e| (e, next_due(e, tracks[0].last().map_or(0.0, elapsed))));
     let (began, mut origin) = (Instant::now(), None);
     while let Some(sample) = run.next_sample()? {
@@ -175,7 +176,7 @@ fn propagate(
         if let Some(at) = clock.release_at(epoch - *origin.get_or_insert(epoch)) {
             std::thread::sleep(at.saturating_sub(began.elapsed()));
         }
-        tracks.iter_mut().zip(&sample.spacecraft).for_each(|(t, s)| t.push(s.orbit));
+        tracks.iter_mut().zip(&sample.spacecraft).for_each(|(t, s)| t.push(*s));
         let now = (epoch - start.epoch).to_seconds();
         if let Some((e, _)) = due.filter(|&(_, d)| now >= d) {
             write_tracks(out, s, &tracks)?;
@@ -187,9 +188,9 @@ fn propagate(
             due = Some((e, next_due(e, now)));
         }
     }
-    if tracks[0].last().is_some_and(|last| last.epoch < s.plan.end) {
+    if tracks[0].last().is_some_and(|last| last.orbit.epoch < s.plan.end) {
         let last = run.finish()?;
-        tracks.iter_mut().zip(&last.state().spacecraft).for_each(|(t, s)| t.push(s.orbit));
+        tracks.iter_mut().zip(&last.state().spacecraft).for_each(|(t, s)| t.push(*s));
     }
     eprintln!("propagated {} samples in {:?}", tracks[0].len(), began.elapsed());
     Ok(tracks)
@@ -208,8 +209,8 @@ fn run(
     write_tracks(out, &s, &tracks)?;
     write!(stdout, "{} samples", tracks[0].len())?;
     for (name, last) in names(&s).iter().zip(tracks.iter().filter_map(|t| t.last())) {
-        let (y, mo, d, h, mi, sec, ns) = last.epoch.to_gregorian_utc();
-        let (p, v) = (last.position.as_slice(), last.velocity.as_slice());
+        let (y, mo, d, h, mi, sec, ns) = last.orbit.epoch.to_gregorian_utc();
+        let (p, v) = (last.orbit.position.as_slice(), last.orbit.velocity.as_slice());
         let label = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}.{ns:09}Z");
         write!(stdout, "\nfinal {name} {label} position {p:?} velocity {v:?}")?;
     }
@@ -219,9 +220,16 @@ fn run(
 
 /// Whether two states differ in any bit.
 fn differs(a: &State, b: &State) -> bool {
-    let bits =
-        |s: &State| s.position.iter().chain(&s.velocity).map(|x| x.to_bits()).collect::<Vec<_>>();
-    a.epoch != b.epoch || bits(a) != bits(b)
+    let bits = |s: &State| {
+        let o = &s.orbit;
+        o.position
+            .iter()
+            .chain(&o.velocity)
+            .chain([&s.propellant_mass])
+            .map(|x| x.to_bits())
+            .collect::<Vec<_>>()
+    };
+    a.orbit.epoch != b.orbit.epoch || bits(a) != bits(b)
 }
 
 fn replay(
