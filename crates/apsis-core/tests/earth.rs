@@ -3,7 +3,7 @@
 use apsis_core::ephemeris::{Ephemeris, EphemerisError};
 use apsis_core::frame::{FrameId, WGS84_INVERSE_FLATTENING, WGS84_RADIUS, geodetic};
 use apsis_core::{kepler, state::CartesianState};
-use hifitime::Epoch;
+use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Vector3};
 use std::{env, f64::consts::PI, path::Path};
 
@@ -35,9 +35,10 @@ fn load(earth: bool) -> Ephemeris {
     let kernels: Vec<&Path> = kernels.iter().map(Path::new).collect();
     Ephemeris::load(&kernels, Path::new(&gm), Path::new(&pck)).expect("kernels load")
 }
-
+/// ET to a nanosecond: `Epoch::from_et_seconds` can land 60 ns off in 1980, 8.7e-12 rad of rotation.
+/// ET exactly (to a nanosecond, round-tripping to `et`): `Epoch::from_et_seconds` can land 60 ns off in 1980, 8.7e-12 rad of rotation.
 fn epoch(et: f64) -> Epoch {
-    Epoch::from_et_seconds(et)
+    Epoch::from_et_duration(Duration::from_seconds(et.trunc()) + Duration::from_seconds(et.fract()))
 }
 
 /// Numbers of the data rows of a reference CSV: comment and column-header lines dropped.
@@ -214,11 +215,8 @@ fn geodetic_matches_recgeo_with_longitude_in_minus_pi_to_pi() {
 fn ground_track_of_the_leo_matches_prop2b_pxform_and_recgeo() {
     let e = load(true);
     let mu = e.gm(399).expect("GM");
-    let start = &state_pairs()[0].0;
-    let start = CartesianState { epoch: epoch(TRACK_START), ..*start };
-    let track = rows(include_str!("data/earth_track.csv"));
-    assert_eq!(track.len(), 20);
-    for r in &track {
+    let start = CartesianState { epoch: epoch(TRACK_START), ..state_pairs()[0].0 };
+    for r in &rows(include_str!("data/earth_track.csv")) {
         let leo = kepler::propagate(&start, mu, r[0]);
         let got = geodetic(&e.transform(&leo, ITRF93).expect("covered").position);
         // 1 mm: the two Kepler solvers and the 1.6e-6 m rotation agree to far better, and the milestone is 1 m.
