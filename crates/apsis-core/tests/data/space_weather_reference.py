@@ -152,7 +152,7 @@ def outside(text):
     try:
         return "values " + json.dumps(orekit(text))
     except Exception as e:
-        return "exception " + str(e).strip().replace("\n", " ")[:160]
+        return "exception " + str(e).strip().replace("\n", " ")
 
 
 command = "python crates/apsis-core/tests/data/space_weather_reference.py " + " ".join(sys.argv[1:])
