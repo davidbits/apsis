@@ -473,6 +473,11 @@ The lead keeps this file current: update it after every merge.
 - T-0151: the integrator moved from `Plan` into `SpacecraftConfig` (ADR 0031, step 1); `restore` gives each
   track its own; two spacecraft with different integrators in one run equal each alone, bit for bit, also
   after restore; snapshot `VERSION` 7 (version byte, digest and checksum changed, the body the same).
+- T-0145, T-0147, T-0148: `apsis_core::atmosphere::{Activity, Weather, Nrlmsise00}` on `nrlmsise00` =0.2.0:
+  the 17 published cases exact; Orekit at 28 points with constant activity (4.2e-8, the ITRF difference)
+  and 16 on the pinned record (5e-8); validator VALID. No fixture sits on a height where the model steps
+  (160, 200, 240, 250, 300, 320, 450 km: 2.8e-4 at 300 km). Longitude and solar time enter only through
+  sines and cosines, so their range does not matter.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -482,13 +487,12 @@ extended-precision reference on the pinned DE440 kernel.
 
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
-- NRLMSISE-00 (ADR 0029: `nrlmsise00` =0.2.0, a new crate with one author, guarded by the pin and the 17
-  published cases; `space_weather` usable to 2026-10-25, later epochs need constants or a re-pin). Merged:
-  the dataset, the fixtures, the reader. Now T-0145 (test-author): fixtures for the model (published
-  cases, Orekit points with constant activity and on the record). Then `Nrlmsise00` (tests, then model: the
-  first use of the crate owns the root `Cargo.toml`), the scenario keys, a shipped scenario. Not measured
-  yet: a 300 km day against Orekit. Scenario docs to note: observed F10.7 holds flare-contaminated days
-  (2011-03-07: 938.6 sfu), used as they are, as Orekit does.
+- NRLMSISE-00 (ADR 0029): the library is merged (dataset, reader, model). Left: the scenario keys
+  (`{ drag = { model = "nrlmsise00" } }`, constants, the `space_weather` digest; after T-0153 on
+  `scenario.rs`), a shipped scenario, the 300 km day against Orekit (with the milestone arc). Scenario docs
+  to note: observed F10.7 holds flare-contaminated days (2011-03-07: 938.6 sfu), used as they are; the
+  record is usable to 2026-10-25, later epochs need constants or a re-pin; the crate is new with one author,
+  guarded by the pin and the 17 published cases.
 - Fidelity profiles (ADR 0031, T-0144, merged): profiles are defined in the file (`profiles = [{ name,
   forces, integrator }]`), the top-level pair is `default`, a spacecraft's `profile` selects one; no
   built-in names; the integrator moves from `Plan` into `SpacecraftConfig`; `Physics::forces` becomes one
