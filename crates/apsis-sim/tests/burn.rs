@@ -349,3 +349,75 @@ fn finish_after_the_last_sample_gives_the_world_finish_alone_gives_for_a_burn_cu
         epsilon = TWO_ULP
     );
 }
+
+/// Burn 1 (600.5 s to 900.5 s) with the impulse at 800.5 s, then burn 2 from 910.5 s at exactly 0.125 kg/s
+/// (as in the depletion test) for 2000 s: it depletes the tank. Samples 11 to 15 (660 s to 900 s) fall in burn 1,
+/// 16 (960 s) on in burn 2. Burn 1 leaves 200 - 0.1370624 * 300 = 158.88128 kg, so burn 2 stops
+/// at 910.5 + 158.88128 / 0.125 = 910.5 + 1271.05023 = 2181.55023 s.
+fn two_burns() -> (Vec<Event>, FiniteBurn) {
+    let force = [0.0, 0.125 * 300.0 * G0, 0.0].into();
+    let b2 =
+        FiniteBurn { thrust: Thrust { force, isp: 300.0, axes: Axes::Rtn }, ..burn(910.5, 2000.0) };
+    let (mut events, _) = burn_and_impulse();
+    events.push(burn_on(0, b2));
+    (events, b2)
+}
+
+fn left() -> f64 {
+    PROP - mdot() * 300.0
+}
+
+#[test]
+fn a_burn_after_samples_in_an_earlier_one_stops_by_the_propellant_it_left_and_samples_follow() {
+    let (events, b2) = two_burns();
+    let f = forces(1);
+    let mut run =
+        Run::new(plan(&[orbit(LEO)], DRY, PROP, 3000.0, events.clone()), &f, &[]).expect("valid");
+    (0..17).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
+    let stop = run.checkpoint().spacecraft[0].burn_stop.expect("burn 2 is active");
+    // The stop is the truncation to the ns below; 2 ns also covers the last bit of mdot. A stop from another
+    // propellant is off by: the last sample's 158.95 kg (sample 15, 900 s), 0.0685 kg more, 0.548 s; the plan's 200 kg,
+    // 328.95 s; a segment-end update from the sample 15 value, 109.1 s; from 200 kg, 219.3 s.
+    let want = b2.start + (left() / 0.125 * 1e9).floor() * Unit::Nanosecond;
+    assert!((stop - want).to_seconds().abs() < 2e-9, "{} s", (stop - want).to_seconds());
+    // Samples 16 to 36 (to 2160 s) are on burn 2's line, 37 (2220 s) to 50 (3000 s) and the final world are 0.0.
+    let run = run_one(events, 3000.0, PROP);
+    for w in &run[16..] {
+        let dt = (w.spacecraft[0].orbit.epoch - b2.start).to_seconds();
+        if dt < left() / 0.125 {
+            assert!(w.spacecraft[0].propellant_mass > 0.0, "{dt} s");
+            assert_on_line(w, &b2, (left(), 0.125));
+        } else {
+            assert_eq!(w.spacecraft[0].propellant_mass.to_bits(), 0, "{dt} s");
+        }
+    }
+}
+
+#[test]
+fn finish_alone_and_after_every_sample_give_the_same_final_world_over_two_burns() {
+    let (events, _) = two_burns();
+    let f = forces(1);
+    let new = || {
+        Run::new(plan(&[orbit(LEO)], DRY, PROP, 3000.0, events.clone()), &f, &[]).expect("valid")
+    };
+    let alone = new().finish().expect("propagates").state().clone();
+    let mut run = new();
+    while run.next_sample().expect("propagates").is_some() {}
+    let sampled = run.finish().expect("propagates").state().clone();
+    assert_eq!(bits(from_ref(&sampled), 0), bits(from_ref(&alone), 0));
+}
+
+#[test]
+fn the_second_burn_accelerates_at_its_thrust_over_the_mass_burn_one_left() {
+    let (b1, i) = (burn(600.5, 300.0), burn_and_impulse().1);
+    let (events, b2) = two_burns();
+    let run = run_one(events, 3000.0, PROP);
+    // Reference: the state at 910.5 s chained through `propagate`, then 49.5 s of thrust at m = 800 + 158.88128 kg.
+    // A mass of 800 + 200 kg or of 800 + 158.95 kg (sample 15) changes the 18.98 m/s gained by 4.1 % = 0.78 m/s or
+    // 7.1e-5 = 1.4e-3 m/s, far above the 1e-6 m/s of `near` (and 1e-4 m for position).
+    let (start, _) = chain(&b1, Some(i), b2.start);
+    let reference =
+        propagate(&start, DRY + left(), Some(b2.thrust), &forces(1)[0], &integrator(), 49.5);
+    let want = State { epoch: at(960.0), ..reference.expect("valid arc") };
+    assert!(near(&run[16].spacecraft[0].orbit, &want));
+}
