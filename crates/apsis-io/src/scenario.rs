@@ -21,6 +21,7 @@ use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, W
 use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::ops::Range;
 use std::{fs, io, io::BufReader, path::Path, path::PathBuf, sync::Arc};
 
 /// The only schema version this build reads.
@@ -241,6 +242,19 @@ struct AccessSpec {
     station: String,
 }
 
+/// Exactly two items: the array types of serde ignore a third.
+#[derive(Deserialize)]
+#[serde(try_from = "Vec<T>")]
+struct Pair<T>(T, T);
+
+impl<T> TryFrom<Vec<T>> for Pair<T> {
+    type Error = &'static str;
+    fn try_from(v: Vec<T>) -> Result<Self, Self::Error> {
+        let [a, b]: [T; 2] = v.try_into().map_err(|_| "expected two items")?;
+        Ok(Self(a, b))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StationSpec {
@@ -248,7 +262,9 @@ struct StationSpec {
     latitude_deg: f64,
     longitude_deg: f64,
     height_m: f64,
-    min_elevation_deg: f64,
+    min_elevation_deg: Option<f64>,
+    mask_deg: Option<Vec<Pair<f64>>>,
+    availability_utc: Option<Vec<Pair<String>>>,
 }
 
 #[derive(Deserialize)]
@@ -747,14 +763,59 @@ fn stations(f: &File) -> Res<Vec<(&String, Station)>> {
         check((-90.0..=90.0).contains(&lat), key("latitude_deg"), "must be in [-90, 90]")?;
         check((-180.0..=180.0).contains(&lon), key("longitude_deg"), "must be in [-180, 180]")?;
         check(s.height_m.is_finite(), key("height_m"), "must be finite")?;
-        let mask = s.min_elevation_deg;
-        check(mask.abs() < 90.0, key("min_elevation_deg"), "must be in (-90, 90)")?;
+        let mask = match (s.min_elevation_deg, &s.mask_deg) {
+            (Some(e), None) => {
+                check(e.abs() < 90.0, key("min_elevation_deg"), "must be in (-90, 90)")?;
+                vec![(0.0, e.to_radians())]
+            }
+            (None, Some(points)) => mask(points, &key("mask_deg"))?,
+            _ => {
+                let reason = "give one of min_elevation_deg and mask_deg";
+                return Err(invalid(key("min_elevation_deg"), reason));
+            }
+        };
+        let availability = (s.availability_utc.as_ref())
+            .map(|w| windows(w, &key("availability_utc")))
+            .transpose()?;
         let (latitude, longitude) = (lat.to_radians(), lon.to_radians());
         let location = Geodetic { latitude, longitude, height: s.height_m };
-        out.push((
-            &s.name,
-            Station { location, mask: vec![(0.0, mask.to_radians())], availability: None },
-        ));
+        out.push((&s.name, Station { location, mask, availability }));
+    }
+    Ok(out)
+}
+
+/// A station's mask in radians: azimuth strictly increasing in [0, 360) deg, elevation in (-90, 90) deg.
+fn mask(points: &[Pair<f64>], key: &str) -> Res<Vec<(f64, f64)>> {
+    check(!points.is_empty(), key, "must not be empty")?;
+    let mut previous = -1.0;
+    let mut out = vec![];
+    for (j, &Pair(az, el)) in points.iter().enumerate() {
+        let key = format!("{key}[{j}]");
+        check(
+            (0.0..360.0).contains(&az) && az > previous,
+            &key,
+            "azimuth must be in [0, 360) and increase",
+        )?;
+        check(el.abs() < 90.0, key, "elevation must be in (-90, 90)")?;
+        previous = az;
+        out.push((az.to_radians(), el.to_radians()));
+    }
+    Ok(out)
+}
+
+/// A station's availability windows, ordered and apart.
+fn windows(list: &[Pair<String>], key: &str) -> Res<Vec<Range<Epoch>>> {
+    let mut out: Vec<Range<Epoch>> = vec![];
+    for (j, Pair(a, b)) in list.iter().enumerate() {
+        let key = format!("{key}[{j}]");
+        let (start, end) = (utc(key.clone(), a)?, utc(key.clone(), b)?);
+        check(start < end, &key, "end must be after start")?;
+        check(
+            out.last().is_none_or(|w| w.end < start),
+            key,
+            "must start after the previous window ends",
+        )?;
+        out.push(start..end);
     }
     Ok(out)
 }
