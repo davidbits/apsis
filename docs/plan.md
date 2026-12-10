@@ -511,6 +511,12 @@ The lead keeps this file current: update it after every merge.
   pressure (3.6 cm of a 104 m effect), drag at 300 km (0.32 m of 140 km) and everything through the 2024-05
   storm (10.4 m of 447 km) at rtol 1e-12; tolerances 0.1, 1 and 30 m, the last two being Apsis's own error
   across density jumps, to be tightened by ADR 0034's edges. Validator VALID.
+- T-0161: `Ephemeris::covers(body, start, end)`: a central, third or eclipse body whose kernels leave a gap
+  inside the run is refused at validation (ADR 0032's rule), conservatively; centres are followed, a cycle
+  of centres is not covered. Fixtures `minor_bodies_{gap,cycle}.bsp`.
+- T-0164 (the user's): no host paths in fixture headers, generators (placeholders after path options) or
+  ADRs (`<scratch>/`).
+- T-0165 (the user's request): `README.md`.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -522,10 +528,15 @@ extended-precision reference on the pinned DE440 kernel.
   record's 3-hour slots, UTC midnight, seven heights (160 to 450 km), the antimeridian (the reference's
   truncated constants: estimated 1e-5, not measured); `Jump`, `Atmosphere::jumps`; snapshot `VERSION` 11.
   Why: at 1e-12 the arcs were 0.32 m (300 km, 1 day) and 10.4 m (storm, 3 days) off Orekit, 0.03 and 0.09 m
-  at 1e-14. In flight: T-0162 (tests), then T-0163 (numerics-engineer). Then tighten `orekit_arc.rs` (drag
-  0.1 m, all 0.3 m, self-convergence). T-0162 also measures `Exponential`'s self-convergence (its bands
-  jump too; no edges by the ADR): decide from the numbers.
-- In flight: T-0161 (implementer): `Ephemeris::covers`, a body with a kernel gap inside the run refused.
+  at 1e-14. T-0163 built the edges and reported `BLOCKED`: ending a step on a jump leaves DOP853's last
+  stage and the next first derivative on the far side, accepted unseen (dv = b12 h |da|; 4.5 cm at 1e-12
+  over 6 h; `/home/davidyoung/claude-scratch/apsis-T-0163/measured.txt`). Lead decision: `propagator.rs`
+  ends the step on the near side and restarts on the far side (amends ADR 0028; all edges, shadows
+  included); a prototype for time jumps gave under 2 mm. In flight: T-0162 reopened (test 4 within 0.01 m
+  at each tolerance; a mechanism test in `edges.rs`), then T-0163 resumes (agent ids are in the session;
+  a fresh session re-dispatches both from the contracts). Then tighten `orekit_arc.rs` (drag 0.1 m, all
+  0.3 m). `Exponential` (bands jump too): 3 to 6 mm at 1e-11 to 1e-13, not converging; no edges for now,
+  decide after NRLMSISE-00's result.
 - Tooling: the Stop hook ran its own verify beside a worker's cargo run in one worktree (shared
   `target/tmp`, "a file changed"); fixed in `.claude/hooks/stop.py` (it skips while a cargo run is live).
 - Open: Apsis's density against Orekit's at single rows of the arcs differs by up to 6e-6 (rms 1.2e-6; mean
