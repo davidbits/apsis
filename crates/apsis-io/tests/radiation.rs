@@ -395,6 +395,9 @@ fn drag_and_solar_radiation_together_equal_the_hand_built_run_bit_for_bit() {
         ]
     });
     assert_eq!(run, hand);
-    assert_eq!(s.physics.forces[0][1], ForceTerm::Drag { model: AtmosphereModel::Exponential });
+    assert_eq!(
+        s.physics.forces[0][1],
+        ForceTerm::Drag { model: AtmosphereModel::Exponential, activity: None }
+    );
     assert_eq!(s.physics.forces[0][2], ForceTerm::SolarRadiation);
 }

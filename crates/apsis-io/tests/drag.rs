@@ -124,7 +124,7 @@ fn the_adr_example_parses_in_toml_and_json_to_the_expected_physics_and_spacecraf
     let forces = vec![
         ForceTerm::PointMass { mu },
         ForceTerm::GravityField { degree: 70, order: 70, gm: EGM_GM, radius: EGM_RADIUS },
-        ForceTerm::Drag { model: AtmosphereModel::Exponential },
+        ForceTerm::Drag { model: AtmosphereModel::Exponential, activity: None },
     ];
     assert_eq!(toml.physics.forces, [forces]);
     assert_eq!(toml.forces.iter().map(Vec::len).collect::<Vec<_>>(), [3]);
@@ -142,17 +142,23 @@ fn the_adr_example_parses_in_toml_and_json_to_the_expected_physics_and_spacecraf
 fn drag_keeps_its_place_in_the_list_needs_no_point_mass_and_pins_its_serialised_term() {
     let s = ok(&one(&format!("[\"point_mass\", {DRAG}, {{ third_body = 301 }}]")));
     let want = format!(
-        r#"[[{{"PointMass":{{"mu":{EARTH_GM}}}}},{{"Drag":{{"model":"exponential"}}}},{{"ThirdBody":{{"body":301,"gm":{MOON_GM}}}}}]]"#
+        r#"[[{{"PointMass":{{"mu":{EARTH_GM}}}}},{{"Drag":{{"model":"exponential","activity":null}}}},{{"ThirdBody":{{"body":301,"gm":{MOON_GM}}}}}]]"#
     );
     assert_eq!(serde_json::to_string(&s.physics.forces).unwrap(), want);
     let mu = ephemeris().gm(399).unwrap();
     let first = ok(&one(&format!("[{DRAG}, \"point_mass\"]")));
     assert_eq!(
         first.physics.forces,
-        [[ForceTerm::Drag { model: AtmosphereModel::Exponential }, ForceTerm::PointMass { mu }]]
+        [[
+            ForceTerm::Drag { model: AtmosphereModel::Exponential, activity: None },
+            ForceTerm::PointMass { mu }
+        ]]
     );
     let alone = ok(&one(&format!("[{DRAG}]")));
-    assert_eq!(alone.physics.forces, [[ForceTerm::Drag { model: AtmosphereModel::Exponential }]]);
+    assert_eq!(
+        alone.physics.forces,
+        [[ForceTerm::Drag { model: AtmosphereModel::Exponential, activity: None }]]
+    );
     assert_eq!(alone.forces.iter().map(Vec::len).collect::<Vec<_>>(), [1]);
 }
 

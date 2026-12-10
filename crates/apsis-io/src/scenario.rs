@@ -3,7 +3,9 @@
 
 use crate::dataset::{self, DatasetError};
 use apsis_core::access::{Access, Station};
-use apsis_core::atmosphere::{Atmosphere, Drag, DragArea, Exponential};
+use apsis_core::atmosphere::{
+    Activity, Atmosphere, Drag, DragArea, Exponential, Nrlmsise00, Weather,
+};
 use apsis_core::elements::{KeplerianElements, to_cartesian};
 use apsis_core::ephemeris::{Ephemeris, EphemerisError};
 use apsis_core::event::{Eclipse, Shadow};
@@ -13,8 +15,9 @@ use apsis_core::gravity::{GravityError, GravityField, Harmonics};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{EventFunction, Integrator, Method, Propagator};
 use apsis_core::radiation::{RadiationArea, SolarRadiation};
+use apsis_core::space_weather::{SpaceWeather, SpaceWeatherError};
 use apsis_core::state::CartesianState;
-use apsis_core::time::{TimeError, parse_utc};
+use apsis_core::time::{TimeError, format_utc, parse_utc};
 use apsis_sim::run::{Detector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
@@ -60,7 +63,8 @@ pub struct Physics {
     /// Each spacecraft's resolved force list, in order: `forces[i]` is `SpacecraftId(i)`'s (ADR 0031).
     pub forces: Vec<Vec<ForceTerm>>,
     /// Manifest SHA-256 of each `ephemeris` kernel in file order, then of `gm`, then of `pck`, then of the
-    /// gravity field's dataset when any spacecraft's list has a `gravity_field`; empty without an `ephemeris` table.
+    /// gravity field's dataset when any spacecraft's list has a `gravity_field`, then of `space_weather` when
+    /// any list has the record (ADR 0029); empty without an `ephemeris` table.
     pub datasets: Vec<String>,
     /// The file's `detectors`, in order; empty without the key.
     pub detectors: Vec<DetectorTerm>,
@@ -120,6 +124,8 @@ pub enum ForceTerm {
     Drag {
         /// The density model.
         model: AtmosphereModel,
+        /// The constant activity of `nrlmsise00`; `None` for `exponential` and for the record.
+        activity: Option<Activity>,
     },
     /// Solar radiation pressure on every spacecraft, each with its own `SpacecraftConfig::radiation`
     /// (ADR 0028).
@@ -132,6 +138,8 @@ pub enum ForceTerm {
 pub enum AtmosphereModel {
     /// `apsis_core::atmosphere::Exponential`.
     Exponential,
+    /// `apsis_core::atmosphere::Nrlmsise00` (ADR 0029).
+    Nrlmsise00,
 }
 
 /// Why a scenario cannot be loaded.
@@ -179,6 +187,21 @@ pub enum ScenarioError {
     /// A dataset `dataset::locate` refuses: unknown, missing from the cache or mismatched.
     #[error(transparent)]
     Dataset(#[from] DatasetError),
+    /// A run the space-weather record does not cover (ADR 0029).
+    #[error(
+        "{key}: the space-weather record covers {from} to {to} (end excluded); give f107, f107_average and ap to run outside it"
+    )]
+    WeatherSpan {
+        /// The drag force, for example `forces[1].drag`.
+        key: String,
+        /// UTC text of the first epoch covered.
+        from: String,
+        /// UTC text of the first epoch past the record.
+        to: String,
+    },
+    /// The `space_weather` dataset does not read.
+    #[error(transparent)]
+    SpaceWeather(#[from] SpaceWeatherError),
     /// The kernels the file names do not load.
     #[error(transparent)]
     Ephemeris(#[from] EphemerisError),
@@ -242,7 +265,7 @@ enum Force {
     PointMass,
     ThirdBody(i32),
     GravityField { degree: usize, order: Option<usize> },
-    Drag { model: AtmosphereModel },
+    Drag { model: AtmosphereModel, f107: Option<f64>, f107_average: Option<f64>, ap: Option<f64> },
     SolarRadiation,
 }
 
@@ -644,7 +667,69 @@ fn drag_areas(
     };
     let make = |coefficient, area| DragArea { coefficient, area };
     let words = ("repeats the drag", "needs a drag force");
-    areas(p, users, words, |x| matches!(x, Force::Drag { .. }), keys, make, on_force)
+    areas(p, users, words, is_drag, keys, make, on_force)
+}
+
+fn is_drag(x: &Force) -> bool {
+    matches!(x, Force::Drag { .. })
+}
+
+type Air = (Arc<dyn Atmosphere>, Option<Activity>);
+
+const NEEDS: [&str; 3] = [
+    "needs f107: give f107, f107_average and ap, or none",
+    "needs f107_average: give f107, f107_average and ap, or none",
+    "needs ap: give f107, f107_average and ap, or none",
+];
+
+fn read_record() -> Res<Arc<SpaceWeather>> {
+    let file = fs::File::open(dataset::locate("space_weather")?).map_err(SpaceWeatherError::Io)?;
+    Ok(Arc::new(SpaceWeather::read_cssi(BufReader::new(file))?))
+}
+
+/// The profile's drag atmosphere and, for constants, their activity (ADR 0029); the record is read once
+/// into `record` for every profile.
+fn air(
+    p: &Profile,
+    record: &mut Option<Arc<SpaceWeather>>,
+    (start, end): (Epoch, Epoch),
+) -> Res<Option<Air>> {
+    let found = only(p, is_drag, "repeats the drag")?;
+    let Some((i, &Force::Drag { model, f107, f107_average, ap })) = found else { return Ok(None) };
+    let key = format!("{}forces[{i}].drag", p.at);
+    if model == AtmosphereModel::Exponential {
+        let given = [("f107", f107), ("f107_average", f107_average), ("ap", ap)];
+        if let Some((name, _)) = given.iter().find(|g| g.1.is_some()) {
+            return Err(invalid(format!("{key}.{name}"), "needs model nrlmsise00"));
+        }
+        return Ok(Some((Arc::new(Exponential), None)));
+    }
+    let (weather, activity) = match (f107, f107_average, ap) {
+        (None, None, None) => {
+            let r = match record.clone() {
+                Some(r) => r,
+                None => Arc::clone(record.insert(read_record()?)),
+            };
+            let (from, to) = r.span();
+            if ![start, end].iter().all(|e| (from..to).contains(e)) {
+                let (from, to) = (format_utc(from), format_utc(to));
+                return Err(ScenarioError::WeatherSpan { key, from, to });
+            }
+            (Weather::Record(r), None)
+        }
+        (Some(f107), Some(f107_average), Some(ap)) => {
+            let flux = "must be finite and positive";
+            check(positive(f107), format!("{key}.f107"), flux)?;
+            check(positive(f107_average), format!("{key}.f107_average"), flux)?;
+            check((0.0..=400.0).contains(&ap), format!("{key}.ap"), "must be in 0..=400")?;
+            let a = Activity { f107, f107_average, ap };
+            (Weather::Constant(a), Some(a))
+        }
+        (None, ..) => return Err(invalid(key, NEEDS[0])),
+        (_, None, _) => return Err(invalid(key, NEEDS[1])),
+        _ => return Err(invalid(key, NEEDS[2])),
+    };
+    Ok(Some((Arc::new(Nrlmsise00::new(weather)), activity)))
 }
 
 fn radiation_areas(
@@ -685,18 +770,19 @@ fn build(
     mu: Option<f64>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
-    (drags, radiations): (&[DragArea], &[RadiationArea]),
+    (drags, radiations, air): (&[DragArea], &[RadiationArea], Option<Air>),
 ) -> Res<Models> {
     let field = harmonics(p, ephemeris, frame, (start, end))?;
     let model = |n: usize, i, force| -> Res<(Box<dyn ForceModel>, ForceTerm)> {
         let key = format!("{}forces[{i}]", p.at);
         Ok(match (force, &ephemeris, &field) {
-            (Force::Drag { model }, Some(e), _) => {
-                let AtmosphereModel::Exponential = model;
-                let atmosphere: Arc<dyn Atmosphere> = Arc::new(Exponential);
+            (Force::Drag { model, .. }, Some(e), _) => {
+                let (atmosphere, activity) =
+                    air.clone().ok_or_else(|| invalid(key, "has no air"))?;
                 let unit = DragArea { coefficient: 1.0, area: 1.0 };
                 let area = drags.get(n).copied().unwrap_or(unit);
-                (Box::new(Drag::new(atmosphere, Arc::clone(e), area)), ForceTerm::Drag { model })
+                let drag = Drag::new(atmosphere, Arc::clone(e), area);
+                (Box::new(drag), ForceTerm::Drag { model, activity })
             }
             (Force::SolarRadiation, Some(e), _) => {
                 let unit = RadiationArea { coefficient: 1.0, area: 1.0 };
@@ -855,13 +941,15 @@ fn windows(list: &[Pair<String>], key: &str) -> Res<Vec<Range<Epoch>>> {
     Ok(out)
 }
 
-fn datasets(f: &File, field: bool) -> Vec<String> {
+fn datasets(f: &File, field: bool, record: bool) -> Vec<String> {
     let manifest = dataset::manifest();
     let field = field.then_some("egm2008");
+    let record = record.then_some("space_weather");
     (f.ephemeris.iter())
         .flat_map(|e| e.kernels.iter().chain([&e.gm, &e.pck]))
         .map(String::as_str)
         .chain(field)
+        .chain(record)
         .map(|name| manifest[name].sha256.clone())
         .collect()
 }
@@ -885,12 +973,14 @@ fn models(
     let mut forces: Vec<Vec<Box<dyn ForceModel>>> = f.spacecraft.iter().map(|_| vec![]).collect();
     let mut area = vec![(None, None); forces.len()];
     let mut terms = vec![];
+    let mut record = None;
     for (k, p) in profiles.iter().enumerate() {
         let users: Vec<_> = f.spacecraft.iter().enumerate().filter(|(n, _)| of[*n] == k).collect();
+        let air = air(p, &mut record, span)?;
         let drags = drag_areas(p, &users, ephemeris, frame, span)?;
         let radiations = radiation_areas(p, &users, ephemeris, frame, span)?;
         let (lists, profile_terms) =
-            build(p, users.len(), ephemeris, mu, frame, span, (&drags, &radiations))?;
+            build(p, users.len(), ephemeris, mu, frame, span, (&drags, &radiations, air))?;
         for ((j, &(n, _)), list) in users.iter().enumerate().zip(lists) {
             area[n] = (drags.get(j).copied(), radiations.get(j).copied());
             forces[n] = list;
@@ -923,7 +1013,7 @@ fn resolve(f: &File, frame: FrameId) -> Res<(Vec<Profile>, Vec<usize>)> {
             names.iter().position(|&x| x == name).ok_or_else(|| invalid(at, "names no profile"))
         })
         .collect::<Res<Vec<_>>>()?;
-    let own_check = |x| is_field(x) || matches!(x, Force::Drag { .. } | Force::SolarRadiation);
+    let own_check = |x| is_field(x) || is_drag(x) || *x == Force::SolarRadiation;
     for p in &profiles {
         let repeated =
             p.forces.iter().enumerate().any(|(i, x)| !own_check(x) && p.forces[..i].contains(x));
@@ -962,7 +1052,9 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let (forces, area, terms) = models(&f, (&profiles, &of), ephemeris.as_ref(), mu, frame, span)?;
     let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, span)?;
     let field = of.iter().any(|&k| profiles[k].forces.iter().any(is_field));
-    let datasets = datasets(&f, field);
+    let record = ForceTerm::Drag { model: AtmosphereModel::Nrlmsise00, activity: None };
+    let record = of.iter().any(|&k| terms[k].contains(&record));
+    let datasets = datasets(&f, field, record);
     let integrators: Vec<_> = profiles.iter().map(|p| p.integrator.parts()).collect();
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
     for (n, s) in f.spacecraft.into_iter().enumerate() {
