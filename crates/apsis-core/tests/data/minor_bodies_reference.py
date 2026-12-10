@@ -8,7 +8,7 @@ Kernels come from the pinned dataset cache (ADR 0007). The SPKs are body 2999001
 frame 17; degree 3 Lagrange, 1000 s step over 6 states of a circular 1.5e8 km orbit), spkw13 (type 13, J2000) and spkw15 (type 15, J2000;
 conic with J2 precession, in the J2000 equatorial plane, e = 0.1, periapsis 1.35e8 km at ET 0, j2 = 0); the script checks their SHA-256.
 The gap file is three spkw13 segments of the type 13 epochs, offset 0, 28000 and 35000 s: ET [0, 7000], a 21000 s hole, then [28000, 35000] and [35000, 42000], which join at 35000 s.
-The cycle file is two type 13 segments over ET [0, 7000], bodies 2999002 and 2999003 each about the other,. CSPICE refuses a body about itself (BODYANDCENTERSAME).
+The cycle file is two type 13 segments over ET [0, 7000], bodies 2999002 and 2999003 each about the other. CSPICE refuses a body about itself (BODYANDCENTERSAME).
   minor_bodies_ecliptic.bsp  937d5ec3d36450301b5ddcc20778bbdb7a850dd8c73cc299dd3f850c558bf98b
   minor_bodies_type13.bsp    1a0d7317ea40ad25b2a58d13239ce06e2d6858cca7e402d14e98a91d60e16fe7
   minor_bodies_type15.bsp    49a5b9e354350c57d3f5706bc977d333b438a5c73f17181a22a4425b2d26d071

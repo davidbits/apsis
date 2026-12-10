@@ -147,17 +147,28 @@ fn covers_a_body_over_its_segments_and_not_across_a_hole_or_past_the_ends() {
     ] {
         assert_eq!(ephemeris.covers(2999001, et(a), et(b)), want, "[{a}, {b}]");
     }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn covers_refuses_a_body_whose_centre_has_no_segments() {
     let orphan = load(&[SPK_GAP]).expect("loads");
     assert!(!orphan.covers(2999001, et(100.0), et(6900.0)), "the Sun is in no kernel");
 }
 
 #[test]
 #[ignore = "dataset: mar099s"]
-fn covers_a_planetary_body_inside_its_span_and_not_past_it_and_the_barycentre_always() {
+fn covers_a_planetary_body_inside_its_span_and_not_past_it() {
     let ephemeris = ephemeris();
     let (inside, past) = (et(1.0e9), Epoch::from_et_seconds(2.0e9));
     assert!(ephemeris.covers(401, inside, inside + hifitime::Unit::Day));
     assert!(!ephemeris.covers(401, inside, past));
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn covers_the_barycentre_always() {
+    let ephemeris = load(&[&var("DE440S")]).expect("loads");
     assert!(ephemeris.covers(0, et(-1.0e12), et(1.0e12)));
 }
 
