@@ -532,9 +532,18 @@ extended-precision reference on the pinned DE440 kernel.
   stage and the next first derivative on the far side, accepted unseen (dv = b12 h |da|; 4.5 cm at 1e-12
   over 6 h; `/home/davidyoung/claude-scratch/apsis-T-0163/measured.txt`). Lead decision: `propagator.rs`
   ends the step on the near side and restarts on the far side (amends ADR 0028; all edges, shadows
-  included); a prototype for time jumps gave under 2 mm. In flight: T-0162 reopened (test 4 within 0.01 m
-  at each tolerance; a mechanism test in `edges.rs`), then T-0163 resumes (agent ids are in the session;
-  a fresh session re-dispatches both from the contracts). Then tighten `orekit_arc.rs` (drag 0.1 m, all
+  included). Built on `task/T-0163` (stacked on `task/T-0162`, tests approved): orekit_arc at 1e-12 is
+  drag 0.035 m, all 0.043 m (reproduced by the validator); test 4 within 2.5 mm at each tolerance.
+  Validation INVALID on three findings (`/home/davidyoung/claude-scratch/apsis-T-0163-val/findings.txt`);
+  lead decisions are in `tasks/T-0163.toml`: (1) an edge zero over an interval hung `step()`: fixed, test
+  in `edges.rs`; (2) state edges keep b12 h |da| because a stage picks its side from its predicted state
+  (2e-8 m/s per 300 km crossing, millimetres over 6 h): accepted, documented in ADRs 0028 and 0034, not
+  fixed; decide a follow-up from the worker's answer on what a fix takes; (3) edges 1 us to 1 ms ahead
+  of a step start: closed. **Paused here at the user's request**: the worker was on its mutants run, then
+  verify. To continue: get its report (or re-run `cargo xtask mutants` and `verify` in worktree
+  `agent-ae674acb16512bc25`), then reviewer and numerics-validator again on T-0163, then
+  `cargo xtask merge T-0163`.
+  Then tighten `orekit_arc.rs` (drag 0.1 m, all
   0.3 m). `Exponential` (bands jump too): 3 to 6 mm at 1e-11 to 1e-13, not converging; no edges for now,
   decide after NRLMSISE-00's result.
 - Tooling: the Stop hook ran its own verify beside a worker's cargo run in one worktree (shared
