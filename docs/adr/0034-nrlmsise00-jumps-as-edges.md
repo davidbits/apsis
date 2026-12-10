@@ -36,9 +36,9 @@ plus two `utc_day`s. Restarts: a discarded step and up to three bisections of ab
 `max_check` need not follow the dwell: a pass beyond a height under 60 s is under 18 m deep (h'' = 0.040 m/s^2, 298 to
 313 km twice a revolution); its two jumps go unseen, at most jump x drag x 60 s (2.7e-7 m/s at 300 km), once.
 
-**Determinism and snapshot.** Edges are pure functions of (segment, t, y), built from the model and weather already in
-the plan (`ForceTerm::Drag { model, activity }`): `Checkpoint`, the plan digest and snapshot `VERSION` 10 stay, as in
-ADR 0028. A restore rebuilds the edges and continues bit for bit; an older snapshot continues with edges.
+**Determinism and snapshot.** Edges are pure in (segment, t, y), from the plan's `ForceTerm::Drag { model, activity }`:
+`Checkpoint`, the plan digest stay; a restore continues bit for bit. Snapshot `VERSION` is main's plus one at merge: an
+older snapshot would resume with steps its run never took, and earlier stepping changes refused older snapshots too.
 
 **Tests.** `apsis-core/tests/drag_edges.rs` (data): `jumps` of both weathers and `Exponential`; a 300 km day on the
 record and on constants, ends off slots: no edge root over `EDGE_MARGIN` inside an accepted step, a step ending on each
