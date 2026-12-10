@@ -21,8 +21,6 @@ use std::{env, fs::File, io::BufReader, path::Path, sync::Arc, sync::LazyLock};
 const MARGIN: f64 = 1e-3;
 const SPAN: f64 = 6.0 * 3600.0;
 const MASS: f64 = 500.0;
-/// The header's activity of `orekit_arc_drag.csv`: F10.7 and its mean 150, every ap 15.
-const ACTIVITY: Activity = Activity { f107: 150.0, f107_average: 150.0, ap: 15.0 };
 const HEIGHT: f64 = 300e3;
 
 fn var(name: &str) -> String {
@@ -46,7 +44,12 @@ fn utc(label: &str) -> Epoch {
 }
 
 fn constant() -> Arc<dyn Atmosphere> {
-    Arc::new(Nrlmsise00::new(Weather::Constant(ACTIVITY)))
+    // The header of `orekit_arc_drag.csv`: F10.7 and its mean 150, every ap 15.
+    Arc::new(Nrlmsise00::new(Weather::Constant(Activity {
+        f107: 150.0,
+        f107_average: 150.0,
+        ap: 15.0,
+    })))
 }
 
 fn record() -> Arc<dyn Atmosphere> {
@@ -73,8 +76,7 @@ fn jumps_are_the_seven_heights_the_antimeridian_and_the_day_or_slot_boundaries()
     ];
     for (atmosphere, want) in cases {
         let got = atmosphere.jumps();
-        assert_eq!(got.len(), want.len(), "{got:?}");
-        assert!(want.iter().all(|j| got.contains(j)), "{got:?}");
+        assert!(got.len() == want.len() && want.iter().all(|j| got.contains(j)), "{got:?}");
         assert_eq!(drag(atmosphere).edges().len(), want.len());
     }
 }
@@ -95,7 +97,6 @@ impl Edge {
         self.0.edges()[self.1].value(&segment(epoch), 0.0, y)
     }
 
-    /// Whether the value changes sign between one second before and one second after `epoch`.
     fn flips(&self, epoch: Epoch) -> bool {
         let at = |e| self.value(e, &Vector6::zeros());
         at(epoch - 1.seconds()) * at(epoch + 1.seconds()) < 0.0
@@ -146,48 +147,32 @@ fn midnight_and_slot_edges_change_sign_one_second_each_side_of_their_boundaries_
         assert_eq!(midnight.flips(boundary), k % 8 == 0, "{k} slots");
     }
     for edge in [&midnight, &three_hourly] {
-        assert!(!edge.flips(day + 90.minutes()));
-        assert!(!edge.flips(day + 22.hours() + 30.minutes()));
-    }
-}
-
-#[test]
-#[ignore = "dataset: de440s, earth_bpc, space_weather"]
-fn the_day_ends_after_the_leap_second_of_2016_12_31() {
-    // 23:59:60 starts 86400 s after that day's midnight and belongs to it (`time::utc_day`): the day ends at 00:00:00.
-    let end = utc("2017-01-01T00:00:00");
-    for edge in [Edge::new(Jump::Midnight), Edge::new(Jump::ThreeHourly)] {
+        assert!(!edge.flips(day + 90.minutes()) && !edge.flips(day + 22.hours() + 30.minutes()));
+        // 23:59:60 starts 86400 s after that day's midnight and belongs to it (`time::utc_day`): the day ends at 00:00.
         let at = |e| edge.value(e, &Vector6::zeros());
-        let [before, leap, after] =
-            [end - 1500.milliseconds(), end - 500.milliseconds(), end + 500.milliseconds()].map(at);
-        assert!(before * leap > 0.0, "{before} {leap}");
-        assert!(before * after < 0.0, "{before} {leap} {after}");
+        let end = utc("2017-01-01T00:00:00");
+        let [before, leap, after] = [-1500, -500, 500].map(|ms| at(end + ms.milliseconds()));
+        assert!(before * leap > 0.0 && before * after < 0.0, "{before} {leap} {after}");
     }
 }
 
-/// A near-circular orbit at 300 km, `orekit_arc_drag.csv`'s: a 6678 km, e 0.001, i 51.6, node 30, argument of
-/// periapsis 0 and true anomaly 0 deg, in J2000 axes, by Vallado Algorithm 10 (perifocal to inertial).
-fn orbit(epoch: Epoch, mu: f64) -> CartesianState {
-    let (a, e) = (6.678e6, 0.001);
-    let to_inertial = Rotation3::from_axis_angle(&Vector3::z_axis(), 30.0_f64.to_radians())
-        * Rotation3::from_axis_angle(&Vector3::x_axis(), 51.6_f64.to_radians());
-    let speed = (mu / (a * (1.0 - e * e))).sqrt() * (1.0 + e);
-    CartesianState {
-        epoch,
-        frame: FrameId::EARTH_J2000,
-        position: to_inertial * (Vector3::x() * a * (1.0 - e)),
-        velocity: to_inertial * (Vector3::y() * speed),
-    }
-}
-
+/// The forces and the near-circular 300 km orbit of `orekit_arc_drag.csv` at `start`: a 6678 km, e 0.001, i 51.6,
+/// node 30, argument of periapsis 0 and true anomaly 0 deg, in J2000 axes, by Vallado Algorithm 10.
 fn setup(
     start: &str,
     atmosphere: Arc<dyn Atmosphere>,
 ) -> (CartesianState, Vec<Box<dyn ForceModel>>) {
-    let mu = EPHEMERIS.gm(399).expect("gm");
-    let forces: Vec<Box<dyn ForceModel>> =
-        vec![Box::new(PointMass { mu }), Box::new(drag(atmosphere))];
-    (orbit(utc(start), mu), forces)
+    let (a, e, mu) = (6.678e6, 0.001, EPHEMERIS.gm(399).expect("gm"));
+    let to_inertial = Rotation3::from_axis_angle(&Vector3::z_axis(), 30.0_f64.to_radians())
+        * Rotation3::from_axis_angle(&Vector3::x_axis(), 51.6_f64.to_radians());
+    let speed = (mu / (a * (1.0 - e * e))).sqrt() * (1.0 + e);
+    let state = CartesianState {
+        epoch: utc(start),
+        frame: FrameId::EARTH_J2000,
+        position: to_inertial * (Vector3::x() * a * (1.0 - e)),
+        velocity: to_inertial * (Vector3::y() * speed),
+    };
+    (state, vec![Box::new(PointMass { mu }), Box::new(drag(atmosphere))])
 }
 
 fn integrator(tolerance: f64) -> Integrator {
@@ -226,9 +211,10 @@ fn steps_end_on_each_edge_the_orbit_meets_hold_none_and_every_checkpoint_resumes
         let edges: Vec<_> = forces.iter().flat_map(|f| f.edges()).collect();
         let mut p = Propagator::new(&state, MASS, None, &forces, &integrator(1e-12), SPAN).unwrap();
         let (mut steps, mut ended, mut cut) = (Vec::new(), vec![0; jumps.len()], Vec::new());
-        loop {
+        let mut done = false;
+        while !done {
             let before = p.checkpoint();
-            let done = p.step().unwrap();
+            done = p.step().unwrap();
             let c = p.checkpoint();
             for (k, g) in edges.iter().enumerate() {
                 for (t, _) in p.locate(g.as_ref()).unwrap() {
@@ -242,22 +228,15 @@ fn steps_end_on_each_edge_the_orbit_meets_hold_none_and_every_checkpoint_resumes
                 }
             }
             steps.push(c);
-            if done {
-                break;
-            }
         }
         let count = |j: Jump| ended[jumps.iter().position(|x| *x == j).unwrap()];
-        let time = if boundaries == 2 { Jump::ThreeHourly } else { Jump::Midnight };
-        assert!(
-            count(Jump::Height(HEIGHT)) > 0 && count(Jump::Antimeridian) > 0,
-            "{start}: {ended:?}"
-        );
-        assert_eq!(count(time), boundaries, "{start}: {ended:?}");
+        let time = count(if boundaries == 2 { Jump::ThreeHourly } else { Jump::Midnight });
+        let (height, antimeridian) = (count(Jump::Height(HEIGHT)), count(Jump::Antimeridian));
+        assert!(height > 0 && antimeridian > 0 && time == boundaries, "{start}: {ended:?}");
         // Every tenth checkpoint and each at a cut: all of them take 170 s a run unoptimised.
         for taken in (0..steps.len() - 1).filter(|k| k % 10 == 0 || cut.contains(k)) {
-            let at = steps[taken];
-            let resumed = Propagator::restore(s, &forces, &integrator(1e-12), SPAN, at).unwrap();
-            assert_eq!(finish(resumed), steps[taken + 1..], "{start}: after {taken} steps");
+            let p = Propagator::restore(s, &forces, &integrator(1e-12), SPAN, steps[taken]);
+            assert_eq!(finish(p.unwrap()), steps[taken + 1..], "{start}: after {taken}");
         }
     }
 }
@@ -273,7 +252,6 @@ fn the_end_position_converges_as_the_tolerance_tightens() {
         let reference = end(1e-15);
         let [d11, d12, d13] =
             [1e-11, 1e-12, 1e-13].map(|tolerance| (end(tolerance) - reference).norm());
-        // ADR 0034: decreasing, and 1e-12 within 0.01 m.
-        assert!(d11 > d12 && d12 > d13 && d12 < 0.01, "{start}: {d11} {d12} {d13} m");
+        assert!(d11 > d12 && d12 > d13 && d12 < 0.01, "ADR 0034 {start}: {d11} {d12} {d13} m");
     }
 }
