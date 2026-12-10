@@ -491,6 +491,11 @@ The lead keeps this file current: update it after every merge.
   CSPICE from four centres: bit-identical over 112 rows; a type 13 kernel loads and matches. Validator
   VALID. Known limits: non-zero bytes in unused summary slots refuse a usable kernel; a corrupt summary
   block is skipped; of the supported types only 2 and 13 are loaded in tests.
+- T-0153: fidelity profiles in the scenario (`profiles`, a spacecraft's `profile`; `Physics::forces` one
+  list per spacecraft; names not digested); snapshot `VERSION` 8; `scenarios/constellation-profiles.toml`
+  (one precise spacecraft, three on a survey profile). Reference: the same physics written out, bit for
+  bit. 95 mutants, none missed, after a dead lookup the one survivor pointed at was deleted. **Fidelity
+  profiles are complete.**
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -498,12 +503,13 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- In flight: T-0153 (profiles in the scenario, `VERSION` 8): reviewed twice; deleting a dead lookup the one
-  surviving mutant pointed at, then merge. Its one failed verify ("a file changed" in two `apsis-cli` replay
-  tests) is put down to concurrent runs in one worktree: those tests use fixed directories under
-  `target/tmp` and wipe them; the isolated gate of the merge is the check. Lesson: a worker must not run
-  probes, mutants and verify at the same time in one worktree (say so in contracts).
-- Then, in order on `scenario.rs`: the NRLMSISE-00 keys and a shipped scenario; the milestone arc tests on
+- In flight: T-0157 (implementer): NRLMSISE-00 in the scenario, `VERSION` 9, with
+  `scenarios/leo-storm.toml`; its test (f) measures the steps across a 3-hour ap jump (no step is cut there
+  today: if the run fails or costs ten times the steps, decide whether `Nrlmsise00` gives edges).
+- Tooling fault to fix (`retro`): a Stop hook starts its own verify in a worker's worktree while the
+  worker's verify or probes run; the `apsis-cli` tests share fixed directories under `target/tmp`, so both
+  fail with "a file changed". Until fixed, contracts say: never two of probes, mutants and verify at once.
+- Then, in order on `scenario.rs`: the milestone arc tests on
   T-0156's fixtures; minor bodies in the scenario (`kernels` by path, `bodies`, digest by bytes); line of
   sight (three tasks); benchmarks on a quiet machine; the ADR notes listed below.
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
@@ -677,7 +683,8 @@ checkpoint.
       T-0137, T-0138, T-0141).
 - [x] Ground infrastructure: stations with masks and availability (ADR 0030; T-0131 to T-0133, T-0142,
       T-0143, T-0146).
-- [ ] Fidelity profiles: named sets of force models and tolerances selectable per scenario and per vehicle.
+- [x] Fidelity profiles: named sets of force models and tolerances selectable per scenario and per vehicle
+      (ADR 0031; T-0144, T-0151, T-0153).
 - [ ] Minor bodies configurable from kernels.
 
 **Milestone:** high-fidelity Earth-orbit propagation matches GMAT or Orekit over multi-day arcs within stated
