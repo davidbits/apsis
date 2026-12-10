@@ -295,11 +295,9 @@ impl<'a> Propagator<'a> {
                 let carried = self.carry(CARRY);
                 // A step retaken to an edge found on the discarded step can end short of it, where its own
                 // path meets it: aim once more at that, found along the path within the margin.
-                let short = if next.is_some() && last && !aimed && carried.is_none() {
-                    self.carry(EDGE_MARGIN).map(|(near, _)| near)
-                } else {
-                    None
-                };
+                let retaken = next.is_some() && last && !aimed && carried.is_none();
+                let short =
+                    retaken.then(|| self.carry(EDGE_MARGIN)).flatten().map(|(near, _)| near);
                 if let Some(near) = self.edge(t)?.or(short) {
                     self.method.init(&self.rhs, t, self.end, &y, near - t)?;
                     next.get_or_insert(at.h);
@@ -534,23 +532,33 @@ mod tests {
     }
 
     #[test]
-    fn a_step_cut_to_an_edge_ends_on_its_last_near_side_time_and_restores_bit_for_bit() {
-        let edge = OfT(|t| t.abs() - 7.078345356144619);
-        let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Jitter(vec![Box::new(edge)]))];
+    fn a_cut_step_ends_on_the_near_side_restarts_on_the_far_side_and_restores_bit_for_bit() {
+        type Edge = fn(f64) -> f64;
         let (s, i) = (leo(), Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 2 });
         let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
-        for sign in [1.0, -1.0] {
-            // The times of the test above: the crate's t0 + (edge - t0) is an ulp past the edge, on its far side.
-            let (t0, edge) = (sign * 1.356820360829086, sign * 7.078345356144619);
-            let at = Checkpoint { t: t0, y: s.to_vector(), h: 0.0 };
+        // (edge, its far side, where the cut step ends) from t0 = 1.356820360829086: the times of the test above,
+        // whose t0 + (edge - t0) is an ulp past the edge; an edge an ulp later, whose t0 + (near - t0) rounds onto
+        // it; one on the uncut step's end, t0 + 10, where the edge is zero.
+        let edges: [(Edge, f64, f64); 3] = [
+            (|t| t.abs() - 7.078345356144619, 7.078345356144619, 7.078345356144618),
+            (|t| t.abs() - 7.07834535614462, 7.07834535614462, 7.078345356144618),
+            (|t| t.abs() - 11.356820360829087, 11.356820360829087, 11.356820360829085),
+        ];
+        for ((edge, far, end), sign) in edges.into_iter().flat_map(|e| [(e, 1.0), (e, -1.0)]) {
+            let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Jitter(vec![Box::new(OfT(edge))]))];
+            let at = Checkpoint { t: sign * 1.356820360829086, y: s.to_vector(), h: 0.0 };
             let mut p = Propagator::restore(segment, &f, &i, sign * 20.0, at).unwrap();
             assert!(!p.step().unwrap());
-            assert_eq!(
-                p.checkpoint().t,
-                if sign > 0.0 { edge.next_down() } else { edge.next_up() }
-            );
-            let mut q = Propagator::restore(segment, &f, &i, sign * 20.0, p.checkpoint()).unwrap();
+            let c = p.checkpoint();
+            assert_eq!(c.t, sign * end, "sign {sign}");
+            let mut q = Propagator::restore(segment, &f, &i, sign * 20.0, c).unwrap();
             assert_eq!((p.step(), p.checkpoint()), (q.step(), q.checkpoint()), "sign {sign}");
+            // Started by hand on the far side: an ulp of t moves the jitter by order one m/s^2, the state by
+            // v dt, 1e-11 m.
+            let split = Checkpoint { t: sign * far, ..c };
+            let mut r = Propagator::restore(segment, &f, &i, sign * 20.0, split).unwrap();
+            r.step().unwrap();
+            assert!((r.checkpoint().y - p.checkpoint().y).norm() < 1e-9, "sign {sign}");
         }
     }
 
