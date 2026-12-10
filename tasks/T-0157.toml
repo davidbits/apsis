@@ -1,0 +1,74 @@
+title = "NRLMSISE-00 in the scenario"
+agent = "implementer"
+owns = [
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/tests/nrlmsise00.rs",
+  "crates/apsis-io/tests/{scenario,drag,profiles}.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/tests/snapshot.rs",
+  "scenarios/leo-storm.toml",
+]
+max_lines = 420
+goal = """
+Implement the scenario part of ADR 0029 (`docs/adr/0029-nrlmsise00-and-space-weather.md`: read all of it;
+its TOML block and the sentence before it are the specification) in `crates/apsis-io/src/scenario.rs`. The
+library is merged: `apsis_core::atmosphere::{Activity, Weather, Nrlmsise00}`,
+`apsis_core::space_weather::SpaceWeather` (`read_cssi`, `span`, `drivers`), the dataset `space_weather`
+(`dataset::locate`). Today `{ drag = { model = "exponential" } }` is the only model (`AtmosphereModel`,
+`Force::Drag`, `ForceTerm::Drag { model }`, the `Drag::new` call in `build`).
+
+Decided:
+- `{ drag = { model = "nrlmsise00" } }` takes the pinned record: `Weather::Record` on the `space_weather`
+  dataset, read once per scenario and shared by every spacecraft and profile that uses it.
+  `{ drag = { model = "nrlmsise00", f107 = 150.0, f107_average = 150.0, ap = 4.0 } }` takes
+  `Weather::Constant`: all three keys or none (a partial set refused at `forces[i].drag`, naming the missing
+  key); `f107` and `f107_average` finite and > 0, `ap` in 0..=400, each refused at its own key
+  (`forces[i].drag.f107` and so on, with the profile prefix ADR 0031 gives). The three keys with
+  `model = "exponential"` are refused at their key.
+- With the record, a run whose start or end lies outside `SpaceWeather::span()` (end excluded) is refused at
+  `forces[i].drag`, with a message that gives the span as UTC text and names the three constant keys as the
+  way out.
+- `ForceTerm::Drag { model, activity: Option<Activity> }` (`None` for exponential and for the record);
+  `Physics::datasets` gains the `space_weather` hash after `egm2008`'s when any resolved list uses the
+  record, and not with constants. Snapshot `VERSION` 8 becomes 9 (`crates/apsis-sim/src/snapshot.rs` and
+  its pinned bytes: version byte and checksum only; `crates/apsis-sim/tests/snapshot.rs` asserts 9 and
+  refuses 1 to 8). Schema stays 2. Existing tests that name `ForceTerm::Drag { model }` or pin its JSON
+  (`crates/apsis-io/tests/{scenario,drag,profiles}.rs`) change only for the new field.
+- The area keys, the Earth-centre and `earth_bpc` requirements are those of exponential drag, unchanged.
+
+Tests in `crates/apsis-io/tests/nrlmsise00.rs` (data tests ignored without the datasets, as `drag.rs` does;
+epochs from UTC labels): (a) a scenario with constants equals, bit for bit, a propagation built by hand
+with `Drag::new(Arc::new(Nrlmsise00::new(Weather::Constant(..))), ..)` and the same other forces and
+integrator; (b) the same with the record on the pinned dataset; (c) TOML and JSON forms parse to equal
+`Physics`, with the pinned JSON text of one `ForceTerm::Drag` of each kind; (d) `datasets` holds the
+space-weather hash with the record and not with constants or exponential, also when only a non-default
+profile uses it; (e) every refusal above at its exact key and text, including a run ending after the span
+(the record ends 2026-10-25 UTC) and one starting before 1957-11-10; (f) a three-hour run with the record
+across the UTC slot boundary 2024-05-10T18:00 (ap steps from 207 to 400 there) at 400 km completes with
+DOP853 at 1e-12, and the report gives its accepted and rejected step counts against the same run with
+constants: the density steps at every 3-hour boundary and no step is cut there today. If that run fails
+(`StepSizeUnderflow`) or takes more than ten times the steps, report `BLOCKED` with the numbers: ending
+steps on the boundaries is then a decision for the lead, not yours.
+
+Ship `scenarios/leo-storm.toml`: one 400 km spacecraft for three days from 2024-05-09T12:00:00Z (the May
+2024 storm) twice in one file through two profiles (ADR 0031): the record, and constants (f107 = 200,
+f107_average = 170, ap = 15), same orbit and areas, EGM2008 degree 8; commented in the style of
+`scenarios/leo-drag.toml`, with one line each on: the record's span and the constants as the way past it;
+observed F10.7 holding flare-contaminated days, used as they are. Give in the report the run's stdout from
+the gate's binary and the final separation of the two spacecraft in metres (output under
+`/home/davidyoung/claude-scratch/apsis-T-0157/`, never `/tmp`).
+
+Never run two of probes, `cargo xtask mutants` and `cargo xtask verify` at the same time in the worktree:
+the CLI tests share fixed directories under `target/tmp`. Run `cargo xtask mutants` once; hand probes with
+the failing test for each: constants ignored (the record used); the record used past its span without
+refusal; `ap` range check dropped; `f107` and `f107_average` swapped; the space-weather hash listed with
+constants. If 420 lines do not hold, report the number; do not compress.
+"""
+accept = [
+  "the keys, refusals and types are as decided; every shipped scenario parses unchanged with unchanged trajectories",
+  "tests (a) to (f) exist and pass, data tests included; existing tests changed only for the new ForceTerm field",
+  "snapshot::VERSION is 9, versions 1 to 8 are refused, and the report explains the re-pinned bytes",
+  "scenarios/leo-storm.toml runs through the binary; the report gives its stdout, the final separation and the step counts of (f)",
+  "cargo xtask mutants prints its summary line; each survivor is explained; the hand probes each fail a named test",
+  "cargo xtask verify passes on task/T-0157",
+]
