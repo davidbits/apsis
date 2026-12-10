@@ -554,15 +554,10 @@ fn a_step_across_a_jump_ends_before_it_and_the_method_restarts_after_it_as_two_s
     // A step that ends at or past T0 must be the restart, which asks the force only from T0 on: its first call is
     // the fresh derivative at T0, and none is earlier. A step whose last stage samples the far side ends at T0 and
     // has earlier stages, so it fails. The step before ends below T0, so every call of its accepted attempt is too;
-    // the calls of a trial step the propagator discards, which may lie beyond T0, are in that step's log unseparated
-    // (the public API does not mark them) and so are not judged.
+    // the calls of a trial step the propagator discards, which may lie beyond T0, share its log and are not judged.
     let crossing = ends.iter().position(|t| *t >= T0).expect("a step reaches T0");
     crossing.checked_sub(1).expect("a step ends before T0");
     let restart = &steps[crossing];
-    let lag = restart[0] - T0;
-    assert!(
-        restart.iter().all(|t| *t >= T0) && lag < 1e-6,
-        "the step ending at {} asks {restart:?}",
-        ends[crossing]
-    );
+    let from_t0 = restart.iter().all(|t| *t >= T0) && restart[0] - T0 < 1e-6;
+    assert!(from_t0, "the step ending at {} asks {restart:?}", ends[crossing]);
 }
