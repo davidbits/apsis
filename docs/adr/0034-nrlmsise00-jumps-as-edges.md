@@ -4,7 +4,7 @@ Status: accepted
 Date: 2026-12-10
 
 ## Decision
-**Edges.** `Drag` ends a step on each density jump by ADR 0028's `ForceModel::edges` and `EDGE_MARGIN`, unchanged. Per
+**Edges.** `Drag` ends a step on each density jump by ADR 0028's `ForceModel::edges` (amended: near side, restart). Per
 `nrlmsise00` 0.2.0's source and `SpaceWeather::drivers`, each is an edge (no size threshold: two are measured):
 - 3-hour UTC slots, `Weather::Record`: `drivers` takes ap by slot `min(s / 10800, 7)`, F10.7, its mean, daily Ap by day.
 - UTC midnight, any weather: `Input::day_of_year` is an `i32` from `utc_day`, so the annual terms step by `DR`
@@ -14,8 +14,7 @@ Date: 2026-12-10
 - the antimeridian: `geodetic` longitude goes from pi to -pi, solar time drops 24 h, and the reference's truncated
   constants are not periods (24 `HR` = 2 pi + 1.47e-5 rad, 360 `DGTR` = 2 pi + 2.7e-6 rad): the diurnal and longitude
   terms jump, near 1e-5 of the density (estimated, 3e-5 rad at amplitudes under 0.5). T-0148 missed the truncation.
-- Not edges: `za` = 123.435 km, 72.5 km (no orbit lasts a revolution); `Exponential`, out of scope, keeps none: its 28
-  bands jump 7e-7 to 8e-5 in value above 100 km and 0.6 to 32 % in slope.
+- Not edges: `za` = 123.435 km, 72.5 km (no orbit lasts a revolution); `Exponential` (out of scope) keeps none.
 
 **Where.** The atmosphere says where it jumps; `Drag::new` (signature unchanged) builds one edge per jump:
 ```rust
@@ -31,27 +30,28 @@ impl ForceModel for Drag { fn edges(&self) -> &[Box<dyn EventFunction>] { &self.
 
 **Cost.** About 1500 steps a day at 1e-12 (ADR 0027), each 12 or more drag calls of 4.1 us (49 us). Checks: `locate`
 reads each state edge at both step ends (one part under 60 s), 8 x 2 x 1.1 us (`rotation`, `geodetic`) = 18 us a step,
-plus two `utc_day`s. Restarts: a discarded step and up to three bisections of about 52 reads, about 0.25 ms; at 300 km
-31 crossings of 300 km a day, 16 of the antimeridian, slots 1 or 8: about 14 ms. Near +40 ms on ADR 0029's 85 ms a day.
+plus two `utc_day`s, as much again for `carry`'s check 1 us ahead. Restarts: a discarded step, bisections of about 52
+reads, about 0.25 ms; at 300 km 31 crossings of 300 km a day, 16 of the antimeridian, slots 1 or 8: about 14 ms.
 `max_check` need not follow the dwell: a pass beyond a height under 60 s is under 18 m deep (h'' = 0.040 m/s^2, 298 to
 313 km twice a revolution); its two jumps go unseen, at most jump x drag x 60 s (2.7e-7 m/s at 300 km), once.
 
-**Determinism and snapshot.** Edges are pure in (segment, t, y), from the plan's `ForceTerm::Drag { model, activity }`:
-`Checkpoint`, the plan digest stay; a restore continues bit for bit. Snapshot `VERSION` is main's plus one at merge: an
-older snapshot would resume with steps its run never took, and earlier stepping changes refused older snapshots too.
+**Determinism and snapshot.** Edges are pure in (segment, t, y): `Checkpoint` and the plan digest stay; a restore
+continues bit for bit. Snapshot `VERSION` 11: an older snapshot would resume with steps its run never took.
 
 **Tests.** `apsis-core/tests/drag_edges.rs` (data): `jumps` of both weathers and `Exponential`; a 300 km day on the
-record and on constants, ends off slots: no edge root over `EDGE_MARGIN` inside an accepted step, a step ending on each
-kind (|h - 300 km|, |y| < 1 mm; epoch within 1 us of a slot and of midnight), resuming at each checkpoint bit for bit.
-`apsis-io/tests/orekit_arc.rs` at 1e-12: drag within 0.1 m, all within 0.3 m (expected: the 1e-14 column, 0.033 and
-0.091 m, to 1 cm); Apsis at 1e-11, 1e-12, 1e-13 against 1e-15 decreasing, 1e-12 within 0.01 m (drag), 0.03 m (all).
-`EDGE_MARGIN` needs nothing: samples are dense output (`run.rs`), so slots on a 600 s grid cut steps as any edge, and
-a slot on a segment's end (plan end, event) is within its margin, where the step lands exactly.
+record and on constants, ends off slots: each edge root within 1 ms of a step's end (|h - 300 km|, |y| < 1 mm; epoch
+within 1 us of a slot and of midnight), resuming at each checkpoint bit for bit; 1e-11, 1e-12 and 1e-13 each within
+0.01 m of 1e-15, itself good to ~1 mm. `edges.rs`: a step across a jump ends before it and the method restarts at it,
+as two segments do. `orekit_arc.rs` at 1e-12, measured: drag 0.035 m, all 0.043 m (0.033 and 1.41 m ending on jumps).
+`EDGE_MARGIN` needs nothing: samples are dense output; a slot on a segment's end is within its margin, landed exactly.
 
 ## Why
 T-0158 against Orekit (3 mm), rtol = atol 1e-11 to 1e-14: drag 0.317, 0.315, 0.076, 0.033 m; all 4.97, 10.39, 0.319,
-0.091 m. Not monotone: steps across jumps, which DOP853's estimate can miss inside a step (ADR 0028). Ending on a jump
-keeps one stage across (c = 1, b12 = 4.47e-2 in `differential-equations` 0.7.1), seen (er12 = -2.24e-2) and bounded.
+0.091 m: steps across jumps, which DOP853's estimate can miss (ADR 0028). Ending on a jump was not enough (T-0163): the
+c = 1 stage sampled the far side, and the estimate h E5^2 / sqrt(n (E5^2 + 0.01 E3^2)) passed it, E3 >> E5: at the
+storm's 12:00 slot, |da| 3.1e-7 m/s^2, h 64.6 s, 8.9e-7 m/s = b12 h |da| (b12 4.47e-2), 4.8 cm in 6 h. End against
+1e-15 at 1e-11, 1e-12, 1e-13, record and constants: ending on jumps 0.227, 0.045, 7.8e-4 and 7.3e-4, 5.3e-3, 1.4e-3 m;
+near side and restart 1.5e-3, 1.7e-3, 2.5e-3 and 1.2e-3, 6.6e-4, 2.5e-4 m.
 
 ## Rejected
 - Tighter tolerance: 1.8 times the steps per factor 100, still not monotone. Size threshold: five heights unmeasured.
