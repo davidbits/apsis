@@ -687,25 +687,30 @@ fn read_record() -> Res<Arc<SpaceWeather>> {
     Ok(Arc::new(SpaceWeather::read_cssi(BufReader::new(file))?))
 }
 
-/// The profile's drag atmosphere and, for constants, their activity (ADR 0029); the record is read once
-/// into `record` for every profile.
+/// The profile's drag atmosphere and, for constants, their activity (ADR 0029). The record is read once into
+/// `record` and checked against `used`, the run of a profile with users; with `None`, or without a drag
+/// force, only the keys are checked and the exponential atmosphere stands in, unused.
 fn air(
     p: &Profile,
     record: &mut Option<Arc<SpaceWeather>>,
-    (start, end): (Epoch, Epoch),
-) -> Res<Option<Air>> {
+    used: Option<(Epoch, Epoch)>,
+) -> Res<Air> {
+    let unused = || -> Air { (Arc::new(Exponential), None) };
     let found = only(p, is_drag, "repeats the drag")?;
-    let Some((i, &Force::Drag { model, f107, f107_average, ap })) = found else { return Ok(None) };
+    let Some((i, &Force::Drag { model, f107, f107_average, ap })) = found else {
+        return Ok(unused());
+    };
     let key = format!("{}forces[{i}].drag", p.at);
     if model == AtmosphereModel::Exponential {
         let given = [("f107", f107), ("f107_average", f107_average), ("ap", ap)];
         if let Some((name, _)) = given.iter().find(|g| g.1.is_some()) {
             return Err(invalid(format!("{key}.{name}"), "needs model nrlmsise00"));
         }
-        return Ok(Some((Arc::new(Exponential), None)));
+        return Ok(unused());
     }
     let (weather, activity) = match (f107, f107_average, ap) {
         (None, None, None) => {
+            let Some((start, end)) = used else { return Ok(unused()) };
             let r = match record.clone() {
                 Some(r) => r,
                 None => Arc::clone(record.insert(read_record()?)),
@@ -729,7 +734,7 @@ fn air(
         (_, None, _) => return Err(invalid(key, NEEDS[1])),
         _ => return Err(invalid(key, NEEDS[2])),
     };
-    Ok(Some((Arc::new(Nrlmsise00::new(weather)), activity)))
+    Ok((Arc::new(Nrlmsise00::new(weather)), activity))
 }
 
 fn radiation_areas(
@@ -770,19 +775,17 @@ fn build(
     mu: Option<f64>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
-    (drags, radiations, air): (&[DragArea], &[RadiationArea], Option<Air>),
+    (drags, radiations, air): (&[DragArea], &[RadiationArea], &Air),
 ) -> Res<Models> {
     let field = harmonics(p, ephemeris, frame, (start, end))?;
     let model = |n: usize, i, force| -> Res<(Box<dyn ForceModel>, ForceTerm)> {
         let key = format!("{}forces[{i}]", p.at);
         Ok(match (force, &ephemeris, &field) {
             (Force::Drag { model, .. }, Some(e), _) => {
-                let (atmosphere, activity) =
-                    air.clone().ok_or_else(|| invalid(key, "has no air"))?;
                 let unit = DragArea { coefficient: 1.0, area: 1.0 };
                 let area = drags.get(n).copied().unwrap_or(unit);
-                let drag = Drag::new(atmosphere, Arc::clone(e), area);
-                (Box::new(drag), ForceTerm::Drag { model, activity })
+                let drag = Drag::new(Arc::clone(&air.0), Arc::clone(e), area);
+                (Box::new(drag), ForceTerm::Drag { model, activity: air.1 })
             }
             (Force::SolarRadiation, Some(e), _) => {
                 let unit = RadiationArea { coefficient: 1.0, area: 1.0 };
@@ -976,11 +979,11 @@ fn models(
     let mut record = None;
     for (k, p) in profiles.iter().enumerate() {
         let users: Vec<_> = f.spacecraft.iter().enumerate().filter(|(n, _)| of[*n] == k).collect();
-        let air = air(p, &mut record, span)?;
+        let air = air(p, &mut record, (!users.is_empty()).then_some(span))?;
         let drags = drag_areas(p, &users, ephemeris, frame, span)?;
         let radiations = radiation_areas(p, &users, ephemeris, frame, span)?;
         let (lists, profile_terms) =
-            build(p, users.len(), ephemeris, mu, frame, span, (&drags, &radiations, air))?;
+            build(p, users.len(), ephemeris, mu, frame, span, (&drags, &radiations, &air))?;
         for ((j, &(n, _)), list) in users.iter().enumerate().zip(lists) {
             area[n] = (drags.get(j).copied(), radiations.get(j).copied());
             forces[n] = list;
