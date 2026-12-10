@@ -519,7 +519,6 @@ fn a_step_across_a_jump_ends_before_it_and_the_method_restarts_after_it_as_two_s
     // 2e-7 m/s and 1e-3 m leave 2.5 and 1.3 times that. Unrestarted, |da| = 3e-7 m/s^2 costs b12 h |da| in velocity
     // (b12 = 4.47e-2, h 56 s) and more after the orbit turns it: measured on main, 2.4e-5 m/s (120 times the bound)
     // and 2.4e-2 m. At 1e-6 m/s^2 and above the estimate sees the jump and shrinks the steps instead.
-    let (position, velocity) = (1e-3, 2e-7);
     let direction = Vector3::new(0.6, 0.8, 0.0);
     let state = CartesianState {
         position: Vector3::x() * 7e6,
@@ -537,14 +536,11 @@ fn a_step_across_a_jump_ends_before_it_and_the_method_restarts_after_it_as_two_s
     let (whole, calls) = forces(T0, 3e-7, 6e-7, vec![g(INF, |t, _| t - T0)]);
     let mut p = Propagator::new(&state, 1.0, None, &whole, &integrator, SPAN).expect("valid");
     calls.lock().expect("lock").clear();
-    let (mut steps, mut ends) = (Vec::new(), Vec::new());
-    loop {
-        let done = p.step().expect("within max_steps");
+    let (mut steps, mut ends, mut done) = (Vec::new(), Vec::new(), false);
+    while !done {
+        done = p.step().expect("within max_steps");
         steps.push(std::mem::take(&mut *calls.lock().expect("lock")));
         ends.push(p.checkpoint().t);
-        if done {
-            break;
-        }
     }
     // The reference: the same run split at T0, each side with its own constant acceleration and no edge.
     let (before, _) = forces(INF, 3e-7, 0.0, vec![]);
@@ -554,20 +550,19 @@ fn a_step_across_a_jump_ends_before_it_and_the_method_restarts_after_it_as_two_s
         propagate(&first, 1.0, None, &after, &integrator, SPAN - T0).expect("second segment");
     let got = p.state();
     let miss = ((got.position - want.position).norm(), (got.velocity - want.velocity).norm());
-    assert!(miss.0 <= position && miss.1 <= velocity, "miss {miss:?} m, m/s");
+    assert!(miss.0 <= 1e-3 && miss.1 <= 2e-7, "miss {miss:?} m, m/s");
     // A step that ends at or past T0 must be the restart, which asks the force only from T0 on: its first call is
     // the fresh derivative at T0, and none is earlier. A step whose last stage samples the far side ends at T0 and
     // has earlier stages, so it fails. The step before ends below T0, so every call of its accepted attempt is too;
     // the calls of a trial step the propagator discards, which may lie beyond T0, are in that step's log unseparated
     // (the public API does not mark them) and so are not judged.
     let crossing = ends.iter().position(|t| *t >= T0).expect("a step reaches T0");
-    let last_near = crossing.checked_sub(1).expect("a step ends before T0");
-    assert!(ends[last_near] < T0, "the step before ends at {}", ends[last_near]);
+    crossing.checked_sub(1).expect("a step ends before T0");
     let restart = &steps[crossing];
+    let lag = restart[0] - T0;
     assert!(
-        restart.iter().all(|t| *t >= T0),
+        restart.iter().all(|t| *t >= T0) && lag < 1e-6,
         "the step ending at {} asks {restart:?}",
         ends[crossing]
     );
-    assert!(restart[0] - T0 < 1e-6, "first call after the jump at {}", restart[0]);
 }
