@@ -138,7 +138,7 @@ fn covers_a_body_over_its_segments_and_not_across_a_hole_or_past_the_ends() {
     for ((a, b), want) in [
         ((100.0, 6900.0), true),
         ((28100.0, 34900.0), true),
-        ((100.0, 7000.0), true),
+        ((0.0, 7000.0), true),
         ((6000.0, 29000.0), false),
         ((-100.0, 5000.0), false),
         ((30000.0, 35100.0), false),
