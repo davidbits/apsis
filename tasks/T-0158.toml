@@ -30,6 +30,14 @@ explained difference (the existing constants show the style). If a set's differe
 1e-3 of its effect, or more than 10 m for `srp`, and you cannot attribute it with numbers, write no loose
 tolerance: report `BLOCKED` with the decomposition, since that is a finding about a model.
 
+Lead decision after validation: the `drag` and `all` residuals at 1e-12 (0.315 m, 10.39 m) are Apsis's own
+integration error from stepping across jumps in the NRLMSISE-00 density (the validator's runs at 1e-11 to
+1e-14: 0.317, 0.315, 0.076, 0.033 m for `drag`; 4.97, 10.39, 0.319, 0.091 m for `all`; files under
+`/home/davidyoung/claude-scratch/apsis-T-0158-val/`). The tests keep 1e-12 and their tolerances, and the
+comments say exactly that: what the margin covers, the table, and that ADR 0034 (edges at those jumps) will
+tighten them. The header's 3.3e-8 and 3.9e-8 are Orekit's model on both sides (ITRF against ITRF93 only),
+not Apsis's density against Orekit's.
+
 Show that each test can fail (on a scratch copy or by the size of the effect against the tolerance): drag
 dropped; radiation pressure dropped; constant activity with f107 and f107_average swapped (use unequal
 values to probe, then restore); the record replaced by constants in `all`; Cd 2.2 replaced by 2.0. Scratch
