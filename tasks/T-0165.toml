@@ -1,0 +1,42 @@
+title = "Add a README"
+agent = "implementer"
+owns = ["README.md"]
+max_lines = 0
+goal = """
+Write `README.md` at the repo root for someone meeting Apsis for the first time: what it is, what works
+today, how to run it and how to check it. At most 120 lines, plain Markdown, no badges, images, emoji or
+roadmap dates. Every statement must be true of `main` today: read `BRIEF.md` (the vision; do not present
+unbuilt parts of it as existing), `docs/plan.md` (Done and the roadmap's ticked items are what works;
+unticked items and later phases are not built), `CLAUDE.md`, `scenarios/`, `apps/apsis-cli` (the commands and
+flags as its `main.rs` and tests define them), `docs/benchmarks.md` and `docs/adr/`.
+
+Sections, in this order:
+1. Title and two or three sentences: a headless, deterministic space-mission simulation engine in Rust;
+   state plainly that it is under construction and which phase is being built.
+2. What works today: a short list of the physics and features that are merged, each with the reference it is
+   tested against (Orekit, CSPICE, GMAT, published values) in a few words; one sentence on determinism
+   (same input and seed, same output, including after snapshot and restore). Then one line on what is not
+   built yet, by phase name from the plan.
+3. Run a scenario: the exact commands to fetch the pinned datasets (`cargo xtask fetch`) and to run one
+   shipped scenario with the CLI, and what it writes. Run the commands yourself before writing them down
+   (`cargo run` through the CLI binary is not the compiler gate; if a hook blocks it, find the built binary
+   under `target/` or say in the report which command you could not run, and write only commands you ran).
+   Show a scenario excerpt of at most 15 lines copied from a file in `scenarios/`, and list the shipped
+   scenarios with five words each.
+4. Check it: `cargo xtask check` and what the gate covers, in two lines; that the data tests need the
+   datasets.
+5. Layout: the crates and apps with one line each, `scenarios/`, `docs/adr/`, `docs/plan.md`.
+6. How it is built: three or four sentences. Decisions are ADRs; every physical model is tested against an
+   authoritative reference before it merges; the code is written by AI agents (Claude Code) under task
+   contracts in `tasks/`, a gate and review, as `CLAUDE.md` describes.
+7. Licence: MIT, see `LICENSE`.
+Do not give performance numbers other than ones in `docs/benchmarks.md`, quoted with its machine caveat or
+left out. No home-directory or other absolute paths. Do not name any hosting site or URL.
+Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0165/`, never `/tmp`.
+"""
+accept = [
+  "README.md exists at the root, at most 120 lines, with the seven sections in order",
+  "every command in it was run by the worker; the report gives each with its outcome",
+  "every feature listed is in docs/plan.md's Done list or a ticked roadmap item; nothing unbuilt is presented as existing",
+  "cargo xtask verify passes on task/T-0165",
+]
