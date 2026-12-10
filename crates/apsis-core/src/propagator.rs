@@ -359,9 +359,7 @@ impl<'a> Propagator<'a> {
             .map(AsRef::as_ref)
             .filter(crossing)
             .collect();
-        if crossed.is_empty() {
-            return None;
-        }
+        crossed.first()?;
         let mut dydt = Vector6::zeros();
         self.rhs.diff(at.t, &at.y, &mut dydt);
         let taylor = |t: f64| {
