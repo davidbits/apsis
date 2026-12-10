@@ -8,7 +8,7 @@ owns = [
   "crates/apsis-sim/tests/snapshot.rs",
   "scenarios/leo-storm.toml",
 ]
-max_lines = 420
+max_lines = 430
 goal = """
 Implement the scenario part of ADR 0029 (`docs/adr/0029-nrlmsise00-and-space-weather.md`: read all of it;
 its TOML block and the sentence before it are the specification) in `crates/apsis-io/src/scenario.rs`. The
