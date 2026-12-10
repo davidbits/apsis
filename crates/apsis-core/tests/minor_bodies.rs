@@ -145,6 +145,8 @@ fn covers_a_body_over_its_segments_and_not_across_a_hole_or_past_the_ends() {
     ] {
         assert_eq!(ephemeris.covers(2999001, et(a), et(b)), want, "[{a}, {b}]");
     }
+    let orphan = load(&[SPK_GAP]).expect("loads");
+    assert!(!orphan.covers(2999001, et(100.0), et(6900.0)), "the Sun is in no kernel");
 }
 
 #[test]
