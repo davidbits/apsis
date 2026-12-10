@@ -7,7 +7,7 @@ owns = [
   "docs/adr/0028-*.md",
   "docs/adr/0034-*.md",
 ]
-max_lines = 250
+max_lines = 290
 tests = "T-0162"
 goal = """
 Implement ADR 0034 (`docs/adr/0034-nrlmsise00-jumps-as-edges.md`: read all of it; ADR 0028 and
@@ -65,6 +65,19 @@ still within 60 lines. Report the self-convergence numbers of test 4 and the `or
 Lead decision: the unit test `a_step_cut_to_an_edge_ends_where_the_crate_does_and_restores_bit_for_bit` in
 `propagator.rs` pins the old far-side end, which this task removes: it is in your file, so change it to pin
 the near-side end (rename it to say so) and keep its restore check.
+
+Lead decisions after validation (INVALID; `/home/davidyoung/claude-scratch/apsis-T-0163-val/findings.txt`):
+1. An edge function that is zero over an interval must not hang `step()` (finding 1: a regression against
+   main). Fix it in the mechanism (not by a counter that turns the hang into an error, unless nothing else
+   is sound); T-0162 adds the test.
+2. State edges (finding 2): a step cut in time still lets a stage choose the far side from its predicted
+   state, so steps ending at a height edge keep an error of b12 h |da| (up to 2e-8 m/s at 300 km;
+   millimetres over 6 h). The lead accepts this for now: it is not fixed in this task. ADR 0028 and ADR 0034
+   and the comments in `propagator.rs` must say exactly that, with the validator's numbers: "no stage
+   samples the far side" holds for time edges only.
+3. Edges between 1 us and 1 ms ahead of a step's start are neither carried nor cut (finding 3): close the
+   window if it is a small change (the margin after a restart need be no wider than the carry), else state
+   it in the ADR with its measured cost.
 """
 accept = [
   "every test in drag_edges.rs, edges.rs and snapshot.rs passes, unmodified, data tests included",

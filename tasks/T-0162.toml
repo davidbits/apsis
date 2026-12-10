@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-core/tests/edges.rs",
   "crates/apsis-sim/tests/snapshot.rs",
 ]
-max_lines = 340
+max_lines = 390
 goal = """
 Write the tests ADR 0034 names (`docs/adr/0034-nrlmsise00-jumps-as-edges.md`: read all of it, and ADR 0028
 for the edge mechanism it reuses: `ForceModel::edges`, `EDGE_MARGIN`, `crates/apsis-core/tests/edges.rs` and
@@ -55,6 +55,12 @@ side. The propagator will end the step on the near side and restart on the far s
 1e-11, 1e-12, 1e-13 against 1e-15 to be within 0.01 m (no "decreasing": the 1e-15 run is good to about 1 mm);
 and `crates/apsis-core/tests/edges.rs` gains a test of the mechanism: a test force stepping in size at a
 time edge against the same run split by hand at that time, with no evaluation on the wrong side of the edge.
+
+Lead decision after T-0163's validation (`/home/davidyoung/claude-scratch/apsis-T-0163-val/findings.txt`,
+finding 1): an edge function that is zero over an interval hung `step()` (retakes one ulp at a time).
+`edges.rs` gains a test that such a run ends: an edge that is -1, then 0 over an interval, then +1, under a
+force that does not depend on it, ends in a bounded number of steps with the end state of the same run
+without the edge.
 """
 accept = [
   "tests 1 to 4 exist as listed, with each bound's source; data tests are ignored without the datasets",
