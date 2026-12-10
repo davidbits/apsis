@@ -256,8 +256,9 @@ impl<'a> Propagator<'a> {
     /// more after the step's start, by its end and 1 ms or more before `dt` is retaken from its start to end
     /// on the near side of the first such edge, at or before the last time [`Propagator::locate`] bisects to
     /// there, and counts once against `max_steps`; the next step takes the size the discarded one proposed.
-    /// No stage of an accepted step samples the far side of an edge, where the force has jumped: a step
-    /// whose start has one within 1 us ahead starts the method afresh on its far side (ADR 0028).
+    /// A step ending 1 us to 1 ms before an edge is retaken once to it, and a step whose start has one within
+    /// 1 us ahead starts the method afresh on its far side, so no stage samples the far side of a time edge.
+    /// A state edge is cut in time only: a stage's predicted state can still cross it (ADR 0028).
     #[expect(clippy::float_cmp, reason = "landing on dt and advancing t are bit-exact conditions")]
     pub fn step(&mut self) -> Res<bool> {
         let (from, mut stop, mut next, mut aimed) = (self.at, self.end, None, false);
@@ -293,11 +294,10 @@ impl<'a> Propagator<'a> {
                     (true, Some(h)) => Checkpoint { h, ..at },
                 };
                 let carried = self.carry(CARRY);
-                // A step retaken to an edge found on the discarded step can end short of it, where its own
-                // path meets it: aim once more at that, found along the path within the margin.
-                let retaken = next.is_some() && last && !aimed && carried.is_none();
-                let short =
-                    retaken.then(|| self.carry(EDGE_MARGIN)).flatten().map(|(near, _)| near);
+                // A step that ends within the margin before an edge, which the next would then step through (a
+                // retaken step whose own path meets its edge later, or the crate's own), is retaken once to it.
+                let aim = !aimed && carried.is_none();
+                let short = aim.then(|| self.carry(EDGE_MARGIN)).flatten().map(|(near, _)| near);
                 if let Some(near) = self.edge(t)?.or(short) {
                     self.method.init(&self.rhs, t, self.end, &y, near - t)?;
                     next.get_or_insert(at.h);
@@ -433,8 +433,10 @@ impl<'a> Propagator<'a> {
         if g0 == 0.0 || g0.is_nan() || !far(g1) {
             return Ok(None);
         }
-        if g1 == 0.0 {
-            let before = if far_t > near_t { far_t.next_down() } else { far_t.next_up() };
+        // A zero at the end is the root unless the zero began earlier: then its first zero is, so a step cut to
+        // it does not end on a zero again.
+        let before = if far_t > near_t { far_t.next_down() } else { far_t.next_up() };
+        if g1 == 0.0 && g.value(&s, before, &self.interpolate(before)?) != 0.0 {
             return Ok(Some((before, far_t)));
         }
         loop {
