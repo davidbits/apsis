@@ -15,9 +15,9 @@ use apsis_sim::world::WorldState;
 use std::sync::Arc;
 use std::{fs::File, io::BufReader};
 
-const CONSTANTS: Activity = Activity { f107: 150.0, f107_average: 150.0, ap: 4.0 };
+const CONSTANTS: Activity = Activity { f107: 180.0, f107_average: 140.0, ap: 27.0 };
 const CONSTANT_DRAG: &str =
-    "{ drag = { model = \"nrlmsise00\", f107 = 150.0, f107_average = 150.0, ap = 4.0 } }";
+    "{ drag = { model = \"nrlmsise00\", f107 = 180.0, f107_average = 140.0, ap = 27.0 } }";
 const RECORD_DRAG: &str = "{ drag = { model = \"nrlmsise00\" } }";
 const EXPONENTIAL: &str = "{ drag = { model = \"exponential\" } }";
 const AREA: DragArea = DragArea { coefficient: 2.2, area: 10.0 };
@@ -117,14 +117,14 @@ fn toml_and_json_parse_to_equal_physics_with_the_pinned_term_of_each_kind() {
   "raan_deg":30.0,"arg_periapsis_deg":0.0,"true_anomaly_deg":0.0}}}}}}]}}"#
         )
     };
-    let constants = r#"{"model":"nrlmsise00","f107":150.0,"f107_average":150.0,"ap":4.0}"#;
+    let constants = r#"{"model":"nrlmsise00","f107":180.0,"f107_average":140.0,"ap":27.0}"#;
     let record = r#"{"model":"nrlmsise00"}"#;
     let cases = [
         (
             CONSTANT_DRAG,
             constants,
             Some(CONSTANTS),
-            r#"{"Drag":{"model":"nrlmsise00","activity":{"f107":150.0,"f107_average":150.0,"ap":4.0}}}"#,
+            r#"{"Drag":{"model":"nrlmsise00","activity":{"f107":180.0,"f107_average":140.0,"ap":27.0}}}"#,
         ),
         (RECORD_DRAG, record, None, r#"{"Drag":{"model":"nrlmsise00","activity":null}}"#),
     ];
@@ -243,7 +243,7 @@ fn a_run_outside_the_record_is_refused_naming_the_span_and_the_constant_keys() {
 }
 
 /// Accepted steps over the scenario's first spacecraft's whole run, from its own forces.
-fn accepted_steps(s: Scenario) -> Result<usize, PropagationError> {
+fn accepted_steps(s: &Scenario) -> Result<usize, PropagationError> {
     let orbit = s.plan.world.state().spacecraft[0].orbit;
     let c = &s.plan.world.config()[0];
     let dt = (s.plan.end - orbit.epoch).to_seconds();
@@ -261,7 +261,7 @@ fn accepted_steps(s: Scenario) -> Result<usize, PropagationError> {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011, space_weather"]
 fn a_run_across_the_slot_boundary_at_400_km_completes_in_a_comparable_number_of_steps() {
-    let count = |drag| accepted_steps(ok(&text(STORM, 10800.0, drag))).expect("completes");
+    let count = |drag| accepted_steps(&ok(&text(STORM, 10800.0, drag))).expect("completes");
     let (record, constants) = (count(RECORD_DRAG), count(CONSTANT_DRAG));
     assert!(record <= 10 * constants, "{record} accepted steps against {constants}");
 }
