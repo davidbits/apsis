@@ -7,7 +7,7 @@ owns = [
   "docs/adr/0028-*.md",
   "docs/adr/0034-*.md",
 ]
-max_lines = 220
+max_lines = 250
 tests = "T-0162"
 goal = """
 Implement ADR 0034 (`docs/adr/0034-nrlmsise00-jumps-as-edges.md`: read all of it; ADR 0028 and
@@ -61,6 +61,10 @@ report which and why (it goes to the test author); do not change it. Amend ADR 0
 0034 (its Why and Tests paragraphs: what was measured, and that ending on the jump was not enough), each
 still within 60 lines. Report the self-convergence numbers of test 4 and the `orekit_arc` differences
 (drag, all) after the change, and the step counts before and after on one shadow-edge test.
+
+Lead decision: the unit test `a_step_cut_to_an_edge_ends_where_the_crate_does_and_restores_bit_for_bit` in
+`propagator.rs` pins the old far-side end, which this task removes: it is in your file, so change it to pin
+the near-side end (rename it to say so) and keep its restore check.
 """
 accept = [
   "every test in drag_edges.rs, edges.rs and snapshot.rs passes, unmodified, data tests included",
