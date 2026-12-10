@@ -167,13 +167,18 @@ impl Ephemeris {
     /// Conservative: it may refuse a usable set, never accept a broken one.
     #[must_use]
     pub fn covers(&self, body: i32, start: Epoch, end: Epoch) -> bool {
-        self.covers_et(body, start.to_et_seconds(), end.to_et_seconds())
+        self.covers_et(body, start.to_et_seconds(), end.to_et_seconds(), &[])
     }
 
-    fn covers_et(&self, body: i32, start: f64, end: f64) -> bool {
+    /// `chain` is the bodies above `body` in the recursion: a centre that repeats one is a cycle, not covered.
+    fn covers_et(&self, body: i32, start: f64, end: f64, chain: &[i32]) -> bool {
         if body == 0 {
             return true;
         }
+        if chain.contains(&body) {
+            return false;
+        }
+        let chain = [chain, &[body]].concat();
         let mut segments: Vec<_> = self
             .almanac
             .spk_data
@@ -194,7 +199,7 @@ impl Ephemeris {
                 .filter(|s| s.start_epoch_et_s <= end && s.end_epoch_et_s >= start)
                 .all(|s| {
                     let (a, b) = (start.max(s.start_epoch_et_s), end.min(s.end_epoch_et_s));
-                    self.covers_et(s.center_id, a, b)
+                    self.covers_et(s.center_id, a, b, &chain)
                 })
     }
 

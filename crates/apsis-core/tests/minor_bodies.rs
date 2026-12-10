@@ -12,6 +12,7 @@ const SPK_ECLIPTIC: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_ecliptic.bsp");
 const SPK_TYPE13: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_type13.bsp");
 const SPK_GAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_gap.bsp");
+const SPK_CYCLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_cycle.bsp");
 const SPK_TYPE15: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_type15.bsp");
 
 fn var(name: &str) -> String {
@@ -158,6 +159,16 @@ fn covers_a_planetary_body_inside_its_span_and_not_past_it_and_the_barycentre_al
     assert!(ephemeris.covers(401, inside, inside + hifitime::Unit::Day));
     assert!(!ephemeris.covers(401, inside, past));
     assert!(ephemeris.covers(0, et(-1.0e12), et(1.0e12)));
+}
+
+// CSPICE cannot write a body about itself; two bodies about each other is the shortest cycle it can.
+#[test]
+#[ignore = "dataset: de440s"]
+fn covers_refuses_bodies_centred_on_each_other_without_recursing_forever() {
+    let ephemeris = load(&[&var("DE440S"), SPK_CYCLE]).expect("loads");
+    for body in [2999002, 2999003] {
+        assert!(!ephemeris.covers(body, et(100.0), et(6900.0)), "{body}");
+    }
 }
 
 fn invented() -> [Body; 3] {
