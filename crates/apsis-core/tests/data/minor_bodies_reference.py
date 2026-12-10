@@ -2,11 +2,13 @@
 invented-body SPKs the loader must refuse. Independent of Apsis and anise.
 
 Run: python minor_bodies_reference.py   (spiceypy 8.4.0 = CSPICE N0067, mpmath, numpy; writes minor_bodies_states.csv,
-minor_bodies_third_body.csv, minor_bodies_ecliptic.bsp, minor_bodies_type15.bsp next to this file, from any directory).
+minor_bodies_third_body.csv, minor_bodies_ecliptic.bsp, minor_bodies_type13.bsp (and minor_bodies_type13.csv, spkgeo states of it from 10),
+minor_bodies_type15.bsp next to this file, from any directory).
 Kernels come from the pinned dataset cache (ADR 0007). The SPKs are body 2999001 about 10 (the Sun), made with spkw08 (type 8, ECLIPJ2000,
 frame 17; degree 3 Lagrange, 1000 s step over 6 states of a circular 1.5e8 km orbit) and spkw15 (type 15, J2000;
 conic with J2 precession, in the J2000 equatorial plane, e = 0.1, periapsis 1.35e8 km at ET 0, j2 = 0); the script checks their SHA-256:
   minor_bodies_ecliptic.bsp  937d5ec3d36450301b5ddcc20778bbdb7a850dd8c73cc299dd3f850c558bf98b
+  minor_bodies_type13.bsp    1a0d7317ea40ad25b2a58d13239ce06e2d6858cca7e402d14e98a91d60e16fe7
   minor_bodies_type15.bsp    49a5b9e354350c57d3f5706bc977d333b438a5c73f17181a22a4425b2d26d071
 """
 import glob, hashlib, os
@@ -18,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.expanduser("~/.cache/apsis/")
 KERNELS = {n: glob.glob(f"{CACHE}*/{n}")[0] for n in ("de440s.bsp", "mar099s.bsp", "gm_de440.tpc")}
 EXPECT_ECLIPTIC = "937d5ec3d36450301b5ddcc20778bbdb7a850dd8c73cc299dd3f850c558bf98b"
+EXPECT_TYPE13 = "1a0d7317ea40ad25b2a58d13239ce06e2d6858cca7e402d14e98a91d60e16fe7"
 EXPECT_TYPE15 = "49a5b9e354350c57d3f5706bc977d333b438a5c73f17181a22a4425b2d26d071"
 for path in KERNELS.values():
     sp.furnsh(path)
@@ -102,6 +105,16 @@ def spks():
               for w in (v / r * (first + step * k) for k in range(6))]
     write_spk("minor_bodies_ecliptic.bsp", EXPECT_ECLIPTIC, lambda h: sp.spkw08(
         h, 2999001, 10, "ECLIPJ2000", first, first + 5 * step, "ecliptic", 3, 6, states, first, step))
+    epochs = np.cumsum([0, 900, 1100, 1000, 950, 1050, 1000, 1000]).astype(float)
+    states13 = [[r * np.cos(w), r * np.sin(w), 0.0, -v * np.sin(w), v * np.cos(w), 0.0] for w in v / r * epochs]
+    write_spk("minor_bodies_type13.bsp", EXPECT_TYPE13, lambda h: sp.spkw13(
+        h, 2999001, 10, "J2000", epochs[0], epochs[-1], "type13", 3, 8, states13, list(epochs)))
+    sp.furnsh(os.path.join(HERE, "minor_bodies_type13.bsp"))
+    out = header("CSPICE spkgeo(2999001, et, 'J2000', 10) from minor_bodies_type13.bsp, km and km/s.")
+    out += "body,centre,et,x,y,z,vx,vy,vz\n"
+    for et in (500.0, 1234.5, 2900.0, 4100.0, 6999.0):
+        out += ",".join(["2999001", "10", fmt(et)] + [fmt(x) for x in sp.spkgeo(2999001, et, "J2000", 10)[0]]) + "\n"
+    open(os.path.join(HERE, "minor_bodies_type13.csv"), "w").write(out)
     ecc, rp = 0.1, 1.35e8
     p = rp * (1 + ecc)
     write_spk("minor_bodies_type15.bsp", EXPECT_TYPE15, lambda h: sp.spkw15(

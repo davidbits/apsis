@@ -10,6 +10,7 @@ use std::{env, path::Path, sync::Arc};
 
 const SPK_ECLIPTIC: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_ecliptic.bsp");
+const SPK_TYPE13: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_type13.bsp");
 const SPK_TYPE15: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_type15.bsp");
 
 fn var(name: &str) -> String {
@@ -106,6 +107,28 @@ fn load_refuses_segments_not_in_j2000_or_of_a_type_anise_lacks() {
             panic!("{error:?}")
         };
         assert_eq!((body, centre, got_frame, got_type), (2999001, 10, frame, data_type));
+    }
+}
+
+/// A type 13 SPK (Hermite, written with `spkw13`) loads and `state` matches `minor_bodies_type13.csv`, CSPICE
+/// `spkgeo` from 10, km and km/s. Tolerance 1e-14 relative on each norm as above: a scratch run of anise 0.10.6
+/// against these rows found it bit-identical (worst relative difference 0 on 5 rows), so only the km to m
+/// scaling and segment summing round-off is allowed for, not interpolation error.
+#[test]
+#[ignore = "dataset: mar099s"]
+fn load_accepts_a_type_13_segment_and_state_matches_cspice() {
+    let ephemeris = load(&[&var("DE440S"), SPK_TYPE13]).expect("type 13 loads");
+    let table = rows(include_str!("data/minor_bodies_type13.csv"));
+    assert!(table.len() >= 3);
+    for row in table {
+        let body = row[0].parse().expect("NAIF id");
+        let want = numbers(&row[2..]);
+        let got = ephemeris
+            .state(body, FrameId { centre: 10, orientation: 1 }, et(want[0]))
+            .expect("covered");
+        let [position, velocity] = [1, 4].map(|i| Vector3::from_row_slice(&want[i..i + 3]) * 1e3);
+        assert!((got.position - position).norm() <= 1e-14 * position.norm(), "{}", want[0]);
+        assert!((got.velocity - velocity).norm() <= 1e-14 * velocity.norm(), "{}", want[0]);
     }
 }
 
