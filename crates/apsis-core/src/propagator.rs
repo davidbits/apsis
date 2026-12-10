@@ -140,8 +140,8 @@ trait Stepper {
     fn init(&mut self, rhs: &Rhs, t0: f64, tf: f64, y0: &Vector6<f64>, h: f64) -> Res<f64>;
     /// One attempt with step `h`; (t, y, next h) after it, `t` unchanged if rejected.
     fn step(&mut self, rhs: &Rhs, h: f64) -> Res<Checkpoint>;
-    /// Dense output over the last step, which the caller says ends at `t1`.
-    fn interpolate(&mut self, t: f64, t1: f64) -> Res<Vector6<f64>>;
+    /// Dense output over the last step, which the caller says spans `[t0, t1]`.
+    fn interpolate(&mut self, t: f64, span: [f64; 2]) -> Res<Vector6<f64>>;
 }
 
 impl<F, const O: usize, const S: usize, const I: usize> Stepper
@@ -161,10 +161,11 @@ where
         Ode::step(self, rhs).map_err(|_| E::StepSizeUnderflow)?;
         Ok(Checkpoint { t: self.t(), y: *self.y(), h: self.h() })
     }
-    fn interpolate(&mut self, t: f64, t1: f64) -> Res<Vector6<f64>> {
-        // The crate's step spans [lo, hi], empty before the first; it may end an ulp off `t1` (module doc).
-        let (t0, end) = (self.t_prev(), self.t());
-        let (lo, hi) = (t0.min(end), t0.max(end));
+    fn interpolate(&mut self, t: f64, [t0, t1]: [f64; 2]) -> Res<Vector6<f64>> {
+        // The crate's step spans [lo, hi], empty before the first; it may end an ulp off `t1` (module doc) and
+        // start after `t0`, where a step carried across an edge restarts.
+        let (start, end) = (self.t_prev(), self.t());
+        let (lo, hi) = (start.min(end), start.max(end));
         if lo >= hi || !(t0.min(t1)..=t0.max(t1)).contains(&t) {
             return Err(E::OutsideStep);
         }
@@ -183,12 +184,17 @@ pub struct Propagator<'a> {
     /// `at` before the last accepted step; `None` before the first.
     start: Option<Checkpoint>,
     steps_left: usize,
+    /// Where `at` carried across an edge is: the next step starts the method afresh there (`carry`).
+    restart: Option<Checkpoint>,
 }
 
-/// An edge this close after a step's start, s, is not cut: a retaken step ends within rounding of its edge,
-/// which the next step would otherwise find again; nor is one this close before the segment's end, whose
+/// An edge this close after a step's start, s, is not cut, nor one this close before the segment's end, whose
 /// last step would fall under the crate's `1e-14` of the step before it (ADR 0028).
 const EDGE_MARGIN: f64 = 1e-3;
+
+/// A step whose start is this close, s, before an edge starts on its far side instead (`carry`): wide enough for
+/// a step retaken to an edge, which ends within ulps of it, and narrow enough that the gap costs nothing.
+const CARRY: f64 = 1e-6;
 
 impl<'a> Propagator<'a> {
     /// Starts a segment at `state` that ends `dt` seconds later (negative goes backwards).
@@ -239,27 +245,39 @@ impl<'a> Propagator<'a> {
         if dt - at.t != 0.0 {
             at.h = method.init(&rhs, at.t, dt, &at.y, h)?;
         }
-        Ok(Self { rhs, method, end: dt, at, start: None, steps_left: integrator.max_steps })
+        let steps_left = integrator.max_steps;
+        let mut p = Self { rhs, method, end: dt, at, start: None, steps_left, restart: None };
+        p.restart = p.carry(CARRY).map(|(_, c)| c);
+        Ok(p)
     }
 
     /// Takes one accepted step; `true` once the segment has reached `dt`, exactly. A step in which an edge
     /// of a force ([`ForceModel::edges`]) has a sign change, as [`Propagator::locate`] finds it, 1 ms or
-    /// more after the step's start, before its end and 1 ms or more before `dt` is retaken from its start
-    /// to end on the first such edge, within an ulp, and counts once against `max_steps` (ADR 0028). The
-    /// next step then takes the step size the discarded one proposed.
+    /// more after the step's start, by its end and 1 ms or more before `dt` is retaken from its start to end
+    /// on the near side of the first such edge, at or before the last time [`Propagator::locate`] bisects to
+    /// there, and counts once against `max_steps`; the next step takes the size the discarded one proposed.
+    /// No stage of an accepted step samples the far side of an edge, where the force has jumped: a step
+    /// whose start has one within 1 us ahead starts the method afresh on its far side (ADR 0028).
     #[expect(clippy::float_cmp, reason = "landing on dt and advancing t are bit-exact conditions")]
     pub fn step(&mut self) -> Res<bool> {
-        let (from, mut h, mut stop, mut next) = (self.at, self.at.h, self.end, None);
-        let t = from.t;
-        if t == self.end {
+        let (from, mut stop, mut next, mut aimed) = (self.at, self.end, None, false);
+        if from.t == self.end {
             return Ok(true);
         }
         if self.steps_left == 0 {
             return Err(E::MaxSteps);
         }
+        let (t, y, mut h) = match self.restart.take() {
+            Some(c) => (c.t, c.y, self.method.init(&self.rhs, c.t, self.end, &c.y, c.h)?),
+            None => (from.t, from.y, from.h),
+        };
         loop {
             let last = (t + 1.01 * h - stop) * h.signum() > 0.0;
-            let try_h = if last { stop - t } else { h };
+            let mut try_h = if last { stop - t } else { h };
+            // The crate ends at t + h, which may round past the near side it is cut to.
+            while next.is_some() && last && (t + try_h - stop) * try_h > 0.0 {
+                try_h = if try_h > 0.0 { try_h.next_down() } else { try_h.next_up() };
+            }
             if t + try_h == t {
                 return Err(E::StepSizeUnderflow);
             }
@@ -272,39 +290,110 @@ impl<'a> Propagator<'a> {
                 self.at = match (last, next) {
                     (false, _) => at,
                     (true, None) => Checkpoint { t: self.end, ..at },
-                    // On an edge the crate's time stays, within an ulp of it: a restore starts there.
                     (true, Some(h)) => Checkpoint { h, ..at },
                 };
-                if let Some(edge) = self.edge(t, stop)? {
-                    self.method.init(&self.rhs, t, self.end, &from.y, edge - t)?;
+                let carried = self.carry(CARRY);
+                // A step retaken to an edge found on the discarded step can end short of it, where its own
+                // path meets it: aim once more at that, found along the path within the margin.
+                let short = if next.is_some() && last && !aimed && carried.is_none() {
+                    self.carry(EDGE_MARGIN).map(|(near, _)| near)
+                } else {
+                    None
+                };
+                if let Some(near) = self.edge(t)?.or(short) {
+                    self.method.init(&self.rhs, t, self.end, &y, near - t)?;
                     next.get_or_insert(at.h);
-                    (stop, h) = (edge, edge - t);
+                    (stop, h, aimed) = (near, near - t, aimed || short.is_some());
                     continue;
                 }
                 self.steps_left -= 1;
+                self.restart = carried.map(|(_, c)| c);
                 return Ok(self.at.t == self.end);
             }
             h = at.h;
         }
     }
 
-    /// The first sign change of a force's edge in the last step from `t0`, `EDGE_MARGIN` or more on and
-    /// before both the step's end and `stop`, the edge a retaken step was cut to and may end an ulp past,
-    /// and `EDGE_MARGIN` or more before the segment's end.
-    fn edge(&mut self, t0: f64, stop: f64) -> Res<Option<f64>> {
+    /// The last near-side time of the first sign change of a force's edge in the last step from `t0`,
+    /// `EDGE_MARGIN` or more on, by the step's end and `EDGE_MARGIN` or more before the segment's end.
+    fn edge(&mut self, t0: f64) -> Res<Option<f64>> {
         let (forces, end, mut roots) = (self.rhs.forces, self.end, Vec::new());
-        let span = EDGE_MARGIN..(stop - t0).abs().min((self.at.t - t0).abs());
+        let span = EDGE_MARGIN..=(self.at.t - t0).abs();
         for g in forces.iter().flat_map(|f| f.edges()) {
-            let mut found = self.locate(g.as_ref())?.into_iter().map(|(t, _)| t);
-            let cuts = |t: &f64| span.contains(&(t - t0).abs()) && (end - t).abs() >= EDGE_MARGIN;
-            roots.extend(found.find(cuts));
+            let cuts = |r: &(f64, f64, bool)| {
+                span.contains(&(r.1 - t0).abs()) && (end - r.1).abs() >= EDGE_MARGIN
+            };
+            roots.extend(self.roots(g.as_ref())?.into_iter().find(cuts));
         }
-        Ok(roots.into_iter().min_by(|a, b| (a - t0).abs().total_cmp(&(b - t0).abs())))
+        let first = roots.into_iter().min_by(|a, b| (a.1 - t0).abs().total_cmp(&(b.1 - t0).abs()));
+        Ok(first.map(|(near, ..)| near))
+    }
+
+    /// The last near-side time and the first far-side time and state of the first edge that changes sign
+    /// within `window` s after `at`, short of the segment's end, along y + v d (found) and then
+    /// y + d dy/dt + [a; 0] d^2 / 2 (bisected to f64 resolution): the near side's a, so a gap d errs by about
+    /// |da/dt| d^2 / 2 in velocity, 5e-15 m/s in LEO at `CARRY`. A function of `at` alone, so a restore
+    /// carries as the run did.
+    #[expect(clippy::float_cmp, reason = "adjacent f64 end the bisection")]
+    fn carry(&self, window: f64) -> Option<(f64, Checkpoint)> {
+        let (s, at) = (self.rhs.segment, self.at);
+        let w = window.copysign(self.end - at.t);
+        if (self.end - at.t).abs() <= window {
+            return None;
+        }
+        let mut probe = at.y;
+        probe.fixed_rows_mut::<3>(0).axpy(w, &at.y.fixed_rows::<3>(3), 1.0);
+        let far = |g: &dyn EventFunction, t, y: &Vector6<f64>, near: f64| {
+            let v = g.value(&s, t, y);
+            v == 0.0 || v.signum() == -near.signum()
+        };
+        let crossing = |g: &&dyn EventFunction| {
+            let near = g.value(&s, at.t, &at.y);
+            near != 0.0 && !near.is_nan() && far(*g, at.t + w, &probe, near)
+        };
+        let crossed: Vec<_> = self
+            .rhs
+            .forces
+            .iter()
+            .flat_map(|f| f.edges())
+            .map(AsRef::as_ref)
+            .filter(crossing)
+            .collect();
+        if crossed.is_empty() {
+            return None;
+        }
+        let mut dydt = Vector6::zeros();
+        self.rhs.diff(at.t, &at.y, &mut dydt);
+        let taylor = |t: f64| {
+            let (d, mut y) = (t - at.t, at.y + dydt * (t - at.t));
+            y.fixed_rows_mut::<3>(0).axpy(0.5 * d * d, &dydt.fixed_rows::<3>(3), 1.0);
+            y
+        };
+        let first_far = |g: &&dyn EventFunction| {
+            let near = g.value(&s, at.t, &at.y);
+            let (mut lo, mut hi) = (at.t, at.t + w);
+            if !far(*g, hi, &taylor(hi), near) {
+                return None;
+            }
+            loop {
+                let mid = f64::midpoint(lo, hi);
+                if mid == lo || mid == hi {
+                    return Some((lo, hi));
+                }
+                if far(*g, mid, &taylor(mid), near) { hi = mid } else { lo = mid }
+            }
+        };
+        let (near, t) = crossed
+            .iter()
+            .filter_map(first_far)
+            .min_by(|a, b| (a.1 - at.t).abs().total_cmp(&(b.1 - at.t).abs()))?;
+        Some((near, Checkpoint { t, y: taylor(t), h: at.h }))
     }
 
     /// `[r; v]` at `t` seconds since the segment epoch, within the last accepted step.
     pub fn interpolate(&mut self, t: f64) -> Res<Vector6<f64>> {
-        self.method.interpolate(t, self.at.t)
+        let start = self.start.ok_or(E::OutsideStep)?;
+        self.method.interpolate(t, [start.t, self.at.t])
     }
 
     /// Every sign change of `g` within the last accepted step, in the direction of propagation: the time, s
@@ -315,8 +404,13 @@ impl<'a> Propagator<'a> {
     /// A part has none when `g` is zero at its start, crosses an even number of times inside it, or is NaN
     /// at either end. Empty without a sign change. Observing does not disturb the integrator; a crossing
     /// that changes the dynamics restarts the segment at the root (ADR 0011, 0021).
-    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
     pub fn locate(&mut self, g: &dyn EventFunction) -> Res<Vec<(f64, bool)>> {
+        Ok(self.roots(g)?.into_iter().map(|(_, far, rises)| (far, rises)).collect())
+    }
+
+    /// [`Propagator::locate`], each root with the last time before it on the near side.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
+    fn roots(&mut self, g: &dyn EventFunction) -> Res<Vec<(f64, f64, bool)>> {
         let (start, s, c) = (self.start.ok_or(E::OutsideStep)?, self.rhs.segment, g.max_check());
         let (t0, t1) = (start.t, self.at.t);
         let n = if c > 0.0 { ((t1 - t0).abs() / c).ceil() as usize } else { 1 }.max(1);
@@ -325,17 +419,18 @@ impl<'a> Propagator<'a> {
             let t = if k == n { t1 } else { t0 + k as f64 * (t1 - t0) / n as f64 };
             let y = if k == n { self.at.y } else { self.interpolate(t)? };
             let far = (t, g.value(&s, t, &y));
-            if let Some(root) = self.bisect(g, [near, far])? {
-                roots.push((root, near.1 < 0.0));
+            if let Some((before, root)) = self.bisect(g, [near, far])? {
+                roots.push((before, root, near.1 < 0.0));
             }
             near = far;
         }
         Ok(roots)
     }
 
-    /// [`Propagator::locate`] on one part from (t, g) at its start to (t, g) at its end.
+    /// [`Propagator::roots`] on one part from (t, g) at its start to (t, g) at its end: the adjacent times
+    /// either side of the root.
     #[expect(clippy::float_cmp, reason = "zero values and adjacent f64 are bit-exact conditions")]
-    fn bisect(&mut self, g: &dyn EventFunction, ends: [(f64, f64); 2]) -> Res<Option<f64>> {
+    fn bisect(&mut self, g: &dyn EventFunction, ends: [(f64, f64); 2]) -> Res<Option<(f64, f64)>> {
         let ([(mut near_t, g0), (mut far_t, g1)], s) = (ends, self.rhs.segment);
         // NaN is never on the far side, so a NaN inside the bracket counts as the near side.
         let far = |v: f64| v == 0.0 || v.signum() == -g0.signum();
@@ -343,12 +438,13 @@ impl<'a> Propagator<'a> {
             return Ok(None);
         }
         if g1 == 0.0 {
-            return Ok(Some(far_t));
+            let before = if far_t > near_t { far_t.next_down() } else { far_t.next_up() };
+            return Ok(Some((before, far_t)));
         }
         loop {
             let mid = f64::midpoint(near_t, far_t);
             if mid == near_t || mid == far_t {
-                return Ok(Some(far_t));
+                return Ok(Some((near_t, far_t)));
             }
             if far(g.value(&s, mid, &self.interpolate(mid)?)) {
                 far_t = mid;
