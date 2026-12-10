@@ -1,0 +1,23 @@
+# Mars-Phobos: one low Mars orbiter for 2 days, Mars point mass plus the Sun, Phobos and Deimos; eclipse by Mars and by Phobos.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"      # the initial state of every spacecraft is at this epoch
+duration_s = 172800.0                   # ET (TDB) seconds, as are all durations
+output_step_s = 300.0
+frame_orientation = 1                   # NAIF id, J2000; the frame centre is the central body
+central_body = { naif_id = 499 }        # mu_m3_s2 comes from Ephemeris::gm
+forces = ["point_mass", { third_body = 10 }, { third_body = 401 }, { third_body = 402 }]  # every spacecraft, summed in this order
+# mar099s holds Phobos 401 and Deimos 402 about the Mars barycentre; their GM are in gm_de440 and their radii in pck00011.
+ephemeris = { kernels = ["de440s", "mar099s"], gm = "gm_de440", pck = "pck00011" }  # datasets.toml names, or { path, sha256 } files
+# An eclipse body needs a radius: the first of its pck00011 RADII, as for Mars; Phobos has one, so no ephemeris.bodies.
+detectors = [
+  { eclipse = { name = "mars-umbra", body = 499, shadow = "umbra" } },
+  { eclipse = { name = "phobos-umbra", body = 401, shadow = "umbra" } },
+]
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1_000_000 }
+
+[[spacecraft]]                          # SpacecraftId(0)
+name = "orbiter"                        # unique, [A-Za-z0-9_-]+: it names the output file
+dry_mass_kg = 1000.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 3.8e6, eccentricity = 0.001, inclination_deg = 93.0,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
