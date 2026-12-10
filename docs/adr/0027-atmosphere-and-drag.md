@@ -38,7 +38,7 @@ Refusals: `forces[i]` repeats drag, needs an ephemeris, needs Earth with ITRF93 
 at its line; `spacecraft[n].drag_coefficient`, `.drag_area_m2`: finite and positive, required by drag, need drag.
 
 ## Why
-Prototype (not merged), `/home/davidyoung/claude-scratch/apsis-T-0117/`, against Orekit 13.1.9 `DragForce`,
+Prototype (not merged), `<scratch>/apsis-T-0117/`, against Orekit 13.1.9 `DragForce`,
 `IsotropicDrag(10 m^2, 2.2)`, 1000 kg, Table 8-4 as a JPype `Atmosphere` on a WGS 84 `OneAxisEllipsoid` in ITRF (IERS
 2010), `getVelocity` being Orekit's default body written out (a proxy cannot call default methods). Five circular
 states at 2025-06-01T12:00 UTC, 225 to 775 km, latitudes 0 to 80 deg: |da|/|a| 2.9e-10, 1.0e-8, 1.4e-8, 5.5e-9,

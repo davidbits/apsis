@@ -43,10 +43,10 @@ and reads its path from `APSIS_DATASET_<NAME>`, e.g. `APSIS_DATASET_DE440S`, fai
 verify` and `merge` run `fetch` first and fail if it fails: no data test merges unrun; a warm cache is offline.
 
 ## Why
-Rule 2 needs the same bytes everywhere; a name and URL do not pin them. Prototype in `/home/davidyoung/claude-scratch/
-apsis-T-0013/`: `ureq` fetched `naif0012.tls` (ADR 0003's hash) and `de440s.bsp`, `sha2` verified both, a wrong hash
-left no file; no `tokio`; `cargo deny` passes. ADR 0003's scratch `de440s.bsp` is a truncated 24 940 544-byte prefix
-of NAIF's 32 726 016 that CSPICE loads with full coverage; only Earth (399) fails. Hence a hash check per lookup.
+Rule 2 needs the same bytes everywhere; a name and URL do not pin them. Prototype in `<scratch>/apsis-T-0013/`: `ureq`
+fetched `naif0012.tls` (ADR 0003's hash) and `de440s.bsp`, `sha2` verified both, a wrong hash left no file; no `tokio`;
+`cargo deny` passes. ADR 0003's scratch `de440s.bsp` is a truncated 24 940 544-byte prefix of NAIF's 32 726 016 that
+CSPICE loads with full coverage; only Earth (399) fails. Hence a hash check per lookup.
 
 ## Rejected
 - `ureq` defaults and `platform-verifier`: `webpki-roots` and `webpki-root-certs` (wasm32 only; `deny` checks every

@@ -39,7 +39,7 @@ ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck0001
 ```
 
 ## Why
-Prototype `/home/davidyoung/claude-scratch/apsis-T-0107/`: `leo-24h` minus its burn, 24 h, station 45 N 7.5 E 300 m,
+Prototype `<scratch>/apsis-T-0107/`: `leo-24h` minus its burn, 24 h, station 45 N 7.5 E 300 m,
 mask 5 deg, `Run`, DOP853 at 1e-13 (8.9e-6 m off `kepler::propagate`). Reference `ref/ref.py`: CSPICE `gfposc`, NONE,
 LATITUDE > 5 deg in a TK frame on ITRF93 (-lon, -(90 - lat), 180 about 3, 2, 3) at a station SPK; orbit SPK type 5.
 - **7 of 7 passes**, 14 events, directions right, 342.7 to 605.5 s; largest difference **9.7e-8 s at starts, 1.1e-7 s at

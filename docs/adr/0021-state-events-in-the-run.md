@@ -39,7 +39,7 @@ Call sites add `&[]`: `Run::new`, `resume` in `apsis-sim` (`run.rs`, `snapshot.r
 `apsis-io` (`scenario.rs`, test), `apsis-cli` (`lib.rs`, tests). `locate`: `propagator.rs`, `event.rs`, `eclipse.rs`.
 
 ## Why
-Prototype (not merged), `/home/davidyoung/claude-scratch/apsis-T-0075/`, release: the LEO and GEO of `eclipse.rs` in one
+Prototype (not merged), `<scratch>/apsis-T-0075/`, release: the LEO and GEO of `eclipse.rs` in one
 world, DOP853 rtol = atol = 1e-13, 24 h, 60 s, umbra (id 0) and penumbra (id 1) on each. P1 adds to P0 a 0 m/s LEO
 maneuver at 7:13:37.123456789 (a segment restart) and ends off the grid at 83 390 s, one event in the tail.
 - Against `eclipse_events.csv` (`gfoclt`): 64 of 64 (P0), 63 of 63 (P1), directions right, largest difference

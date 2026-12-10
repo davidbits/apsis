@@ -44,7 +44,7 @@ licence = "CelesTrak; Kp, ap, Ap: GFZ Potsdam, CC BY 4.0 (doi:10.5880/Kp.0001); 
 ```
 
 ## Why
-Prototype `/home/davidyoung/claude-scratch/apsis-T-0130/`: all 187 values of the 17 cases of `nrlmsise-00_test.c`
+Prototype `<scratch>/apsis-T-0130/`: all 187 values of the 17 cases of `nrlmsise-00_test.c`
 (`gtd7`, CGS) equal Brodowski's published 7-digit strings (4.8e-7 relative at worst) and his C (a5f81be, gcc 16 -O2) bit
 for bit. 400 km, 45 N, 30 W, 2025-06-01T12:00 UTC, F10.7 150, mean 140, ap [15, 12, 9, 18, 27, 14, 10]: 4.8298566e-12
 kg/m^3, 5.0e-15 from Orekit 13.1.9 `NRLMSISE00` (UTC, `MEAN` time, switch 9 = -1), daily Ap too; apparent time 3.2e-3.

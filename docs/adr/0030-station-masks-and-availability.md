@@ -43,7 +43,7 @@ stations = [{ name = "turin", latitude_deg = 45.0, longitude_deg = 7.5, height_m
 ```
 
 ## Why
-Prototype `/home/davidyoung/claude-scratch/apsis-T-0131/`: ADR 0026's orbit, station and run behind the mask above.
+Prototype `<scratch>/apsis-T-0131/`: ADR 0026's orbit, station and run behind the mask above.
 Reference `ref/ref.py`: CSPICE `gfuds` (`gfstol` 1e-9, 5 s step) on elevation minus `numpy.interp(azimuth, period=360)`
 in ADR 0026's TK frame (X north, Y west, Z up, checked against n and e; azimuth atan2(-y, x)); a 1 s scan agrees.
 - **15 of 15 events**, directions right, one pass masked for 103.7 s behind the 35 deg point (four crossings); largest

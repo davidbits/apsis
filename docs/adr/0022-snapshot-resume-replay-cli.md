@@ -43,7 +43,7 @@ Changing `Physics` or `ForceTerm` bumps snapshot `VERSION` (ADR 0019); an `apsis
 
 ## Why
 Roadmap reference for replay: bit-identical output on one platform. Prototype (not merged),
-`/home/davidyoung/claude-scratch/apsis-T-0076/`, release, `scenarios/geo-pair.toml` (7 days, 600 s, Sun and Moon,
+`<scratch>/apsis-T-0076/`, release, `scenarios/geo-pair.toml` (7 days, 600 s, Sun and Moon,
 burn 2025-06-03T00:00 to 00:20 UTC on geo-a), 1009 samples each. One process, interval 130200 s, wrote 218
 samples and `split.218.snp` after sample 217 (00:10 UTC, mid-burn) and exited; a second resumed. All four files,
 CSV and binary, are byte-identical (`cmp`, SHA-256) to the whole run and to today's `apsis run`. Snapshot: 616

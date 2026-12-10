@@ -49,7 +49,7 @@ already: 0 crates added). Call sites: root and `apsis-io` `Cargo.toml`; `apsis-i
 `.n` before the extension, a `final n` line each; `OFF_STEP`) and `tests/slice.rs`.
 
 ## Why
-Prototype `/home/davidyoung/claude-scratch/apsis-T-0062/`: the example, its `[[spacecraft]]` form and a JSON twin parse
+Prototype `<scratch>/apsis-T-0062/`: the example, its `[[spacecraft]]` form and a JSON twin parse
 to equal mirrors and build a `Plan` `Run::new` accepts. Unknown key: TOML ``line 25, column 1 ... unknown field
 `drymass_kg`, expected one of ...``, JSON ``... at line 24 column 41``; schema 1: `schema 1 is not supported: this
 build reads schema 2`; empty cache: ``dataset `de440s` not found at ...: run `cargo xtask fetch` ``; a run to

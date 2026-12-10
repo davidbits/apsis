@@ -32,10 +32,10 @@ ephemeris, the Sun from the centre at start and end, a centre with radii or the 
 finite and positive, required by solar_radiation, need it.
 
 ## Why
-BRIEF 3. Prototype `/home/davidyoung/claude-scratch/apsis-T-0120/` against Orekit 13.1.9 `SolarRadiationPressure` (same
+BRIEF 3. Prototype `<scratch>/apsis-T-0120/` against Orekit 13.1.9 `SolarRadiationPressure` (same
 constants, the apparent Sun by JPype, its penumbra snapped to 0 or 1 within 1e-10 rad): |da|/|a| lit 8e-15, LEO penumbra
 1.9e-10, umbra 0. Light time turns the direction 1.0e-4 rad: mid-penumbra nu 0.512, not 0.500.
-- Edges, study `/home/davidyoung/claude-scratch/apsis-T-0123/`: T-0121's day of `leo-24h` (point mass, SRP, 60 edges,
+- Edges, study `<scratch>/apsis-T-0123/`: T-0121's day of `leo-24h` (point mass, SRP, 60 edges,
   36 m of effect) missed Orekit by 0.65 m. Largest position difference from Apsis retaking at rtol = atol = 1e-15:
   retaking at 1e-12, 1e-13, 1e-14: 0.070, 0.11, 0.18 mm; Orekit (restarting from its dense output at `EclipseDetector`
   roots) at 1e-6, 1e-8, 1e-9 (the fixture), 1e-10, 1e-11, 1e-12 m: 294, 0.35, 1.90, 0.60, 0.11, 0.14 mm; 10 s largest

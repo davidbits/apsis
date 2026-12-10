@@ -36,7 +36,7 @@ serde = { version = "=1.0.229", features = ["derive", "rc"] }                   
 ```
 
 ## Why
-Prototype (not merged), `/home/davidyoung/claude-scratch/apsis-T-0061/`, release: the world of `tests/run.rs`,
+Prototype (not merged), `<scratch>/apsis-T-0061/`, release: the world of `tests/run.rs`,
 DOP853 rtol = atol = 1e-13, 60 s output, 24 h, one finite burn on spacecraft 0 (800 kg dry, 200 kg propellant, 400 N
 transverse, Isp 300 s, 1200 s from 7:13:37.123456789). Snapshot to bytes before the first sample and after each of
 1441, 20 inside the burn; each read, re-encoded byte-identical and resumed: 1442 of 1442 bit-identical with the

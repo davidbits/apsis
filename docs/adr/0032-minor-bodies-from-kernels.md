@@ -44,7 +44,7 @@ digits on those; `mar099s` by path bit-identical to it by name; refusals on `spk
 
 ## Why
 Missions bring their own SPKs, which the built-in manifest cannot name without a rebuild. Prototype (not merged),
-`/home/davidyoung/claude-scratch/apsis-T-0149/`, anise 0.10.6 with `de440s` against spiceypy 8.4.0 (CSPICE N0067) at
+`<scratch>/apsis-T-0149/`, anise 0.10.6 with `de440s` against spiceypy 8.4.0 (CSPICE N0067) at
 ET 804556800, 820000000, 850000000 s (2025-06-30, 2025-12-26, 2026-12-08 UTC):
 
 | Kernel | Segments (summary): body w.r.t. centre; type, frame | anise 0.10.6 |

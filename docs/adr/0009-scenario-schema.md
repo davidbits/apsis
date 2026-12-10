@@ -49,7 +49,7 @@ outside 0 to 180 deg, 1 + e cos(nu) <= 0; an integrator `Propagator::new` refuse
 delta-v; a burn outside [start, start + duration]; a dataset `dataset::locate` refuses.
 
 ## Why
-Rule 2: one hand-readable file describes a run. Prototype, `/home/davidyoung/claude-scratch/apsis-T-0021/`: the
+Rule 2: one hand-readable file describes a run. Prototype, `<scratch>/apsis-T-0021/`: the
 example gives r = 6 809 220 m, |v| = 7689.195 m/s; DOP853 ends at 2025-06-02T12:00:00.000024Z, the burn at t =
 21 599.999994 s (TDB against UTC). Unknown key: `TOML parse error at line 5, column 1`, ``unknown field
 `step_out_s`, expected one of `schema`, ...``; `schema = 2`: `schema 2 is not supported: this build reads schema 1`.

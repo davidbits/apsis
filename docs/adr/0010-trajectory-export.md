@@ -37,7 +37,7 @@ pub enum TrajectoryError { Io(#[from] io::Error), Csv(#[from] csv::Error), NotTr
 
 ## Why
 BRIEF section 12 asks for versioned CSV and binary exports; rule 2 needs bit-exact round trips. Prototype in
-`/home/davidyoung/claude-scratch/apsis-T-0022/` on `apsis-core` types, 86401 samples at 1 s + 123 ns steps, every
+`<scratch>/apsis-T-0022/` on `apsis-core` types, 86401 samples at 1 s + 123 ns steps, every
 1000th in 1900, every 97th random non-NaN bits, rows of +-0, +-5e-324, largest subnormal, `MIN_POSITIVE`, +-`MAX`,
 +-inf; release, Ryzen 9 5900XT, btrfs, best of 5:
 

@@ -42,7 +42,7 @@ pub fn read_events_csv(input: impl Read, spacecraft: &[String], detectors: &[Str
 ```
 
 ## Why
-Prototype (not merged), `/home/davidyoung/claude-scratch/apsis-T-0086/`, `scenario.rs` and `trajectory.rs` copied with
+Prototype (not merged), `<scratch>/apsis-T-0086/`, `scenario.rs` and `trajectory.rs` copied with
 these keys and formats: `geo-pair.toml` at 2025-03-18T12:00 UTC (eclipse season, maneuver and burn at their offsets),
 300 s output, the detectors above: 2017 samples each, **56 events**, 14 per spacecraft and detector. Split at 130 200
 s, one process wrote 435 samples and `r.435.snp` after sample 434, mid-burn, and exited; a second resumed. **Every
