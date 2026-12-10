@@ -1,7 +1,13 @@
 title = "NRLMSISE-00's jumps as integrator edges"
 agent = "numerics-engineer"
-owns = ["crates/apsis-core/src/atmosphere.rs", "crates/apsis-sim/src/snapshot.rs"]
-max_lines = 110
+owns = [
+  "crates/apsis-core/src/atmosphere.rs",
+  "crates/apsis-core/src/propagator.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "docs/adr/0028-*.md",
+  "docs/adr/0034-*.md",
+]
+max_lines = 220
 tests = "T-0162"
 goal = """
 Implement ADR 0034 (`docs/adr/0034-nrlmsise00-jumps-as-edges.md`: read all of it; ADR 0028 and
@@ -38,9 +44,27 @@ would close it. The lead decides.
 Never run two cargo commands at once in the worktree. Run `cargo xtask mutants` once; hand probes with the
 failing test for each: the antimeridian edge active at longitude 0; `Midnight` given with a record in place
 of `ThreeHourly`; a height in km; the slot parity off by one at 21:00; one height left out.
+
+Lead decision after your BLOCKED report: change the mechanism of ADR 0028 in `propagator.rs`. A step that
+crosses an edge is retaken to end on the near side of it (the last time the edge function has its near
+sign, located as now), so that no stage of an accepted step is evaluated beyond the edge in time; the state
+is then carried to the first far-side time, and the method restarts there with a fresh first derivative (no
+FSAL value from the near side, the step size re-initialised or kept, whichever your measurements support).
+Choose how the state crosses the gap (its width and the formula) so its error is far below the tolerance,
+and say what it is. It applies to every edge, state and time, the shadow edges of radiation pressure
+included. `Checkpoint` and the snapshot format do not change beyond `VERSION` 11; a restore continues bit
+for bit. The public API of `propagator.rs` does not change; if it must, report `BLOCKED` with the signature.
+The tests are T-0162's, amended: test 4 of `drag_edges.rs` (each tolerance within 0.01 m of 1e-15) and a
+new mechanism test in `crates/apsis-core/tests/edges.rs`: rebase onto `task/T-0162` when the lead says it is
+ready. Existing tests in `edges.rs`, `radiation.rs` and elsewhere that pin where a step ends: if one fails,
+report which and why (it goes to the test author); do not change it. Amend ADR 0028 (the mechanism) and ADR
+0034 (its Why and Tests paragraphs: what was measured, and that ending on the jump was not enough), each
+still within 60 lines. Report the self-convergence numbers of test 4 and the `orekit_arc` differences
+(drag, all) after the change, and the step counts before and after on one shadow-edge test.
 """
 accept = [
-  "every test in drag_edges.rs and snapshot.rs passes, unmodified, data tests included",
+  "every test in drag_edges.rs, edges.rs and snapshot.rs passes, unmodified, data tests included",
+  "ADR 0028 and ADR 0034 state the mechanism as built, within 60 lines each",
   "the public API is exactly the stub's; Exponential, DragArea and Drag::new are unchanged",
   "every other test passes untouched, or the report lists each that pins a changed trajectory",
   "cargo xtask mutants prints its summary line with no missed mutant, or each survivor is explained; the hand probes each fail a named test",

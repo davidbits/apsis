@@ -1,7 +1,11 @@
 title = "Tests for NRLMSISE-00's jumps as integrator edges"
 agent = "test-author"
-owns = ["crates/apsis-core/tests/drag_edges.rs", "crates/apsis-sim/tests/snapshot.rs"]
-max_lines = 260
+owns = [
+  "crates/apsis-core/tests/drag_edges.rs",
+  "crates/apsis-core/tests/edges.rs",
+  "crates/apsis-sim/tests/snapshot.rs",
+]
+max_lines = 340
 goal = """
 Write the tests ADR 0034 names (`docs/adr/0034-nrlmsise00-jumps-as-edges.md`: read all of it, and ADR 0028
 for the edge mechanism it reuses: `ForceModel::edges`, `EDGE_MARGIN`, `crates/apsis-core/tests/edges.rs` and
@@ -44,6 +48,13 @@ orbit at 1e-11 to 1e-13 against 1e-15 on main (ADR 0034 leaves `Exponential` wit
 bands jump 7e-7 to 8e-5 in value): the lead decides from your numbers.
 Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0162/`, never `/tmp`. Never run two cargo
 commands at once in the worktree. If 260 lines do not hold, report the number.
+
+Lead decision after T-0163's finding (`/home/davidyoung/claude-scratch/apsis-T-0163/measured.txt`): ending a
+step on a jump is not enough, because DOP853's last stage and the next first derivative fall on the far
+side. The propagator will end the step on the near side and restart on the far side. So: test 4 asks each of
+1e-11, 1e-12, 1e-13 against 1e-15 to be within 0.01 m (no "decreasing": the 1e-15 run is good to about 1 mm);
+and `crates/apsis-core/tests/edges.rs` gains a test of the mechanism: a test force stepping in size at a
+time edge against the same run split by hand at that time, with no evaluation on the wrong side of the edge.
 """
 accept = [
   "tests 1 to 4 exist as listed, with each bound's source; data tests are ignored without the datasets",
