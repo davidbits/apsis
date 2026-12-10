@@ -5,10 +5,11 @@ owns = [
   "crates/apsis-core/tests/minor_bodies.rs",
   "crates/apsis-core/tests/data/minor_bodies_reference.py",
   "crates/apsis-core/tests/data/minor_bodies_gap.bsp",
+  "crates/apsis-core/tests/data/minor_bodies_cycle.bsp",
   "crates/apsis-io/src/scenario.rs",
   "crates/apsis-io/tests/bodies.rs",
 ]
-max_lines = 130
+max_lines = 160
 goal = """
 ADR 0032 (`docs/adr/0032-minor-bodies-from-kernels.md`, the refusals in its TOML block) refuses a central
 body, third body or eclipse body "with a gap in [start, end] across its `spk_summaries`, SSB excepted".
@@ -38,6 +39,8 @@ them passes validation and the run fails inside. Close it.
    and false past it; true for body 0. In `crates/apsis-io/tests/bodies.rs`: a scenario with the gap file as
    a user kernel and `{ third_body = 2999001 }` whose run spans the hole is refused at `forces[i]` with
    today's text, and one inside a segment parses; every existing test passes untouched.
+Lead decision after review: `covers` must end on kernels whose centres form a cycle (a body centred on
+itself or two on each other): a cycle is not covered; fixture `minor_bodies_cycle.bsp` and a test pin it.
 The Orekit-free spiceypy environment is the one `minor_bodies_reference.py` names. Scratch files under
 `/home/davidyoung/claude-scratch/apsis-T-0161/`, never `/tmp`. Never run two of probes, `cargo xtask
 mutants` and `cargo xtask verify` at once in the worktree. Run `cargo xtask mutants` once; hand probes with
