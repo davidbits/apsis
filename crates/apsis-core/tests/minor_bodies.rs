@@ -2,8 +2,8 @@
 //! `with_bodies`, against CSPICE and extended-precision references from `data/minor_bodies_reference.py`.
 
 use apsis_core::ephemeris::{Body, Ephemeris, EphemerisError};
-use apsis_core::force::{ForceModel, ThirdBody};
-use apsis_core::{force::Segment, frame::FrameId};
+use apsis_core::force::{ForceModel, Segment, ThirdBody};
+use apsis_core::frame::FrameId;
 use hifitime::Epoch;
 use nalgebra::{Vector3, Vector6};
 use std::{env, path::Path, sync::Arc};
@@ -40,16 +40,13 @@ fn numbers(fields: &[&str]) -> Vec<f64> {
     fields.iter().map(|f| f.parse().expect("number")).collect()
 }
 
-/// Every row of `minor_bodies_states.csv` (CSPICE `spkgeo`, J2000, km and km/s, scaled by the exact factor 1e3)
-/// to 1e-14 relative on each vector norm of the difference, ADR 0008's bound: the prototype of ADR 0032 found
-/// anise bit-identical on 18 of 18 queries, and the allowance covers the round-off of the km to m scaling and
-/// of summing SPK segments (a few 1e-16 each).
-#[test]
-#[ignore = "dataset: mar099s"]
-fn phobos_and_deimos_states_match_cspice_spkgeo() {
-    let ephemeris = ephemeris();
-    let table = rows(include_str!("data/minor_bodies_states.csv"));
-    assert!(table.len() >= 12 * 8);
+/// Every row of a CSPICE `spkgeo` CSV (body, centre, ET, J2000 state in km and km/s, scaled by the exact factor
+/// 1e3) to 1e-14 relative on each vector norm of the difference, ADR 0008's bound. The prototype of ADR 0032
+/// found anise bit-identical (18 of 18 queries; scratch runs: 0 on 112 and 5 rows), so the allowance covers only
+/// the round-off of the km to m scaling and of summing SPK segments (a few 1e-16 each).
+fn assert_states_match(ephemeris: &Ephemeris, csv: &str, min_rows: usize) {
+    let table = rows(csv);
+    assert!(table.len() >= min_rows);
     for row in table {
         let [body, centre] = [row[0], row[1]].map(|f| f.parse::<i32>().expect("NAIF id"));
         let want = numbers(&row[2..]);
@@ -60,6 +57,13 @@ fn phobos_and_deimos_states_match_cspice_spkgeo() {
         assert!((got.position - position).norm() <= 1e-14 * position.norm(), "{at}");
         assert!((got.velocity - velocity).norm() <= 1e-14 * velocity.norm(), "{at}");
     }
+}
+
+#[test]
+#[ignore = "dataset: mar099s"]
+fn phobos_and_deimos_states_match_cspice_spkgeo() {
+    let csv = include_str!("data/minor_bodies_states.csv");
+    assert_states_match(&ephemeris(), csv, 12 * 8);
 }
 
 /// Phobos's `ThirdBody` on a Mars-centred spacecraft against `minor_bodies_third_body.csv`. Tolerance 16 eps
@@ -110,26 +114,12 @@ fn load_refuses_segments_not_in_j2000_or_of_a_type_anise_lacks() {
     }
 }
 
-/// A type 13 SPK (Hermite, written with `spkw13`) loads and `state` matches `minor_bodies_type13.csv`, CSPICE
-/// `spkgeo` from 10, km and km/s. Tolerance 1e-14 relative on each norm as above: a scratch run of anise 0.10.6
-/// against these rows found it bit-identical (worst relative difference 0 on 5 rows), so only the km to m
-/// scaling and segment summing round-off is allowed for, not interpolation error.
+// anise evaluates type 13 (Hermite, written with `spkw13`): a loader that refuses it must fail here.
 #[test]
 #[ignore = "dataset: mar099s"]
 fn load_accepts_a_type_13_segment_and_state_matches_cspice() {
     let ephemeris = load(&[&var("DE440S"), SPK_TYPE13]).expect("type 13 loads");
-    let table = rows(include_str!("data/minor_bodies_type13.csv"));
-    assert!(table.len() >= 3);
-    for row in table {
-        let body = row[0].parse().expect("NAIF id");
-        let want = numbers(&row[2..]);
-        let got = ephemeris
-            .state(body, FrameId { centre: 10, orientation: 1 }, et(want[0]))
-            .expect("covered");
-        let [position, velocity] = [1, 4].map(|i| Vector3::from_row_slice(&want[i..i + 3]) * 1e3);
-        assert!((got.position - position).norm() <= 1e-14 * position.norm(), "{}", want[0]);
-        assert!((got.velocity - velocity).norm() <= 1e-14 * velocity.norm(), "{}", want[0]);
-    }
+    assert_states_match(&ephemeris, include_str!("data/minor_bodies_type13.csv"), 3);
 }
 
 #[test]
