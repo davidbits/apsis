@@ -534,18 +534,21 @@ mod tests {
     }
 
     #[test]
-    fn a_step_cut_to_an_edge_ends_where_the_crate_does_and_restores_bit_for_bit() {
+    fn a_step_cut_to_an_edge_ends_on_its_last_near_side_time_and_restores_bit_for_bit() {
         let edge = OfT(|t| t.abs() - 7.078345356144619);
         let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Jitter(vec![Box::new(edge)]))];
         let (s, i) = (leo(), Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 2 });
         let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
         for sign in [1.0, -1.0] {
-            // The times of the test above: the crate's retaken step ends an ulp off the edge.
+            // The times of the test above: the crate's t0 + (edge - t0) is an ulp past the edge, on its far side.
             let (t0, edge) = (sign * 1.356820360829086, sign * 7.078345356144619);
             let at = Checkpoint { t: t0, y: s.to_vector(), h: 0.0 };
             let mut p = Propagator::restore(segment, &f, &i, sign * 20.0, at).unwrap();
             assert!(!p.step().unwrap());
-            assert_eq!(p.checkpoint().t, t0 + (edge - t0));
+            assert_eq!(
+                p.checkpoint().t,
+                if sign > 0.0 { edge.next_down() } else { edge.next_up() }
+            );
             let mut q = Propagator::restore(segment, &f, &i, sign * 20.0, p.checkpoint()).unwrap();
             assert_eq!((p.step(), p.checkpoint()), (q.step(), q.checkpoint()), "sign {sign}");
         }
