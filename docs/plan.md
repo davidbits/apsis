@@ -518,22 +518,22 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- **Finding (T-0158's validation):** at rtol 1e-12 DOP853 steps across jumps in the NRLMSISE-00 density
-  (the record's 3-hour and midnight steps; the model's height steps, 300 km above all): 0.32 m in a day at
-  300 km, 10.4 m in three days through the 2024-05 storm; at 1e-14 it is 0.03 m and 0.09 m, so models and
-  inputs agree with Orekit. T-0157's step count (114 against 106) did not measure accuracy. In flight:
-  T-0160 (architect, no prototype): ADR 0034, those jumps as integrator edges (ADR 0028's mechanism). Then
-  its tasks, then tighten `orekit_arc.rs` (expect about 0.1 and 0.3 m).
+- Density jumps as edges (ADR 0034, T-0160, merged): `Drag` ends a step on each jump of NRLMSISE-00: the
+  record's 3-hour slots, UTC midnight, seven heights (160 to 450 km), the antimeridian (the reference's
+  truncated constants: estimated 1e-5, not measured); `Jump`, `Atmosphere::jumps`; snapshot `VERSION` 11.
+  Why: at 1e-12 the arcs were 0.32 m (300 km, 1 day) and 10.4 m (storm, 3 days) off Orekit, 0.03 and 0.09 m
+  at 1e-14. In flight: T-0162 (tests), then T-0163 (numerics-engineer). Then tighten `orekit_arc.rs` (drag
+  0.1 m, all 0.3 m, self-convergence). T-0162 also measures `Exponential`'s self-convergence (its bands
+  jump too; no edges by the ADR): decide from the numbers.
+- In flight: T-0161 (implementer): `Ephemeris::covers`, a body with a kernel gap inside the run refused.
+- Tooling: the Stop hook ran its own verify beside a worker's cargo run in one worktree (shared
+  `target/tmp`, "a file changed"); fixed in `.claude/hooks/stop.py` (it skips while a cargo run is live).
 - Open: Apsis's density against Orekit's at single rows of the arcs differs by up to 6e-6 (rms 1.2e-6; mean
   1e-7, centimetres). ADR 0034 suspects the reference's truncated constants at the antimeridian and
   midnight; unchecked. Look at it when `orekit_arc.rs` is tightened.
 - Next: line of sight (three tasks; the first needs stubs of `run.rs`, `propagator.rs`, `ephemeris.rs`,
-  `sight.rs`); a small pair for ADR 0032's coverage check (a gap in a body's kernel coverage in the middle
-  of a run is not refused: `Ephemeris` has no accessor for coverage; today start and end are looked up);
+  `sight.rs` and owns `orekit_arc.rs` and `snapshot.rs` call sites: after the edges and the tightening);
   benchmarks; the ADR notes.
-- Tooling fault to fix (`retro`): a Stop hook starts its own verify in a worker's worktree while the
-  worker's verify or probes run; the `apsis-cli` tests share fixed directories under `target/tmp`, so both
-  fail with "a file changed". Until fixed, contracts say: never two of probes, mutants and verify at once.
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
 - Fidelity profiles (ADR 0031, T-0144, merged): profiles are defined in the file (`profiles = [{ name,
