@@ -163,9 +163,8 @@ impl Ephemeris {
         Ok(Self { almanac, gm, radii })
     }
 
-    /// Whether the kernels' segments for `body`, merged, span [`start`, `end`] with no gap and each segment's
-    /// centre is covered over its overlap, down to the Solar System barycentre (0). Conservative: the
-    /// centres of all overlapping segments are checked, so it may refuse a usable set, never accept a broken one.
+    /// Whether the kernels cover `body` over [`start`, `end`] with no gap, and its centres likewise.
+    /// Conservative: it may refuse a usable set, never accept a broken one.
     #[must_use]
     pub fn covers(&self, body: i32, start: Epoch, end: Epoch) -> bool {
         self.covers_et(body, start.to_et_seconds(), end.to_et_seconds())

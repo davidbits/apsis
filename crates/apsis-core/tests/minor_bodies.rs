@@ -130,9 +130,9 @@ fn load_still_accepts_de440s_and_mar099s() {
     assert!(load(&[&var("DE440S"), &var("MAR099S")]).is_ok());
 }
 
-// The gap file holds body 2999001 over ET [0, 7000] and [28000, 35000] s, both about the Sun (10).
+// The gap file holds body 2999001 about the Sun (10) over ET [0, 7000], [28000, 35000] and [35000, 42000] s.
 #[test]
-#[ignore = "dataset: mar099s"]
+#[ignore = "dataset: de440s"]
 fn covers_a_body_over_its_segments_and_not_across_a_hole_or_past_the_ends() {
     let ephemeris = load(&[&var("DE440S"), SPK_GAP]).expect("loads");
     for ((a, b), want) in [
@@ -141,7 +141,8 @@ fn covers_a_body_over_its_segments_and_not_across_a_hole_or_past_the_ends() {
         ((0.0, 7000.0), true),
         ((6000.0, 29000.0), false),
         ((-100.0, 5000.0), false),
-        ((30000.0, 35100.0), false),
+        ((30000.0, 41000.0), true),
+        ((30000.0, 42100.0), false),
     ] {
         assert_eq!(ephemeris.covers(2999001, et(a), et(b)), want, "[{a}, {b}]");
     }

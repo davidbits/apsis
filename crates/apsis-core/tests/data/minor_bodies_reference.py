@@ -5,12 +5,13 @@ Run: python minor_bodies_reference.py   (spiceypy 8.4.0 = CSPICE N0067, mpmath, 
 minor_bodies_third_body.csv, minor_bodies_ecliptic.bsp, minor_bodies_type13.bsp (and minor_bodies_type13.csv, spkgeo states of it from 10),
 minor_bodies_type15.bsp, minor_bodies_gap.bsp next to this file, from any directory).
 Kernels come from the pinned dataset cache (ADR 0007). The SPKs are body 2999001 about 10 (the Sun), made with spkw08 (type 8, ECLIPJ2000,
-frame 17; degree 3 Lagrange, 1000 s step over 6 states of a circular 1.5e8 km orbit) spkw13 (type 13, J2000; the type 13 epochs at 0 and at 28000 s as two segments, a 21000 s hole between them) and spkw15 (type 15, J2000;
-conic with J2 precession, in the J2000 equatorial plane, e = 0.1, periapsis 1.35e8 km at ET 0, j2 = 0); the script checks their SHA-256:
+frame 17; degree 3 Lagrange, 1000 s step over 6 states of a circular 1.5e8 km orbit), spkw13 (type 13, J2000) and spkw15 (type 15, J2000;
+conic with J2 precession, in the J2000 equatorial plane, e = 0.1, periapsis 1.35e8 km at ET 0, j2 = 0); the script checks their SHA-256.
+The gap file is three spkw13 segments of the type 13 epochs, offset 0, 28000 and 35000 s: ET [0, 7000], a 21000 s hole, then [28000, 35000] and [35000, 42000], which join at 35000 s.
   minor_bodies_ecliptic.bsp  937d5ec3d36450301b5ddcc20778bbdb7a850dd8c73cc299dd3f850c558bf98b
   minor_bodies_type13.bsp    1a0d7317ea40ad25b2a58d13239ce06e2d6858cca7e402d14e98a91d60e16fe7
   minor_bodies_type15.bsp    49a5b9e354350c57d3f5706bc977d333b438a5c73f17181a22a4425b2d26d071
-  minor_bodies_gap.bsp       4c5af0c49565667cbf3eff374e2931704380fb9cfad75785ef189e49f5cd4d15
+  minor_bodies_gap.bsp       ba261a55681846a2f3e3866896de617e073dff7ceb880ad072137e0d07cad563
 """
 import glob, hashlib, os
 import mpmath as mp
@@ -23,7 +24,7 @@ KERNELS = {n: glob.glob(f"{CACHE}*/{n}")[0] for n in ("de440s.bsp", "mar099s.bsp
 EXPECT_ECLIPTIC = "937d5ec3d36450301b5ddcc20778bbdb7a850dd8c73cc299dd3f850c558bf98b"
 EXPECT_TYPE13 = "1a0d7317ea40ad25b2a58d13239ce06e2d6858cca7e402d14e98a91d60e16fe7"
 EXPECT_TYPE15 = "49a5b9e354350c57d3f5706bc977d333b438a5c73f17181a22a4425b2d26d071"
-EXPECT_GAP = "4c5af0c49565667cbf3eff374e2931704380fb9cfad75785ef189e49f5cd4d15"
+EXPECT_GAP = "ba261a55681846a2f3e3866896de617e073dff7ceb880ad072137e0d07cad563"
 for path in KERNELS.values():
     sp.furnsh(path)
 mp.mp.dps = 50
@@ -112,7 +113,7 @@ def spks():
     write_spk("minor_bodies_type13.bsp", EXPECT_TYPE13, lambda h: sp.spkw13(
         h, 2999001, 10, "J2000", epochs[0], epochs[-1], "type13", 3, 8, states13, list(epochs)))
     def two_segments(h):
-        for offset in (0.0, 28000.0):
+        for offset in (0.0, 28000.0, 35000.0):
             e = epochs + offset
             st = [[r * np.cos(w), r * np.sin(w), 0.0, -v * np.sin(w), v * np.cos(w), 0.0] for w in v / r * e]
             sp.spkw13(h, 2999001, 10, "J2000", e[0], e[-1], "gap", 3, 8, st, list(e))
