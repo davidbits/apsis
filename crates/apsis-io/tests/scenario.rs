@@ -499,8 +499,7 @@ fn load_reports_the_extension_and_the_missing_file() {
 }
 
 // A failure of a pinned text means the snapshot digest changed: bump `apsis_sim::snapshot::VERSION` with the literal.
-const LEO_PHYSICS: &str =
-    r#"{"forces":[[{"PointMass":{"mu":398600441800000.0}}]],"datasets":[],"detectors":[]}"#;
+const LEO_PHYSICS: &str = r#"{"forces":[[{"PointMass":{"mu":398600441800000.0}}]],"datasets":[],"detectors":[],"bodies":[]}"#;
 // GM values: `gm_de440.tpc` BODY399/10/301_GM in km^3/s^2, times 1e9, as `serde_json` prints them.
 const GEO_PHYSICS: &str = concat!(
     r#"{"forces":[[{"PointMass":{"mu":398600435507022.7}},{"ThirdBody":{"body":10,"gm":1.3271244004127942e+20}},"#,
@@ -508,7 +507,7 @@ const GEO_PHYSICS: &str = concat!(
     r#"{"ThirdBody":{"body":301,"gm":4902800118457.55}}]],"datasets":["#,
     r#""c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2","#,
     r#""924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140","#,
-    r#""3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"],"detectors":[]}"#
+    r#""3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"],"detectors":[],"bodies":[]}"#
 );
 
 fn physics(s: &Scenario) -> Physics {
@@ -520,7 +519,7 @@ fn physics(s: &Scenario) -> Physics {
 fn leo_physics_is_the_point_mass_without_datasets_and_pins_its_text() {
     let leo = physics(&ok(TEXT));
     let forces = vec![vec![ForceTerm::PointMass { mu: MU }]];
-    assert_eq!(leo, Physics { forces, datasets: vec![], detectors: vec![] });
+    assert_eq!(leo, Physics { forces, datasets: vec![], detectors: vec![], bodies: vec![] });
     assert_eq!(serde_json::to_string(&leo).unwrap(), LEO_PHYSICS);
 }
 
@@ -536,7 +535,10 @@ fn geo_pair_physics_names_the_ephemeris_gms_and_manifest_hashes_in_both_formats(
     ];
     let forces = vec![list.clone(), list];
     let datasets = ["de440s", "gm_de440", "pck00011"].map(|n| manifest()[n].sha256.clone());
-    assert_eq!(toml, Physics { forces, datasets: datasets.to_vec(), detectors: vec![] });
+    assert_eq!(
+        toml,
+        Physics { forces, datasets: datasets.to_vec(), detectors: vec![], bodies: vec![] }
+    );
     assert_eq!(json, toml);
     assert_eq!(serde_json::to_string(&toml).unwrap(), GEO_PHYSICS);
 }

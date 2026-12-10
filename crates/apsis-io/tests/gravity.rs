@@ -28,7 +28,7 @@ const GEO_PHYSICS: &str = concat!(
     r#"{"ThirdBody":{"body":301,"gm":4902800118457.55}}]],"datasets":["#,
     r#""c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2","#,
     r#""924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140","#,
-    r#""3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"],"detectors":[]}"#
+    r#""3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"],"detectors":[],"bodies":[]}"#
 );
 
 fn replaced(text: &str, from: &str, to: &str) -> String {

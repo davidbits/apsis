@@ -170,7 +170,7 @@ fn without_a_drag_force_the_spacecraft_have_none_and_the_physics_is_unchanged() 
     // As pinned in tests/scenario.rs.
     assert_eq!(
         text,
-        r#"{"forces":[[{"PointMass":{"mu":398600441800000.0}}]],"datasets":[],"detectors":[]}"#
+        r#"{"forces":[[{"PointMass":{"mu":398600441800000.0}}]],"datasets":[],"detectors":[],"bodies":[]}"#
     );
 }
 

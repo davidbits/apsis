@@ -104,14 +104,19 @@ impl Dataset {
         if size != self.size_bytes {
             return Err(mismatch(format!("{size} bytes")));
         }
-        let mut hasher = Sha256::new();
-        io::copy(&mut File::open(file)?, &mut hasher)?;
-        let hash = format!("{:x}", hasher.finalize());
+        let hash = sha256(file)?;
         if hash != self.sha256 {
             return Err(mismatch(format!("{size} bytes, sha256 {hash}")));
         }
         Ok(())
     }
+}
+
+/// SHA-256 of the file's bytes, 64 lowercase hex digits.
+pub fn sha256(file: &Path) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    io::copy(&mut File::open(file)?, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Verified cache path of the named dataset; never downloads.

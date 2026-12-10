@@ -32,7 +32,7 @@ const TWO_ENTRY_PHYSICS: &str = concat!(
     r#""924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140","#,
     r#""3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"],"#,
     r#""detectors":[{"name":"umbra","kind":{"Eclipse":{"body":399,"shadow":"Umbra"}}},"#,
-    r#"{"name":"penumbra","kind":{"Eclipse":{"body":399,"shadow":"Penumbra"}}}]}"#
+    r#"{"name":"penumbra","kind":{"Eclipse":{"body":399,"shadow":"Penumbra"}}}],"bodies":[]}"#
 );
 
 fn ok(text: &str) -> Scenario {

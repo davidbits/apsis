@@ -7,7 +7,7 @@ use apsis_core::atmosphere::{
     Activity, Atmosphere, Drag, DragArea, Exponential, Nrlmsise00, Weather,
 };
 use apsis_core::elements::{KeplerianElements, to_cartesian};
-use apsis_core::ephemeris::{Ephemeris, EphemerisError};
+use apsis_core::ephemeris::{Body, Ephemeris, EphemerisError};
 use apsis_core::event::{Eclipse, Shadow};
 use apsis_core::force::{ForceModel, PointMass, ThirdBody};
 use apsis_core::frame::{FrameId, Geodetic};
@@ -62,12 +62,15 @@ pub struct Scenario {
 pub struct Physics {
     /// Each spacecraft's resolved force list, in order: `forces[i]` is `SpacecraftId(i)`'s (ADR 0031).
     pub forces: Vec<Vec<ForceTerm>>,
-    /// Manifest SHA-256 of each `ephemeris` kernel in file order, then of `gm`, then of `pck`, then of the
+    /// SHA-256 of each `ephemeris` kernel in file order (the manifest's for a dataset, the file's own bytes
+    /// for a user file), then the manifest's of `gm`, then of `pck`, then of the
     /// gravity field's dataset when any spacecraft's list has a `gravity_field`, then of `space_weather` when
     /// any list has the record (ADR 0029); empty without an `ephemeris` table.
     pub datasets: Vec<String>,
     /// The file's `detectors`, in order; empty without the key.
     pub detectors: Vec<DetectorTerm>,
+    /// The file's `ephemeris.bodies`, in order; empty without the key (ADR 0032).
+    pub bodies: Vec<Body>,
 }
 
 /// One detector of a scenario: its place in the list is its id, its name labels its events.
@@ -205,6 +208,24 @@ pub enum ScenarioError {
     /// The kernels the file names do not load.
     #[error(transparent)]
     Ephemeris(#[from] EphemerisError),
+    /// A user kernel whose bytes do not hash to the `sha256` the file gives (ADR 0032).
+    #[error("{key}: the file's SHA-256 is {actual}, not {given}")]
+    Sha256 {
+        /// `ephemeris.kernels[i].sha256`.
+        key: String,
+        /// The text the scenario gives.
+        given: String,
+        /// The SHA-256 of the file, 64 lowercase hex digits.
+        actual: String,
+    },
+    /// A kernel segment `Ephemeris::load` cannot use (ADR 0032).
+    #[error("{key}: {source}")]
+    Segment {
+        /// `ephemeris.kernels`: the error does not say which kernel.
+        key: &'static str,
+        /// The loader's `EphemerisError::Segment`.
+        source: EphemerisError,
+    },
     /// The plan is one `Run::new` refuses.
     #[error(transparent)]
     Run(#[from] RunError),
@@ -326,9 +347,33 @@ enum ShadowDef {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EphemerisSpec {
-    kernels: Vec<String>,
+    kernels: Vec<KernelSpec>,
     gm: String,
     pck: String,
+    #[serde(default)]
+    bodies: Vec<BodySpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum KernelSpec {
+    Dataset(String),
+    User(UserKernel),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserKernel {
+    path: PathBuf,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BodySpec {
+    naif_id: i32,
+    mu_m3_s2: Option<f64>,
+    radius_m: Option<f64>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -528,11 +573,60 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
     Ok(events)
 }
 
-fn load_ephemeris(e: &EphemerisSpec) -> Res<Arc<Ephemeris>> {
-    let kernels = e.kernels.iter().map(|k| dataset::locate(k)).collect::<Result<Vec<_>, _>>()?;
-    let kernels: Vec<_> = kernels.iter().map(PathBuf::as_path).collect();
-    let load = Ephemeris::load(&kernels, &dataset::locate(&e.gm)?, &dataset::locate(&e.pck)?);
-    Ok(Arc::new(load?))
+/// The bodies of `ephemeris.bodies`, each checked against the loaded kernels (one source per value).
+fn bodies(e: &Ephemeris, specs: &[BodySpec]) -> Res<Vec<Body>> {
+    let mut bodies: Vec<Body> = vec![];
+    for (i, b) in specs.iter().enumerate() {
+        let key = |k: &str| format!("ephemeris.bodies[{i}]{k}");
+        check(bodies.iter().all(|o| o.naif_id != b.naif_id), key(".naif_id"), "is repeated")?;
+        check(b.mu_m3_s2.or(b.radius_m).is_some(), key(""), "needs mu_m3_s2 or radius_m")?;
+        let values = [
+            (b.mu_m3_s2, "mu_m3_s2", e.gm(b.naif_id).is_ok()),
+            (b.radius_m, "radius_m", e.radius(b.naif_id).is_ok()),
+        ];
+        for (x, name, known) in values {
+            let Some(x) = x else { continue };
+            check(positive(x), key(&format!(".{name}")), "must be finite and positive")?;
+            check(!known, key(&format!(".{name}")), "is given by gm or pck already")?;
+        }
+        bodies.push(Body { naif_id: b.naif_id, gm: b.mu_m3_s2, radius: b.radius_m });
+    }
+    Ok(bodies)
+}
+
+/// The ephemeris, the SHA-256 of each kernel in list order and the bodies; relative user paths are `dir`'s.
+fn load_ephemeris(e: &EphemerisSpec, dir: &Path) -> Res<(Arc<Ephemeris>, Vec<String>, Vec<Body>)> {
+    let manifest = dataset::manifest();
+    let kernels = (e.kernels.iter().enumerate())
+        .map(|(i, k)| match k {
+            KernelSpec::Dataset(name) => {
+                Ok((dataset::locate(name)?, manifest[name.as_str()].sha256.clone()))
+            }
+            KernelSpec::User(u) => {
+                let path = dir.join(&u.path);
+                let actual = dataset::sha256(&path).map_err(|_| {
+                    invalid(format!("ephemeris.kernels[{i}].path"), "cannot be read")
+                })?;
+                let given = u.sha256.clone();
+                if !actual.eq_ignore_ascii_case(&given) {
+                    let key = format!("ephemeris.kernels[{i}].sha256");
+                    return Err(ScenarioError::Sha256 { key, given, actual });
+                }
+                Ok((path, actual))
+            }
+        })
+        .collect::<Res<Vec<_>>>()?;
+    let (paths, hashes): (Vec<_>, Vec<_>) = kernels.into_iter().unzip();
+    let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+    let load = Ephemeris::load(&paths, &dataset::locate(&e.gm)?, &dataset::locate(&e.pck)?);
+    let loaded = load.map_err(|source| match source {
+        EphemerisError::Segment { .. } => {
+            ScenarioError::Segment { key: "ephemeris.kernels", source }
+        }
+        _ => source.into(),
+    })?;
+    let bodies = bodies(&loaded, &e.bodies)?;
+    Ok((Arc::new(loaded.with_bodies(&bodies)), hashes, bodies))
 }
 
 /// Spacecraft `n`, checked against the `taken` names before it, as its config, start state and events.
@@ -798,11 +892,9 @@ fn build(
             }
             (Force::ThirdBody(body), Some(e), _) => {
                 let covered = [start, end].iter().all(|&at| e.state(body, frame, at).is_ok());
-                check(covered, key, "is not covered by the ephemeris")?;
-                (
-                    Box::new(ThirdBody::new(Arc::clone(e), body)?),
-                    ForceTerm::ThirdBody { body, gm: e.gm(body)? },
-                )
+                check(covered, &key, "is not covered by the ephemeris")?;
+                let gm = e.gm(body).map_err(|_| invalid(&key, "has no GM"))?;
+                (Box::new(ThirdBody::new(Arc::clone(e), body)?), ForceTerm::ThirdBody { body, gm })
             }
             (Force::ThirdBody(_) | Force::Drag { .. } | Force::SolarRadiation, None, _) => {
                 return Err(invalid(key, "needs an ephemeris"));
@@ -944,17 +1036,11 @@ fn windows(list: &[Pair<String>], key: &str) -> Res<Vec<Range<Epoch>>> {
     Ok(out)
 }
 
-fn datasets(f: &File, field: bool, record: bool) -> Vec<String> {
+fn datasets(f: &File, kernels: Vec<String>, field: bool, record: bool) -> Vec<String> {
     let manifest = dataset::manifest();
-    let field = field.then_some("egm2008");
-    let record = record.then_some("space_weather");
-    (f.ephemeris.iter())
-        .flat_map(|e| e.kernels.iter().chain([&e.gm, &e.pck]))
-        .map(String::as_str)
-        .chain(field)
-        .chain(record)
-        .map(|name| manifest[name].sha256.clone())
-        .collect()
+    let named = (f.ephemeris.iter()).flat_map(|e| [e.gm.as_str(), e.pck.as_str()]);
+    let named = named.chain(field.then_some("egm2008")).chain(record.then_some("space_weather"));
+    kernels.into_iter().chain(named.map(|name| manifest[name].sha256.clone())).collect()
 }
 
 type Built = (
@@ -1029,8 +1115,13 @@ fn resolve(f: &File, frame: FrameId) -> Res<(Vec<Profile>, Vec<usize>)> {
     Ok((profiles, of))
 }
 
-/// Parses and validates scenario text, and builds its plan and forces.
+/// Parses and validates scenario text, and builds its plan and forces. A relative
+/// `ephemeris.kernels[i].path` is the current directory's; [`load`] makes it the file's directory's.
 pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
+    parse_in(text, format, Path::new(""))
+}
+
+fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, ScenarioError> {
     let found = de::<Header>(text, format)?.schema;
     if found != SCHEMA {
         return Err(ScenarioError::Version { found });
@@ -1048,16 +1139,23 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     let (given, key) = (f.central_body.mu_m3_s2, "central_body.mu_m3_s2");
     check(given.is_none_or(positive), key, "must be finite and positive")?;
     check(f.ephemeris.is_none() || given.is_none(), key, "is set by the ephemeris GM")?;
-    let ephemeris = f.ephemeris.as_ref().map(load_ephemeris).transpose()?;
-    let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
+    let loaded = f.ephemeris.as_ref().map(|e| load_ephemeris(e, dir)).transpose()?;
+    let (ephemeris, kernels, bodies) =
+        loaded.map_or((None, vec![], vec![]), |(e, k, b)| (Some(e), k, b));
     let end = start + Duration::from_seconds(duration_s);
     let span = (start, end);
+    let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let (forces, area, terms) = models(&f, (&profiles, &of), ephemeris.as_ref(), mu, frame, span)?;
     let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, span)?;
+    let ssb = FrameId { centre: 0, orientation: frame.orientation };
+    let covered =
+        |e: &Ephemeris| [start, end].iter().all(|&at| e.state(frame.centre, ssb, at).is_ok());
+    let central = frame.centre == 0 || ephemeris.as_ref().is_none_or(|e| covered(e));
+    check(central, "central_body.naif_id", "is not covered by the ephemeris")?;
     let field = of.iter().any(|&k| profiles[k].forces.iter().any(is_field));
     let record = ForceTerm::Drag { model: AtmosphereModel::Nrlmsise00, activity: None };
     let record = of.iter().any(|&k| terms[k].contains(&record));
-    let datasets = datasets(&f, field, record);
+    let datasets = datasets(&f, kernels, field, record);
     let integrators: Vec<_> = profiles.iter().map(|p| p.integrator.parts()).collect();
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
     for (n, s) in f.spacecraft.into_iter().enumerate() {
@@ -1081,11 +1179,12 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     };
     Run::new(plan.clone(), &forces, &detectors)?;
     let terms = of.iter().map(|&k| terms[k].clone()).collect();
-    let physics = Physics { forces: terms, datasets, detectors: detector_terms };
+    let physics = Physics { forces: terms, datasets, detectors: detector_terms, bodies };
     Ok(Scenario { plan, forces, mu, physics, detectors })
 }
 
-/// Reads, parses and validates a scenario file: `.toml` or `.json`.
+/// Reads, parses and validates a scenario file: `.toml` or `.json`; a relative user kernel path is
+/// its directory's.
 pub fn load(path: &Path) -> Result<Scenario, ScenarioError> {
     let format = match path.extension().and_then(|e| e.to_str()) {
         Some("toml") => Format::Toml,
@@ -1093,7 +1192,7 @@ pub fn load(path: &Path) -> Result<Scenario, ScenarioError> {
         _ => return Err(ScenarioError::Extension(path.to_owned())),
     };
     let io = |source| ScenarioError::Io { path: path.to_owned(), source };
-    parse(&fs::read_to_string(path).map_err(io)?, format)
+    parse_in(&fs::read_to_string(path).map_err(io)?, format, path.parent().unwrap_or(Path::new("")))
 }
 
 #[cfg(test)]
