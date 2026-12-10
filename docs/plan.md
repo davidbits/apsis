@@ -486,6 +486,11 @@ The lead keeps this file current: update it after every merge.
   4.7e-10); its own error is 3 mm. The 300 km orbit crosses the model's 300 km step each revolution; Orekit
   needed a minimum step of 1e-6 s at the record's 3 h steps. The Rust tests follow the NRLMSISE-00 keys:
   notes in `/home/davidyoung/claude-scratch/apsis-lead/T-0156-report.txt`.
+- T-0154, T-0155: `Ephemeris::load` refuses an SPK segment not in J2000 or of a type anise does not
+  evaluate (`EphemerisError::Segment`); `Body` and `Ephemeris::with_bodies`. Phobos and Deimos against
+  CSPICE from four centres: bit-identical over 112 rows; a type 13 kernel loads and matches. Validator
+  VALID. Known limits: non-zero bytes in unused summary slots refuse a usable kernel; a corrupt summary
+  block is skipped; of the supported types only 2 and 13 are loaded in tests.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -493,22 +498,14 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- **Paused by the user (2026-12-09).** Nothing new is dispatched or merged until the user says continue.
-  In flight when paused, each on its own branch and worktree: T-0153 (profiles in the scenario: complete
-  and green at 508 lines, limit 520; mutants, five hand probes and the final verify outstanding; then
-  simplifier, reviewer, merge, `VERSION` 8) and T-0155 (minor bodies in the ephemeris, on T-0154's approved
-  tests; then reviewer and numerics-validator, merge). T-0153 reported DONE while paused (verify green on a second run, 508 lines; 96 mutants: one
-  survivor at scenario.rs:972 argued equivalent; all five probes fail named tests). To do on resume:
-  simplifier, reviewer, merge. **Look into first:** its first verify failed two `apsis-cli` replay tests
-  with "a file changed" and passed on a rerun with nothing changed, while its own mutants and probe runs
-  were going in the same worktree: find out whether that was the shared `target/` or scratch output being
-  overwritten, or a real nondeterminism in replay (rule 2), before merging. Also: mixed-file test (b) uses
-  one orbit for all spacecraft, so a swap of two spacecraft shows only through their forces.
-  T-0155 reported DONE while paused (verify green; 7 mutants, none missed), with one
-  gap to send to the T-0154 test worker first: no test loads a type 13 segment, so a wrongly refused type
-  13 passes (add a type 13 fixture that must load and be evaluated). On resume, in order: finish those two; the
-  NRLMSISE-00 scenario keys and a shipped scenario; the milestone arc tests on T-0156's fixtures; minor
-  bodies in the scenario; line of sight (three tasks); benchmarks; the ADR notes listed below.
+- In flight: T-0153 (profiles in the scenario, `VERSION` 8): reviewed twice; deleting a dead lookup the one
+  surviving mutant pointed at, then merge. Its one failed verify ("a file changed" in two `apsis-cli` replay
+  tests) is put down to concurrent runs in one worktree: those tests use fixed directories under
+  `target/tmp` and wipe them; the isolated gate of the merge is the check. Lesson: a worker must not run
+  probes, mutants and verify at the same time in one worktree (say so in contracts).
+- Then, in order on `scenario.rs`: the NRLMSISE-00 keys and a shipped scenario; the milestone arc tests on
+  T-0156's fixtures; minor bodies in the scenario (`kernels` by path, `bodies`, digest by bytes); line of
+  sight (three tasks); benchmarks on a quiet machine; the ADR notes listed below.
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
 - NRLMSISE-00 (ADR 0029): the library is merged (dataset, reader, model). Left: the scenario keys
