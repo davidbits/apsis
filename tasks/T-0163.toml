@@ -24,6 +24,17 @@ trajectory (`crates/apsis-io/tests/{nrlmsise00,orekit_arc,profiles}.rs`, the CLI
 `scenarios/leo-storm.toml`), say which and how it failed, and report `BLOCKED` with the list: they are not
 yours to change. Report the cost: wall time of the 300 km day of `crates/apsis-io/tests/orekit_arc.rs`'s
 `drag` set before and after, if the gate's logs give it.
+Warning from T-0162 (`/home/davidyoung/claude-scratch/apsis-T-0162/measured.txt`): on main the end position
+of test 4's runs at 1e-11 / 1e-12 / 1e-13 against 1e-15 is 0.754 / 0.0482 / 4.6e-4 m (record) and 0.0253 /
+0.0269 / 0.0238 m (constants); a rough scratch prototype of these edges by the test author gave 0.227 /
+0.0453 / 7.8e-4 m and 7.3e-4 / 5.3e-3 / 1.4e-3 m, so test 4 (decreasing, 1e-12 within 0.01 m) may still fail
+with the ADR's edges. Implement the ADR faithfully first, then run test 4. If it fails, do not tune and do
+not touch the test: find what is left (candidates: a jump the ADR does not list, such as the record's daily
+F10.7 values changing at a time other than a slot, or a kink in slope the estimator misses; an edge located
+late because `max_check` skips a short excursion; the 1e-15 reference run itself not converged: compare it
+with 1e-14), measure it with a probe (remove one edge kind at a time; print the density each side of each
+located edge), commit the green part, and report `BLOCKED` with the numbers and the smallest change that
+would close it. The lead decides.
 Never run two cargo commands at once in the worktree. Run `cargo xtask mutants` once; hand probes with the
 failing test for each: the antimeridian edge active at longitude 0; `Midnight` given with a record in place
 of `ThreeHourly`; a height in km; the slot parity off by one at 21:00; one height left out.
