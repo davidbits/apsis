@@ -502,6 +502,11 @@ The lead keeps this file current: update it after every merge.
   on constants: 323 km apart after three days). Measured: across a 3-hour ap jump at 400 km the record
   takes 114 steps against 106 with constants, so `Nrlmsise00` gives no edges. **NRLMSISE-00 is complete:
   library, scenario, shipped scenario** (the Orekit arc is T-0158).
+- T-0159: minor bodies in the scenario: `ephemeris.kernels` by name or `{ path, sha256 }`, `ephemeris.bodies`,
+  `Physics::bodies`, datasets digested by bytes; snapshot `VERSION` 10; `scenarios/mars-phobos.toml` (48
+  Mars umbra events, no Phobos eclipse in two days). 46 mutants, none missed. Left from ADR 0032: the
+  coverage check inside the run (start and end only today). An unusable segment is refused at
+  `ephemeris.kernels`, not at the kernel that holds it.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -509,10 +514,19 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- In flight: T-0158 (test-author, then numerics-validator): the milestone arcs `srp`, `drag`, `all` against
-  Orekit in `orekit_arc.rs`. T-0159 (implementer): minor bodies in the scenario, `VERSION` 10, with
-  `scenarios/mars-phobos.toml`. Then line of sight (its first task owns `orekit_arc.rs` and `scenario.rs`
-  call sites, so after both), benchmarks, the ADR notes.
+- **Finding (T-0158's validation):** at rtol 1e-12 DOP853 steps across jumps in the NRLMSISE-00 density
+  (the record's 3-hour and midnight steps; the model's height steps, 300 km above all): 0.32 m in a day at
+  300 km, 10.4 m in three days through the 2024-05 storm; at 1e-14 it is 0.03 m and 0.09 m, so models and
+  inputs agree with Orekit. T-0157's step count (114 against 106) did not measure accuracy. In flight:
+  T-0160 (architect, no prototype): ADR 0034, those jumps as integrator edges (ADR 0028's mechanism). Then
+  its tasks, then tighten `orekit_arc.rs` (expect about 0.1 and 0.3 m).
+- In flight: T-0158 (the milestone arcs): tests kept at 1e-12 with tolerances 1 m and 30 m, comments to
+  state them as Apsis's integration error; then re-validation and merge. Open: Apsis's density against
+  Orekit's at single rows differs by up to 6e-6 (rms 1.2e-6; mean 1e-7, centimetres): cause not found.
+- Next: line of sight (three tasks; the first needs stubs of `run.rs`, `propagator.rs`, `ephemeris.rs`,
+  `sight.rs`); a small pair for ADR 0032's coverage check (a gap in a body's kernel coverage in the middle
+  of a run is not refused: `Ephemeris` has no accessor for coverage; today start and end are looked up);
+  benchmarks; the ADR notes.
 - Tooling fault to fix (`retro`): a Stop hook starts its own verify in a worker's worktree while the
   worker's verify or probes run; the `apsis-cli` tests share fixed directories under `target/tmp`, so both
   fail with "a file changed". Until fixed, contracts say: never two of probes, mutants and verify at once.
@@ -684,7 +698,7 @@ checkpoint.
       T-0143, T-0146).
 - [x] Fidelity profiles: named sets of force models and tolerances selectable per scenario and per vehicle
       (ADR 0031; T-0144, T-0151, T-0153).
-- [ ] Minor bodies configurable from kernels.
+- [x] Minor bodies configurable from kernels (ADR 0032; T-0149, T-0152, T-0154, T-0155, T-0159).
 
 **Milestone:** high-fidelity Earth-orbit propagation matches GMAT or Orekit over multi-day arcs within stated
 tolerance.
