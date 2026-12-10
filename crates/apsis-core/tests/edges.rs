@@ -538,9 +538,13 @@ fn a_step_across_a_jump_ends_before_it_and_the_method_restarts_after_it_as_two_s
     let mut p = Propagator::new(&state, 1.0, None, &whole, &integrator, SPAN).expect("valid");
     calls.lock().expect("lock").clear();
     let (mut steps, mut ends) = (Vec::new(), Vec::new());
-    while !p.step().expect("within max_steps") {
+    loop {
+        let done = p.step().expect("within max_steps");
         steps.push(std::mem::take(&mut *calls.lock().expect("lock")));
         ends.push(p.checkpoint().t);
+        if done {
+            break;
+        }
     }
     // The reference: the same run split at T0, each side with its own constant acceleration and no edge.
     let (before, _) = forces(INF, 3e-7, 0.0, vec![]);
@@ -551,8 +555,19 @@ fn a_step_across_a_jump_ends_before_it_and_the_method_restarts_after_it_as_two_s
     let got = p.state();
     let miss = ((got.position - want.position).norm(), (got.velocity - want.velocity).norm());
     assert!(miss.0 <= position && miss.1 <= velocity, "miss {miss:?} m, m/s");
-    // The step across T0 ends on the near side; the next one starts on the far side, asking its first derivative there.
-    let last_near = ends.iter().position(|t| *t >= T0).expect("a step past T0") - 1;
-    let first_far = steps[last_near + 1][0];
-    assert!((0.0..1e-6).contains(&(first_far - T0)), "first call after the jump at {first_far}");
+    // A step that ends at or past T0 must be the restart, which asks the force only from T0 on: its first call is
+    // the fresh derivative at T0, and none is earlier. A step whose last stage samples the far side ends at T0 and
+    // has earlier stages, so it fails. The step before ends below T0, so every call of its accepted attempt is too;
+    // the calls of a trial step the propagator discards, which may lie beyond T0, are in that step's log unseparated
+    // (the public API does not mark them) and so are not judged.
+    let crossing = ends.iter().position(|t| *t >= T0).expect("a step reaches T0");
+    let last_near = crossing.checked_sub(1).expect("a step ends before T0");
+    assert!(ends[last_near] < T0, "the step before ends at {}", ends[last_near]);
+    let restart = &steps[crossing];
+    assert!(
+        restart.iter().all(|t| *t >= T0),
+        "the step ending at {} asks {restart:?}",
+        ends[crossing]
+    );
+    assert!(restart[0] - T0 < 1e-6, "first call after the jump at {}", restart[0]);
 }
