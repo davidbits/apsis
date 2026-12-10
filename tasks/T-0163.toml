@@ -1,0 +1,37 @@
+title = "NRLMSISE-00's jumps as integrator edges"
+agent = "numerics-engineer"
+owns = ["crates/apsis-core/src/atmosphere.rs", "crates/apsis-sim/src/snapshot.rs"]
+max_lines = 110
+tests = "T-0162"
+goal = """
+Implement ADR 0034 (`docs/adr/0034-nrlmsise00-jumps-as-edges.md`: read all of it; ADR 0028 and
+`crates/apsis-core/src/radiation.rs` for how `SolarRadiation` builds its edges) in
+`crates/apsis-core/src/atmosphere.rs`, exactly as the stub
+`tasks/T-0163.stub/crates/apsis-core/src/atmosphere.rs` declares the public items: `Jump`,
+`Atmosphere::jumps` (default none), `Nrlmsise00::jumps` (the seven heights, `Antimeridian`, and `Midnight`
+with constants or `ThreeHourly` with a record), and `Drag` holding one `EventFunction` per jump, returned by
+`ForceModel::edges`; `Drag::new` keeps its signature. Edge functions as the ADR's Where paragraph gives them
+(`Height(h)`: geodetic height of the ITRF93 position minus h, NaN without the rotation; `Antimeridian`:
+ITRF93 y where x < 0, else NaN; `Midnight` and `ThreeHourly`: +1 or -1 by the parity of the UTC day or of
+the slot count from `time::utc_day`; `max_check` 60 s for the state edges, 43200 s and 5400 s for the time
+edges). `crates/apsis-sim/src/snapshot.rs`: `VERSION` 10 becomes 11 with its pinned bytes (version byte and
+checksum only). Nothing else changes: `Exponential` gives no jumps.
+
+Make the tests of `crates/apsis-core/tests/drag_edges.rs` and `crates/apsis-sim/tests/snapshot.rs` pass
+without changing them; if a test is wrong, report it, do not work around it. Every existing test must pass:
+trajectories under NRLMSISE-00 drag change (that is the point), so if an existing test pins such a
+trajectory (`crates/apsis-io/tests/{nrlmsise00,orekit_arc,profiles}.rs`, the CLI's scenario tests on
+`scenarios/leo-storm.toml`), say which and how it failed, and report `BLOCKED` with the list: they are not
+yours to change. Report the cost: wall time of the 300 km day of `crates/apsis-io/tests/orekit_arc.rs`'s
+`drag` set before and after, if the gate's logs give it.
+Never run two cargo commands at once in the worktree. Run `cargo xtask mutants` once; hand probes with the
+failing test for each: the antimeridian edge active at longitude 0; `Midnight` given with a record in place
+of `ThreeHourly`; a height in km; the slot parity off by one at 21:00; one height left out.
+"""
+accept = [
+  "every test in drag_edges.rs and snapshot.rs passes, unmodified, data tests included",
+  "the public API is exactly the stub's; Exponential, DragArea and Drag::new are unchanged",
+  "every other test passes untouched, or the report lists each that pins a changed trajectory",
+  "cargo xtask mutants prints its summary line with no missed mutant, or each survivor is explained; the hand probes each fail a named test",
+  "cargo xtask verify passes on task/T-0163 after the last commit",
+]
