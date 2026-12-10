@@ -11,6 +11,7 @@ use std::{env, path::Path, sync::Arc};
 const SPK_ECLIPTIC: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_ecliptic.bsp");
 const SPK_TYPE13: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_type13.bsp");
+const SPK_GAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_gap.bsp");
 const SPK_TYPE15: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/minor_bodies_type15.bsp");
 
 fn var(name: &str) -> String {
@@ -127,6 +128,33 @@ fn load_accepts_a_type_13_segment_and_state_matches_cspice() {
 fn load_still_accepts_de440s_and_mar099s() {
     assert!(load(&[&var("DE440S")]).is_ok());
     assert!(load(&[&var("DE440S"), &var("MAR099S")]).is_ok());
+}
+
+// The gap file holds body 2999001 over ET [0, 7000] and [28000, 35000] s, both about the Sun (10).
+#[test]
+#[ignore = "dataset: mar099s"]
+fn covers_a_body_over_its_segments_and_not_across_a_hole_or_past_the_ends() {
+    let ephemeris = load(&[&var("DE440S"), SPK_GAP]).expect("loads");
+    for ((a, b), want) in [
+        ((100.0, 6900.0), true),
+        ((28100.0, 34900.0), true),
+        ((100.0, 7000.0), true),
+        ((6000.0, 29000.0), false),
+        ((-100.0, 5000.0), false),
+        ((30000.0, 35100.0), false),
+    ] {
+        assert_eq!(ephemeris.covers(2999001, et(a), et(b)), want, "[{a}, {b}]");
+    }
+}
+
+#[test]
+#[ignore = "dataset: mar099s"]
+fn covers_a_planetary_body_inside_its_span_and_not_past_it_and_the_barycentre_always() {
+    let ephemeris = ephemeris();
+    let (inside, past) = (et(1.0e9), Epoch::from_et_seconds(2.0e9));
+    assert!(ephemeris.covers(401, inside, inside + hifitime::Unit::Day));
+    assert!(!ephemeris.covers(401, inside, past));
+    assert!(ephemeris.covers(0, et(-1.0e12), et(1.0e12)));
 }
 
 fn invented() -> [Body; 3] {

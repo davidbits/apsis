@@ -163,6 +163,42 @@ impl Ephemeris {
         Ok(Self { almanac, gm, radii })
     }
 
+    /// Whether the kernels' segments for `body`, merged, span [`start`, `end`] with no gap and each segment's
+    /// centre is covered over its overlap, down to the Solar System barycentre (0). Conservative: the
+    /// centres of all overlapping segments are checked, so it may refuse a usable set, never accept a broken one.
+    #[must_use]
+    pub fn covers(&self, body: i32, start: Epoch, end: Epoch) -> bool {
+        self.covers_et(body, start.to_et_seconds(), end.to_et_seconds())
+    }
+
+    fn covers_et(&self, body: i32, start: f64, end: f64) -> bool {
+        if body == 0 {
+            return true;
+        }
+        let mut segments: Vec<_> = self
+            .almanac
+            .spk_data
+            .values()
+            .flat_map(|spk| spk.iter_summary_blocks().flatten().flatten())
+            .filter(|s| !s.is_empty() && s.target_id == body)
+            .collect();
+        segments.sort_by(|a, b| a.start_epoch_et_s.total_cmp(&b.start_epoch_et_s));
+        let mut reach = start;
+        for s in &segments {
+            if s.start_epoch_et_s <= reach {
+                reach = reach.max(s.end_epoch_et_s);
+            }
+        }
+        reach >= end
+            && segments
+                .iter()
+                .filter(|s| s.start_epoch_et_s <= end && s.end_epoch_et_s >= start)
+                .all(|s| {
+                    let (a, b) = (start.max(s.start_epoch_et_s), end.min(s.end_epoch_et_s));
+                    self.covers_et(s.center_id, a, b)
+                })
+    }
+
     /// Gravitational parameter of NAIF `body`, m^3/s^2.
     pub fn gm(&self, body: i32) -> Result<f64, EphemerisError> {
         self.gm.get(&body).copied().ok_or(EphemerisError::NoGm(body))
