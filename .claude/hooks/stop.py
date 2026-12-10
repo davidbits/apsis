@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SubagentStop: log token use, and hold a worker until its task branch verifies."""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -11,6 +12,18 @@ USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "c
 
 def git(directory, *args):
     return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True).stdout.strip()
+
+
+def busy(top):
+    """A cargo run of the worker's own is live in this worktree: a second one would share its `target/tmp`."""
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            inside = Path(os.readlink(process / "cwd")).is_relative_to(top)
+            if inside and b"cargo" in (process / "cmdline").read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def tokens(transcript):
@@ -34,7 +47,7 @@ def main():
     with open(main_checkout / ".claude/ledger.jsonl", "a") as ledger:
         ledger.write(json.dumps(entry) + "\n")
 
-    if branch.startswith("task/") and not event.get("stop_hook_active"):
+    if branch.startswith("task/") and not event.get("stop_hook_active") and not busy(top):
         result = subprocess.run(["cargo", "xtask", "verify"], cwd=top, capture_output=True, text=True)
         if result.returncode:
             print(f"Task branch does not verify. Fix it, then finish.\n{result.stderr[-4000:]}", file=sys.stderr)
