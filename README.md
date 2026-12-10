@@ -1,9 +1,8 @@
 # Apsis
 
 A headless, deterministic space-mission simulation engine in Rust. It propagates spacecraft from a scenario
-file and writes trajectories and events. Apsis is under construction: Phases 1 to 3 of the plan (simulation
-core, spacecraft and mission engine, high-fidelity environment) are built, and Phase 4 (predictive engine)
-is next. `BRIEF.md` is the vision; `docs/plan.md` says what is done.
+file and writes trajectories and events. Apsis is under construction: Phases 1 and 2 of the plan (simulation
+core, spacecraft and mission engine) are built, and Phase 3 (high-fidelity environment) is being completed. `BRIEF.md` is the vision; `docs/plan.md` says what is done.
 
 ## What works today
 
@@ -24,7 +23,8 @@ is next. `BRIEF.md` is the vision; `docs/plan.md` says what is done.
 
 Determinism: the same input and seed give the same output, including after snapshot and restore.
 
-Not built yet: Phase 4 (branching predictions, Monte Carlo), Phase 5 (telemetry, orbit determination, SGP4,
+Not built yet: in Phase 3, line of sight between spacecraft and the tightened Orekit arcs of its
+milestone; then Phase 4 (branching predictions, Monte Carlo), Phase 5 (telemetry, orbit determination, SGP4,
 service API), Phase 6 (attitude, subsystems, launch) and Phase 7 (3D viewer).
 
 ## Run a scenario
@@ -38,7 +38,11 @@ cargo run --release -p apsis-cli -- run scenarios/leo-24h.toml --out leo.csv
 `validate` prints `ok <path>`. `run` writes `leo.leo.csv` (one trajectory file per spacecraft, named
 `<stem>.<spacecraft>.csv`; use `.bin` for the binary format) and `leo.events.csv`, then prints a summary.
 `--snapshot-every <s>` also writes `<stem>.<k>.snp`; `--from <snapshot>` resumes; `--speed <factor>` paces
-the run. `apsis replay <scenario> --record leo.csv` propagates again and reports whether it is identical.
+the run in simulated seconds per wall second. To propagate again and report whether the record is identical:
+
+```sh
+cargo run --release -p apsis-cli -- replay scenarios/leo-24h.toml --record leo.csv
+```
 
 Excerpt of `scenarios/leo-24h.toml`:
 
@@ -57,6 +61,7 @@ name = "leo"                         # unique, [A-Za-z0-9_-]+: it names the outp
 dry_mass_kg = 500.0
 propellant_mass_kg = 0.0
 initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.01, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
 ```
 
 Shipped scenarios in `scenarios/`:
