@@ -6,7 +6,7 @@ owns = [
   "crates/apsis-core/tests/data/minor_bodies_*.csv",
   "crates/apsis-core/tests/data/minor_bodies_*.bsp",
 ]
-max_lines = 300
+max_lines = 330
 goal = """
 Write the tests the ephemeris must pass for ADR 0032 (`docs/adr/0032-minor-bodies-from-kernels.md`: read all
 of it). The API is the stub `tasks/T-0155.stub/crates/apsis-core/src/ephemeris.rs`: the new
@@ -42,6 +42,9 @@ Tests in `crates/apsis-core/tests/minor_bodies.rs` (data tests where they need p
 (d) `with_bodies`: a GM and a radius given for a body the kernels lack are returned by `gm` and `radius`;
     a `Body` with only one of them leaves the other `NoGm` / `NoRadius`; bodies not named are unchanged
     (`gm(399)` the same bits); an empty slice changes nothing.
+(e) (lead, after T-0155's probes: refusing type 13 failed no test) a third SPK `minor_bodies_type13.bsp`
+    written with `spkw13` for 2999001 about 10 in J2000, with `spkgeo` rows in `minor_bodies_type13.csv`:
+    `load` of `de440s` plus it succeeds and `state` matches the rows at 1e-14.
 Expected values come from the fixtures, never from the code under test. Scratch files under
 `/home/davidyoung/claude-scratch/apsis-T-0154/`, never `/tmp`. The tests cannot run until T-0155 exists;
 `cargo xtask verify` compiles and lints them against the stub. If the gate refuses binary fixtures (a typo
