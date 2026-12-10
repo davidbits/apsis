@@ -1,0 +1,43 @@
+# One 400 km spacecraft for three days through the May 2024 storm, twice: under the observed space weather and under constants.
+schema = 2
+epoch_utc = "2024-05-09T12:00:00Z"      # the initial state of every spacecraft is at this epoch
+duration_s = 259200.0                   # ET (TDB) seconds, as are all durations
+output_step_s = 600.0
+frame_orientation = 1                   # NAIF id, J2000; the frame centre is the central body
+central_body = { naif_id = 399 }        # mu_m3_s2 here only without `ephemeris`; else Ephemeris::gm
+# `forces` and `integrator` are the profile `default`, which no spacecraft uses here; each spacecraft names a profile.
+forces = ["point_mass"]
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1_000_000 }
+# `{ model = "nrlmsise00" }` takes F10.7 and Ap from the pinned `space_weather` record: it covers 1957-11-10 to
+# 2026-10-26 UTC (end excluded) and a run outside is refused. The three constants (all or none) are the way past it.
+# The record's observed F10.7 holds flare-contaminated days: they are used as they are.
+profiles = [
+  { name = "record",
+    forces = ["point_mass", { gravity_field = { degree = 8 } }, { drag = { model = "nrlmsise00" } }],
+    integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1_000_000 } },
+  { name = "constants",
+    forces = ["point_mass", { gravity_field = { degree = 8 } },
+      { drag = { model = "nrlmsise00", f107 = 200.0, f107_average = 170.0, ap = 15.0 } }],
+    integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1_000_000 } },
+]
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+
+[[spacecraft]]                          # SpacecraftId(0)
+name = "record"                         # unique, [A-Za-z0-9_-]+: it names the output file
+profile = "record"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+drag_coefficient = 2.2                  # Cd; required of every spacecraft whose profile has drag
+drag_area_m2 = 10.0                     # m^2 facing the flow
+initial_state.keplerian = { semi_major_axis_m = 6778137.0, eccentricity = 0.0, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+
+[[spacecraft]]                          # SpacecraftId(1): the same orbit and areas under constants
+name = "constants"
+profile = "constants"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+drag_coefficient = 2.2
+drag_area_m2 = 10.0
+initial_state.keplerian = { semi_major_axis_m = 6778137.0, eccentricity = 0.0, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
