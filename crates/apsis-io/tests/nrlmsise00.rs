@@ -22,6 +22,11 @@ const RECORD_DRAG: &str = "{ drag = { model = \"nrlmsise00\" } }";
 const EXPONENTIAL: &str = "{ drag = { model = \"exponential\" } }";
 const AREA: DragArea = DragArea { coefficient: 2.2, area: 10.0 };
 const INTEGRATOR: &str = "dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1_000_000 }";
+const NEEDS: [&str; 3] = [
+    "needs f107: give f107, f107_average and ap, or none",
+    "needs f107_average: give f107, f107_average and ap, or none",
+    "needs ap: give f107, f107_average and ap, or none",
+];
 const KERNELS: [&str; 4] = ["de440s", "earth_bpc", "gm_de440", "pck00011"];
 
 /// One 400 km spacecraft from `epoch` for `duration_s`, under the point mass and `drag`.
@@ -49,12 +54,12 @@ fn refused(text: &str) -> ScenarioError {
     parse(text, Format::Toml).err().unwrap_or_else(|| panic!("accepted\n{text}"))
 }
 
-/// The text must be refused as `Invalid` with exactly `key`, the reason containing `reason`.
+/// The text must be refused as `Invalid` with exactly `key` and `reason`.
 fn refused_at(text: &str, key: &str, reason: &str) {
     let ScenarioError::Invalid { key: got, reason: why } = refused(text) else {
         panic!("not Invalid\n{text}")
     };
-    assert_eq!((got.as_str(), why.contains(reason)), (key, true), "{why}\n{text}");
+    assert_eq!((got.as_str(), why), (key, reason), "{text}");
 }
 
 fn ephemeris() -> Arc<Ephemeris> {
@@ -176,11 +181,11 @@ fn each_refusal_is_at_its_key_with_its_text() {
     let at = |drag: &str| text("2025-06-01T12:00:00Z", 7200.0, drag);
     let model = "model = \"nrlmsise00\"";
     let partial = [
-        ("f107 = 150.0", "needs f107_average"),
-        ("f107_average = 150.0", "needs f107"),
-        ("ap = 4.0", "needs f107"),
-        ("f107 = 150.0, ap = 4.0", "needs f107_average"),
-        ("f107 = 150.0, f107_average = 150.0", "needs ap"),
+        ("f107 = 150.0", NEEDS[1]),
+        ("f107_average = 150.0", NEEDS[0]),
+        ("ap = 4.0", NEEDS[0]),
+        ("f107 = 150.0, ap = 4.0", NEEDS[1]),
+        ("f107 = 150.0, f107_average = 150.0", NEEDS[2]),
     ];
     for (keys, reason) in partial {
         refused_at(&at(&format!("{{ drag = {{ {model}, {keys} }} }}")), "forces[1].drag", reason);
@@ -191,15 +196,19 @@ fn each_refusal_is_at_its_key_with_its_text() {
         ))
     };
     for bad in ["0.0", "-1.0", "nan", "inf"] {
-        refused_at(&constants(bad, "150.0", "4.0"), "forces[1].drag.f107", "finite and positive");
+        refused_at(
+            &constants(bad, "150.0", "4.0"),
+            "forces[1].drag.f107",
+            "must be finite and positive",
+        );
         refused_at(
             &constants("150.0", bad, "4.0"),
             "forces[1].drag.f107_average",
-            "finite and positive",
+            "must be finite and positive",
         );
     }
     for bad in ["-0.5", "400.5", "nan", "inf"] {
-        refused_at(&constants("150.0", "150.0", bad), "forces[1].drag.ap", "0..=400");
+        refused_at(&constants("150.0", "150.0", bad), "forces[1].drag.ap", "must be in 0..=400");
     }
     for edge in ["0.0", "400.0"] {
         ok(&constants("150.0", "150.0", edge));
@@ -210,14 +219,14 @@ fn each_refusal_is_at_its_key_with_its_text() {
         refused_at(
             &at(&format!("{{ drag = {{ model = \"exponential\", {keys} }} }}")),
             &format!("forces[1].drag.{key}"),
-            "nrlmsise00",
+            "needs model nrlmsise00",
         );
     }
     let profile = at(EXPONENTIAL).replace(
         "[[spacecraft]]",
         &format!("profiles = [{{ name = \"p\", forces = [\"point_mass\", {{ drag = {{ {model}, ap = 500.0, f107 = 1.0, f107_average = 1.0 }} }}], integrator.{INTEGRATOR} }}]\n[[spacecraft]]"),
     );
-    refused_at(&profile, "profiles[0].forces[1].drag.ap", "0..=400");
+    refused_at(&profile, "profiles[0].forces[1].drag.ap", "must be in 0..=400");
 }
 
 #[test]
@@ -264,4 +273,23 @@ fn a_run_across_the_slot_boundary_at_400_km_completes_in_a_comparable_number_of_
     let count = |drag| accepted_steps(&ok(&text(STORM, 10800.0, drag))).expect("completes");
     let (record, constants) = (count(RECORD_DRAG), count(CONSTANT_DRAG));
     assert!(record <= 10 * constants, "{record} accepted steps against {constants}");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011, space_weather"]
+fn a_profile_no_spacecraft_uses_gets_its_keys_checked_but_neither_the_record_nor_the_span() {
+    let outside = "2027-01-01T00:00:00Z";
+    let with_default = |default: &str| {
+        let profile = format!(
+            "profiles = [{{ name = \"p\", forces = [\"point_mass\", {CONSTANT_DRAG}], integrator.{INTEGRATOR} }}]\n"
+        );
+        text(outside, 7200.0, default)
+            .replace("[[spacecraft]]", &format!("{profile}[[spacecraft]]"))
+            .replace("name = \"a\"", "name = \"a\"\nprofile = \"p\"")
+    };
+    let s = ok(&with_default(RECORD_DRAG));
+    assert_eq!(s.physics.datasets.len(), KERNELS.len());
+    let bad =
+        "{ drag = { model = \"nrlmsise00\", f107 = 150.0, f107_average = 150.0, ap = 500.0 } }";
+    refused_at(&with_default(bad), "forces[1].drag.ap", "must be in 0..=400");
 }
