@@ -14,6 +14,7 @@ use apsis_core::propagator::{
 use apsis_core::{frame::FrameId, state::CartesianState};
 use hifitime::Epoch;
 use nalgebra::{Vector3, Vector6};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Speed along x, m/s.
@@ -560,4 +561,31 @@ fn a_step_across_a_jump_ends_before_it_and_the_method_restarts_after_it_as_two_s
     let restart = &steps[crossing];
     let from_t0 = restart.iter().all(|t| *t >= T0) && restart[0] - T0 < 1e-6;
     assert!(from_t0, "the step ending at {} asks {restart:?}", ends[crossing]);
+}
+
+#[test]
+fn an_edge_that_is_zero_over_an_interval_does_not_stall_the_run() {
+    // -1 before 300.5 s, exactly 0 until 420.5 s, +1 after: a step ending inside the zeros must not be retaken an
+    // ulp at a time. Retakes count once against `max_steps`, so a stall is caught by a cap on the edge's reads
+    // instead (a run reads it a few hundred times): the panic fails the test where a hang would block the gate.
+    const READS: usize = 100_000;
+    let acc = g(INF, |_, _| Q);
+    for method in methods(70.0) {
+        let reads = AtomicUsize::new(0);
+        let edge = g(INF, move |t, _| {
+            assert!(reads.fetch_add(1, Ordering::Relaxed) < READS, "{method:?}: stalled at {t} s");
+            if t < 300.5 {
+                -1.0
+            } else if t <= 420.5 {
+                0.0
+            } else {
+                1.0
+            }
+        });
+        let (ends, got) = run(&vec![kick(1, &acc, vec![edge])], method, DT);
+        // The acceleration ignores the edge: the motion is that of the run without it, a cubic exact up to rounding.
+        let (_, want) = run(&vec![kick(1, &acc, vec![])], method, DT);
+        let off = miss(&got, &want.to_vector());
+        assert!(ends.len() < 1000 && off <= BOUND, "{method:?}: {} steps, miss {off}", ends.len());
+    }
 }
