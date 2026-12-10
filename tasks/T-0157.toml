@@ -34,6 +34,11 @@ Decided:
   its pinned bytes: version byte and checksum only; `crates/apsis-sim/tests/snapshot.rs` asserts 9 and
   refuses 1 to 8). Schema stays 2. Existing tests that name `ForceTerm::Drag { model }` or pin its JSON
   (`crates/apsis-io/tests/{scenario,drag,profiles}.rs`) change only for the new field.
+- A profile no spacecraft uses (ADR 0031) gets the key checks (all three constants or none, their ranges,
+  the keys refused with exponential) and nothing else: the dataset is not read for it, a run outside the
+  record's span is not refused because of it, and it adds no hash (lead, after review).
+- `ScenarioError` gains `WeatherSpan { key, from, to }` and `SpaceWeather(#[from] SpaceWeatherError)`
+  (lead: accepted, `Invalid`'s reason is a static string and cannot carry the span).
 - The area keys, the Earth-centre and `earth_bpc` requirements are those of exponential drag, unchanged.
 
 Tests in `crates/apsis-io/tests/nrlmsise00.rs` (data tests ignored without the datasets, as `drag.rs` does;
