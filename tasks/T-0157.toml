@@ -3,7 +3,7 @@ agent = "implementer"
 owns = [
   "crates/apsis-io/src/scenario.rs",
   "crates/apsis-io/tests/nrlmsise00.rs",
-  "crates/apsis-io/tests/{scenario,drag,profiles}.rs",
+  "crates/apsis-io/tests/{scenario,drag,profiles,radiation}.rs",
   "crates/apsis-sim/src/snapshot.rs",
   "crates/apsis-sim/tests/snapshot.rs",
   "scenarios/leo-storm.toml",
