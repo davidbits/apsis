@@ -7,6 +7,7 @@
 use crate::ephemeris::Ephemeris;
 use crate::force::{ForceModel, Segment};
 use crate::frame::{FrameId, geodetic};
+use crate::propagator::EventFunction;
 use crate::space_weather::SpaceWeather;
 use crate::time::utc_day;
 use hifitime::{Duration, Epoch};
@@ -51,6 +52,24 @@ const TABLE: [(f64, f64, f64); 28] = [
 pub trait Atmosphere: Send + Sync {
     /// Mass density, kg/m^3, at `itrf93` m from the Earth's centre in ITRF93 axes at `epoch`; NaN if unknown.
     fn density(&self, itrf93: &Vector3<f64>, epoch: Epoch) -> f64;
+
+    /// Where the density jumps (ADR 0034): `Drag` ends a step on each. None by default.
+    fn jumps(&self) -> Vec<Jump> {
+        Vec::new()
+    }
+}
+
+/// A place or time at which an atmosphere's density is discontinuous (ADR 0034).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Jump {
+    /// A height above the WGS 84 ellipsoid, m.
+    Height(f64),
+    /// Longitude 180 deg.
+    Antimeridian,
+    /// Every UTC midnight.
+    Midnight,
+    /// Every three hours of the UTC day, midnight included.
+    ThreeHourly,
 }
 
 /// The static exponential atmosphere of Vallado, *Fundamentals of Astrodynamics and Applications*, 4th ed.
@@ -80,34 +99,83 @@ pub struct DragArea {
 /// Drag of an atmosphere that turns with the Earth, without winds: `-1/2 rho Cd A / m |v_rel| v_rel`
 /// with `v_rel = v - w x r`, for a segment centred on the Earth in J2000 axes. The rotation into ITRF93 and w are
 /// those of [`Ephemeris::rotation`] at the time of the call, the mass is [`Segment::mass_at`]. Adds NaN when
-/// the rotation or the density is not available.
+/// the rotation or the density is not available. Its edges are the atmosphere's [`Atmosphere::jumps`], in order.
 pub struct Drag {
     atmosphere: Arc<dyn Atmosphere>,
     ephemeris: Arc<Ephemeris>,
     /// Cd A, m^2.
     cd_area: f64,
+    edges: Vec<Box<dyn EventFunction>>,
 }
 
 impl Drag {
     /// Drag on a spacecraft presenting `area` to `atmosphere`, with the Earth's orientation from `ephemeris`.
     #[must_use]
     pub fn new(atmosphere: Arc<dyn Atmosphere>, ephemeris: Arc<Ephemeris>, area: DragArea) -> Self {
-        Self { atmosphere, ephemeris, cd_area: area.coefficient * area.area }
+        let edges = (atmosphere.jumps().into_iter())
+            .map(|jump| Box::new(Edge { ephemeris: ephemeris.clone(), jump }) as _)
+            .collect();
+        Self { atmosphere, ephemeris, cd_area: area.coefficient * area.area, edges }
     }
+}
+
+/// `t` s after the segment epoch; none for a non-finite `t`, which an adaptive step reaches after a NaN and on
+/// which `Duration::from_seconds` panics.
+fn epoch(s: &Segment, t: f64) -> Option<Epoch> {
+    t.is_finite().then(|| s.epoch + Duration::from_seconds(t))
 }
 
 impl ForceModel for Drag {
     fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
-        // `Duration::from_seconds` panics on a non-finite `t`, which an adaptive step reaches after a NaN.
-        let epoch = t.is_finite().then(|| s.epoch + Duration::from_seconds(t));
         let itrf93 = FrameId::EARTH_ITRF93.orientation;
-        let earth = epoch.and_then(|e| Some((e, self.ephemeris.rotation(itrf93, e).ok()?)));
+        let earth = epoch(s, t).and_then(|e| Some((e, self.ephemeris.rotation(itrf93, e).ok()?)));
         *a += earth.map_or(Vector3::repeat(f64::NAN), |(epoch, (rotation, w))| {
             let (r, v) = (y.fixed_rows::<3>(0), y.fixed_rows::<3>(3));
             let v_rel = v - w.cross(&r);
             let rho = self.atmosphere.density(&(rotation * r), epoch);
             v_rel * (-0.5 * rho * self.cd_area / s.mass_at(t) * v_rel.norm())
         });
+    }
+
+    fn edges(&self) -> &[Box<dyn EventFunction>] {
+        &self.edges
+    }
+}
+
+/// One jump as an edge (ADR 0034): the geodetic height of the ITRF93 position minus the jump's, m; the ITRF93 y
+/// where x < 0, m, else NaN; or +1 or -1 by the parity of the UTC day or of its three-hour slot. The state edges
+/// are NaN without the rotation.
+struct Edge {
+    ephemeris: Arc<Ephemeris>,
+    jump: Jump,
+}
+
+impl EventFunction for Edge {
+    #[expect(clippy::cast_possible_truncation, reason = "a slot is 0 to 8")]
+    fn value(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> f64 {
+        let Some(epoch) = epoch(s, t) else { return f64::NAN };
+        let itrf93 = || {
+            let rotation =
+                self.ephemeris.rotation(FrameId::EARTH_ITRF93.orientation, epoch).ok()?.0;
+            Some(rotation * y.fixed_rows::<3>(0))
+        };
+        let parity = |n: i64| if n % 2 == 0 { 1.0 } else { -1.0 };
+        match self.jump {
+            Jump::Height(h) => itrf93().map_or(f64::NAN, |r| geodetic(&r).height - h),
+            Jump::Antimeridian => itrf93().filter(|r| r.x < 0.0).map_or(f64::NAN, |r| r.y),
+            Jump::Midnight => parity(utc_day(epoch).0),
+            // `SpaceWeather::drivers`' slot; eight a day keep its parity flipping at midnight too.
+            Jump::ThreeHourly => parity(((utc_day(epoch).2 / 10800.0) as i64).min(7)),
+        }
+    }
+
+    /// 60 s for a height or the antimeridian, whose misses ADR 0034 bounds; half the period for the others.
+    fn max_check(&self) -> f64 {
+        match self.jump {
+            Jump::Height(_) | Jump::Antimeridian => 60.0,
+            Jump::Midnight => 43200.0,
+            Jump::ThreeHourly => 5400.0,
+        }
     }
 }
 
@@ -169,5 +237,16 @@ impl Atmosphere for Nrlmsise00 {
             magnetic,
         };
         self.model.gtd7d(&input).total_mass
+    }
+
+    /// The seven heights below which a species' mixed correction applies (`ALTL` and `alt < 300.0` in `model.rs`),
+    /// the antimeridian, and midnight for constants or the three-hour slots of a record (ADR 0034).
+    fn jumps(&self) -> Vec<Jump> {
+        let time = match self.weather {
+            Weather::Constant(_) => Jump::Midnight,
+            Weather::Record(_) => Jump::ThreeHourly,
+        };
+        let heights = [160e3, 200e3, 240e3, 250e3, 300e3, 320e3, 450e3].map(Jump::Height);
+        heights.into_iter().chain([Jump::Antimeridian, time]).collect()
     }
 }
