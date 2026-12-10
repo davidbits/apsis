@@ -539,12 +539,16 @@ fn spacecraft(
 type Field = (ForceTerm, Arc<Harmonics>, Arc<Ephemeris>);
 type Users<'a> = [(usize, &'a Spacecraft)];
 
-/// Index of the profile's one force `is` picks, refusing a second.
-fn only(p: &Profile, is: fn(&Force) -> bool, repeats: &'static str) -> Res<Option<usize>> {
-    let mut hits = p.forces.iter().enumerate().filter(|(_, x)| is(x)).map(|(i, _)| i);
+/// Index and value of the profile's one force `is` picks, refusing a second.
+fn only<'a>(
+    p: &'a Profile,
+    is: fn(&Force) -> bool,
+    repeats: &'static str,
+) -> Res<Option<(usize, &'a Force)>> {
+    let mut hits = p.forces.iter().enumerate().filter(|(_, x)| is(x));
     let first = hits.next();
     match hits.next() {
-        Some(j) => Err(invalid(format!("{}forces[{j}]", p.at), repeats)),
+        Some((j, _)) => Err(invalid(format!("{}forces[{j}]", p.at), repeats)),
         None => Ok(first),
     }
 }
@@ -560,8 +564,8 @@ fn harmonics(
     frame: FrameId,
     (start, end): (Epoch, Epoch),
 ) -> Res<Option<Field>> {
-    let Some(i) = only(p, is_field, "repeats the gravity field")? else { return Ok(None) };
-    let Force::GravityField { degree, order } = p.forces[i] else { return Ok(None) };
+    let found = only(p, is_field, "repeats the gravity field")?;
+    let Some((i, &Force::GravityField { degree, order })) = found else { return Ok(None) };
     let order = order.unwrap_or(degree);
     let key = format!("{}forces[{i}]", p.at);
     let e = ephemeris.ok_or_else(|| invalid(&key, "needs an ephemeris"))?;
@@ -594,7 +598,7 @@ fn areas<T>(
     make: fn(f64, f64) -> T,
     on_force: impl FnOnce(usize) -> Res<()>,
 ) -> Res<Vec<T>> {
-    let first = only(p, is, repeats)?;
+    let first = only(p, is, repeats)?.map(|(i, _)| i);
     let given = |n, s: &Spacecraft| keys(s).map(|(k, v)| (format!("spacecraft[{n}].{k}"), v));
     let Some(i) = first else {
         for &(n, s) in users {
