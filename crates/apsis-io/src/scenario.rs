@@ -972,9 +972,8 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
         states.push(state);
         schedule.extend(events);
     }
-    for (k, (p, (integrator, bad))) in profiles.iter().zip(&integrators).enumerate() {
-        let list = of.iter().position(|&j| j == k).map_or(&[][..], |n| &forces[n][..]);
-        let valid = Propagator::new(&states[0].orbit, 1.0, None, list, integrator, duration_s);
+    for (p, (integrator, bad)) in profiles.iter().zip(&integrators) {
+        let valid = Propagator::new(&states[0].orbit, 1.0, None, &[], integrator, duration_s);
         let key = format!("{}integrator.{bad}", p.at);
         check(valid.is_ok(), key, "invalid integrator configuration")?;
     }
