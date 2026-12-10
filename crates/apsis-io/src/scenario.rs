@@ -891,8 +891,7 @@ fn build(
                 (Box::new(PointMass { mu }), ForceTerm::PointMass { mu })
             }
             (Force::ThirdBody(body), Some(e), _) => {
-                let covered = [start, end].iter().all(|&at| e.state(body, frame, at).is_ok());
-                check(covered, &key, "is not covered by the ephemeris")?;
+                check(e.covers(body, start, end), &key, "is not covered by the ephemeris")?;
                 let gm = e.gm(body).map_err(|_| invalid(&key, "has no GM"))?;
                 (Box::new(ThirdBody::new(Arc::clone(e), body)?), ForceTerm::ThirdBody { body, gm })
             }
@@ -937,12 +936,10 @@ fn detectors(
         let kind = match d {
             DetectorSpec::Eclipse(d) => {
                 check(unique && valid_name(name), key("name"), "must be unique, of [A-Za-z0-9_-]")?;
-                let from_body = FrameId { centre: d.body, orientation: frame.orientation };
-                let covered =
-                    |at| e.state(d.body, frame, at).is_ok() && e.state(10, from_body, at).is_ok();
+                let covered = e.covers(d.body, start, end) && e.covers(10, start, end);
                 let usable = d.body != 10 && Eclipse::new(Arc::clone(e), d.body, d.shadow).is_ok();
                 let why = "must have radii, not be the Sun, and be covered by the ephemeris";
-                check(usable && covered(start) && covered(end), key("body"), why)?;
+                check(usable && covered, key("body"), why)?;
                 DetectorKind::Eclipse { body: d.body, shadow: d.shadow }
             }
             DetectorSpec::Access(_) => {
@@ -1147,10 +1144,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let (forces, area, terms) = models(&f, (&profiles, &of), ephemeris.as_ref(), mu, frame, span)?;
     let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, span)?;
-    let ssb = FrameId { centre: 0, orientation: frame.orientation };
-    let covered =
-        |e: &Ephemeris| [start, end].iter().all(|&at| e.state(frame.centre, ssb, at).is_ok());
-    let central = frame.centre == 0 || ephemeris.as_ref().is_none_or(|e| covered(e));
+    let central = ephemeris.as_ref().is_none_or(|e| e.covers(frame.centre, start, end));
     check(central, "central_body.naif_id", "is not covered by the ephemeris")?;
     let field = of.iter().any(|&k| profiles[k].forces.iter().any(is_field));
     let record = ForceTerm::Drag { model: AtmosphereModel::Nrlmsise00, activity: None };

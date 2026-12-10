@@ -196,6 +196,14 @@ fn a_third_body_without_gm_or_a_body_not_covered_over_the_run_is_refused_at_its_
     ]);
 }
 
+#[test]
+#[ignore = "dataset: de440s, mar099s, gm_de440, pck00011"]
+fn a_third_body_with_a_hole_in_its_kernels_inside_the_run_is_refused_at_its_key() {
+    let gap = |duration_s| text(&kernels(&[file(&spk("gap"), None)]), &gm_body(), TP, duration_s);
+    all_refused(&[("hole", gap(30000.0), "forces[1]".into(), "is not covered by the ephemeris")]);
+    ok(&gap(3000.0));
+}
+
 /// The type 13 SPK with `edit` applied, as `target/apsis-io-bodies/<name>/t13.bsp`.
 fn copy(name: &str, edit: impl Fn(&mut [u8])) -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/apsis-io-bodies").join(name);
