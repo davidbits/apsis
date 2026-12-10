@@ -507,6 +507,10 @@ The lead keeps this file current: update it after every merge.
   Mars umbra events, no Phobos eclipse in two days). 46 mutants, none missed. Left from ADR 0032: the
   coverage check inside the run (start and end only today). An unusable segment is refused at
   `ephemeris.kernels`, not at the kernel that holds it.
+- T-0158: the milestone arcs in the gate: `orekit_arc.rs` compares Apsis with Orekit under radiation
+  pressure (3.6 cm of a 104 m effect), drag at 300 km (0.32 m of 140 km) and everything through the 2024-05
+  storm (10.4 m of 447 km) at rtol 1e-12; tolerances 0.1, 1 and 30 m, the last two being Apsis's own error
+  across density jumps, to be tightened by ADR 0034's edges. Validator VALID.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -520,9 +524,9 @@ extended-precision reference on the pinned DE440 kernel.
   inputs agree with Orekit. T-0157's step count (114 against 106) did not measure accuracy. In flight:
   T-0160 (architect, no prototype): ADR 0034, those jumps as integrator edges (ADR 0028's mechanism). Then
   its tasks, then tighten `orekit_arc.rs` (expect about 0.1 and 0.3 m).
-- In flight: T-0158 (the milestone arcs): tests kept at 1e-12 with tolerances 1 m and 30 m, comments to
-  state them as Apsis's integration error; then re-validation and merge. Open: Apsis's density against
-  Orekit's at single rows differs by up to 6e-6 (rms 1.2e-6; mean 1e-7, centimetres): cause not found.
+- Open: Apsis's density against Orekit's at single rows of the arcs differs by up to 6e-6 (rms 1.2e-6; mean
+  1e-7, centimetres). ADR 0034 suspects the reference's truncated constants at the antimeridian and
+  midnight; unchecked. Look at it when `orekit_arc.rs` is tightened.
 - Next: line of sight (three tasks; the first needs stubs of `run.rs`, `propagator.rs`, `ephemeris.rs`,
   `sight.rs`); a small pair for ADR 0032's coverage check (a gap in a body's kernel coverage in the middle
   of a run is not refused: `Ephemeris` has no accessor for coverage; today start and end are looked up);
