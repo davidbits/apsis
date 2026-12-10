@@ -30,6 +30,11 @@ directories by absolute path. Replace each with a placeholder. No data row, test
 3. ADRs. In `docs/adr/*.md`, replace `/home/davidyoung/claude-scratch/` with `<scratch>/`, keeping the rest
    of the path (`<scratch>/apsis-T-0021/`). ADR 0007 breaks the path across a line: rejoin it. Rewrap the
    paragraph only where a line would pass the file's current width.
+
+Lead decision (worker's question): "the parsed `args`" keeps declaration order, not the order typed, and
+cannot tell a defaulted `--cache` from a given one. So walk `sys.argv[1:]` instead: the token after a path
+option becomes `<name>` (`--opt=value` becomes `--opt=<opt>`), every other token stays. The fixtures are 15,
+not 16.
 """
 accept = [
   "git grep -nE '/home/|claude-scratch' -- crates docs/adr prints nothing",
