@@ -7,14 +7,14 @@
 //! continuous because a step in it is ambiguous at the edge itself, where the last stage of one step and the
 //! first of the next both sample it.
 
-use apsis_core::force::{ForceModel, Segment};
+use apsis_core::force::{ForceModel, PointMass, Segment};
 use apsis_core::propagator::{
     EventFunction, Integrator, Method, PropagationError, Propagator, propagate,
 };
 use apsis_core::{frame::FrameId, state::CartesianState};
 use hifitime::Epoch;
 use nalgebra::{Vector3, Vector6};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Speed along x, m/s.
 const V0: f64 = 37.0;
@@ -488,4 +488,71 @@ fn an_edge_before_the_segments_end_cuts_from_the_margin_on_and_every_run_restore
             }
         }
     }
+}
+
+/// A step in a constant acceleration at `t0`, `near` before it and `far` from it; `calls` logs the times it is asked.
+struct Jump {
+    t0: f64,
+    near: Vector3<f64>,
+    far: Vector3<f64>,
+    calls: Arc<Mutex<Vec<f64>>>,
+    edges: Vec<Box<dyn EventFunction>>,
+}
+
+impl ForceModel for Jump {
+    fn accelerate(&self, _: &Segment, t: f64, _: &Vector6<f64>, a: &mut Vector3<f64>) {
+        self.calls.lock().expect("lock").push(t);
+        *a += if t >= self.t0 { self.far } else { self.near };
+    }
+    fn edges(&self) -> &[Box<dyn EventFunction>] {
+        &self.edges
+    }
+}
+
+#[test]
+fn a_step_across_a_jump_ends_before_it_and_the_method_restarts_after_it_as_two_segments_do() {
+    const MU: f64 = 3.986004418e14;
+    const T0: f64 = 2500.7;
+    const SPAN: f64 = 12000.0;
+    // Where the end states may differ, from the tolerance: rtol = atol = 1e-12 lets a step err by 1e-12 |y|, 7.5e-9 m/s,
+    // over about 110 steps: 7.9e-8 m/s as a random walk, which over the 9500 s that remain is 7.3e-7 m at most.
+    // 2e-7 m/s and 1e-3 m leave 2.5 and 1.3 times that. Unrestarted, |da| = 3e-7 m/s^2 costs b12 h |da| in velocity
+    // (b12 = 4.47e-2, h 56 s) and more after the orbit turns it: measured on main, 2.4e-5 m/s (120 times the bound)
+    // and 2.4e-2 m. At 1e-6 m/s^2 and above the estimate sees the jump and shrinks the steps instead.
+    let (position, velocity) = (1e-3, 2e-7);
+    let direction = Vector3::new(0.6, 0.8, 0.0);
+    let state = CartesianState {
+        position: Vector3::x() * 7e6,
+        velocity: Vector3::y() * (MU / 7e6).sqrt(),
+        ..start()
+    };
+    let integrator = integrator(Method::Dop853 { rtol: 1e-12, atol: 1e-12 });
+    let forces = |t0, near: f64, far: f64, edges: Vec<G>| -> (Forces, Arc<Mutex<Vec<f64>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let edges = edges.into_iter().map(|e| Box::new(e) as _).collect();
+        let jump =
+            Jump { t0, near: direction * near, far: direction * far, calls: calls.clone(), edges };
+        (vec![Box::new(PointMass { mu: MU }), Box::new(jump)], calls)
+    };
+    let (whole, calls) = forces(T0, 3e-7, 6e-7, vec![g(INF, |t, _| t - T0)]);
+    let mut p = Propagator::new(&state, 1.0, None, &whole, &integrator, SPAN).expect("valid");
+    calls.lock().expect("lock").clear();
+    let (mut steps, mut ends) = (Vec::new(), Vec::new());
+    while !p.step().expect("within max_steps") {
+        steps.push(std::mem::take(&mut *calls.lock().expect("lock")));
+        ends.push(p.checkpoint().t);
+    }
+    // The reference: the same run split at T0, each side with its own constant acceleration and no edge.
+    let (before, _) = forces(INF, 3e-7, 0.0, vec![]);
+    let (after, _) = forces(-INF, 0.0, 6e-7, vec![]);
+    let first = propagate(&state, 1.0, None, &before, &integrator, T0).expect("first segment");
+    let want =
+        propagate(&first, 1.0, None, &after, &integrator, SPAN - T0).expect("second segment");
+    let got = p.state();
+    let miss = ((got.position - want.position).norm(), (got.velocity - want.velocity).norm());
+    assert!(miss.0 <= position && miss.1 <= velocity, "miss {miss:?} m, m/s");
+    // The step across T0 ends on the near side; the next one starts on the far side, asking its first derivative there.
+    let last_near = ends.iter().position(|t| *t >= T0).expect("a step past T0") - 1;
+    let first_far = steps[last_near + 1][0];
+    assert!((0.0..1e-6).contains(&(first_far - T0)), "first call after the jump at {first_far}");
 }
