@@ -243,15 +243,18 @@ fn steps_end_on_each_edge_the_orbit_meets_hold_none_and_every_checkpoint_resumes
 
 #[test]
 #[ignore = "dataset: de440s, earth_bpc, space_weather"]
-fn the_end_position_converges_as_the_tolerance_tightens() {
+fn the_end_position_is_within_a_centimetre_of_the_reference_at_every_tolerance() {
     for (start, atmosphere, _) in runs() {
         let (state, forces) = setup(start, atmosphere);
         let end = |tolerance| {
             propagate(&state, MASS, None, &forces, &integrator(tolerance), SPAN).unwrap().position
         };
         let reference = end(1e-15);
-        let [d11, d12, d13] =
-            [1e-11, 1e-12, 1e-13].map(|tolerance| (end(tolerance) - reference).norm());
-        assert!(d11 > d12 && d12 > d13 && d12 < 0.01, "ADR 0034 {start}: {d11} {d12} {d13} m");
+        // The 1e-15 reference is itself good to about 1 mm: 1e-14 against it differs by 9.3e-4 m (record) and 3.7e-4 m
+        // (constants), measured by T-0163 on its branch. ADR 0034's 0.01 m is ten times that, at all three tolerances.
+        for tolerance in [1e-11, 1e-12, 1e-13] {
+            let miss = (end(tolerance) - reference).norm();
+            assert!(miss < 0.01, "{start}: {tolerance} misses 1e-15 by {miss} m");
+        }
     }
 }
