@@ -496,6 +496,12 @@ The lead keeps this file current: update it after every merge.
   (one precise spacecraft, three on a survey profile). Reference: the same physics written out, bit for
   bit. 95 mutants, none missed, after a dead lookup the one survivor pointed at was deleted. **Fidelity
   profiles are complete.**
+- T-0157: NRLMSISE-00 in the scenario (`model = "nrlmsise00"`, on the record or with the three constants;
+  a run outside the record's span refused; an unused profile gets key checks only); `ForceTerm::Drag`
+  gains `activity`; snapshot `VERSION` 9; `scenarios/leo-storm.toml` (the May 2024 storm on the record and
+  on constants: 323 km apart after three days). Measured: across a 3-hour ap jump at 400 km the record
+  takes 114 steps against 106 with constants, so `Nrlmsise00` gives no edges. **NRLMSISE-00 is complete:
+  library, scenario, shipped scenario** (the Orekit arc is T-0158).
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -503,23 +509,15 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- In flight: T-0157 (implementer): NRLMSISE-00 in the scenario, `VERSION` 9, with
-  `scenarios/leo-storm.toml`; its test (f) measures the steps across a 3-hour ap jump (no step is cut there
-  today: if the run fails or costs ten times the steps, decide whether `Nrlmsise00` gives edges).
+- In flight: T-0158 (test-author, then numerics-validator): the milestone arcs `srp`, `drag`, `all` against
+  Orekit in `orekit_arc.rs`. T-0159 (implementer): minor bodies in the scenario, `VERSION` 10, with
+  `scenarios/mars-phobos.toml`. Then line of sight (its first task owns `orekit_arc.rs` and `scenario.rs`
+  call sites, so after both), benchmarks, the ADR notes.
 - Tooling fault to fix (`retro`): a Stop hook starts its own verify in a worker's worktree while the
   worker's verify or probes run; the `apsis-cli` tests share fixed directories under `target/tmp`, so both
   fail with "a file changed". Until fixed, contracts say: never two of probes, mutants and verify at once.
-- Then, in order on `scenario.rs`: the milestone arc tests on
-  T-0156's fixtures; minor bodies in the scenario (`kernels` by path, `bodies`, digest by bytes); line of
-  sight (three tasks); benchmarks on a quiet machine; the ADR notes listed below.
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
-- NRLMSISE-00 (ADR 0029): the library is merged (dataset, reader, model). Left: the scenario keys
-  (`{ drag = { model = "nrlmsise00" } }`, constants, the `space_weather` digest; after T-0153 on
-  `scenario.rs`), a shipped scenario, the 300 km day against Orekit (with the milestone arc). Scenario docs
-  to note: observed F10.7 holds flare-contaminated days (2011-03-07: 938.6 sfu), used as they are; the
-  record is usable to 2026-10-25, later epochs need constants or a re-pin; the crate is new with one author,
-  guarded by the pin and the 17 published cases.
 - Fidelity profiles (ADR 0031, T-0144, merged): profiles are defined in the file (`profiles = [{ name,
   forces, integrator }]`), the top-level pair is `default`, a spacecraft's `profile` selects one; no
   built-in names; the integrator moves from `Plan` into `SpacecraftConfig`; `Physics::forces` becomes one
@@ -675,8 +673,9 @@ checkpoint.
 - [x] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
       (ADR 0025; T-0098 to T-0100, T-0105, T-0106, T-0108, T-0109 Orekit arc, T-0116 benchmarks).
       Reference: EGM reference cases; GMAT or Orekit.
-- [ ] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion (F10.7,
-      Ap). Reference: NRL reference outputs.
+- [x] Atmosphere: exponential model, then NRLMSISE-00 through a validated crate; space-weather ingestion
+      (F10.7, Ap) (ADR 0029; T-0130, T-0134, T-0136, T-0139, T-0140, T-0145, T-0147, T-0148, T-0157).
+      Reference: the model's published cases; Orekit.
 - [x] Atmospheric drag force model (ADR 0027; T-0118, T-0119, T-0124 to T-0126, T-0129), with the
       exponential atmosphere.
 - [x] Solar radiation pressure with eclipse shadowing (ADR 0028; T-0121 to T-0123, T-0127, T-0128, T-0135,
