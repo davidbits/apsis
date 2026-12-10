@@ -155,7 +155,24 @@ def outside(text):
         return "exception " + str(e).strip().replace("\n", " ")
 
 
-command = "python crates/apsis-core/tests/data/space_weather_reference.py " + " ".join(sys.argv[1:])
+PATH_OPTS = {"--orekit-data", "--c-dir", "--work", "--cache"}
+
+
+def shown(argv):
+    out, it = [], iter(argv)
+    for tok in it:
+        opt, eq, _ = tok.partition("=")
+        if opt in PATH_OPTS and eq:
+            out.append(f"{opt}=<{opt[2:]}>")
+        elif tok in PATH_OPTS:
+            out += [tok, f"<{tok[2:]}>"]
+            next(it)
+        else:
+            out.append(tok)
+    return out
+
+
+command = "python crates/apsis-core/tests/data/space_weather_reference.py " + " ".join(shown(sys.argv[1:]))
 header = [
     "Orekit CssiSpaceWeatherData getDailyFlux (F10.7 of the previous day), getAverageFlux (81-day centred mean of the day), "
     "getAp (7 values) on the pinned SW-All.txt; sfu and ap",

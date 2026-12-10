@@ -187,7 +187,24 @@ def header(what, command, columns):
     return "".join(f"# {x}\n" for x in lines) + columns + "\n"
 
 
-command = "python crates/apsis-core/tests/data/radiation_reference.py " + " ".join(sys.argv[1:])
+PATH_OPTS = {"--orekit-data", "--c-dir", "--work", "--cache"}
+
+
+def shown(argv):
+    out, it = [], iter(argv)
+    for tok in it:
+        opt, eq, _ = tok.partition("=")
+        if opt in PATH_OPTS and eq:
+            out.append(f"{opt}=<{opt[2:]}>")
+        elif tok in PATH_OPTS:
+            out += [tok, f"<{tok[2:]}>"]
+            next(it)
+        else:
+            out.append(tok)
+    return out
+
+
+command = "python crates/apsis-core/tests/data/radiation_reference.py " + " ".join(shown(sys.argv[1:]))
 MARCH, JUNE = 795700869.185603, 802051200.0  # 2025-03-20T00:00 UTC, 2025-06-01T12:00 TDB, ET s
 LEO_R, GEO_R, LUNAR_R = 6878000.0, 42164170.0, 1837400.0
 
