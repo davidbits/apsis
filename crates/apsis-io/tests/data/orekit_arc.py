@@ -293,7 +293,24 @@ used = {
 }
 hashes = {f"apsis {n}": manifest[n]["sha256"] for n in ("de440s", "gm_de440", "pck00011", "earth_bpc", "egm2008")}
 hashes |= {k: sha256(p) for k, p in used.items()}
-command = "python crates/apsis-io/tests/data/orekit_arc.py " + " ".join(sys.argv[1:])
+PATH_OPTS = {"--orekit-data", "--c-dir", "--work", "--cache"}
+
+
+def shown(argv):
+    out, it = [], iter(argv)
+    for tok in it:
+        opt, eq, _ = tok.partition("=")
+        if opt in PATH_OPTS and eq:
+            out.append(f"{opt}=<{opt[2:]}>")
+        elif tok in PATH_OPTS:
+            out += [tok, f"<{tok[2:]}>"]
+            next(it)
+        else:
+            out.append(tok)
+    return out
+
+
+command = "python crates/apsis-io/tests/data/orekit_arc.py " + " ".join(shown(sys.argv[1:]))
 
 
 def notes(name, rows, dates):
