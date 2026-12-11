@@ -228,6 +228,7 @@ pub fn read_events_csv(
                 detector: id(detectors, &det)?,
                 rising,
                 state: sample(frame, ns, [x, y, z, vx, vy, vz, 0.0]).orbit,
+                other: None,
             })
         })
         .collect()

@@ -1171,7 +1171,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
         output: Duration::from_seconds(step_s),
         schedule: Schedule::new(schedule),
     };
-    Run::new(plan.clone(), &forces, &detectors)?;
+    Run::new(plan.clone(), &forces, &detectors, &[])?;
     let terms = of.iter().map(|&k| terms[k].clone()).collect();
     let physics = Physics { forces: terms, datasets, detectors: detector_terms, bodies };
     Ok(Scenario { plan, forces, mu, physics, detectors })

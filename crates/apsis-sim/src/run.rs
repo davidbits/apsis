@@ -3,13 +3,15 @@
 //! rate and whatever else is in the world. A track's segment ends at its spacecraft's next event epoch or the
 //! plan's end; the propagator lands on it exactly, the events there apply in schedule order, and a new segment
 //! starts from their result. State-event detectors only observe: after each step a track locates their roots
-//! and holds them until a call to [`Run::next_sample`] delivers them.
+//! and holds them until a call to [`Run::next_sample`] delivers them. With a [`PairDetector`] the tracks step
+//! interleaved, the one whose step ends earliest first, and each pair is searched on the overlap of its two
+//! current steps whenever one of them steps (ADR 0033).
 
 use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftId, World, WorldState};
 use apsis_core::force::{ForceModel, Segment};
 use apsis_core::maneuver::{ManeuverError, Thrust};
-use apsis_core::propagator::{Checkpoint, EventFunction, PropagationError, Propagator};
+use apsis_core::propagator::{Checkpoint, EventFunction, PropagationError, Propagator, roots};
 use apsis_core::state::CartesianState;
 use hifitime::{Duration, Epoch};
 use serde::{Deserialize, Serialize};
@@ -63,7 +65,8 @@ pub enum RunError {
     /// The end is before the start, the output interval is not positive, an event is outside the run or
     /// names a spacecraft not in the world, the world is empty, its orbit epochs differ, the forces, the
     /// detectors (unless empty) or a resumed checkpoint do not have one entry per spacecraft, two burns of
-    /// one spacecraft overlap, or a burn names a spacecraft whose dry mass is not positive.
+    /// one spacecraft overlap, a burn names a spacecraft whose dry mass is not positive, or a pair names a
+    /// spacecraft not in the world or one spacecraft twice.
     #[error("invalid plan")]
     InvalidPlan,
     /// The propagator failed.
@@ -82,6 +85,16 @@ pub struct Detector {
     pub function: Box<dyn EventFunction>,
 }
 
+/// A detector on two spacecraft (ADR 0033).
+pub struct PairDetector {
+    /// Chosen by the caller; copied into every [`StateEvent`] this detector produces.
+    pub id: u32,
+    /// The two spacecraft: the event's state is the first's, [`StateEvent::other`] the second.
+    pub pair: [SpacecraftId; 2],
+    /// The function whose sign changes are the events.
+    pub function: apsis_core::sight::LineOfSight,
+}
+
 /// One sign change of a detector's function.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StateEvent {
@@ -94,6 +107,8 @@ pub struct StateEvent {
     /// The dense-output state at the located root, before any scheduled event at that epoch; its epoch is
     /// the nanosecond at or below the root.
     pub state: CartesianState,
+    /// The second spacecraft of a [`PairDetector`]; `None` for a [`Detector`].
+    pub other: Option<SpacecraftId>,
 }
 
 /// A run in progress: a pull loop that steps each spacecraft only as far as the next sample needs.
@@ -108,11 +123,39 @@ pub struct Run<'a> {
     delivered: Option<Epoch>,
     /// Whether a call has already returned `None`.
     done: bool,
+    pairs: &'a [PairDetector],
+    /// Located pair events not yet delivered, with their pair's place, by epoch and then that place.
+    paired: Vec<(usize, StateEvent)>,
 }
 
 /// Sample `k`'s epoch.
 fn sample_epoch(plan: &Plan, start: Epoch, k: u64) -> Epoch {
     start + plan.output * i64::try_from(k).unwrap_or(i64::MAX)
+}
+
+/// The events of `pair` on the overlap of its two tracks' current steps, in the first's segment seconds u, the
+/// second's u plus the segments' offset clamped to its step; none unless both have a step.
+fn search(tracks: &mut [Track], pair: &PairDetector) -> Result<Vec<StateEvent>, RunError> {
+    let ids = pair.pair.map(|id| id.0 as usize);
+    let [a, b] = tracks.get_disjoint_mut(ids).map_err(|_| RunError::InvalidPlan)?;
+    let (Some([a0, a1]), Some([b0, b1])) = (a.span(), b.span()) else { return Ok(vec![]) };
+    let (start, offset) =
+        (a.at.segment.epoch, (a.at.segment.epoch - b.at.segment.epoch).to_seconds());
+    let (lo, hi) = (a0.max(b0 - offset), a1.min(b1 - offset));
+    if lo >= hi {
+        return Ok(vec![]);
+    }
+    let mut states = |u: f64| -> Result<_, PropagationError> {
+        let epoch = start + Duration::from_seconds(u);
+        Ok([a.interpolate(u, epoch)?, b.interpolate((u + offset).clamp(b0, b1), epoch)?])
+    };
+    let g = &pair.function;
+    let found = roots(lo, hi, g.max_check(), |u| states(u).map(|[x, y]| g.value(&x, &y)))?;
+    let event = |(u, rising)| {
+        let (spacecraft, other) = (pair.pair[0], Some(pair.pair[1]));
+        Ok(StateEvent { spacecraft, detector: pair.id, rising, state: states(u)?[0], other })
+    };
+    found.into_iter().map(event).collect()
 }
 
 /// One spacecraft's segment loop: its propagator, its own events and its position in them.
@@ -179,12 +222,27 @@ impl Track<'_> {
         dry_mass: f64,
         propellant: &mut f64,
     ) -> Result<CartesianState, RunError> {
-        // A boundary is a pending event or the end of a thrusting segment of positive length.
-        while epoch >= self.at.segment_end
-            && (self.at.next_event < self.events.len()
+        while self.step_before(plan, epoch, dry_mass)? {}
+        *propellant = self.propellant_at(epoch);
+        self.in_segment(epoch)
+    }
+
+    /// Takes the step [`Track::state_at`] at `epoch` takes next, after crossing the boundaries before it;
+    /// `false` if it takes none, the boundaries at `epoch` crossed.
+    fn step_before(&mut self, plan: &Plan, epoch: Epoch, dry_mass: f64) -> Result<bool, RunError> {
+        loop {
+            let t = (epoch.min(self.at.segment_end) - self.at.segment.epoch).to_seconds();
+            if self.propagator.checkpoint().t < t {
+                self.step()?;
+                return Ok(true);
+            }
+            // A boundary is a pending event or the end of a thrusting segment of positive length.
+            let boundary = self.at.next_event < self.events.len()
                 || (self.at.segment.thrust.is_some()
-                    && self.at.segment.epoch < self.at.segment_end))
-        {
+                    && self.at.segment.epoch < self.at.segment_end);
+            if epoch < self.at.segment_end || !boundary {
+                return Ok(false);
+            }
             let mut s = self.in_segment(self.at.segment_end)?;
             let left = self.propellant_at(self.at.segment_end);
             let seg = self.at.segment;
@@ -204,24 +262,41 @@ impl Track<'_> {
                 segment_at(&self.events, plan.end, &s, dry_mass, left, burn, self.at.next_event);
             self.propagator = restore((plan, self.id), self.forces, &self.at)?;
         }
-        *propellant = self.propellant_at(epoch);
-        self.in_segment(epoch)
     }
 
-    /// The state at `epoch` in the current segment, stepping only until a step contains it.
+    /// Takes one step of the current segment and locates the detectors' roots in it.
+    fn step(&mut self) -> Result<(), PropagationError> {
+        // A retaken step keeps its original start: `restore` clamps its step size to the segment end.
+        let before = self.propagator.checkpoint();
+        if before.t > self.at.step_start.t {
+            self.at.step_start = before;
+        }
+        self.propagator.step()?;
+        self.locate()
+    }
+
+    /// The state at `t` s since the segment epoch, within the current step, labelled `epoch`.
+    fn interpolate(&mut self, t: f64, epoch: Epoch) -> Result<CartesianState, PropagationError> {
+        let y = self.propagator.interpolate(t)?;
+        Ok(CartesianState {
+            epoch,
+            frame: self.at.segment.frame,
+            position: y.fixed_rows::<3>(0).into(),
+            velocity: y.fixed_rows::<3>(3).into(),
+        })
+    }
+
+    /// The current step's start and end, s since the segment epoch; `None` before the segment's first step.
+    fn span(&self) -> Option<[f64; 2]> {
+        let [a, b] = [self.at.step_start.t, self.propagator.checkpoint().t];
+        (a < b).then_some([a, b])
+    }
+
+    /// The state at `epoch` in the current segment, which a step taken contains.
     #[expect(clippy::float_cmp, reason = "at the step end, or before any step, take its state")]
     fn in_segment(&mut self, epoch: Epoch) -> Result<CartesianState, RunError> {
         // Seconds since the segment epoch; at `segment_end` this is the propagator's `dt`, bit for bit.
         let t = (epoch - self.at.segment.epoch).to_seconds();
-        while self.propagator.checkpoint().t < t {
-            // A retaken step keeps its original start: `restore` clamps its step size to the segment end.
-            let before = self.propagator.checkpoint();
-            if before.t > self.at.step_start.t {
-                self.at.step_start = before;
-            }
-            self.propagator.step()?;
-            self.locate()?;
-        }
         let reached = self.propagator.checkpoint();
         let y = if reached.t == t { reached.y } else { self.propagator.interpolate(t)? };
         Ok(CartesianState {
@@ -234,18 +309,17 @@ impl Track<'_> {
 
     /// Keeps every root of every detector in the step just taken, by epoch, then the detector's place.
     fn locate(&mut self) -> Result<(), PropagationError> {
-        let seg = self.at.segment;
-        let mut found = Vec::new();
-        for (d, det) in self.detectors.iter().enumerate() {
+        let (seg, detectors, mut found) = (self.at.segment, self.detectors, Vec::new());
+        for (d, det) in detectors.iter().enumerate() {
             for (t, rising) in self.propagator.locate(&*det.function)? {
-                let y = self.propagator.interpolate(t)?;
-                let state = CartesianState {
-                    epoch: seg.epoch + Duration::from_seconds(t),
-                    frame: seg.frame,
-                    position: y.fixed_rows::<3>(0).into(),
-                    velocity: y.fixed_rows::<3>(3).into(),
+                let state = self.interpolate(t, seg.epoch + Duration::from_seconds(t))?;
+                let event = StateEvent {
+                    spacecraft: self.id,
+                    detector: det.id,
+                    rising,
+                    state,
+                    other: None,
                 };
-                let event = StateEvent { spacecraft: self.id, detector: det.id, rising, state };
                 found.push((d, event));
             }
         }
@@ -262,8 +336,9 @@ impl<'a> Run<'a> {
         plan: Plan,
         forces: &'a [Vec<Box<dyn ForceModel>>],
         detectors: &'a [Vec<Detector>],
+        pairs: &'a [PairDetector],
     ) -> Result<Self, RunError> {
-        Self::build(plan, forces, detectors, None)
+        Self::build(plan, forces, detectors, pairs, None)
     }
 
     /// Continues `plan` from a [`Run::checkpoint`] of a run with the same plan and forces. The detectors
@@ -272,15 +347,17 @@ impl<'a> Run<'a> {
         plan: Plan,
         forces: &'a [Vec<Box<dyn ForceModel>>],
         detectors: &'a [Vec<Detector>],
+        pairs: &'a [PairDetector],
         at: RunCheckpoint,
     ) -> Result<Self, RunError> {
-        Self::build(plan, forces, detectors, Some(at))
+        Self::build(plan, forces, detectors, pairs, Some(at))
     }
 
     fn build(
         plan: Plan,
         forces: &'a [Vec<Box<dyn ForceModel>>],
         detectors: &'a [Vec<Detector>],
+        pairs: &'a [PairDetector],
         at: Option<RunCheckpoint>,
     ) -> Result<Self, RunError> {
         let (orbits, config) = (&plan.world.state().spacecraft, plan.world.config());
@@ -294,7 +371,10 @@ impl<'a> Run<'a> {
             || !plan.schedule.events().iter().all(placed)
             || forces.len() != n
             || !(detectors.is_empty() || detectors.len() == n)
-            || at.as_ref().is_some_and(|a| a.spacecraft.len() != n);
+            || at.as_ref().is_some_and(|a| a.spacecraft.len() != n)
+            || pairs
+                .iter()
+                .any(|p| p.pair[0] == p.pair[1] || p.pair.iter().any(|id| id.0 as usize >= n));
         if invalid {
             return Err(RunError::InvalidPlan);
         }
@@ -333,7 +413,8 @@ impl<'a> Run<'a> {
         let delivered = next_sample.checked_sub(1).map(|k| sample_epoch(&plan, start, k));
         let done = delivered.is_some_and(|e| e > plan.end);
         let delivered = delivered.map(|e| e.min(plan.end));
-        Ok(Self { plan, start, world, tracks, next_sample, events: vec![], delivered, done })
+        let (events, paired) = (vec![], vec![]);
+        Ok(Self { plan, start, world, tracks, next_sample, events, delivered, done, pairs, paired })
     }
 
     /// The world state at the next sample epoch, events at it applied; `None` once past the plan's end.
@@ -355,13 +436,17 @@ impl<'a> Run<'a> {
             let due = track.pending.drain(..m).filter(|e| from.is_none_or(|d| e.state.epoch > d));
             self.events.extend(due);
         }
+        let m = self.paired.partition_point(|e| e.1.state.epoch <= point);
+        let from = self.delivered;
+        let due = self.paired.drain(..m).map(|e| e.1);
+        self.events.extend(due.filter(|e| from.is_none_or(|d| e.state.epoch > d)));
         self.events.sort_by_key(|e| e.state.epoch);
         (self.next_sample, self.delivered, self.done) = (self.next_sample + 1, Some(point), past);
         Ok((!past).then(|| self.world.state()))
     }
 
-    /// The state events the last [`Run::next_sample`] call delivered: by epoch, then spacecraft id, then
-    /// the detector's place in its list. Empty before the first call.
+    /// The state events the last [`Run::next_sample`] call delivered: by epoch, then spacecraft id and the
+    /// detector's place in its list, then the pair's place in its list. Empty before the first call.
     #[must_use]
     pub fn events(&self) -> &[StateEvent] {
         &self.events
@@ -391,8 +476,12 @@ impl<'a> Run<'a> {
         Ok(self.world)
     }
 
-    /// Advances every spacecraft to `epoch`, tracks in id order, and writes its orbit into the world.
+    /// Advances every spacecraft to `epoch`, tracks in id order once [`Run::interleave`] has stepped them
+    /// for any pairs, and writes its orbit into the world.
     fn advance(&mut self, epoch: Epoch) -> Result<(), RunError> {
+        if !self.pairs.is_empty() {
+            self.interleave(epoch)?;
+        }
         for (id, track) in (0..).map(SpacecraftId).zip(&mut self.tracks) {
             let dry_mass = self.world.config()[id.0 as usize].dry_mass;
             if let Some(s) = self.world.spacecraft_mut(id) {
@@ -400,6 +489,27 @@ impl<'a> Run<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Steps the track whose step ends earliest, s from the start and ties to the lower id, while that end is
+    /// before `epoch`, and after each step searches the pairs of the track that stepped.
+    fn interleave(&mut self, epoch: Epoch) -> Result<(), RunError> {
+        loop {
+            let due = self.tracks.iter().enumerate().filter_map(|(i, t)| {
+                let (seg, end) = (t.at.segment.epoch, t.propagator.checkpoint().t);
+                (end < (epoch - seg).to_seconds())
+                    .then(|| (i, (seg - self.start).to_seconds() + end))
+            });
+            let Some((i, _)) = due.min_by(|a, b| a.1.total_cmp(&b.1)) else { return Ok(()) };
+            let dry_mass = self.world.config()[i].dry_mass;
+            self.tracks[i].step_before(&self.plan, epoch, dry_mass)?;
+            let id = self.tracks[i].id;
+            for (k, pair) in self.pairs.iter().enumerate().filter(|p| p.1.pair.contains(&id)) {
+                let found = search(&mut self.tracks, pair)?;
+                self.paired.extend(found.into_iter().map(|e| (k, e)));
+            }
+            self.paired.sort_by_key(|(k, e)| (e.state.epoch, *k));
+        }
     }
 }
 
@@ -444,7 +554,7 @@ mod tests {
         };
         let forces: Vec<Vec<Box<dyn ForceModel>>> =
             (0..2).map(|_| vec![Box::new(PointMass { mu: 3.986e14 }) as _]).collect();
-        assert_eq!(Run::new(plan(0), &forces, &[]).err(), Some(RunError::InvalidPlan));
-        assert!(Run::new(plan(1), &forces, &[]).is_ok());
+        assert_eq!(Run::new(plan(0), &forces, &[], &[]).err(), Some(RunError::InvalidPlan));
+        assert!(Run::new(plan(1), &forces, &[], &[]).is_ok());
     }
 }
