@@ -36,4 +36,7 @@ accept = [
   `lib.rs` with the module declared). The stub is the exact API: both goals point to it instead of repeating
   signatures. `cargo xtask verify` compiles and lints the test branch against it; the tests still cannot run
   until the model task is done. The merge removes the stub.
+- The test task owns no file under `src/`: its branch must build without the model, because `xtask` builds
+  the workspace's libraries. When the model changes a signature, the stub also holds each source file that
+  calls it, with the call edited, and the model task owns those files.
 - The worker sees only this file and the repo. Anything you know that it needs goes in `goal`.
