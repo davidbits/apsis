@@ -4,7 +4,7 @@ use apsis_core::{kepler, maneuver::ImpulsiveManeuver, state::CartesianState as S
 use apsis_io::{scenario, trajectory};
 use apsis_sim::{run::Run, schedule::Event, world::SpacecraftState};
 use hifitime::{Epoch, Unit};
-use std::{ffi::OsString, fs, path::Path, path::PathBuf, process::Command};
+use std::{ffi::OsString, fs, io::ErrorKind, path::Path, path::PathBuf, process::Command};
 
 const SCENARIOS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios");
 const SCENARIO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/leo-24h.toml");
@@ -84,6 +84,8 @@ fn binary(args: &[&str]) -> anyhow::Result<std::process::Output> {
 fn csv_run_matches_the_chained_kepler_reference_and_the_burn_is_in_its_sample() -> anyhow::Result<()>
 {
     let (path, out) = (Path::new(SCENARIO), tmp("csv_run.csv"));
+    let removed = fs::remove_file(&out).map_err(|e| e.kind());
+    assert!(matches!(removed, Ok(()) | Err(ErrorKind::NotFound)), "{removed:?}");
     let stdout = run(path, &out, &[])?;
     let (s, got) = (scenario::load(path)?, samples(&out)?);
     assert!(stdout.starts_with(b"1441 samples\nfinal leo 2025-06-02T12:00:00."));
