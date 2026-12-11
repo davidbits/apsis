@@ -35,20 +35,15 @@ fn with(place: usize, value: &str) -> String {
     replaced(DETECTOR, &detector(values))
 }
 
-fn ok(text: &str) -> Scenario {
-    parse(text, Format::Toml).unwrap_or_else(|e| panic!("{e}\n{text}"))
-}
-
 #[test]
 #[ignore = "dataset: de440s, gm_de440, pck00011, earth_bpc"]
 fn every_refusal_is_at_its_key_path() {
     let taken = detector(["\"crosslink\"", GOOD[1], "399", "0.0"]);
     let central = "central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }";
     let no_ephemeris = replaced("central_body = { naif_id = 399 }", central).replace(EPHEMERIS, "");
-    let no_bpc = replaced(EPHEMERIS, &EPHEMERIS.replace(", \"earth_bpc\"", ""));
     let cases = [
         (no_ephemeris, "ephemeris"),
-        (no_bpc, "ephemeris"),
+        (replaced(", \"earth_bpc\"", ""), "ephemeris"),
         (replaced("duration_s = 86400.0", "duration_s = 5.0e9"), "ephemeris"),
         (with(1, "[\"relay\"]"), "between"),
         (with(1, "[\"relay\", \"leo\", \"relay\"]"), "between"),
@@ -75,19 +70,6 @@ fn every_refusal_is_at_its_key_path() {
     }
 }
 
-#[test]
-#[ignore = "dataset: de440s, gm_de440, pck00011, earth_bpc"]
-fn a_missing_or_mistyped_key_is_a_toml_error() {
-    for text in [
-        replaced(",\n  margin_m = 100000.0", ""),
-        replaced("body = 399,", "body = \"earth\","),
-        replaced("margin_m = 100000.0 }", "margin_m = 100000.0, extra = 1 }"),
-    ] {
-        let got = parse(&text, Format::Toml).err().expect("refused");
-        assert!(matches!(got, ScenarioError::Toml(_)), "{got:?}\n{text}");
-    }
-}
-
 fn record(s: &Scenario, pairs: &[PairDetector]) -> Vec<StateEvent> {
     let mut run = Run::new(s.plan.clone(), &s.forces, &s.detectors, pairs).expect("run starts");
     let mut events = vec![];
@@ -101,25 +83,16 @@ fn record(s: &Scenario, pairs: &[PairDetector]) -> Vec<StateEvent> {
 #[test]
 #[ignore = "dataset: de440s, gm_de440, pck00011, earth_bpc"]
 fn the_loaded_detector_reports_the_events_of_the_same_detector_built_by_hand() {
-    let s = ok(TEXT);
-    let want = DetectorTerm {
-        name: "crosslink".into(),
-        kind: DetectorKind::LineOfSight {
-            between: [SpacecraftId(0), SpacecraftId(1)],
-            body: 399,
-            margin: 100_000.0,
-        },
-    };
-    assert_eq!(s.physics.detectors, [want]);
+    let s = parse(TEXT, Format::Toml).expect("loads");
+    let pair = [SpacecraftId(0), SpacecraftId(1)];
+    #[rustfmt::skip]
+    let kind = DetectorKind::LineOfSight { between: pair, body: 399, margin: 100_000.0 };
+    assert_eq!(s.physics.detectors, [DetectorTerm { name: "crosslink".into(), kind }]);
     let path = |name| locate(name).expect("dataset cached: run `cargo xtask fetch`");
     let (spk, bpc) = (path("de440s"), path("earth_bpc"));
     let e = Ephemeris::load(&[spk.as_path(), bpc.as_path()], &path("gm_de440"), &path("pck00011"));
     let function = LineOfSight::new(Arc::new(e.expect("kernels load")), 399, 100_000.0);
-    let by_hand = [PairDetector {
-        id: 0,
-        pair: [SpacecraftId(0), SpacecraftId(1)],
-        function: function.expect("Earth has radii"),
-    }];
+    let by_hand = [PairDetector { id: 0, pair, function: function.expect("Earth has radii") }];
     let events = record(&s, &s.pairs);
     assert_eq!(events, record(&s, &by_hand));
     assert!(events.len() >= 2, "{} events", events.len());

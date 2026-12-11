@@ -259,10 +259,9 @@ fn a_line_of_sight_run_writes_the_other_spacecraft_by_name() -> anyhow::Result<(
     let out = record("ev_crosslink", "csv");
     run(Path::new(&format!("{SCENARIOS}/leo-crosslink.toml")), &out, &[])?;
     let written = fs::read_to_string(events(&out))?;
-    let mut lines = written.lines();
-    assert_eq!(lines.next(), Some(HEADER.lines().next().expect("tag")));
-    assert_eq!(lines.next(), HEADER.lines().nth(1));
-    let rows: Vec<Vec<_>> = lines.map(|l| l.split(',').collect()).collect();
+    let (head, body) = written.split_at(HEADER.len());
+    assert_eq!(head, HEADER);
+    let rows: Vec<Vec<_>> = body.lines().map(|l| l.split(',').collect()).collect();
     assert!(!rows.is_empty(), "the LEO passes behind the Earth");
     for r in rows {
         assert_eq!(r[1..4], ["relay", "leo", "crosslink"], "{r:?}");

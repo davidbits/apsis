@@ -204,19 +204,8 @@ pub fn write_events_csv<'a>(
         let et_ns = checked_et_ns(frame, &e.state)?;
         let (sc, det) = (name(spacecraft, e.spacecraft.0)?, name(detectors, e.detector)?);
         let other = e.other.map(|o| name(spacecraft, o.0)).transpose()?;
-        csv.serialize((
-            et_ns,
-            sc,
-            other.map_or("", String::as_str),
-            det,
-            e.rising,
-            p.x,
-            p.y,
-            p.z,
-            v.x,
-            v.y,
-            v.z,
-        ))?;
+        #[rustfmt::skip]
+        csv.serialize((et_ns, sc, other.map_or("", String::as_str), det, e.rising, p.x, p.y, p.z, v.x, v.y, v.z))?;
     }
     Ok(csv.flush()?)
 }

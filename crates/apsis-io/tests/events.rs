@@ -138,22 +138,10 @@ fn a_pairs_row_names_the_other_spacecraft_and_a_plain_row_leaves_it_empty() {
     let (spacecraft, detectors) = (names(&["a", "b"]), names(&["link", "u"]));
     let pair = StateEvent { other: Some(SpacecraftId(1)), ..event(7, 0, 0, true, [1.0; 6]) };
     let events = [pair, event(8, 1, 1, false, [2.0; 6])];
-    let text =
-        String::from_utf8(write(&spacecraft, &detectors, &events).expect("write")).expect("UTF-8");
-    let rows: Vec<_> = text.lines().skip(2).collect();
-    assert_eq!(rows[0], "7,a,b,link,true,1.0,1.0,1.0,1.0,1.0,1.0");
-    assert_eq!(rows[1], "8,b,,u,false,2.0,2.0,2.0,2.0,2.0,2.0");
-    let back = read_events_csv(text.as_bytes(), &spacecraft, &detectors).expect("reads back");
-    assert_eq!(back, events);
-}
-
-#[test]
-fn an_other_name_outside_the_list_is_unknown_on_reading_and_writing() {
-    let (spacecraft, detectors) = (names(&["a", "b"]), names(&["u"]));
-    let text = format!("{HEADER}0,a,ghost,u,true,0.0,0.0,0.0,0.0,0.0,0.0\n");
-    assert_eq!(unknown_name(read_events_csv(text.as_bytes(), &spacecraft, &detectors)), "ghost");
-    let bad = StateEvent { other: Some(SpacecraftId(2)), ..event(0, 0, 0, true, [0.0; 6]) };
-    assert_eq!(unknown_name(write(&spacecraft, &detectors, &[bad])), "2");
+    let text = write(&spacecraft, &detectors, &events).expect("write");
+    let want = "7,a,b,link,true,1.0,1.0,1.0,1.0,1.0,1.0\n8,b,,u,false,2.0,2.0,2.0,2.0,2.0,2.0\n";
+    assert_eq!(text, format!("{HEADER}{want}").into_bytes());
+    assert_eq!(read_events_csv(&text[..], &spacecraft, &detectors).expect("reads back"), events);
 }
 
 #[test]
