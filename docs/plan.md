@@ -531,31 +531,20 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- Line of sight (ADR 0033): contracts `tasks/T-0167.toml` (tests) and `tasks/T-0168.toml` (model) and the
-  stub `tasks/T-0168.stub/` are committed. T-0167 reported `BLOCKED` (its `src/` call sites could not build
-  without the model); the four source call sites moved into the stub and to T-0168 (05637a5), and the
-  worker restored them. Two review passes (the second on six explicit questions found three faults, one
-  the contract's: equal positions give a finite value, not NaN); tests approved at 7f5f9ef. T-0168 is
-  dispatched (numerics-engineer); built at 9538913 on `task/T-0168` (289 Rust lines of 290; 18 and 28
-  events equal to the reference, largest epoch difference 1.2e-7 s). Its mutation run was cut off by a
-  session restart at 234 of 311 and showed 23 misses in `sight.rs` and `roots` because tests a, b and g sat
-  in `apsis-sim`: both contracts amended (8dee300), the test worker moves them to
-  `crates/apsis-core/tests/sight.rs`, the model worker does its hand probes and verify meanwhile. Then:
-  simplifier (1 line), numerics-validator `VALID`, reviewer second pass three items, all applied at
-  194a769 (the root at a shared end of two overlaps is evaluated from two interpolants that agree to
-  rounding, so a root within rounding of a step end may be reported twice or not at all: documented on
-  `search`, not fixed; ADR 0033 is at its line cap and does not say it). The mutation run was stopped by
-  the lead at 252 of 312: 10 hung mutants took 65 % of its time at 1646 s each and the 60 left were all
-  in the run loop. Results so far (57 caught, 7 missed, 10 timeouts, 178 unviable) are in
-  `/home/davidyoung/claude-scratch/apsis-lead/mutants_T-0168_run1/`. Cause: no `[profile]`, so tests ran
-  unoptimised; fixed on `main` (6cc8479). Next: T-0167 rebases onto `main`, T-0168 rebases onto it and
-  runs `cargo xtask mutants` once, whole; explain or kill each survivor; then
-  `cargo xtask merge T-0168`. Then commit and dispatch the third task, drafted at
-  `/home/davidyoung/claude-scratch/apsis-lead/los/T-0169.toml` (check it against the merged code first):
-  scenario key `line_of_sight` into `Scenario.pairs`, `DetectorKind::LineOfSight`, events `EVENTS_VERSION` 2
-  with the `other` column, snapshot `VERSION` 12 with its pinned bytes, the CLI passing the pairs, a shipped
-  scenario (file list: `/home/davidyoung/claude-scratch/apsis-T-0150/tasks.txt`; where each piece lives
-  today: `/home/davidyoung/claude-scratch/apsis-lead/los/scout_third_task.txt`).
+- T-0167, T-0168 (merged, 177f9da): line of sight between spacecraft in the run (ADR 0033):
+  `apsis_core::sight::LineOfSight`, `Ephemeris::radii`, `Propagator::roots`, `apsis_sim::run::PairDetector`,
+  `StateEvent::other`, `pairs` on `Run::new` and `Run::resume`. 18 (leo_polar) and 28 (leo_geo) events equal
+  CSPICE `gfoclt`, largest epoch difference 1.22e-7 s against 1e-6 s; samples and checkpoints bit-identical
+  with and without pairs; numerics-validator `VALID`; 512 tests. Mutants on the merged tip: 312 tested, 100
+  caught, 190 unviable, 19 timeouts (loops that never end), 3 missed and equivalent (`bisect` `>` to `>=`,
+  `span` `<` to `<=`, `max_check` to 1.0, which only samples more finely). Snapshot `VERSION` stays 11.
+  Limit not in ADR 0033 (it is at its line cap): at the shared end of two consecutive overlaps the value
+  comes from two interpolants that agree to rounding, so a root within rounding of a step end may be
+  reported twice or not at all; documented on `search` in `run.rs`, not fixed.
+- Line of sight, third task: T-0169 (implementer), `tasks/T-0169.toml`: scenario key `line_of_sight` into
+  `Scenario.pairs`, `DetectorKind::LineOfSight`, events `EVENTS_VERSION` 2 with the `other` column, snapshot
+  `VERSION` 12 with its pinned bytes, the CLI passing the pairs, `scenarios/leo-crosslink.toml`, and the
+  `slice.rs` stale-file fix. Then reviewer (ask explicit questions in a second pass), merge.
 - Decided after T-0163 (lead): state edges (heights, the antimeridian) keep their documented remainder, one
   step's b12 h |da| per crossing (2e-8 m/s at 300 km, millimetres over 6 h). A fix needs either sides passed
   to `ForceModel::accelerate` (the `nrlmsise00` crate picks its branch itself) or a stage error estimate the
@@ -563,8 +552,6 @@ extended-precision reference on the pinned DE440 kernel.
 - Tooling: `cargo xtask mutants` runs four mutants at a time, waits three times the baseline on a hang (was
   five; 82 % of a T-0163 run went to 19 hangs) and takes a commit: `cargo xtask mutants <commit>` mutates
   only what changed since. One full run per task, after review and validation; then only the range.
-- Small follow-up (mechanic): `apps/apsis-cli/tests/slice.rs` asserts `target/tmp/csv_run.csv` is absent
-  but never removes it: a stale file from an older binary fails the gate in that checkout.
 - Tooling: the Stop hook ran its own verify beside a worker's cargo run in one worktree (shared
   `target/tmp`, "a file changed"); fixed in `.claude/hooks/stop.py` (it skips while a cargo run is live).
 - Open: Apsis's density against Orekit's at single rows of the arcs differs by up to 6e-6 (rms 1.2e-6; mean

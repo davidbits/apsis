@@ -1,0 +1,62 @@
+title = "Line of sight in the scenario file, the events file and the CLI"
+agent = "implementer"
+owns = [
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/src/trajectory.rs",
+  "crates/apsis-io/tests/sight.rs",
+  "crates/apsis-io/tests/events.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/tests/snapshot.rs",
+  "apps/apsis-cli/src/lib.rs",
+  "apps/apsis-cli/tests/events.rs",
+  "apps/apsis-cli/tests/scenarios.rs",
+  "apps/apsis-cli/tests/slice.rs",
+  "scenarios/leo-crosslink.toml",
+  "README.md",
+]
+max_lines = 230
+goal = """
+Make the line-of-sight detector of ADR 0033 (`docs/adr/0033-line-of-sight-between-spacecraft.md`: read all
+of it, above all the two code blocks and the last line of Decision) usable from a scenario file. The model
+is merged: `apsis_core::sight::LineOfSight`, `apsis_sim::run::PairDetector`, `StateEvent::other`, and
+`pairs` on `Run::new` and `Run::resume`; `crates/apsis-sim/tests/sight.rs` shows how they are used. Read
+ADR 0024 (detector ids and names) and how `DetectorKind::Access` goes from the file to the run first: the
+new kind follows it step for step.
+
+1. `crates/apsis-io/src/scenario.rs`: the key `{ line_of_sight = { name, between, body, margin_m } }` in
+   `detectors`, exactly as the ADR's TOML block and its comment say: `DetectorKind::LineOfSight { between:
+   [SpacecraftId; 2], body: i32, margin: f64 }` as the LAST variant (so no existing digest changes), the id
+   and name as every detector, the built `PairDetector`s in a new `Scenario.pairs`, passed to the `Run::new`
+   check the loader already makes. Refusals are `ScenarioError::Invalid` at `detectors[i].line_of_sight.
+   <key>` for each case the ADR lists (ephemeris; between; body; margin_m; name); missing or mistyped keys
+   stay Toml / Json errors. `SCHEMA` does not change: the key is additive.
+2. `crates/apsis-io/src/trajectory.rs`: `EVENTS_VERSION` 2, columns `et_ns,spacecraft,other,detector,...`
+   with `other` the second spacecraft's name for a pair's event and empty otherwise; reading fills
+   `StateEvent::other`. A version 1 file is refused as any other version is today.
+3. `crates/apsis-sim/src/snapshot.rs`: `VERSION` 12 (`scenario.rs` says why: `Physics` changed), with the
+   pinned bytes and the assertion in `crates/apsis-sim/tests/snapshot.rs` following.
+4. `apps/apsis-cli/src/lib.rs`: pass `&s.pairs` to `Run::new` and `Run::resume`, and write `other` by name.
+5. `scenarios/leo-crosslink.toml`: the ADR's example made runnable (a GEO relay and a LEO spacecraft over
+   24 h, `body = 399`, `margin_m = 100000.0`), in the style of `scenarios/leo-stations.toml`, with whatever
+   `apps/apsis-cli/tests/scenarios.rs` needs to count it; one line for it in `README.md`'s scenario list and
+   the `other` column where `README.md` describes the events file.
+6. `apps/apsis-cli/tests/slice.rs`, `csv_run_matches_the_chained_kepler_reference_and_the_burn_is_in_its_
+   sample`: it asserts `target/tmp/csv_run.csv` is absent but never removes it, so a stale file from an
+   older binary fails it. Remove the file before the run (ignore "not found").
+
+Tests (yours; this is plumbing, the physics is tested in `apsis-sim`): in `crates/apsis-io/tests/sight.rs`
+one table-driven test of every refusal with its key path, and one that a scenario with the key loads, runs
+through `Run` and reports the same events as the same `PairDetector` built by hand; in
+`crates/apsis-io/tests/events.rs` the header, a pair's row and a plain row round-tripping, and version 1
+refused; in `apps/apsis-cli/tests/events.rs` the new header and an `other` name in a written file.
+Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0169/`, never `/tmp`; one cargo run at a time
+in the worktree. Run `cargo xtask mutants` once, when everything else is done.
+"""
+accept = [
+  "scenarios/leo-crosslink.toml validates and runs through the CLI, and its events file has rows with `other` set; the report gives the number of events",
+  "every refusal the ADR lists is tested with its key path; a version 1 events file is refused",
+  "an existing scenario's digest is unchanged apart from the version: snapshot VERSION is 12 and the pinned bytes differ from main's only where the version is stored, or the report says what else changed and why",
+  "no existing test changes except the pinned versions, headers and the slice.rs removal",
+  "cargo xtask mutants prints its summary line with no missed mutant, or each survivor is explained",
+  "cargo xtask verify passes on task/T-0169",
+]
