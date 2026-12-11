@@ -1,11 +1,14 @@
 //! 24 h propagation of a 6878 km, 51.6 deg orbit, Earth-centred J2000 (ADR 0012); numbers in `docs/benchmarks.md`.
 
 use apsis_core::access::{Access, Station};
+use apsis_core::atmosphere::{Drag, DragArea, Nrlmsise00, Weather};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass, ThirdBody};
 use apsis_core::frame::Geodetic;
 use apsis_core::gravity::{GravityField, Harmonics};
 use apsis_core::propagator::{Integrator, Method, Propagator, propagate};
+use apsis_core::radiation::{RadiationArea, SolarRadiation};
+use apsis_core::space_weather::SpaceWeather;
 use apsis_core::{frame::FrameId, kepler, state::CartesianState};
 use criterion::{
     BenchmarkGroup, Criterion, criterion_group, criterion_main, measurement::WallTime,
@@ -119,6 +122,7 @@ fn field_and_access(
                 });
             });
         }
+        spacecraft(group, start, integrator, &ephemeris, &|| field(20));
         let (latitude, longitude) = (45f64.to_radians(), 7.5f64.to_radians());
         let location = Geodetic { latitude, longitude, height: 300.0 };
         let access = Access::new(
@@ -138,6 +142,48 @@ fn field_and_access(
         eprintln!(
             "skipping the field and access cases: APSIS_DATASET_{{DE440S,GM_DE440,PCK00011,EARTH_BPC,EGM2008}} must be set"
         );
+    }
+}
+
+/// The cases of a 1000 kg spacecraft with Cd 2.2, Cr 1.3 and 10 m^2 each; the space-weather record covers ET 0.
+fn spacecraft(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    start: &CartesianState,
+    integrator: &Integrator,
+    ephemeris: &Arc<Ephemeris>,
+    field: &dyn Fn() -> GravityField,
+) {
+    let earth = || -> Box<dyn ForceModel> {
+        Box::new(PointMass { mu: ephemeris.gm(399).expect("Earth GM") })
+    };
+    let radiation = || -> Box<dyn ForceModel> {
+        let area = RadiationArea { coefficient: 1.3, area: 10.0 };
+        Box::new(SolarRadiation::new(ephemeris.clone(), area).expect("Sun radius known"))
+    };
+    let mut cases = vec![("dop853_1e-12_srp", vec![earth(), radiation()])];
+    if let Ok(record) = env::var("APSIS_DATASET_SPACE_WEATHER") {
+        let record = BufReader::new(File::open(record).expect("opens"));
+        let weather = Weather::Record(Arc::new(SpaceWeather::read_cssi(record).expect("reads")));
+        let drag = || -> Box<dyn ForceModel> {
+            let area = DragArea { coefficient: 2.2, area: 10.0 };
+            let air = Arc::new(Nrlmsise00::new(weather.clone()));
+            Box::new(Drag::new(air, ephemeris.clone(), area))
+        };
+        let mut full = vec![earth(), Box::new(field()), radiation(), drag()];
+        for body in [10, 301] {
+            full.push(Box::new(ThirdBody::new(ephemeris.clone(), body).expect("GM known")));
+        }
+        cases.push(("dop853_1e-12_drag_nrlmsise00", vec![earth(), drag()]));
+        cases.push(("dop853_1e-12_full", full));
+    } else {
+        eprintln!("skipping the drag and full cases: APSIS_DATASET_SPACE_WEATHER must be set");
+    }
+    for (name, forces) in &cases {
+        group.bench_function(*name, |b| {
+            b.iter(|| {
+                propagate(black_box(start), 1000.0, None, forces, black_box(integrator), DAY)
+            });
+        });
     }
 }
 
