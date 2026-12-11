@@ -9,9 +9,9 @@ use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
 
 const FRAME: FrameId = FrameId::EARTH_J2000;
-const COLUMNS: &str = "et_ns,spacecraft,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s\n";
-const HEADER: &str = "# apsis-events 1 399 1\n\
-    et_ns,spacecraft,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s\n";
+const COLUMNS: &str = "et_ns,spacecraft,other,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s\n";
+const HEADER: &str = "# apsis-events 2 399 1\n\
+    et_ns,spacecraft,other,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s\n";
 
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(ToString::to_string).collect()
@@ -70,15 +70,15 @@ fn unknown_name(r: Result<impl std::fmt::Debug, TrajectoryError>) -> String {
 }
 
 #[test]
-fn events_version_is_1() {
-    assert_eq!(EVENTS_VERSION, 1);
+fn events_version_is_2() {
+    assert_eq!(EVENTS_VERSION, 2);
 }
 
 #[test]
 fn three_events_match_adr_0024_layout() {
-    let rows = "1500000000,sat-a,umbra,true,1.0,2.0,3.0,0.5,-0.25,0.0\n\
-        -2000000000,sat-b,umbra,false,4.0,5.0,6.0,7.0,8.0,9.0\n\
-        3,sat-b,penumbra,true,-1.5,0.125,1000.0,2.0,3.0,4.0\n";
+    let rows = "1500000000,sat-a,,umbra,true,1.0,2.0,3.0,0.5,-0.25,0.0\n\
+        -2000000000,sat-b,,umbra,false,4.0,5.0,6.0,7.0,8.0,9.0\n\
+        3,sat-b,,penumbra,true,-1.5,0.125,1000.0,2.0,3.0,4.0\n";
     let bytes = write(&names(&["sat-a", "sat-b"]), &names(&["umbra", "penumbra"]), &fixture());
     assert_eq!(bytes.expect("writing to a Vec"), format!("{HEADER}{rows}").into_bytes());
 }
@@ -113,7 +113,7 @@ fn names_not_ids_are_written_and_reading_maps_them_to_the_new_lists() {
     let text =
         String::from_utf8(write(&spacecraft, &detectors, &events).expect("write")).expect("UTF-8");
     for row in text.lines().skip(2) {
-        let [_, sc, det, ..] = row.split(',').collect::<Vec<_>>()[..] else { panic!("{row}") };
+        let [_, sc, _, det, ..] = row.split(',').collect::<Vec<_>>()[..] else { panic!("{row}") };
         assert!(spacecraft.iter().any(|n| n == sc) && detectors.iter().any(|n| n == det), "{row}");
     }
     let back = read_events_csv(text.as_bytes(), &spacecraft, &detectors).expect("same lists");
@@ -131,6 +131,29 @@ fn names_not_ids_are_written_and_reading_maps_them_to_the_new_lists() {
         })
         .collect();
     assert_eq!(bits(&swapped), bits(&flipped));
+}
+
+#[test]
+fn a_pairs_row_names_the_other_spacecraft_and_a_plain_row_leaves_it_empty() {
+    let (spacecraft, detectors) = (names(&["a", "b"]), names(&["link", "u"]));
+    let pair = StateEvent { other: Some(SpacecraftId(1)), ..event(7, 0, 0, true, [1.0; 6]) };
+    let events = [pair, event(8, 1, 1, false, [2.0; 6])];
+    let text =
+        String::from_utf8(write(&spacecraft, &detectors, &events).expect("write")).expect("UTF-8");
+    let rows: Vec<_> = text.lines().skip(2).collect();
+    assert_eq!(rows[0], "7,a,b,link,true,1.0,1.0,1.0,1.0,1.0,1.0");
+    assert_eq!(rows[1], "8,b,,u,false,2.0,2.0,2.0,2.0,2.0,2.0");
+    let back = read_events_csv(text.as_bytes(), &spacecraft, &detectors).expect("reads back");
+    assert_eq!(back, events);
+}
+
+#[test]
+fn an_other_name_outside_the_list_is_unknown_on_reading_and_writing() {
+    let (spacecraft, detectors) = (names(&["a", "b"]), names(&["u"]));
+    let text = format!("{HEADER}0,a,ghost,u,true,0.0,0.0,0.0,0.0,0.0,0.0\n");
+    assert_eq!(unknown_name(read_events_csv(text.as_bytes(), &spacecraft, &detectors)), "ghost");
+    let bad = StateEvent { other: Some(SpacecraftId(2)), ..event(0, 0, 0, true, [0.0; 6]) };
+    assert_eq!(unknown_name(write(&spacecraft, &detectors, &[bad])), "2");
 }
 
 #[test]
@@ -153,7 +176,7 @@ fn ids_outside_their_lists_are_unknown_names_on_writing() {
 
 #[test]
 fn names_outside_their_lists_are_unknown_names_on_reading() {
-    let row = |sc: &str, det: &str| format!("{HEADER}0,{sc},{det},true,0.0,0.0,0.0,0.0,0.0,0.0\n");
+    let row = |sc: &str, det: &str| format!("{HEADER}0,{sc},,{det},true,0.0,0.0,0.0,0.0,0.0,0.0\n");
     let (spacecraft, detectors) = (names(&["a", "b"]), names(&["u", "p"]));
     let read = |text: String| read_events_csv(text.as_bytes(), &spacecraft, &detectors);
     assert_eq!(unknown_name(read(row("ghost", "u"))), "ghost");
@@ -182,8 +205,8 @@ fn epoch_beyond_i64_nanoseconds_is_out_of_range() {
 }
 
 #[test]
-fn versions_other_than_1_are_unsupported() {
-    for version in [2_u16, 0] {
+fn versions_other_than_2_are_unsupported() {
+    for version in [1_u16, 0, 3] {
         let text = format!("# apsis-events {version} 399 1\n{COLUMNS}");
         let r = read_events_csv(text.as_bytes(), &names(&["a"]), &names(&["u"]));
         assert!(matches!(r, Err(TrajectoryError::UnsupportedVersion(v)) if v == version), "{r:?}");
@@ -204,10 +227,10 @@ fn input_without_the_events_tag_is_not_a_trajectory() {
 #[test]
 fn row_with_a_missing_field_or_a_bad_rising_is_a_csv_error() {
     let rows = [
-        "0,a,u,true,1.0,2.0,3.0,0.5,-0.25\n",
-        "0,a,u,yes,1.0,2.0,3.0,0.5,-0.25,0.0\n",
-        "0,a,u,1,1.0,2.0,3.0,0.5,-0.25,0.0\n",
-        "0,a,u,True,1.0,2.0,3.0,0.5,-0.25,0.0\n",
+        "0,a,,u,true,1.0,2.0,3.0,0.5,-0.25\n",
+        "0,a,,u,yes,1.0,2.0,3.0,0.5,-0.25,0.0\n",
+        "0,a,,u,1,1.0,2.0,3.0,0.5,-0.25,0.0\n",
+        "0,a,,u,True,1.0,2.0,3.0,0.5,-0.25,0.0\n",
     ];
     for row in rows {
         let text = format!("{HEADER}{row}");

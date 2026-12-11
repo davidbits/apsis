@@ -10,8 +10,8 @@ use std::{ffi::OsString, fs, path::Path, path::PathBuf, process::Command};
 
 const SCENARIOS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios");
 const LEO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/leo-24h.toml");
-const HEADER: &str = "# apsis-events 1 399 1\n\
-    et_ns,spacecraft,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s\n";
+const HEADER: &str = "# apsis-events 2 399 1\n\
+    et_ns,spacecraft,other,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s\n";
 const SPACECRAFT: [&str; 2] = ["geo-a", "geo-b"];
 const DETECTORS: [&str; 2] = ["umbra", "penumbra"];
 const LEO_EVERY: &str = "50000";

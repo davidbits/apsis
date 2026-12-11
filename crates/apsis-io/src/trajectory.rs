@@ -11,14 +11,15 @@ use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 pub const VERSION: u16 = 2;
 
 /// The version of the events file the writer writes and the reader accepts.
-pub const EVENTS_VERSION: u16 = 1;
+pub const EVENTS_VERSION: u16 = 2;
 
 const MAGIC: &[u8; 8] = b"APSISTRJ";
 const CSV_TAG: &str = "# apsis-trajectory";
 const EVENTS_TAG: &str = "# apsis-events";
 const CSV_COLUMNS: [&str; 8] =
     ["et_ns", "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s", "propellant_kg"];
-const EVENT_COLUMNS: &str = "et_ns,spacecraft,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s";
+const EVENT_COLUMNS: &str =
+    "et_ns,spacecraft,other,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s";
 const RECORD: usize = 64;
 
 /// Why a trajectory cannot be written or read.
@@ -182,9 +183,9 @@ fn name(list: &[String], id: u32) -> Result<&String, TrajectoryError> {
 }
 
 /// Writes `events`, whose states are all in `frame`, as CSV: the `# apsis-events` line with the version and
-/// the frame, the column line (`et_ns,spacecraft,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s`), one
-/// row each in the order given. `spacecraft[id]` and `detectors[id]` are the names written; `rising` is
-/// `true` or `false`.
+/// the frame, the column line (`et_ns,spacecraft,other,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s`), one
+/// row each in the order given. `spacecraft[id]` and `detectors[id]` are the names written, `other` is the
+/// second spacecraft's of a pair's event and empty otherwise; `rising` is `true` or `false`.
 pub fn write_events_csv<'a>(
     mut out: impl Write,
     frame: FrameId,
@@ -202,7 +203,20 @@ pub fn write_events_csv<'a>(
         let (p, v) = (e.state.position, e.state.velocity);
         let et_ns = checked_et_ns(frame, &e.state)?;
         let (sc, det) = (name(spacecraft, e.spacecraft.0)?, name(detectors, e.detector)?);
-        csv.serialize((et_ns, sc, det, e.rising, p.x, p.y, p.z, v.x, v.y, v.z))?;
+        let other = e.other.map(|o| name(spacecraft, o.0)).transpose()?;
+        csv.serialize((
+            et_ns,
+            sc,
+            other.map_or("", String::as_str),
+            det,
+            e.rising,
+            p.x,
+            p.y,
+            p.z,
+            v.x,
+            v.y,
+            v.z,
+        ))?;
     }
     Ok(csv.flush()?)
 }
@@ -220,15 +234,17 @@ pub fn read_events_csv(
         found.ok_or_else(|| TrajectoryError::UnknownName(name.into()))
     };
     csv::Reader::from_reader(input)
-        .deserialize::<(i64, String, String, bool, f64, f64, f64, f64, f64, f64)>()
+        .deserialize::<(i64, String, String, String, bool, f64, f64, f64, f64, f64, f64)>()
         .map(|row| {
-            let (ns, sc, det, rising, x, y, z, vx, vy, vz) = row?;
+            let (ns, sc, other, det, rising, x, y, z, vx, vy, vz) = row?;
             Ok(StateEvent {
                 spacecraft: SpacecraftId(id(spacecraft, &sc)?),
                 detector: id(detectors, &det)?,
                 rising,
                 state: sample(frame, ns, [x, y, z, vx, vy, vz, 0.0]).orbit,
-                other: None,
+                other: (!other.is_empty())
+                    .then(|| id(spacecraft, &other).map(SpacecraftId))
+                    .transpose()?,
             })
         })
         .collect()
