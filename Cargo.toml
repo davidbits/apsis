@@ -47,3 +47,8 @@ many_single_char_names = "allow"
 similar_names = "allow"
 # Reference values are written digit for digit as their source prints them.
 unreadable_literal = "allow"
+
+# Tests integrate orbits: unoptimised, the test step of the gate took 548 s against 18 s. Debug assertions and
+# overflow checks stay on.
+[profile.dev]
+opt-level = 2
