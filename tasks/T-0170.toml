@@ -1,0 +1,38 @@
+title = "Benchmark rows for radiation pressure and NRLMSISE-00 drag, re-measured"
+agent = "implementer"
+owns = ["crates/apsis-core/benches/propagation.rs", "docs/benchmarks.md"]
+max_lines = 60
+goal = """
+`docs/benchmarks.md` has no row for the two Phase 3 forces that cost most, and its rows were measured on
+2026-12-09 while other work ran on the machine. Add three cases to the group `propagate_24h` in
+`crates/apsis-core/benches/propagation.rs`, the same orbit, DOP853 at 1e-12 and the style of the field cases
+there, then measure every row again and rewrite the table.
+
+Cases, each with the point mass at Earth's GM from the kernel as the field cases have it:
+- `dop853_1e-12_srp`: plus cannonball radiation pressure with the eclipse factor.
+- `dop853_1e-12_drag_nrlmsise00`: plus drag with the NRLMSISE-00 atmosphere fed by the space-weather
+  dataset; the propagation must take the density edges as a scenario run does (ADR 0034, ADR 0028).
+- `dop853_1e-12_full`: 20 x 20 field, Sun and Moon third bodies, radiation pressure and NRLMSISE-00 drag.
+Read `crates/apsis-core/src/radiation.rs`, `atmosphere.rs` and `space_weather.rs` and their tests
+(`crates/apsis-core/tests/radiation.rs`, `nrlmsise00.rs`, `drag_edges.rs`) for how each force and its edges
+are built, and `crates/apsis-io/src/scenario.rs` for how a scenario wires them. The orbit's epoch is ET 0;
+if the space-weather record does not cover it, move the epoch of these three cases only to one it covers
+and state it in the document. Spacecraft: mass 1000 kg, area 10 m^2, Cd 2.2, Cr 1.3. New datasets are read
+from `APSIS_DATASET_*` variables like the others (`crates/apsis-io/datasets.toml` has the names;
+`cargo xtask fetch` has them cached); a missing one skips its cases with the message extended.
+
+Then measure, last of all, when your code is final: nothing else runs on the machine, the lead guarantees
+it for other agents; check with `pgrep -fa cargo` that no other cargo process is alive before you start,
+and run the document's command once, with the new variables added to it. Rewrite `docs/benchmarks.md`:
+today's date, the command as run, the compiler version from `rustc --version`, every row's median from
+Criterion's `estimates.json` and its simulated seconds per wall second, the three new rows with their
+force models, and one sentence on the build profile if the bench profile differs from the test profile.
+Keep the document's shape and its last paragraph. Do not run the benchmark more than twice. No mutation
+run: the task adds no library code. Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0170/`.
+"""
+accept = [
+  "the three cases run and are skipped with a message when their datasets are not set",
+  "docs/benchmarks.md has every row re-measured in one run, with the date, command, hardware and compiler",
+  "the report gives each new row's median and says whether any old row moved by more than 10 % and which way",
+  "cargo xtask verify passes on task/T-0170",
+]

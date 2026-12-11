@@ -541,10 +541,18 @@ extended-precision reference on the pinned DE440 kernel.
   Limit not in ADR 0033 (it is at its line cap): at the shared end of two consecutive overlaps the value
   comes from two interpolants that agree to rounding, so a root within rounding of a step end may be
   reported twice or not at all; documented on `search` in `run.rs`, not fixed.
-- Line of sight, third task: T-0169 (implementer), `tasks/T-0169.toml`: scenario key `line_of_sight` into
-  `Scenario.pairs`, `DetectorKind::LineOfSight`, events `EVENTS_VERSION` 2 with the `other` column, snapshot
-  `VERSION` 12 with its pinned bytes, the CLI passing the pairs, `scenarios/leo-crosslink.toml`, and the
-  `slice.rs` stale-file fix. Then reviewer (ask explicit questions in a second pass), merge.
+- T-0169 (merged, 08d1502): line of sight in the scenario file (`{ line_of_sight = { name, between, body,
+  margin_m } }` into `Scenario.pairs`, `DetectorKind::LineOfSight` last), the events file (`EVENTS_VERSION`
+  2, column `other`), the CLI (`&s.pairs` on new and resume) and `scenarios/leo-crosslink.toml` (28 events
+  over 24 h). Snapshot `VERSION` 12: only the version byte and the trailer of the pinned bytes moved. The
+  loader asks for ITRF93 coverage only when the body's radii are unequal (lead decision: the ADR's comment
+  names no exception, the model needs axes only then), so a Moon pair loads without `earth_bpc`. Two
+  review passes; the second found the untested resume path, digest and unknown `other` name, all now
+  tested. `slice.rs` removes its stale file. Mutants: 32 tested, 0 missed.
+- Benchmarks: T-0170 (implementer), `tasks/T-0170.toml`: rows for radiation pressure, NRLMSISE-00 drag
+  and the full force set, and every row of `docs/benchmarks.md` re-measured in one run. Run no other
+  agent while it measures. It is the last item of Phase 3: after its merge tick the roadmap, record Phase
+  3 complete and report; start no later phase.
 - Decided after T-0163 (lead): state edges (heights, the antimeridian) keep their documented remainder, one
   step's b12 h |da| per crossing (2e-8 m/s at 300 km, millimetres over 6 h). A fix needs either sides passed
   to `ForceModel::accelerate` (the `nrlmsise00` crate picks its branch itself) or a stage error estimate the
@@ -557,7 +565,6 @@ extended-precision reference on the pinned DE440 kernel.
 - Open: Apsis's density against Orekit's at single rows of the arcs differs by up to 6e-6 (rms 1.2e-6; mean
   1e-7, centimetres). ADR 0034 suspects the reference's truncated constants at the antimeridian and
   midnight; unchecked. Look at it when `orekit_arc.rs` is tightened.
-- Next, after line of sight: `docs/benchmarks.md` re-measured with no worker running.
 - The ADR notes are done (lead, f2254e3): ADR 0021 points at ADR 0028 for the restart; ADR 0029 states the
   version it merged as (9). Every dataset in `crates/apsis-io/datasets.toml` states its licence.
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
