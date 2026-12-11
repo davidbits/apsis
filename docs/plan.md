@@ -517,6 +517,11 @@ The lead keeps this file current: update it after every merge.
 - T-0164 (the user's): no host paths in fixture headers, generators (placeholders after path options) or
   ADRs (`<scratch>/`).
 - T-0165 (the user's request): `README.md`.
+- T-0162, T-0163 (ADR 0034; ADR 0028 amended): NRLMSISE-00's density jumps are integrator edges (`Jump`,
+  `Atmosphere::jumps`; snapshot `VERSION` 11), and a step that crosses any edge ends on its near side and
+  restarts on the far side. orekit_arc at 1e-12: drag 0.035 m (was 0.32), storm arc 0.043 m (was 10.4).
+  Convergence against 1e-15 over 6 h within 2.1 mm at 1e-11 to 1e-13. Evidence:
+  `/home/davidyoung/claude-scratch/apsis-T-0163/measured.txt`.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -524,41 +529,29 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- Density jumps as edges (ADR 0034, T-0160, merged): `Drag` ends a step on each jump of NRLMSISE-00: the
-  record's 3-hour slots, UTC midnight, seven heights (160 to 450 km), the antimeridian (the reference's
-  truncated constants: estimated 1e-5, not measured); `Jump`, `Atmosphere::jumps`; snapshot `VERSION` 11.
-  Why: at 1e-12 the arcs were 0.32 m (300 km, 1 day) and 10.4 m (storm, 3 days) off Orekit, 0.03 and 0.09 m
-  at 1e-14. T-0163 built the edges and reported `BLOCKED`: ending a step on a jump leaves DOP853's last
-  stage and the next first derivative on the far side, accepted unseen (dv = b12 h |da|; 4.5 cm at 1e-12
-  over 6 h; `/home/davidyoung/claude-scratch/apsis-T-0163/measured.txt`). Lead decision: `propagator.rs`
-  ends the step on the near side and restarts on the far side (amends ADR 0028; all edges, shadows
-  included). Built on `task/T-0163` (stacked on `task/T-0162`, tests approved): orekit_arc at 1e-12 is
-  drag 0.035 m, all 0.043 m (reproduced by the validator); test 4 within 2.5 mm at each tolerance.
-  Validation INVALID on three findings (`/home/davidyoung/claude-scratch/apsis-T-0163-val/findings.txt`);
-  lead decisions are in `tasks/T-0163.toml`: (1) an edge zero over an interval hung `step()`: fixed, test
-  in `edges.rs`; (2) state edges keep b12 h |da| because a stage picks its side from its predicted state
-  (2e-8 m/s per 300 km crossing, millimetres over 6 h): accepted, documented in ADRs 0028 and 0034, not
-  fixed; decide a follow-up from the worker's answer on what a fix takes; (3) edges 1 us to 1 ms ahead
-  of a step start: closed. Second review and validation: fixes and numbers confirmed (zero intervals end;
-  orekit_arc unchanged), wording corrected, reviewer APPROVE on tip 3d230d5; what remains is the worker's
-  mutants run and final verify in worktree `agent-ae674acb16512bc25`, then `cargo xtask merge T-0163`.
-  After it, in order: T-0166 (contract committed: one 0.1 m tolerance for all five arcs); line of sight:
-  run `python3 -I /home/davidyoung/claude-scratch/apsis-lead/los_stub.py T-0168` from the repo root (writes
-  `tasks/T-0168.stub/`; commit in pieces of under 300 lines), then commit the drafts
-  `/home/davidyoung/claude-scratch/apsis-lead/los/T-0167.toml` (tests; owns `orekit_arc.rs` call sites, so
-  after T-0166) and `T-0168.toml` (model), then a third task for the scenario key, events version 2 and
-  snapshot version 12.
-  Then tighten `orekit_arc.rs` (drag 0.1 m, all
-  0.3 m). `Exponential` (bands jump too): 3 to 6 mm at 1e-11 to 1e-13, not converging; no edges for now,
-  decide after NRLMSISE-00's result.
+- T-0166 (dispatched, test-author): one tolerance for all five Orekit arcs, 0.1 m and 1.2e-4 m/s. Review,
+  then `cargo xtask merge T-0166`.
+- Line of sight (ADR 0033): contracts `tasks/T-0167.toml` (tests) and `tasks/T-0168.toml` (model) and the
+  stub `tasks/T-0168.stub/` are committed. Dispatch T-0167 only after T-0166 merges (both own
+  `orekit_arc.rs`); reviewer on it, then T-0168, then `cargo xtask merge T-0168`. Then write a third task:
+  scenario key `line_of_sight` into `Scenario.pairs`, `DetectorKind::LineOfSight`, events `EVENTS_VERSION` 2
+  with the `other` column, snapshot `VERSION` 12 with its pinned bytes, the CLI passing the pairs, a shipped
+  scenario (file list: `/home/davidyoung/claude-scratch/apsis-T-0150/tasks.txt`).
+- Decided after T-0163 (lead): state edges (heights, the antimeridian) keep their documented remainder, one
+  step's b12 h |da| per crossing (2e-8 m/s at 300 km, millimetres over 6 h). A fix needs either sides passed
+  to `ForceModel::accelerate` (the `nrlmsise00` crate picks its branch itself) or a stage error estimate the
+  integrator crate does not expose: not built in Phase 3. `Exponential` gets no edges: 3 to 6 mm over 6 h.
+- Tooling: `cargo xtask mutants` runs four mutants at a time, waits three times the baseline on a hang (was
+  five; 82 % of a T-0163 run went to 19 hangs) and takes a commit: `cargo xtask mutants <commit>` mutates
+  only what changed since. One full run per task, after review and validation; then only the range.
+- Small follow-up (mechanic): `apps/apsis-cli/tests/slice.rs` asserts `target/tmp/csv_run.csv` is absent
+  but never removes it: a stale file from an older binary fails the gate in that checkout.
 - Tooling: the Stop hook ran its own verify beside a worker's cargo run in one worktree (shared
   `target/tmp`, "a file changed"); fixed in `.claude/hooks/stop.py` (it skips while a cargo run is live).
 - Open: Apsis's density against Orekit's at single rows of the arcs differs by up to 6e-6 (rms 1.2e-6; mean
   1e-7, centimetres). ADR 0034 suspects the reference's truncated constants at the antimeridian and
   midnight; unchecked. Look at it when `orekit_arc.rs` is tightened.
-- Next: line of sight (three tasks; the first needs stubs of `run.rs`, `propagator.rs`, `ephemeris.rs`,
-  `sight.rs` and owns `orekit_arc.rs` and `snapshot.rs` call sites: after the edges and the tightening);
-  benchmarks; the ADR notes.
+- Next, after line of sight: `docs/benchmarks.md` re-measured with no worker running; the ADR notes.
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
 - Fidelity profiles (ADR 0031, T-0144, merged): profiles are defined in the file (`profiles = [{ name,
