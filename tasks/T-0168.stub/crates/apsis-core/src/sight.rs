@@ -22,7 +22,7 @@ impl LineOfSight {
     }
 
     /// Dimensionless: negative exactly when the segment from `a` to `b`, both at one epoch, meets the grown
-    /// ellipsoid; NaN if a lookup fails or the positions are equal.
+    /// ellipsoid; NaN if a lookup fails. Equal positions give the point's own value, finite.
     pub fn value(&self, a: &CartesianState, b: &CartesianState) -> f64 {
         unimplemented!()
     }

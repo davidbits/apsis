@@ -56,7 +56,8 @@ after `detectors` on `Run::new` and `Run::resume`.
    a. `LineOfSight::value` signs at hand-built geometry: two points with the Earth between them (negative),
       clear of it (positive), grazing just inside and just outside the grown ellipsoid at the equator and
       over a pole (the polar tangent point differs by 21.4 km from the sphere: a sphere of the equatorial
-      radius must fail this); equal positions give NaN; `new` gives `NoRadius` for a body without `RADII`
+      radius must fail this); equal positions give the point's own value |q_a| - 1, finite, not NaN (lead
+      correction: ADR 0033's `max` turns the 0/0 into s = 0; NaN comes only from a failed lookup); `new` gives `NoRadius` for a body without `RADII`
       and `NoAxes` for unequal radii on a body other than the Earth; the Moon (equal radii) needs no axes.
    b. `Ephemeris::radii(399)` equals pck00011's three values in m, and `radius` is its first.
    c. A `Run` with one `PairDetector` per case reports the reference's events: same count, order and
