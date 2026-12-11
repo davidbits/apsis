@@ -36,8 +36,9 @@ cargo run --release -p apsis-cli -- run scenarios/leo-24h.toml --out leo.csv
 ```
 
 `validate` prints `ok <path>`. `run` writes `leo.leo.csv` (one trajectory file per spacecraft, named
-`<stem>.<spacecraft>.csv`; use `.bin` for the binary format) and `leo.events.csv` (columns `et_ns,spacecraft,other,detector,rising,...`; `other` is the second
-spacecraft of a line-of-sight event, empty otherwise), then prints a summary.
+`<stem>.<spacecraft>.csv`; use `.bin` for the binary format) and `leo.events.csv` (columns
+`et_ns,spacecraft,other,detector,rising,...`; `other` is the second spacecraft of a line-of-sight event,
+empty otherwise), then prints a summary.
 `--snapshot-every <s>` also writes `<stem>.<k>.snp`; `--from <snapshot>` resumes; `--speed <factor>` paces
 the run in simulated seconds per wall second. To propagate again and report whether the record is identical:
 

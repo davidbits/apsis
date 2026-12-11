@@ -145,6 +145,15 @@ fn a_pairs_row_names_the_other_spacecraft_and_a_plain_row_leaves_it_empty() {
 }
 
 #[test]
+fn an_other_name_outside_the_list_is_unknown_on_reading_and_writing() {
+    let (spacecraft, detectors) = (names(&["a", "b"]), names(&["u"]));
+    let text = format!("{HEADER}0,a,ghost,u,true,0.0,0.0,0.0,0.0,0.0,0.0\n");
+    assert_eq!(unknown_name(read_events_csv(text.as_bytes(), &spacecraft, &detectors)), "ghost");
+    let bad = StateEvent { other: Some(SpacecraftId(2)), ..event(0, 0, 0, true, [0.0; 6]) };
+    assert_eq!(unknown_name(write(&spacecraft, &detectors, &[bad])), "2");
+}
+
+#[test]
 fn empty_event_list_writes_the_two_header_lines_and_reads_back_empty() {
     let (spacecraft, detectors) = (names(&["a"]), names(&["u"]));
     let bytes = write(&spacecraft, &detectors, &[]).expect("writing to a Vec");
