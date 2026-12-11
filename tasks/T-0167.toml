@@ -25,7 +25,7 @@ owns = [
   "apps/apsis-cli/tests/events.rs",
   "apps/apsis-cli/tests/slice.rs",
 ]
-max_lines = 395
+max_lines = 450
 goal = """
 Write the reference tests for ADR 0033 (`docs/adr/0033-line-of-sight-between-spacecraft.md`: read all of
 it; ADR 0021 and ADR 0026 for how detectors and their CSPICE references are tested, and
@@ -90,6 +90,19 @@ i. Tiling: `roots` on two adjacent intervals whose shared end is an exact zero o
    direction: the convention of `Propagator::locate`'s doc comment (a zero at a part's end is the root; a
    part starting on a zero has none), which is what keeps a pair's event at a step end from being reported
    twice.
+
+Two gaps the model's mutation run showed (its tip 213de83 passes every test with either fault put in by
+hand); the limit is 450:
+j. In `crates/apsis-sim/tests/sight.rs`: no pair test has a maneuver, so both tracks' segments start at the
+   same epoch and the model's offset between the two segment clocks is always zero; its sign is untested.
+   Run the leo_polar case again with one impulsive maneuver of zero delta-v on one spacecraft, at an epoch
+   inside the run that is no sample and no event, so that track's segment starts later than the other's.
+   The events must match the same gfoclt rows to the same 1e-6 s bound, with the same ids and directions.
+k. In `crates/apsis-core/tests/sight.rs`: nothing uses `LineOfSight::max_check`, the longest interval
+   searched for one sign change (ADR 0033: 60 s). Call `roots` on one interval with `sight.max_check()`
+   and a function that is negative for a window a little longer than that value, well inside the interval
+   and positive at both ends: both ends of the window are reported, in order, with their directions. Do not
+   assert the number 60.
 
 Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0167/`, never `/tmp`. One cargo run at a time
 in the worktree. If `crates/apsis-sim` needs a dev-dependency already in `[workspace.dependencies]` to load
