@@ -20,8 +20,9 @@
 //!
 //! All five sets lie within 3.5 to 4.3 cm, so what remains is common to them: the attribution above of `field`'s
 //! 3.5 cm (Earth rotation, Apsis's integration, Orekit's, the ET to TDB offset). Before ADR 0034 ended steps on the
-//! NRLMSISE-00 density jumps, `drag` differed by 0.315 m and `all` by 10.39 m (T-0158). ADR 0034 states the remainder
-//! at the jumps cut in time, the heights and the antimeridian: b12 h |da| per step, millimetres.
+//! NRLMSISE-00 density jumps, `drag` differed by 0.315 m and `all` by 10.39 m (T-0158). Heights and the antimeridian
+//! are cut in time, so a step can still cross them: ADR 0034 measured that remainder only at 300 km (up to 2.02e-8 m/s
+//! a step, b12 h |da|, the millimetre floor); the antimeridian's is not measured.
 //! The density differences against Orekit's model on both sides, its ITRF against ITRF93 only (3.3e-8 and 3.9e-8,
 //! from the fixture headers), are 4.6 mm and 17 mm of the effect; the arcs bound their summed effect to the figures
 //! above. The air velocity is 0.1 mm and 0.4 mm. Shifting Apsis's epoch by 1 s moves the end 2.2 m (`drag`) and 3.6 m
