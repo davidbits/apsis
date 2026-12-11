@@ -238,3 +238,234 @@ impl Track<'_> {
         let reached = self.propagator.checkpoint();
         let y = if reached.t == t { reached.y } else { self.propagator.interpolate(t)? };
         Ok(CartesianState {
+            epoch,
+            frame: self.at.segment.frame,
+            position: y.fixed_rows::<3>(0).into(),
+            velocity: y.fixed_rows::<3>(3).into(),
+        })
+    }
+
+    /// Keeps every root of every detector in the step just taken, by epoch, then the detector's place.
+    fn locate(&mut self) -> Result<(), PropagationError> {
+        let seg = self.at.segment;
+        let mut found = Vec::new();
+        for (d, det) in self.detectors.iter().enumerate() {
+            for (t, rising) in self.propagator.locate(&*det.function)? {
+                let y = self.propagator.interpolate(t)?;
+                let state = CartesianState {
+                    epoch: seg.epoch + Duration::from_seconds(t),
+                    frame: seg.frame,
+                    position: y.fixed_rows::<3>(0).into(),
+                    velocity: y.fixed_rows::<3>(3).into(),
+                };
+                let event = StateEvent {
+                    spacecraft: self.id,
+                    detector: det.id,
+                    rising,
+                    state,
+                    other: None,
+                };
+                found.push((d, event));
+            }
+        }
+        found.sort_by_key(|(d, e)| (e.state.epoch, *d));
+        self.pending.extend(found.into_iter().map(|(_, e)| e));
+        Ok(())
+    }
+}
+
+impl<'a> Run<'a> {
+    /// Starts `plan` at its world; `forces[i]` act on `SpacecraftId(i)` and `detectors[i]` observe it
+    /// (`&[]` for no detectors at all).
+    pub fn new(
+        plan: Plan,
+        forces: &'a [Vec<Box<dyn ForceModel>>],
+        detectors: &'a [Vec<Detector>],
+        pairs: &'a [PairDetector],
+    ) -> Result<Self, RunError> {
+        Self::build(plan, forces, detectors, None)
+    }
+
+    /// Continues `plan` from a [`Run::checkpoint`] of a run with the same plan and forces. The detectors
+    /// may differ: events are reported from the checkpoint on, none twice and none missing.
+    pub fn resume(
+        plan: Plan,
+        forces: &'a [Vec<Box<dyn ForceModel>>],
+        detectors: &'a [Vec<Detector>],
+        pairs: &'a [PairDetector],
+        at: RunCheckpoint,
+    ) -> Result<Self, RunError> {
+        Self::build(plan, forces, detectors, Some(at))
+    }
+
+    fn build(
+        plan: Plan,
+        forces: &'a [Vec<Box<dyn ForceModel>>],
+        detectors: &'a [Vec<Detector>],
+        at: Option<RunCheckpoint>,
+    ) -> Result<Self, RunError> {
+        let (orbits, config) = (&plan.world.state().spacecraft, plan.world.config());
+        let n = orbits.len();
+        let start = orbits.first().ok_or(RunError::InvalidPlan)?.orbit.epoch;
+        let span = start..=plan.end;
+        let placed = |e: &Event| span.contains(&e.epoch()) && (e.spacecraft().0 as usize) < n;
+        let invalid = span.is_empty()
+            || plan.output <= Duration::ZERO
+            || orbits.iter().any(|o| o.orbit.epoch != start)
+            || !plan.schedule.events().iter().all(placed)
+            || forces.len() != n
+            || !(detectors.is_empty() || detectors.len() == n)
+            || at.as_ref().is_some_and(|a| a.spacecraft.len() != n);
+        if invalid {
+            return Err(RunError::InvalidPlan);
+        }
+        let (world, tracked, next_sample) = match at {
+            Some(a) => (World::new(config.clone(), a.world), Some(a.spacecraft), a.next_sample),
+            None => (Ok(plan.world.clone()), None, 0),
+        };
+        let tracks = (0..n)
+            .map(|i| {
+                let events: Vec<_> = (plan.schedule.events().iter())
+                    .filter(|e| e.spacecraft().0 as usize == i)
+                    .copied()
+                    .collect();
+                let burns: Vec<_> = (events.iter())
+                    .filter_map(|e| if let Event::Burn(_, b) = e { Some(b) } else { None })
+                    .collect();
+                let overlap = burns.windows(2).any(|w| w[1].start < w[0].start + w[0].duration);
+                if overlap || (!burns.is_empty() && config[i].dry_mass <= 0.0) {
+                    return Err(RunError::InvalidPlan);
+                }
+                let at = tracked.as_ref().map_or_else(
+                    || {
+                        let (dry, p) = (config[i].dry_mass, orbits[i].propellant_mass);
+                        segment_at(&events, plan.end, &orbits[i].orbit, dry, p, None, 0)
+                    },
+                    |t| t[i],
+                );
+                let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
+                let propagator = restore((&plan, id), &forces[i], &at)?;
+                let detectors = detectors.get(i).map_or(&[][..], Vec::as_slice);
+                let forces = &forces[i];
+                Ok(Track { id, forces, detectors, pending: vec![], events, propagator, at })
+            })
+            .collect::<Result<_, RunError>>()?;
+        let world = world.map_err(|_| RunError::InvalidPlan)?;
+        let delivered = next_sample.checked_sub(1).map(|k| sample_epoch(&plan, start, k));
+        let done = delivered.is_some_and(|e| e > plan.end);
+        let delivered = delivered.map(|e| e.min(plan.end));
+        Ok(Self { plan, start, world, tracks, next_sample, events: vec![], delivered, done })
+    }
+
+    /// The world state at the next sample epoch, events at it applied; `None` once past the plan's end.
+    /// The first call that returns `None` advances the world to the plan's end as [`Run::finish`] does.
+    /// Each call also delivers the state events after the previous call's epoch and at or before its own
+    /// (the plan's end for the first call that returns `None`), to read with [`Run::events`].
+    pub fn next_sample(&mut self) -> Result<Option<&WorldState>, RunError> {
+        self.events.clear();
+        if self.done {
+            return Ok(None);
+        }
+        let epoch = sample_epoch(&self.plan, self.start, self.next_sample);
+        let past = epoch > self.plan.end;
+        let point = if past { self.plan.end } else { epoch };
+        self.advance(point)?;
+        for track in &mut self.tracks {
+            let m = track.pending.partition_point(|e| e.state.epoch <= point);
+            let from = self.delivered;
+            let due = track.pending.drain(..m).filter(|e| from.is_none_or(|d| e.state.epoch > d));
+            self.events.extend(due);
+        }
+        self.events.sort_by_key(|e| e.state.epoch);
+        (self.next_sample, self.delivered, self.done) = (self.next_sample + 1, Some(point), past);
+        Ok((!past).then(|| self.world.state()))
+    }
+
+    /// The state events the last [`Run::next_sample`] call delivered: by epoch, then spacecraft id, then
+    /// the detector's place in its list. Empty before the first call.
+    #[must_use]
+    pub fn events(&self) -> &[StateEvent] {
+        &self.events
+    }
+
+    /// Where the run is, to [`Run::resume`] from.
+    #[must_use]
+    pub fn checkpoint(&self) -> RunCheckpoint {
+        RunCheckpoint {
+            world: self.world.state().clone(),
+            spacecraft: self.tracks.iter().map(|t| t.at).collect(),
+            next_sample: self.next_sample,
+        }
+    }
+
+    /// The world at the last sample, or the plan's before any; at the plan's end, events there applied, once
+    /// [`Run::next_sample`] has returned `None`.
+    #[must_use]
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    /// The world at the plan's end, after the events there; consumes any samples not yet pulled and drops
+    /// undelivered state events.
+    pub fn finish(mut self) -> Result<World, RunError> {
+        self.advance(self.plan.end)?;
+        Ok(self.world)
+    }
+
+    /// Advances every spacecraft to `epoch`, tracks in id order, and writes its orbit into the world.
+    fn advance(&mut self, epoch: Epoch) -> Result<(), RunError> {
+        for (id, track) in (0..).map(SpacecraftId).zip(&mut self.tracks) {
+            let dry_mass = self.world.config()[id.0 as usize].dry_mass;
+            if let Some(s) = self.world.spacecraft_mut(id) {
+                s.orbit = track.state_at(&self.plan, epoch, dry_mass, &mut s.propellant_mass)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{SpacecraftConfig, SpacecraftState};
+    use apsis_core::maneuver::{Axes, FiniteBurn};
+    use apsis_core::{
+        force::PointMass,
+        frame::FrameId,
+        propagator::{Integrator, Method},
+    };
+    use hifitime::Unit;
+
+    #[test]
+    fn a_burn_checks_the_dry_mass_of_its_own_spacecraft_only() {
+        let epoch = Epoch::from_et_seconds(0.0);
+        let (position, velocity) = ([7.0e6, 0.0, 0.0], [0.0, 7.5e3, 0.0]);
+        let frame = FrameId::EARTH_J2000;
+        let orbit =
+            CartesianState { epoch, frame, position: position.into(), velocity: velocity.into() };
+        let config = [0.0, 1.0].map(|dry_mass| SpacecraftConfig {
+            name: "s".into(),
+            dry_mass,
+            drag: None,
+            radiation: None,
+            integrator: Integrator {
+                method: Method::Dop853 { rtol: 1e-9, atol: 1e-9 },
+                max_steps: 1000,
+            },
+        });
+        let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0 }; 2];
+        let thrust = Thrust { force: [1.0, 0.0, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
+        let burn = FiniteBurn { start: epoch, duration: Unit::Second * 1, thrust };
+        let plan = |id| Plan {
+            world: World::new(config.clone().into(), WorldState { spacecraft: spacecraft.clone() })
+                .expect("equal lengths"),
+            end: epoch + Unit::Second * 10,
+            output: Unit::Second * 1,
+            schedule: Schedule::new(vec![Event::Burn(SpacecraftId(id), burn)]),
+        };
+        let forces: Vec<Vec<Box<dyn ForceModel>>> =
+            (0..2).map(|_| vec![Box::new(PointMass { mu: 3.986e14 }) as _]).collect();
+        assert_eq!(Run::new(plan(0), &forces, &[]).err(), Some(RunError::InvalidPlan));
+        assert!(Run::new(plan(1), &forces, &[]).is_ok());
+    }
+}

@@ -1,0 +1,84 @@
+title = "Reference tests for line of sight between spacecraft"
+agent = "test-author"
+owns = [
+  "crates/apsis-sim/tests/sight.rs",
+  "crates/apsis-sim/tests/data/sight.py",
+  "crates/apsis-sim/tests/data/sight*.csv",
+  "crates/apsis-sim/Cargo.toml",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/tests/run.rs",
+  "crates/apsis-sim/tests/snapshot.rs",
+  "crates/apsis-sim/tests/events.rs",
+  "crates/apsis-sim/tests/burn.rs",
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/src/trajectory.rs",
+  "crates/apsis-io/tests/bodies.rs",
+  "crates/apsis-io/tests/detectors.rs",
+  "crates/apsis-io/tests/drag.rs",
+  "crates/apsis-io/tests/events.rs",
+  "crates/apsis-io/tests/gravity.rs",
+  "crates/apsis-io/tests/masks.rs",
+  "crates/apsis-io/tests/nrlmsise00.rs",
+  "crates/apsis-io/tests/orekit_arc.rs",
+  "crates/apsis-io/tests/profiles.rs",
+  "crates/apsis-io/tests/radiation.rs",
+  "crates/apsis-io/tests/scenario.rs",
+  "crates/apsis-io/tests/stations.rs",
+  "apps/apsis-cli/src/lib.rs",
+  "apps/apsis-cli/tests/events.rs",
+  "apps/apsis-cli/tests/slice.rs",
+]
+max_lines = 330
+goal = """
+Write the reference tests for ADR 0033 (`docs/adr/0033-line-of-sight-between-spacecraft.md`: read all of
+it; ADR 0021 and ADR 0026 for how detectors and their CSPICE references are tested, and
+`crates/apsis-core/tests/eclipse.rs` with its generator for the pattern). The API is the stub under
+`tasks/T-0168.stub/`: `apsis_core::sight::LineOfSight`, `Ephemeris::radii`, `EphemerisError::NoAxes`,
+`propagator::roots`, and in `apsis_sim::run` `PairDetector`, `StateEvent::other` and a `pairs` argument
+after `detectors` on `Run::new` and `Run::resume`.
+
+1. Call sites, mechanical, no behaviour: every caller of `Run::new` and `Run::resume` in the files you own
+   passes `&[]` for `pairs`, and every `StateEvent` literal gets `other: None` (`crates/apsis-io/src/
+   trajectory.rs` near line 226, `crates/apsis-io/tests/events.rs`). Nothing else changes in those files.
+   This is the one place a test task edits `src/`: only those arguments and that field.
+2. Reference: `crates/apsis-sim/tests/data/sight.py` (spiceypy, as the eclipse generator; its header says
+   how it is run, with placeholders for path options, never a home directory) writes `sight.csv`: for the
+   ADR's cases (a LEO pair in two planes; a LEO with a GEO; 24 h; the Earth as `ELLIPSOID` in ITRF93 with
+   `BODY399_RADII` grown by a 100 km margin through `pdpool`; type 5 SPKs of the spacecraft from states the
+   script propagates and also writes, so that Apsis interpolates nothing of its own) the `gfoclt` window
+   ends with `gfstol` 1e-9, each with whether sight is acquired or lost, and the tangent-height rate at the
+   crossing. Every rate must be at least 20 m/s (the ADR's accuracy argument): the script fails otherwise.
+   Say in the header how the states are produced and that both sides use the same states: the test must
+   compare event finding, not propagation. If the spacecraft must be propagated by Apsis for `Run` to step
+   them, choose two-body orbits about the Earth that CSPICE reproduces to the needed position accuracy
+   (`conics`, or type 5 from the same two-body states) and state the bound.
+3. Tests in `crates/apsis-sim/tests/sight.rs` (data tests ignored without the datasets, as elsewhere):
+   a. `LineOfSight::value` signs at hand-built geometry: two points with the Earth between them (negative),
+      clear of it (positive), grazing just inside and just outside the grown ellipsoid at the equator and
+      over a pole (the polar tangent point differs by 21.4 km from the sphere: a sphere of the equatorial
+      radius must fail this); equal positions give NaN; `new` gives `NoRadius` for a body without `RADII`
+      and `NoAxes` for unequal radii on a body other than the Earth; the Moon (equal radii) needs no axes.
+   b. `Ephemeris::radii(399)` equals pck00011's three values in m, and `radius` is its first.
+   c. A `Run` with one `PairDetector` per case reports the reference's events: same count, order and
+      direction, each epoch within 1e-6 s (the ADR's bound; state its three parts), `other` the second
+      spacecraft, the state the first's.
+   d. The Moon closed form: two coplanar circular orbits about the Moon at different radii, sight lost and
+      regained where cos(dtheta/2) = R/r generalised to the two radii (derive it in a comment), to 1e-6 s.
+   e. Determinism: samples and every `RunCheckpoint` are bit-identical with and without the pair; resuming
+      from each checkpoint (or every tenth and each next to an event, if all are slow: say so) reports the
+      remaining events, none twice and none missing, bit for bit.
+   f. `Run::new` refuses (`InvalidPlan`) a pair naming an unknown spacecraft or one spacecraft twice.
+   g. `propagator::roots` on a function with known roots (a sine over several periods with `max_check`
+      below half a period): every root to adjacent `f64`, with its direction; a touch without a sign
+      change is no root.
+Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0167/`, never `/tmp`. One cargo run at a time
+in the worktree. If `crates/apsis-sim` needs a dev-dependency already in `[workspace.dependencies]` to load
+the datasets, add it to its `Cargo.toml` and say so; a dependency not in the workspace is `BLOCKED`. If 330
+lines do not hold, report the number.
+"""
+accept = [
+  "every caller compiles against the stub with `&[]` and `other: None`, and nothing else changes outside the new files",
+  "sight.py writes sight.csv with the window ends, directions and tangent-height rates, every rate at least 20 m/s; its header names no host path",
+  "tests a to g exist with each bound's source; data tests are ignored without the datasets",
+  "cargo xtask verify passes on task/T-0167",
+]
