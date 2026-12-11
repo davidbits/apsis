@@ -134,7 +134,10 @@ fn sample_epoch(plan: &Plan, start: Epoch, k: u64) -> Epoch {
 }
 
 /// The events of `pair` on the overlap of its two tracks' current steps, in the first's segment seconds u, the
-/// second's u plus the segments' offset clamped to its step; none unless both have a step.
+/// second's u plus the segments' offset clamped to its step; none unless both have a step. At the shared end of
+/// two consecutive overlaps g is read from two steps' dense outputs, which agree to rounding (about 1e-9 m of
+/// position, picoseconds), not bit for bit, so a root that close to a step end may be reported twice or not at
+/// all; a restore repeats the same evaluations, so it reports the same.
 fn search(tracks: &mut [Track], pair: &PairDetector) -> Result<Vec<StateEvent>, RunError> {
     let ids = pair.pair.map(|id| id.0 as usize);
     let [a, b] = tracks.get_disjoint_mut(ids).map_err(|_| RunError::InvalidPlan)?;
@@ -264,7 +267,6 @@ impl Track<'_> {
         }
     }
 
-    /// Takes one step of the current segment and locates the detectors' roots in it.
     fn step(&mut self) -> Result<(), PropagationError> {
         // A retaken step keeps its original start: `restore` clamps its step size to the segment end.
         let before = self.propagator.checkpoint();
@@ -430,23 +432,21 @@ impl<'a> Run<'a> {
         let past = epoch > self.plan.end;
         let point = if past { self.plan.end } else { epoch };
         self.advance(point)?;
-        for track in &mut self.tracks {
-            let m = track.pending.partition_point(|e| e.state.epoch <= point);
-            let from = self.delivered;
-            let due = track.pending.drain(..m).filter(|e| from.is_none_or(|d| e.state.epoch > d));
-            self.events.extend(due);
-        }
-        let m = self.paired.partition_point(|e| e.1.state.epoch <= point);
-        let from = self.delivered;
-        let due = self.paired.drain(..m).map(|e| e.1);
+        let (from, m) = (self.delivered, self.paired.partition_point(|e| e.1.state.epoch <= point));
+        let tracks = self.tracks.iter_mut().flat_map(|t| {
+            let m = t.pending.partition_point(|e| e.state.epoch <= point);
+            t.pending.drain(..m)
+        });
+        let due = tracks.chain(self.paired.drain(..m).map(|e| e.1));
         self.events.extend(due.filter(|e| from.is_none_or(|d| e.state.epoch > d)));
         self.events.sort_by_key(|e| e.state.epoch);
         (self.next_sample, self.delivered, self.done) = (self.next_sample + 1, Some(point), past);
         Ok((!past).then(|| self.world.state()))
     }
 
-    /// The state events the last [`Run::next_sample`] call delivered: by epoch, then spacecraft id and the
-    /// detector's place in its list, then the pair's place in its list. Empty before the first call.
+    /// The state events the last [`Run::next_sample`] call delivered, by epoch; at one epoch the detectors'
+    /// first, by spacecraft id and the detector's place in its list, then the pairs', by the pair's place.
+    /// Empty before the first call.
     #[must_use]
     pub fn events(&self) -> &[StateEvent] {
         &self.events
@@ -501,12 +501,10 @@ impl<'a> Run<'a> {
                     .then(|| (i, (seg - self.start).to_seconds() + end))
             });
             let Some((i, _)) = due.min_by(|a, b| a.1.total_cmp(&b.1)) else { return Ok(()) };
-            let dry_mass = self.world.config()[i].dry_mass;
-            self.tracks[i].step_before(&self.plan, epoch, dry_mass)?;
+            self.tracks[i].step_before(&self.plan, epoch, self.world.config()[i].dry_mass)?;
             let id = self.tracks[i].id;
             for (k, pair) in self.pairs.iter().enumerate().filter(|p| p.1.pair.contains(&id)) {
-                let found = search(&mut self.tracks, pair)?;
-                self.paired.extend(found.into_iter().map(|e| (k, e)));
+                self.paired.extend(search(&mut self.tracks, pair)?.into_iter().map(|e| (k, e)));
             }
             self.paired.sort_by_key(|(k, e)| (e.state.epoch, *k));
         }
