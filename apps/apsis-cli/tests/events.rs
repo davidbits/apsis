@@ -253,6 +253,23 @@ fn snapshots_change_nothing_and_a_second_process_resumes_mid_burn_byte_identical
     Ok(())
 }
 
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_line_of_sight_run_writes_the_other_spacecraft_by_name() -> anyhow::Result<()> {
+    let out = record("ev_crosslink", "csv");
+    run(Path::new(&format!("{SCENARIOS}/leo-crosslink.toml")), &out, &[])?;
+    let written = fs::read_to_string(events(&out))?;
+    let mut lines = written.lines();
+    assert_eq!(lines.next(), Some(HEADER.lines().next().expect("tag")));
+    assert_eq!(lines.next(), HEADER.lines().nth(1));
+    let rows: Vec<Vec<_>> = lines.map(|l| l.split(',').collect()).collect();
+    assert!(!rows.is_empty(), "the LEO passes behind the Earth");
+    for r in rows {
+        assert_eq!(r[1..4], ["relay", "leo", "crosslink"], "{r:?}");
+    }
+    Ok(())
+}
+
 type Edit = fn(&mut StateEvent);
 const FIELDS: [(&str, Edit); 6] = [
     ("epoch", |e| e.state.epoch += Unit::Nanosecond),

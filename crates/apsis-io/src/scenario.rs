@@ -15,10 +15,11 @@ use apsis_core::gravity::{GravityError, GravityField, Harmonics};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{EventFunction, Integrator, Method, Propagator};
 use apsis_core::radiation::{RadiationArea, SolarRadiation};
+use apsis_core::sight::LineOfSight;
 use apsis_core::space_weather::{SpaceWeather, SpaceWeatherError};
 use apsis_core::state::CartesianState;
 use apsis_core::time::{TimeError, format_utc, parse_utc};
-use apsis_sim::run::{Detector, Plan, Run, RunError};
+use apsis_sim::run::{Detector, PairDetector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
@@ -54,6 +55,8 @@ pub struct Scenario {
     /// State-event detectors per spacecraft, each the file's `detectors` in order: `detectors[i][j]` has id
     /// `j` and observes `SpacecraftId(i)`. Empty lists without the key.
     pub detectors: Vec<Vec<Detector>>,
+    /// The file's `line_of_sight` detectors, in order, each with its place in `detectors` as id (ADR 0033).
+    pub pairs: Vec<PairDetector>,
 }
 
 /// A serialisable description of everything in a scenario that changes the physics and is not in its
@@ -95,6 +98,15 @@ pub enum DetectorKind {
     },
     /// Visibility from a ground station of the file's `stations`: rising is acquisition.
     Access(Station),
+    /// Line of sight between two spacecraft past a body grown by a margin: rising is acquisition (ADR 0033).
+    LineOfSight {
+        /// The pair: an event's spacecraft is the first, its `other` the second.
+        between: [SpacecraftId; 2],
+        /// NAIF id of the occulting body.
+        body: i32,
+        /// Growth of the body's semi-axes, m.
+        margin: f64,
+    },
 }
 
 /// One force of a scenario with the gravitational parameter its model uses, m^3/s^2.
@@ -295,12 +307,22 @@ enum Force {
 enum DetectorSpec {
     Eclipse(EclipseSpec),
     Access(AccessSpec),
+    LineOfSight(SightSpec),
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AccessSpec {
     station: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SightSpec {
+    name: String,
+    between: Vec<String>,
+    body: i32,
+    margin_m: f64,
 }
 
 /// Exactly two items: the array types of serde ignore a third.
@@ -913,7 +935,7 @@ fn build(
     Ok((forces, terms))
 }
 
-type Detectors = (Vec<Vec<Detector>>, Vec<DetectorTerm>);
+type Detectors = (Vec<Vec<Detector>>, Vec<PairDetector>, Vec<DetectorTerm>);
 
 /// The file's detectors for every spacecraft, and each one's description from the same values.
 fn detectors(
@@ -925,12 +947,14 @@ fn detectors(
     let stations = stations(f)?;
     let mut terms: Vec<DetectorTerm> = vec![];
     let mut lists: Vec<Vec<Detector>> = f.spacecraft.iter().map(|_| vec![]).collect();
+    let mut pairs = vec![];
     for ((i, d), id) in f.detectors.iter().enumerate().zip(0..) {
         let (what, name) = match d {
             DetectorSpec::Eclipse(d) => ("eclipse", &d.name),
             DetectorSpec::Access(a) => ("access", &a.station),
+            DetectorSpec::LineOfSight(l) => ("line_of_sight", &l.name),
         };
-        let key = |k| format!("detectors[{i}].{what}.{k}");
+        let key = |k: &str| format!("detectors[{i}].{what}.{k}");
         let e = ephemeris.ok_or_else(|| invalid(key("ephemeris"), "needs an ephemeris"))?;
         let unique = terms.iter().all(|t| t.name != *name);
         let kind = match d {
@@ -950,6 +974,12 @@ fn detectors(
                 check(covered(start) && covered(end), key("ephemeris"), why)?;
                 DetectorKind::Access(station.1.clone())
             }
+            DetectorSpec::LineOfSight(l) => {
+                let (between, function) = sight(f, l, e, (start, end), &key)?;
+                check(unique && valid_name(name), key("name"), "must be unique, of [A-Za-z0-9_-]")?;
+                pairs.push(PairDetector { id, pair: between, function });
+                DetectorKind::LineOfSight { between, body: l.body, margin: l.margin_m }
+            }
         };
         for list in &mut lists {
             let function: Box<dyn EventFunction> = match kind.clone() {
@@ -957,12 +987,38 @@ fn detectors(
                     Box::new(Eclipse::new(Arc::clone(e), body, shadow)?)
                 }
                 DetectorKind::Access(station) => Box::new(Access::new(Arc::clone(e), station)),
+                DetectorKind::LineOfSight { .. } => break,
             };
             list.push(Detector { id, function });
         }
         terms.push(DetectorTerm { name: name.clone(), kind });
     }
-    Ok((lists, terms))
+    Ok((lists, pairs, terms))
+}
+
+/// A `line_of_sight` detector's pair and function, refused at `key(<its key>)` as ADR 0033 lists.
+fn sight(
+    f: &File,
+    l: &SightSpec,
+    e: &Arc<Ephemeris>,
+    (start, end): (Epoch, Epoch),
+    key: &dyn Fn(&str) -> String,
+) -> Res<([SpacecraftId; 2], LineOfSight)> {
+    let covered = |at| e.rotation(3000, at).is_ok();
+    check(covered(start) && covered(end), key("ephemeris"), "must cover ITRF93")?;
+    let id = |n: &String| {
+        f.spacecraft.iter().zip(0..).find_map(|(s, i)| (s.name == *n).then_some(SpacecraftId(i)))
+    };
+    let ids = match &l.between[..] {
+        [a, b] if a != b => id(a).zip(id(b)),
+        _ => None,
+    };
+    let (a, b) = ids.ok_or_else(|| invalid(key("between"), "must be two spacecraft"))?;
+    let why = "must have radii, axes and coverage by the ephemeris";
+    let function = LineOfSight::new(Arc::clone(e), l.body, l.margin_m);
+    check(function.is_ok() && e.covers(l.body, start, end), key("body"), why)?;
+    check(l.margin_m.is_finite() && l.margin_m >= 0.0, key("margin_m"), "must be finite, >= 0")?;
+    Ok(([a, b], function?))
 }
 
 /// The file's stations, checked, with their names.
@@ -1143,7 +1199,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let span = (start, end);
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let (forces, area, terms) = models(&f, (&profiles, &of), ephemeris.as_ref(), mu, frame, span)?;
-    let (detectors, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, span)?;
+    let (detectors, pairs, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, span)?;
     let central = ephemeris.as_ref().is_none_or(|e| e.covers(frame.centre, start, end));
     check(central, "central_body.naif_id", "is not covered by the ephemeris")?;
     let field = of.iter().any(|&k| profiles[k].forces.iter().any(is_field));
@@ -1171,10 +1227,10 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
         output: Duration::from_seconds(step_s),
         schedule: Schedule::new(schedule),
     };
-    Run::new(plan.clone(), &forces, &detectors, &[])?;
+    Run::new(plan.clone(), &forces, &detectors, &pairs)?;
     let terms = of.iter().map(|&k| terms[k].clone()).collect();
     let physics = Physics { forces: terms, datasets, detectors: detector_terms, bodies };
-    Ok(Scenario { plan, forces, mu, physics, detectors })
+    Ok(Scenario { plan, forces, mu, physics, detectors, pairs })
 }
 
 /// Reads, parses and validates a scenario file: `.toml` or `.json`; a relative user kernel path is

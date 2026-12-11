@@ -1,0 +1,29 @@
+# A GEO relay and a LEO spacecraft, 1 day: the crosslink between them is cut by the Earth.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"      # the initial state of every spacecraft is at this epoch
+duration_s = 86400.0                    # ET (TDB) seconds, as are all durations
+output_step_s = 60.0
+frame_orientation = 1                   # NAIF id, J2000; the frame centre is the central body
+central_body = { naif_id = 399 }        # mu_m3_s2 here only without `ephemeris`; else Ephemeris::gm
+forces = ["point_mass"]
+# `earth_bpc` gives the Earth-fixed axes of the ellipsoid the sight line must clear.
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+# `line_of_sight` (ADR 0033): rising is acquisition; the event row's spacecraft is the first of `between`,
+# `other` the second. The Earth's pck00011 semi-axes grow by `margin_m`: 100 km of clearance.
+detectors = [{ line_of_sight = { name = "crosslink", between = ["relay", "leo"], body = 399,
+  margin_m = 100000.0 } }]
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+
+[[spacecraft]]                          # SpacecraftId(0)
+name = "relay"                          # unique, [A-Za-z0-9_-]+: it names the output file
+dry_mass_kg = 1500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 42164137.0, eccentricity = 0.0002, inclination_deg = 0.05,
+  raan_deg = 0.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+
+[[spacecraft]]                          # SpacecraftId(1)
+name = "leo"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.01, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }

@@ -182,7 +182,7 @@ fn propagate(
     let mut tracks = vec![vec![]; s.plan.world.config().len()];
     let mut events = vec![];
     let mut run = match from {
-        None => Run::new(s.plan.clone(), &s.forces, &s.detectors, &[])?,
+        None => Run::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs)?,
         Some(path) => {
             let file = File::open(path).with_context(|| path.display().to_string())?;
             let at = snapshot::read(file, &s.plan, &s.physics)
@@ -199,7 +199,7 @@ fn propagate(
             let cut = tracks[0].last().map(|t| t.orbit.epoch);
             events = read_events(s, &events_path(out))?;
             events.retain(|e| cut.is_some_and(|c| e.state.epoch <= c));
-            Run::resume(s.plan.clone(), &s.forces, &s.detectors, &[], at)?
+            Run::resume(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, at)?
         }
     };
     let elapsed = |t: &State| (t.orbit.epoch - start.epoch).to_seconds();
