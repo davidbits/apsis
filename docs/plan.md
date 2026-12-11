@@ -552,7 +552,9 @@ extended-precision reference on the pinned DE440 kernel.
 - Open: Apsis's density against Orekit's at single rows of the arcs differs by up to 6e-6 (rms 1.2e-6; mean
   1e-7, centimetres). ADR 0034 suspects the reference's truncated constants at the antimeridian and
   midnight; unchecked. Look at it when `orekit_arc.rs` is tightened.
-- Next, after line of sight: `docs/benchmarks.md` re-measured with no worker running; the ADR notes.
+- Next, after line of sight: `docs/benchmarks.md` re-measured with no worker running.
+- The ADR notes are done (lead, f2254e3): ADR 0021 points at ADR 0028 for the restart; ADR 0029 states the
+  version it merged as (9). Every dataset in `crates/apsis-io/datasets.toml` states its licence.
 - **Scope now (user, 2026-12-09: "continue through all of phase 3"):** all of Phase 3, no later phase; the
   earlier pause after drag and radiation pressure is lifted.
 - Fidelity profiles (ADR 0031, T-0144, merged): profiles are defined in the file (`profiles = [{ name,
