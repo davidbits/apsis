@@ -14,7 +14,7 @@ owns = [
   "scenarios/leo-crosslink.toml",
   "README.md",
 ]
-max_lines = 230
+max_lines = 300
 goal = """
 Make the line-of-sight detector of ADR 0033 (`docs/adr/0033-line-of-sight-between-spacecraft.md`: read all
 of it, above all the two code blocks and the last line of Decision) usable from a scenario file. The model
@@ -49,6 +49,22 @@ one table-driven test of every refusal with its key path, and one that a scenari
 through `Run` and reports the same events as the same `PairDetector` built by hand; in
 `crates/apsis-io/tests/events.rs` the header, a pair's row and a plain row round-tripping, and version 1
 refused; in `apps/apsis-cli/tests/events.rs` the new header and an `other` name in a written file.
+After review (the limit is 300):
+a. Loader: require ITRF93 coverage (key `ephemeris`) only when the body's radii are unequal, as
+   `LineOfSight::new` needs axes only then; a pair on the Moon loads without `earth_bpc` (test it). If the
+   `covers(body, ..)` half of the body check can then be reached, test it; if it cannot, remove it.
+b. Tests: an `other` outside the spacecraft list is `UnknownName` on writing and on reading
+   (`crates/apsis-io/tests/events.rs`); two scenarios that differ only in `margin_m` refuse each other's
+   checkpoint with the plan-mismatch error (`crates/apsis-sim/tests/snapshot.rs` or
+   `crates/apsis-io/tests/sight.rs`, whichever holds the pieces); a CLI run of `leo-crosslink.toml` resumed
+   with `--from` a checkpoint after its first event writes the same samples and events files, byte for
+   byte, as the uninterrupted run (`apps/apsis-cli/tests/events.rs`).
+c. No `#[rustfmt::skip]`: bind the row's parts so the writer formats; the same in the sight test.
+d. `scenario.rs`: handle a pair kind before the per-spacecraft loop and drop the arm that breaks out of it.
+e. `slice.rs`: ignore only `NotFound` from the removal; any other error fails the test.
+f. `README.md`: reflow the events-file line to its neighbours' width.
+g. History: fold the commit that restores the names test into the commit that cut it.
+
 Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0169/`, never `/tmp`; one cargo run at a time
 in the worktree. Run `cargo xtask mutants` once, when everything else is done.
 """
