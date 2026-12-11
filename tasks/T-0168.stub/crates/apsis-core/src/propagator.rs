@@ -478,3 +478,190 @@ impl<'a> Propagator<'a> {
             position: self.at.y.fixed_rows::<3>(0).into(),
             velocity: self.at.y.fixed_rows::<3>(3).into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::FrameId;
+    use approx::assert_relative_eq;
+    use hifitime::Epoch;
+
+    /// Adds `k |r|^2 r`: non-finite for a non-finite `k`, blowing up in finite time for `k > 0`.
+    struct Wild(f64);
+    impl ForceModel for Wild {
+        fn accelerate(&self, _: &Segment, _: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
+            let r = y.fixed_rows::<3>(0);
+            *a += r * (self.0 * r.norm_squared());
+        }
+    }
+
+    /// `g(t)` from a plain function of time.
+    struct OfT(fn(f64) -> f64);
+    impl EventFunction for OfT {
+        fn value(&self, _: &Segment, t: f64, _: &Vector6<f64>) -> f64 {
+            self.0(t)
+        }
+    }
+
+    /// Adds `sin(1e15 t)` m/s^2 along x, which an ulp of `t` changes by order one; its edges are the field.
+    struct Jitter(Vec<Box<dyn EventFunction>>);
+    impl ForceModel for Jitter {
+        fn accelerate(&self, _: &Segment, t: f64, _: &Vector6<f64>, a: &mut Vector3<f64>) {
+            a[0] += (1e15 * t).sin();
+        }
+        fn edges(&self) -> &[Box<dyn EventFunction>] {
+            &self.0
+        }
+    }
+
+    fn leo() -> CartesianState {
+        let (position, velocity) = (Vector3::new(7e6, 0.0, 0.0), Vector3::new(0.0, 7.5e3, 0.0));
+        CartesianState {
+            epoch: Epoch::from_et_seconds(0.0),
+            frame: FrameId::EARTH_J2000,
+            position,
+            velocity,
+        }
+    }
+
+    #[test]
+    fn last_step_lands_on_dt_where_the_crate_misses_by_an_ulp() {
+        let (s, i) = (leo(), Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 });
+        for sign in [1.0, -1.0] {
+            let (t0, dt) = (sign * 1.356820360829086, sign * 7.078345356144619);
+            assert_ne!(t0 + (dt - t0), dt);
+            let at = Checkpoint { t: t0, y: s.to_vector(), h: 0.0 };
+            let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
+            let mut p = Propagator::restore(segment, &[], &i, dt, at).unwrap();
+            assert!(p.step().unwrap());
+            assert_eq!(p.checkpoint().t, dt);
+            // Free motion is linear, so RK4 is exact up to rounding.
+            let want = at.y + Vector6::new(0.0, 7.5e3, 0.0, 0.0, 0.0, 0.0) * (dt - t0);
+            assert_relative_eq!(p.interpolate(dt).unwrap(), want, max_relative = 1e-15);
+            assert_relative_eq!(p.checkpoint().y, want, max_relative = 1e-15);
+        }
+    }
+
+    #[test]
+    fn a_cut_step_ends_on_the_near_side_restarts_on_the_far_side_and_restores_bit_for_bit() {
+        type Edge = fn(f64) -> f64;
+        let (s, i) = (leo(), Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 2 });
+        let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
+        // (edge, its far side, where the cut step ends) from t0 = 1.356820360829086: the times of the test above,
+        // whose t0 + (edge - t0) is an ulp past the edge; an edge an ulp later, whose t0 + (near - t0) rounds onto
+        // it; one on the uncut step's end, t0 + 10, where the edge is zero.
+        let edges: [(Edge, f64, f64); 3] = [
+            (|t| t.abs() - 7.078345356144619, 7.078345356144619, 7.078345356144618),
+            (|t| t.abs() - 7.07834535614462, 7.07834535614462, 7.078345356144618),
+            (|t| t.abs() - 11.356820360829087, 11.356820360829087, 11.356820360829085),
+        ];
+        for ((edge, far, end), sign) in edges.into_iter().flat_map(|e| [(e, 1.0), (e, -1.0)]) {
+            let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Jitter(vec![Box::new(OfT(edge))]))];
+            let at = Checkpoint { t: sign * 1.356820360829086, y: s.to_vector(), h: 0.0 };
+            let mut p = Propagator::restore(segment, &f, &i, sign * 20.0, at).unwrap();
+            assert!(!p.step().unwrap());
+            let c = p.checkpoint();
+            assert_eq!(c.t, sign * end, "sign {sign}");
+            let mut q = Propagator::restore(segment, &f, &i, sign * 20.0, c).unwrap();
+            assert_eq!((p.step(), p.checkpoint()), (q.step(), q.checkpoint()), "sign {sign}");
+            // Started by hand on the far side: an ulp of t moves the jitter by order one m/s^2, the state by
+            // v dt, 1e-11 m.
+            let split = Checkpoint { t: sign * far, ..c };
+            let mut r = Propagator::restore(segment, &f, &i, sign * 20.0, split).unwrap();
+            r.step().unwrap();
+            assert!((r.checkpoint().y - p.checkpoint().y).norm() < 1e-9, "sign {sign}");
+        }
+    }
+
+    #[test]
+    fn a_step_ending_half_a_millisecond_before_an_edge_is_retaken_to_its_near_side() {
+        let f: Vec<Box<dyn ForceModel>> =
+            vec![Box::new(Jitter(vec![Box::new(OfT(|t| t.abs() - 10.0005))]))];
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
+        for sign in [1.0, -1.0] {
+            // RK4's first step ends at 10 s; the next would start inside the margin and step through the edge.
+            let mut p = Propagator::new(&leo(), 1.0, None, &f, &i, sign * 30.0).unwrap();
+            assert!(!p.step().unwrap());
+            assert_eq!(p.checkpoint().t, sign * 10.0005_f64.next_down(), "sign {sign}");
+        }
+    }
+
+    #[test]
+    fn only_a_step_ending_strictly_within_one_percent_of_dt_goes_to_dt() {
+        let i = Integrator { method: Method::Rk4 { step: 100.0 }, max_steps: 1 };
+        // A budget of one step succeeds only if the first step goes to dt. At 1.01 h exactly it does not.
+        for (dt, want) in
+            [(100.5, Ok(())), (1.01 * 100.0, Err(E::MaxSteps)), (-1.01 * 100.0, Err(E::MaxSteps))]
+        {
+            assert_eq!(propagate(&leo(), 1.0, None, &[], &i, dt).map(drop), want, "dt = {dt}");
+        }
+    }
+
+    #[test]
+    fn zero_at_the_step_end_is_the_step_end_unless_g0_is_nan() {
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
+        // On the one step [0, 10]: a crossing at 5 before the zero at 10 must not be returned.
+        let cases = [
+            (OfT(|t| (t - 5.0) * (t - 10.0)), vec![(10.0, false)]),
+            (OfT(|t| if t < 5.0 { f64::NAN } else { t - 10.0 }), vec![]),
+        ];
+        for (g, want) in cases {
+            let mut p = Propagator::new(&leo(), 1.0, None, &[], &i, 10.0).unwrap();
+            assert!(p.step().unwrap());
+            assert_eq!(p.locate(&g), Ok(want));
+        }
+    }
+
+    #[test]
+    fn invalid_mass_is_invalid_config() {
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 10 };
+        let s = leo();
+        let cases = [(0.0, None), (-1.0, None), (f64::NAN, None), (f64::INFINITY, None)];
+        for (mass, thrust) in cases {
+            let segment = Segment { epoch: s.epoch, frame: s.frame, mass, thrust };
+            let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 };
+            let new = Propagator::new(&s, mass, thrust, &[], &i, 10.0);
+            assert_eq!(new.map(drop), Err(E::InvalidConfig), "new, mass = {mass}");
+            let restored = Propagator::restore(segment, &[], &i, 10.0, at);
+            assert_eq!(restored.map(drop), Err(E::InvalidConfig), "restore, mass = {mass}");
+        }
+    }
+
+    #[test]
+    fn mass_does_not_change_a_point_mass_orbit() {
+        let f: Vec<Box<dyn ForceModel>> =
+            vec![Box::new(crate::force::PointMass { mu: 3.986004418e14 })];
+        let i =
+            Integrator { method: Method::Dop853 { rtol: 1e-12, atol: 1e-12 }, max_steps: 100_000 };
+        let period = 2.0 * std::f64::consts::PI * (7e6_f64.powi(3) / 3.986004418e14).sqrt();
+        let run = |m| propagate(&leo(), m, None, &f, &i, period).unwrap();
+        assert_eq!(run(1.0), run(1000.0));
+    }
+
+    #[test]
+    fn collapsing_step_is_an_underflow_error() {
+        let (rtol, atol) = (1e-9, 1e-9);
+        let methods = [
+            Method::Rk4 { step: 1.0 },
+            Method::Dopri5 { rtol, atol },
+            Method::Dop853 { rtol, atol },
+        ];
+        // k = 1e-12 m^-2 s^-2 gives r'' = 49 r at r0 = 7e6 m: the solution blows up within 10 s.
+        for k in [f64::NAN, f64::INFINITY, 1e-12] {
+            let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Wild(k))];
+            for method in methods {
+                let got = propagate(
+                    &leo(),
+                    1.0,
+                    None,
+                    &f,
+                    &Integrator { method, max_steps: 1_000_000 },
+                    10.0,
+                );
+                assert_eq!(got, Err(E::StepSizeUnderflow), "{method:?}, k = {k}");
+            }
+        }
+    }
+}
