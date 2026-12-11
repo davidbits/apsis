@@ -539,10 +539,15 @@ extended-precision reference on the pinned DE440 kernel.
   in `edges.rs`; (2) state edges keep b12 h |da| because a stage picks its side from its predicted state
   (2e-8 m/s per 300 km crossing, millimetres over 6 h): accepted, documented in ADRs 0028 and 0034, not
   fixed; decide a follow-up from the worker's answer on what a fix takes; (3) edges 1 us to 1 ms ahead
-  of a step start: closed. **Paused here at the user's request**: the worker was on its mutants run, then
-  verify. To continue: get its report (or re-run `cargo xtask mutants` and `verify` in worktree
-  `agent-ae674acb16512bc25`), then reviewer and numerics-validator again on T-0163, then
-  `cargo xtask merge T-0163`.
+  of a step start: closed. Second review and validation: fixes and numbers confirmed (zero intervals end;
+  orekit_arc unchanged), wording corrected, reviewer APPROVE on tip 3d230d5; what remains is the worker's
+  mutants run and final verify in worktree `agent-ae674acb16512bc25`, then `cargo xtask merge T-0163`.
+  After it, in order: T-0166 (contract committed: one 0.1 m tolerance for all five arcs); line of sight:
+  run `python3 -I /home/davidyoung/claude-scratch/apsis-lead/los_stub.py T-0168` from the repo root (writes
+  `tasks/T-0168.stub/`; commit in pieces of under 300 lines), then commit the drafts
+  `/home/davidyoung/claude-scratch/apsis-lead/los/T-0167.toml` (tests; owns `orekit_arc.rs` call sites, so
+  after T-0166) and `T-0168.toml` (model), then a third task for the scenario key, events version 2 and
+  snapshot version 12.
   Then tighten `orekit_arc.rs` (drag 0.1 m, all
   0.3 m). `Exponential` (bands jump too): 3 to 6 mm at 1e-11 to 1e-13, not converging; no edges for now,
   decide after NRLMSISE-00's result.
