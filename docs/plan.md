@@ -541,8 +541,15 @@ extended-precision reference on the pinned DE440 kernel.
   session restart at 234 of 311 and showed 23 misses in `sight.rs` and `roots` because tests a, b and g sat
   in `apsis-sim`: both contracts amended (8dee300), the test worker moves them to
   `crates/apsis-core/tests/sight.rs`, the model worker does its hand probes and verify meanwhile. Then:
-  simplifier, reviewer, numerics-validator; the model worker rebases onto `task/T-0167` and runs
-  `cargo xtask mutants` once; then
+  simplifier (1 line), numerics-validator `VALID`, reviewer second pass three items, all applied at
+  194a769 (the root at a shared end of two overlaps is evaluated from two interpolants that agree to
+  rounding, so a root within rounding of a step end may be reported twice or not at all: documented on
+  `search`, not fixed; ADR 0033 is at its line cap and does not say it). The mutation run was stopped by
+  the lead at 252 of 312: 10 hung mutants took 65 % of its time at 1646 s each and the 60 left were all
+  in the run loop. Results so far (57 caught, 7 missed, 10 timeouts, 178 unviable) are in
+  `/home/davidyoung/claude-scratch/apsis-lead/mutants_T-0168_run1/`. Cause: no `[profile]`, so tests ran
+  unoptimised; fixed on `main` (6cc8479). Next: T-0167 rebases onto `main`, T-0168 rebases onto it and
+  runs `cargo xtask mutants` once, whole; explain or kill each survivor; then
   `cargo xtask merge T-0168`. Then commit and dispatch the third task, drafted at
   `/home/davidyoung/claude-scratch/apsis-lead/los/T-0169.toml` (check it against the merged code first):
   scenario key `line_of_sight` into `Scenario.pairs`, `DetectorKind::LineOfSight`, events `EVENTS_VERSION` 2
@@ -653,6 +660,9 @@ extended-precision reference on the pinned DE440 kernel.
   every source file that calls it, edited, and the model task owns those files.
 - One `cargo xtask mutants` run per task, after review and validation; after a later change, only
   `cargo xtask mutants <commit>`. T-0163 ran the whole branch four times.
+- Tests build at opt-level 2 (`[profile.dev]`, 6cc8479): unoptimised, the gate's test step took 548 s and a
+  hung mutant 1646 s; optimised, 18 s after a 42 s build, all tests unchanged. When a run is slow, measure
+  where the time goes before tuning its flags.
 
 ## Roadmap
 
