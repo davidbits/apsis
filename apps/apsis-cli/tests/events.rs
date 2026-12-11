@@ -255,16 +255,42 @@ fn snapshots_change_nothing_and_a_second_process_resumes_mid_burn_byte_identical
 
 #[test]
 #[ignore = "dataset: de440s"]
-fn a_line_of_sight_run_writes_the_other_spacecraft_by_name() -> anyhow::Result<()> {
-    let out = record("ev_crosslink", "csv");
-    run(Path::new(&format!("{SCENARIOS}/leo-crosslink.toml")), &out, &[])?;
-    let written = fs::read_to_string(events(&out))?;
+fn a_line_of_sight_run_writes_the_other_spacecraft_by_name_and_resumes_byte_identical()
+-> anyhow::Result<()> {
+    let crosslink = PathBuf::from(format!("{SCENARIOS}/leo-crosslink.toml"));
+    let (want, src) = (record("ev_cross_want", "csv"), record("ev_cross_src", "csv"));
+    run(&crosslink, &want, &[])?;
+    let written = fs::read_to_string(events(&want))?;
     let (head, body) = written.split_at(HEADER.len());
     assert_eq!(head, HEADER);
     let rows: Vec<Vec<_>> = body.lines().map(|l| l.split(',').collect()).collect();
     assert!(!rows.is_empty(), "the LEO passes behind the Earth");
     for r in rows {
         assert_eq!(r[1..4], ["relay", "leo", "crosslink"], "{r:?}");
+    }
+    let (relay, leo) = (["relay", "leo"].map(String::from), ["crosslink".to_string()]);
+    let first = trajectory::read_events_csv(fs::File::open(events(&want))?, &relay, &leo)?[0];
+    let start = scenario::load(&crosslink)?.plan.world.state().spacecraft[0].orbit.epoch;
+    let every = ((first.state.epoch - start).to_seconds().ceil() + 60.0).to_string();
+    run(&crosslink, &src, &["--snapshot-every", &every])?;
+    let snaps = files(parent(&src))
+        .into_keys()
+        .filter(|p| p.rsplit_once('.').is_some_and(|(_, e)| e == "snp"));
+    let k = |p: &String| p.rsplit('.').nth(1).and_then(|k| k.parse::<u32>().ok());
+    let snap = snaps.min_by_key(k).expect("a snapshot");
+    let out = record("ev_cross_out", "csv");
+    let to = out.with_file_name(Path::new(&snap).file_name().expect("name"));
+    fs::copy(&snap, &to)?;
+    for n in relay.iter().map(String::as_str) {
+        fs::copy(named(&src, n), named(&out, n))?;
+    }
+    fs::copy(events(&src), events(&out))?;
+    run(&crosslink, &out, &["--from", text(&to)])?;
+    for (got, wanted) in [(events(&out), events(&want))]
+        .into_iter()
+        .chain(relay.iter().map(|n| (named(&out, n), named(&want, n))))
+    {
+        assert!(fs::read(got)? == fs::read(wanted)?);
     }
     Ok(())
 }
