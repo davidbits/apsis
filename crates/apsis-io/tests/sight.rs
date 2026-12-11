@@ -20,7 +20,6 @@ fn replaced(from: &str, to: &str) -> String {
     TEXT.replacen(from, to, 1)
 }
 
-/// The file's detector with the given `name`, `between`, `body` and `margin_m` values, as TOML text.
 fn detector([name, between, body, margin]: [&str; 4]) -> String {
     let keys = format!("name = {name}, between = {between}, body = {body}, margin_m = {margin}");
     format!("{{ line_of_sight = {{ {keys} }} }}")
@@ -28,7 +27,6 @@ fn detector([name, between, body, margin]: [&str; 4]) -> String {
 
 const GOOD: [&str; 4] = ["\"crosslink\"", "[\"relay\", \"leo\"]", "399", "100000.0"];
 
-/// The file with its detector replaced by one with `GOOD`'s value at `place` swapped for `value`.
 fn with(place: usize, value: &str) -> String {
     let mut values = GOOD;
     values[place] = value;
