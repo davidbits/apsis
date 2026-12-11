@@ -2,6 +2,7 @@ title = "Reference tests for line of sight between spacecraft"
 agent = "test-author"
 owns = [
   "crates/apsis-sim/tests/sight.rs",
+  "crates/apsis-core/tests/sight.rs",
   "crates/apsis-sim/tests/data/sight.py",
   "crates/apsis-sim/tests/data/sight*.csv",
   "crates/apsis-sim/Cargo.toml",
@@ -24,7 +25,7 @@ owns = [
   "apps/apsis-cli/tests/events.rs",
   "apps/apsis-cli/tests/slice.rs",
 ]
-max_lines = 350
+max_lines = 370
 goal = """
 Write the reference tests for ADR 0033 (`docs/adr/0033-line-of-sight-between-spacecraft.md`: read all of
 it; ADR 0021 and ADR 0026 for how detectors and their CSPICE references are tested, and
@@ -72,6 +73,12 @@ after `detectors` on `Run::new` and `Run::resume`.
    g. `propagator::roots` on a function with known roots (a sine over several periods with `max_check`
       below half a period): every root to adjacent `f64`, with its direction; a touch without a sign
       change is no root.
+Lead decision after the model's first mutation run: tests a, b and g exercise `apsis-core` alone
+(`LineOfSight::value` and `new`, `Ephemeris::radii`, `propagator::roots`) and move, unchanged in what they
+assert, to a new `crates/apsis-core/tests/sight.rs`, loading the datasets as `crates/apsis-core/tests/
+eclipse.rs` does. Mutation testing runs only the tests of the crate a mutant is in, so from `apsis-sim`
+they caught none of `sight.rs`'s or `roots`' mutants (24 missed). Tests c to f stay. The limit is 370.
+
 Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0167/`, never `/tmp`. One cargo run at a time
 in the worktree. If `crates/apsis-sim` needs a dev-dependency already in `[workspace.dependencies]` to load
 the datasets, add it to its `Cargo.toml` and say so; a dependency not in the workspace is `BLOCKED`. If 350

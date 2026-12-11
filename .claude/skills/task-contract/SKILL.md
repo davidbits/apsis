@@ -39,4 +39,6 @@ accept = [
 - The test task owns no file under `src/`: its branch must build without the model, because `xtask` builds
   the workspace's libraries. When the model changes a signature, the stub also holds each source file that
   calls it, with the call edited, and the model task owns those files.
+- A test goes in the crate whose item it exercises: `cargo xtask mutants` runs only the tests of the crate
+  a mutant is in, so a test one crate up catches none of them.
 - The worker sees only this file and the repo. Anything you know that it needs goes in `goal`.

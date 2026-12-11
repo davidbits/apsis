@@ -28,7 +28,8 @@ The stub also holds four source files with their call sites edited and nothing e
 for `pairs` and build `StateEvent` with `other: None`. Make exactly those edits (five lines; `diff` the stub
 against the file) and change nothing else there: the scenario key and the events column are a later task.
 
-Make the tests of `crates/apsis-sim/tests/sight.rs` pass without changing them, and every existing test
+Make the tests of `crates/apsis-sim/tests/sight.rs` and `crates/apsis-core/tests/sight.rs` (tests a, b and
+g, moved there by T-0167 after your first mutation run so that `apsis-core`'s mutants meet them) pass without changing them, and every existing test
 untouched; if a test is wrong, report it, do not work around it. Samples and checkpoints must be
 bit-identical with and without pairs. Snapshot and events-file versions are not yours: nothing is bumped
 here (a later task adds the scenario key and the `other` column).
@@ -41,7 +42,7 @@ Report the largest difference from the reference epochs and the wall time of a 2
 the pair.
 """
 accept = [
-  "every test in crates/apsis-sim/tests/sight.rs passes, unmodified, data tests included",
+  "every test in crates/apsis-sim/tests/sight.rs and crates/apsis-core/tests/sight.rs passes, unmodified, data tests included",
   "the public API is exactly the stub's; every other test passes untouched",
   "samples and checkpoints are bit-identical with and without pairs (the test), and the report gives the largest epoch difference from the reference",
   "cargo xtask mutants prints its summary line with no missed mutant, or each survivor is explained; the hand probes each fail a named test",
