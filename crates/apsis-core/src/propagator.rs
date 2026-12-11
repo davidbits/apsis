@@ -15,6 +15,7 @@ use differential_equations::ode::{ODE, OrdinaryNumericalMethod as Ode};
 use hifitime::Unit;
 use nalgebra::{Vector3, Vector6};
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 
 /// Integration method; tolerances apply to every component of `[r; v]` in SI.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -257,8 +258,11 @@ impl<'a> Propagator<'a> {
     /// on the near side of the first such edge, at or before the last time [`Propagator::locate`] bisects to
     /// there, and counts once against `max_steps`; the next step takes the size the discarded one proposed.
     /// A step ending 1 us to 1 ms before an edge is retaken once to it, and a step whose start has one within
-    /// 1 us ahead starts the method afresh on its far side, so no stage samples the far side of a time edge.
-    /// A state edge is cut in time only: a stage's predicted state can still cross it (ADR 0028).
+    /// 1 us ahead starts the method afresh on its far side, so no stage samples the far side of a time edge
+    /// beyond 1 ms of the segment's start and end. A state edge is cut in time only: a stage's predicted
+    /// state can still cross it. What remains costs one step's b12 h |da|, up to 2e-8 m/s at 300 km: a state
+    /// edge in any step, an edge within 1 ms of the segment's start or end, and an edge after an aimed step
+    /// the method rejected (ADR 0028, 0034).
     #[expect(clippy::float_cmp, reason = "landing on dt and advancing t are bit-exact conditions")]
     pub fn step(&mut self) -> Res<bool> {
         let (from, mut stop, mut next, mut aimed) = (self.at, self.end, None, false);
@@ -272,10 +276,13 @@ impl<'a> Propagator<'a> {
             Some(c) => (c.t, c.y, self.method.init(&self.rhs, c.t, self.end, &c.y, c.h)?),
             None => (from.t, from.y, from.h),
         };
+        // Ends: a retaken step ends before the root it was cut to, so one found again is strictly earlier (a zero
+        // over an interval is cut at its start, `bisect`); `short` once (`aimed`); rejections end in underflow.
         loop {
             let last = (t + 1.01 * h - stop) * h.signum() > 0.0;
             let mut try_h = if last { stop - t } else { h };
-            // The crate ends at t + h, which may round past the near side it is cut to.
+            // The crate ends at t + h, which may round past the near side it is cut to: a few ulps of `stop`
+            // (none when |t| >= |stop| / 2, where stop - t is exact).
             while next.is_some() && last && (t + try_h - stop) * try_h > 0.0 {
                 try_h = if try_h > 0.0 { try_h.next_down() } else { try_h.next_up() };
             }
@@ -330,58 +337,49 @@ impl<'a> Propagator<'a> {
     /// The last near-side time and the first far-side time and state of the first edge that changes sign
     /// within `window` s after `at`, short of the segment's end, along y + v d (found) and then
     /// y + d dy/dt + [a; 0] d^2 / 2 (bisected to f64 resolution): the near side's a, so a gap d errs by about
-    /// |da/dt| d^2 / 2 in velocity, 5e-15 m/s in LEO at `CARRY`. A function of `at` alone, so a restore
-    /// carries as the run did.
+    /// |da/dt| d^2 / 2 in velocity, 4.4e-15 m/s in LEO at `CARRY` (|da/dt| = mu v / r^3 = 8.7e-3 m/s^3).
+    /// A function of `at` alone, so a restore carries as the run did.
     #[expect(clippy::float_cmp, reason = "adjacent f64 end the bisection")]
     fn carry(&self, window: f64) -> Option<(f64, Checkpoint)> {
-        let (s, at) = (self.rhs.segment, self.at);
+        let (s, at, dydt) = (self.rhs.segment, self.at, OnceCell::new());
         let w = window.copysign(self.end - at.t);
         if (self.end - at.t).abs() <= window {
             return None;
         }
         let mut probe = at.y;
         probe.fixed_rows_mut::<3>(0).axpy(w, &at.y.fixed_rows::<3>(3), 1.0);
-        let far = |g: &dyn EventFunction, t, y: &Vector6<f64>, near: f64| {
-            let v = g.value(&s, t, y);
-            v == 0.0 || v.signum() == -near.signum()
-        };
-        let crossing = |g: &&dyn EventFunction| {
-            let near = g.value(&s, at.t, &at.y);
-            near != 0.0 && !near.is_nan() && far(*g, at.t + w, &probe, near)
-        };
-        let crossed: Vec<_> = self
-            .rhs
-            .forces
-            .iter()
-            .flat_map(|f| f.edges())
-            .map(AsRef::as_ref)
-            .filter(crossing)
-            .collect();
-        crossed.first()?;
-        let mut dydt = Vector6::zeros();
-        self.rhs.diff(at.t, &at.y, &mut dydt);
         let taylor = |t: f64| {
+            let dydt: &Vector6<f64> = dydt.get_or_init(|| {
+                let mut dydt = Vector6::zeros();
+                self.rhs.diff(at.t, &at.y, &mut dydt);
+                dydt
+            });
             let (d, mut y) = (t - at.t, at.y + dydt * (t - at.t));
             y.fixed_rows_mut::<3>(0).axpy(0.5 * d * d, &dydt.fixed_rows::<3>(3), 1.0);
             y
         };
-        let first_far = |g: &&dyn EventFunction| {
+        let first_far = |g: &dyn EventFunction| {
             let near = g.value(&s, at.t, &at.y);
+            let far = |t, y: &Vector6<f64>| {
+                let v = g.value(&s, t, y);
+                v == 0.0 || v.signum() == -near.signum()
+            };
             let (mut lo, mut hi) = (at.t, at.t + w);
-            if !far(*g, hi, &taylor(hi), near) {
+            // Found along y + v d first, so the derivative is taken only when an edge crosses.
+            if near == 0.0 || near.is_nan() || !far(hi, &probe) || !far(hi, &taylor(hi)) {
                 return None;
             }
+            // Ends on adjacent f64.
             loop {
                 let mid = f64::midpoint(lo, hi);
                 if mid == lo || mid == hi {
                     return Some((lo, hi));
                 }
-                if far(*g, mid, &taylor(mid), near) { hi = mid } else { lo = mid }
+                if far(mid, &taylor(mid)) { hi = mid } else { lo = mid }
             }
         };
-        let (near, t) = crossed
-            .iter()
-            .filter_map(first_far)
+        let (near, t) = (self.rhs.forces.iter().flat_map(|f| f.edges()))
+            .filter_map(|g| first_far(g.as_ref()))
             .min_by(|a, b| (a.1 - at.t).abs().total_cmp(&(b.1 - at.t).abs()))?;
         Some((near, Checkpoint { t, y: taylor(t), h: at.h }))
     }
@@ -439,6 +437,7 @@ impl<'a> Propagator<'a> {
         if g1 == 0.0 && g.value(&s, before, &self.interpolate(before)?) != 0.0 {
             return Ok(Some((before, far_t)));
         }
+        // Ends on adjacent f64.
         loop {
             let mid = f64::midpoint(near_t, far_t);
             if mid == near_t || mid == far_t {
