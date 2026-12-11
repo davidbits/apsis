@@ -531,6 +531,11 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+- **Phase 3 is complete (2026-12-11).** Every roadmap item is ticked and the milestone runs in the gate
+  (`crates/apsis-io/tests/orekit_arc.rs`: five multi-day arcs against Orekit within 0.1 m and 1.2e-4 m/s).
+  No task is open and no later phase is started: the user's scope ended with Phase 3. Wait for the user
+  before turning Phase 4 items into contracts. What Phase 3 leaves open is in the bullets below (state
+  edges, the density scatter against Orekit, the per-step cost) and in "Next".
 - T-0167, T-0168 (merged, 177f9da): line of sight between spacecraft in the run (ADR 0033):
   `apsis_core::sight::LineOfSight`, `Ephemeris::radii`, `Propagator::roots`, `apsis_sim::run::PairDetector`,
   `StateEvent::other`, `pairs` on `Run::new` and `Run::resume`. 18 (leo_polar) and 28 (leo_geo) events equal
@@ -549,10 +554,16 @@ extended-precision reference on the pinned DE440 kernel.
   names no exception, the model needs axes only then), so a Moon pair loads without `earth_bpc`. Two
   review passes; the second found the untested resume path, digest and unknown `other` name, all now
   tested. `slice.rs` removes its stale file. Mutants: 32 tested, 0 missed.
-- Benchmarks: T-0170 (implementer), `tasks/T-0170.toml`: rows for radiation pressure, NRLMSISE-00 drag
-  and the full force set, and every row of `docs/benchmarks.md` re-measured in one run. Run no other
-  agent while it measures. It is the last item of Phase 3: after its merge tick the roadmap, record Phase
-  3 complete and report; start no later phase.
+- T-0170 (merged, d8a3e54): benchmark rows `dop853_1e-12_srp` (85.7 ms), `_drag_nrlmsise00` (118 ms) and
+  `_full` (20 x 20 field, Sun, Moon, radiation pressure, NRLMSISE-00 drag: 284 ms per 24 h, 3.04e5
+  simulated s per wall s); every row of `docs/benchmarks.md` re-measured in one run. Two runs of the same
+  code differed by up to 34 % in a row (the machine is a desktop in use and the runs go through the
+  background slice), so the table is rough. Against the commit of the old table (b92c04b) measured the
+  same day: `rk4_10s` is 38 to 44 % slower (771 us to 1.06 and 1.11 ms, spread 4.7 %), about 40 ns a step;
+  no other row is clearly slower. The propagator changes in between are the edges (T-0162, T-0163) and
+  `roots` (T-0168); the cause is not confirmed and not fixed: see Phase 4's performance item.
+- Tests build at opt-level 2 (6cc8479): the gate's test step takes 18 s (was 548 s), a whole mutation run
+  of 312 mutants 881 s, a hung mutant about 51 s (was 1646 s).
 - Decided after T-0163 (lead): state edges (heights, the antimeridian) keep their documented remainder, one
   step's b12 h |da| per crossing (2e-8 m/s at 300 km, millimetres over 6 h). A fix needs either sides passed
   to `ForceModel::accelerate` (the `nrlmsise00` crate picks its branch itself) or a stage error estimate the
@@ -728,7 +739,7 @@ checkpoint.
       T-0089). No UT1 in Phase 3. Reference: CSPICE frame transformations.
 - [x] Ground-station access windows (ADR 0026; T-0110 to T-0115). Ground tracks: by decision left
       to consumers through `transform` and `geodetic` (T-0089, tested against CSPICE). Line of sight between
-      spacecraft: deferred by ADR 0026 to its first consumer. Reference: CSPICE `gfposc`.
+      spacecraft (ADR 0033; T-0150, T-0167 to T-0169). Reference: CSPICE `gfposc` and `gfoclt`.
 - [x] Gravity: J2, then J3 and J4, then spherical harmonics of configurable degree and order, up to EGM2008
       (ADR 0025; T-0098 to T-0100, T-0105, T-0106, T-0108, T-0109 Orekit arc, T-0116 benchmarks).
       Reference: EGM reference cases; GMAT or Orekit.
@@ -748,6 +759,9 @@ checkpoint.
 **Milestone:** high-fidelity Earth-orbit propagation matches GMAT or Orekit over multi-day arcs within stated
 tolerance.
 
+Met (T-0109, T-0166): `crates/apsis-io/tests/orekit_arc.rs`, five three-day arcs against Orekit, each within
+0.1 m and 1.2e-4 m/s. Phase 3 is complete (2026-12-11).
+
 ### Phase 4 - Predictive engine
 
 - [ ] Independent branches forked from an immutable snapshot; shared read-only environment; the live simulation
@@ -763,6 +777,8 @@ tolerance.
 - [ ] CLI: `apsis predict` and `apsis monte-carlo`.
 - [ ] Performance: prediction latency, steps per second, memory per branch, Monte Carlo throughput, parallel
       scaling, error against reference; target 100x real time for a representative orbital scenario, then 1000x.
+      Start with the per-step cost Phase 3 added: `rk4_10s` went from 771 us to about 1.1 ms per 24 h (40 ns
+      a step) between b92c04b and d8a3e54; and measure on a machine with nothing else running.
 
 **Milestone:** hundreds of alternative mission futures run and compare faster than real time, reproducibly.
 
