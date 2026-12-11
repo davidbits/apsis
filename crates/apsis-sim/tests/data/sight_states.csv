@@ -1,0 +1,11 @@
+# Initial states of the spacecraft, ET 795700800.0, Earth-centred J2000, m and m/s, exact doubles; circular orbits of radius r km, inclination, RAAN and argument of latitude in degrees: leo (6878.0, 51.6, 0.0, 0.0); polar (7178.0, 97.8, 40.0, 100.0); geo (42164.1696, 0.0, 0.0, 60.0)
+# tools: spiceypy 8.4.0 (CSPICE CSPICE_N0067), numpy 2.5.5; command: python sight.py <workdir>
+# de440s.bsp sha256 c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2
+# earth BPC sha256 cc87ad1a495cf598800ba403763d350f087ac0b97da9fec603278a3864c6a53e
+# gm_de440.tpc sha256 924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140
+# pck00011.tpc sha256 3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1
+# naif0012.tls sha256 678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b
+spacecraft,x,y,z,vx,vy,vz
+leo,6878000.0,0.0,0.0,-0.0,4728.601724414744,5966.01058779139
+polar,-338164.5409930051,-1536117.8979276947,7003546.997549255,-5734.64821454459,-4582.689217284268,-1282.036889547596
+geo,21082084.800000004,36515242.003075555,0.0,-2662.7337339250907,1537.330038061949,0.0
