@@ -34,3 +34,5 @@ A test exists to fail when behaviour is wrong. Before keeping one, name the bug 
 - Deterministic: fixed seeds, no wall clock, no network, no dependence on test order.
 - Run `cargo xtask mutants` before reporting `DONE` on any task that adds logic. A missed mutant is a bug no
   test would catch: add the missing assertion, or say in your report why the mutant is equivalent.
+  Run it on the whole branch once, and report the commit it tested. After a later change, run
+  `cargo xtask mutants <that commit>`: it mutates only what changed since.

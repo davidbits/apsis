@@ -26,7 +26,10 @@ enum Cli {
     /// Verify the current task branch: scope, size, commit messages, clean tree, gate.
     Verify,
     /// Mutation-test the Rust code changed on the current task branch.
-    Mutants,
+    Mutants {
+        /// Mutate only what changed after this commit: the tip the last full run tested.
+        since: Option<String>,
+    },
     /// Rebase a task branch (and the test task it is stacked on) onto main, verify, fast-forward, clean up.
     Merge { id: String },
 }
@@ -38,7 +41,7 @@ fn main() -> Result<()> {
         Cli::Fetch => fetch::run(),
         Cli::Staged => task::staged(root),
         Cli::Verify => task::verify(root),
-        Cli::Mutants => task::mutants(root),
+        Cli::Mutants { since } => task::mutants(root, since.as_deref()),
         Cli::Merge { id } => task::merge(root, &id),
     }
 }

@@ -151,17 +151,21 @@ pub fn verify(dir: &Path) -> Result<()> {
     }
 }
 
-/// Mutates the Rust code this branch changed; fails if the tests miss a mutant.
-pub fn mutants(dir: &Path) -> Result<()> {
+/// Mutates the Rust code this branch changed, or changed after `since`; fails if the tests miss a mutant.
+pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
     let out = log_dir(dir);
     fs::create_dir_all(&out)?;
     let diff = out.join("branch.diff");
-    fs::write(&diff, git(dir, &["diff", "main...HEAD"])? + "\n")?;
+    let range = since.map_or_else(|| "main...HEAD".to_owned(), |rev| format!("{rev}..HEAD"));
+    fs::write(&diff, git(dir, &["diff", &range])? + "\n")?;
     let (diff, output) = (diff.to_string_lossy(), out.to_string_lossy());
     // Data tests are ignored tests fed by the environment (ADR 0007); without them their mutants look missed.
     let (data, all) = check::data_env();
     let data: Vec<&str> = data.iter().map(String::as_str).collect();
-    let mutants = ["cargo", "mutants", "--no-shuffle", "--in-diff", &diff, "--output", &output];
+    // A mutant that hangs a loop waits out the whole timeout: T-0163 spent 82 % of a run on 19 of them at the
+    // default 5 times the baseline, one mutant at a time.
+    let mutants = ["cargo", "mutants", "--no-shuffle", "--jobs", "4", "--timeout-multiplier", "3"];
+    let mutants = [&mutants[..], &["--in-diff", &diff, "--output", &output]].concat();
     let ignored: &[&str] =
         if all { &["--test-tool", "nextest", "--", "--run-ignored", "all"] } else { &[] };
     check::step(dir, "mutants", &[&["env"], &data[..], &mutants, ignored].concat())?;
