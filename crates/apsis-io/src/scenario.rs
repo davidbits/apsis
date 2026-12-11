@@ -13,7 +13,7 @@ use apsis_core::force::{ForceModel, PointMass, ThirdBody};
 use apsis_core::frame::{FrameId, Geodetic};
 use apsis_core::gravity::{GravityError, GravityField, Harmonics};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
-use apsis_core::propagator::{EventFunction, Integrator, Method, Propagator};
+use apsis_core::propagator::{Integrator, Method, Propagator};
 use apsis_core::radiation::{RadiationArea, SolarRadiation};
 use apsis_core::sight::LineOfSight;
 use apsis_core::space_weather::{SpaceWeather, SpaceWeatherError};
@@ -964,6 +964,10 @@ fn detectors(
                 let usable = d.body != 10 && Eclipse::new(Arc::clone(e), d.body, d.shadow).is_ok();
                 let why = "must have radii, not be the Sun, and be covered by the ephemeris";
                 check(usable && covered, key("body"), why)?;
+                for list in &mut lists {
+                    let function = Box::new(Eclipse::new(Arc::clone(e), d.body, d.shadow)?);
+                    list.push(Detector { id, function });
+                }
                 DetectorKind::Eclipse { body: d.body, shadow: d.shadow }
             }
             DetectorSpec::Access(_) => {
@@ -972,6 +976,10 @@ fn detectors(
                 let covered = |at| e.rotation(3000, at).is_ok() && e.state(399, frame, at).is_ok();
                 let why = "must cover the Earth's orientation and position";
                 check(covered(start) && covered(end), key("ephemeris"), why)?;
+                for list in &mut lists {
+                    let function = Box::new(Access::new(Arc::clone(e), station.1.clone()));
+                    list.push(Detector { id, function });
+                }
                 DetectorKind::Access(station.1.clone())
             }
             DetectorSpec::LineOfSight(l) => {
@@ -981,16 +989,6 @@ fn detectors(
                 DetectorKind::LineOfSight { between, body: l.body, margin: l.margin_m }
             }
         };
-        for list in &mut lists {
-            let function: Box<dyn EventFunction> = match kind.clone() {
-                DetectorKind::Eclipse { body, shadow } => {
-                    Box::new(Eclipse::new(Arc::clone(e), body, shadow)?)
-                }
-                DetectorKind::Access(station) => Box::new(Access::new(Arc::clone(e), station)),
-                DetectorKind::LineOfSight { .. } => break,
-            };
-            list.push(Detector { id, function });
-        }
         terms.push(DetectorTerm { name: name.clone(), kind });
     }
     Ok((lists, pairs, terms))
@@ -1005,7 +1003,8 @@ fn sight(
     key: &dyn Fn(&str) -> String,
 ) -> Res<([SpacecraftId; 2], LineOfSight)> {
     let covered = |at| e.rotation(3000, at).is_ok();
-    check(covered(start) && covered(end), key("ephemeris"), "must cover ITRF93")?;
+    let axes = e.radii(l.body).is_ok_and(|r| r != Vector3::repeat(r.x));
+    check(!axes || covered(start) && covered(end), key("ephemeris"), "must cover ITRF93")?;
     let id = |n: &String| {
         f.spacecraft.iter().zip(0..).find_map(|(s, i)| (s.name == *n).then_some(SpacecraftId(i)))
     };

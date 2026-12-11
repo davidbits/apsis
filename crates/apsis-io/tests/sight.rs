@@ -7,6 +7,7 @@ use apsis_core::{ephemeris::Ephemeris, sight::LineOfSight};
 use apsis_io::dataset::locate;
 use apsis_io::scenario::{DetectorKind, DetectorTerm, Format, Scenario, ScenarioError, parse};
 use apsis_sim::run::{PairDetector, Run, StateEvent};
+use apsis_sim::snapshot::{SnapshotError, read, write};
 use apsis_sim::world::SpacecraftId;
 use std::sync::Arc;
 
@@ -39,9 +40,11 @@ fn every_refusal_is_at_its_key_path() {
     let taken = detector(["\"crosslink\"", GOOD[1], "399", "0.0"]);
     let central = "central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }";
     let no_ephemeris = replaced("central_body = { naif_id = 399 }", central).replace(EPHEMERIS, "");
+    let moon = with(2, "301").replace(", \"earth_bpc\"", "");
     let cases = [
         (no_ephemeris, "ephemeris"),
         (replaced(", \"earth_bpc\"", ""), "ephemeris"),
+        (moon.replace("duration_s = 86400.0", "duration_s = 5.0e9"), "body"),
         (replaced("duration_s = 86400.0", "duration_s = 5.0e9"), "ephemeris"),
         (with(1, "[\"relay\"]"), "between"),
         (with(1, "[\"relay\", \"leo\", \"relay\"]"), "between"),
@@ -83,8 +86,8 @@ fn record(s: &Scenario, pairs: &[PairDetector]) -> Vec<StateEvent> {
 fn the_loaded_detector_reports_the_events_of_the_same_detector_built_by_hand() {
     let s = parse(TEXT, Format::Toml).expect("loads");
     let pair = [SpacecraftId(0), SpacecraftId(1)];
-    #[rustfmt::skip]
-    let kind = DetectorKind::LineOfSight { between: pair, body: 399, margin: 100_000.0 };
+    let (body, margin) = (399, 100_000.0);
+    let kind = DetectorKind::LineOfSight { between: pair, body, margin };
     assert_eq!(s.physics.detectors, [DetectorTerm { name: "crosslink".into(), kind }]);
     let path = |name| locate(name).expect("dataset cached: run `cargo xtask fetch`");
     let (spk, bpc) = (path("de440s"), path("earth_bpc"));
@@ -95,4 +98,24 @@ fn the_loaded_detector_reports_the_events_of_the_same_detector_built_by_hand() {
     assert_eq!(events, record(&s, &by_hand));
     assert!(events.len() >= 2, "{} events", events.len());
     assert!(events.iter().all(|e| (e.detector, e.other) == (0, Some(SpacecraftId(1)))));
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn a_moon_pair_loads_without_the_earth_axes() {
+    let moon = with(2, "301").replace(", \"earth_bpc\"", "");
+    assert!(parse(&moon, Format::Toml).is_ok());
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011, earth_bpc"]
+fn scenarios_that_differ_only_in_margin_refuse_each_others_checkpoint() {
+    let wider = replaced("margin_m = 100000.0", "margin_m = 100001.0");
+    let [a, b] = [TEXT, &wider].map(|t| parse(t, Format::Toml).expect("loads"));
+    let run = Run::new(a.plan.clone(), &a.forces, &a.detectors, &a.pairs).expect("run starts");
+    let mut bytes = vec![];
+    write(&mut bytes, &a.plan, &a.physics, &run.checkpoint()).expect("writes to memory");
+    assert!(read(&bytes[..], &a.plan, &a.physics).is_ok());
+    let got = read(&bytes[..], &b.plan, &b.physics).expect_err("another margin");
+    assert!(matches!(got, SnapshotError::PlanMismatch), "{got:?}");
 }
