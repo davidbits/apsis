@@ -3,10 +3,11 @@
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::frame::FrameId;
+use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{sight::LineOfSight, state::CartesianState as State};
 use apsis_sim::run::{PairDetector, Plan, Run, RunCheckpoint, RunError, StateEvent};
-use apsis_sim::schedule::Schedule;
+use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::Vector3;
@@ -138,6 +139,24 @@ fn leo_pairs_lose_and_regain_sight_at_the_gfoclt_epochs_with_the_firsts_state() 
             assert_eq!(g.state.frame, FrameId::EARTH_J2000);
             assert!((g.state.position - at).norm() < POSITION_TOL, "{case} at {t}: {g:?}");
         }
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_zero_maneuver_on_either_spacecraft_moves_no_leo_polar_event() {
+    let e = ephemeris();
+    let mu = e.gm(399).expect("GM");
+    let mut p = plan(&earth_pair("polar"), 24 * Unit::Hour);
+    // 5000.5 s after the start is no sample (60 s) and before the first event (17063.9 s): the maneuvered
+    // track's segment starts there, 5000.5 s after the other's.
+    let epoch = p.world.state().spacecraft[0].orbit.epoch + 5000.5 * Unit::Second;
+    let maneuver = ImpulsiveManeuver { epoch, delta_v: Vector3::zeros(), axes: Axes::Inertial };
+    let want: Vec<_> = reference("leo_polar").iter().map(|w| (w.0, w.1)).collect();
+    for id in [0, 1] {
+        p.schedule = Schedule::new(vec![Event::Maneuver(SpacecraftId(id), maneuver)]);
+        let got = events(drive(&p, mu, &[pair(&e, 399, [0, 1])], None));
+        assert_events(&got, p.world.state().spacecraft[0].orbit.epoch, &want);
     }
 }
 

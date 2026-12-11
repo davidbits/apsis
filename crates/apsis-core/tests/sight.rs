@@ -119,6 +119,20 @@ fn states_centred_on_the_earth_give_the_value_of_the_same_geometry_centred_on_th
 }
 
 #[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_window_a_little_longer_than_max_check_is_found_whole_at_that_spacing() {
+    let c = LineOfSight::new(ephemeris(), 399, MARGIN).expect("radii known").max_check();
+    // Negative on (4.2 c, 5.3 c) and positive at the ends of every part of 10 c: a single part would see an even
+    // number of crossings. The roots are exact to the bisection's adjacent f64; 1e-12 covers the product's rounding.
+    let (a, b) = (4.2 * c, 5.3 * c);
+    let found = roots(0.0, 10.0 * c, c, |t| Ok((t - a) * (t - b))).expect("finite");
+    assert_eq!(found.iter().map(|r| r.1).collect::<Vec<_>>(), [false, true]);
+    for ((t, _), want) in found.iter().zip([a, b]) {
+        approx::assert_relative_eq!(*t, want, max_relative = 1e-12);
+    }
+}
+
+#[test]
 fn a_root_at_the_shared_end_of_two_intervals_belongs_to_the_first_only() {
     // `Propagator::locate`: a zero at a part's end is its root, and a part with a zero at its start has none.
     for sign in [1.0, -1.0] {
