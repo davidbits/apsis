@@ -564,6 +564,19 @@ mod tests {
     }
 
     #[test]
+    fn a_step_ending_half_a_millisecond_before_an_edge_is_retaken_to_its_near_side() {
+        let f: Vec<Box<dyn ForceModel>> =
+            vec![Box::new(Jitter(vec![Box::new(OfT(|t| t.abs() - 10.0005))]))];
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
+        for sign in [1.0, -1.0] {
+            // RK4's first step ends at 10 s; the next would start inside the margin and step through the edge.
+            let mut p = Propagator::new(&leo(), 1.0, None, &f, &i, sign * 30.0).unwrap();
+            assert!(!p.step().unwrap());
+            assert_eq!(p.checkpoint().t, sign * 10.0005_f64.next_down(), "sign {sign}");
+        }
+    }
+
+    #[test]
     fn only_a_step_ending_strictly_within_one_percent_of_dt_goes_to_dt() {
         let i = Integrator { method: Method::Rk4 { step: 100.0 }, max_steps: 1 };
         // A budget of one step succeeds only if the first step goes to dt. At 1.01 h exactly it does not.
