@@ -7,7 +7,7 @@ owns = [
   "docs/adr/0028-*.md",
   "docs/adr/0034-*.md",
 ]
-max_lines = 290
+max_lines = 310
 tests = "T-0162"
 goal = """
 Implement ADR 0034 (`docs/adr/0034-nrlmsise00-jumps-as-edges.md`: read all of it; ADR 0028 and
@@ -78,6 +78,13 @@ Lead decisions after validation (INVALID; `/home/davidyoung/claude-scratch/apsis
 3. Edges between 1 us and 1 ms ahead of a step's start are neither carried nor cut (finding 3): close the
    window if it is a small change (the margin after a restart need be no wider than the carry), else state
    it in the ADR with its measured cost.
+
+Lead decisions after the second review and validation (model and fixes confirmed; wording INVALID):
+4. No further change to behaviour. The windows that remain are stated, not closed, in ADR 0028 and the
+   `step` doc, each with what it costs (one step's b12 h |da|): a time edge within 1 ms of a segment's start
+   or end; a state edge after an aimed step the method rejected (2 of 12 crossings at 1e-15). `restore`
+   keeps `carry(CARRY)` so that a restored run takes the uninterrupted run's steps bit for bit.
+5. Every loop in `step`, `carry` and `bisect` says in one line why it ends.
 """
 accept = [
   "every test in drag_edges.rs, edges.rs and snapshot.rs passes, unmodified, data tests included",
