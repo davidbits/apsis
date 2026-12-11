@@ -89,9 +89,10 @@ fn lint_against_stub(dir: &Path, model: &str) -> Result<()> {
     Ok(())
 }
 
-/// Sums the Rust lines added by a `git diff --numstat` selection.
+/// Sums the Rust lines added by a `git diff --numstat` selection; a stub under `tasks/` is a copy, not counted.
 fn added_rust_lines(dir: &Path, selection: &[&str]) -> Result<usize> {
-    let numstat = git(dir, &[&["diff", "--numstat"], selection, &["--", "*.rs"]].concat())?;
+    let paths = ["--", "*.rs", ":(exclude)tasks/"];
+    let numstat = git(dir, &[&["diff", "--numstat"], selection, &paths[..]].concat())?;
     Ok(numstat.lines().filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok()).sum())
 }
 
