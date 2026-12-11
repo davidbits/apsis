@@ -465,7 +465,7 @@ mod tests {
         };
         let forces: Vec<Vec<Box<dyn ForceModel>>> =
             (0..2).map(|_| vec![Box::new(PointMass { mu: 3.986e14 }) as _]).collect();
-        assert_eq!(Run::new(plan(0), &forces, &[]).err(), Some(RunError::InvalidPlan));
-        assert!(Run::new(plan(1), &forces, &[]).is_ok());
+        assert_eq!(Run::new(plan(0), &forces, &[], &[]).err(), Some(RunError::InvalidPlan));
+        assert!(Run::new(plan(1), &forces, &[], &[]).is_ok());
     }
 }

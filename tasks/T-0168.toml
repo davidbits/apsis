@@ -6,8 +6,12 @@ owns = [
   "crates/apsis-core/src/ephemeris.rs",
   "crates/apsis-core/src/propagator.rs",
   "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/src/trajectory.rs",
+  "apps/apsis-cli/src/lib.rs",
 ]
-max_lines = 280
+max_lines = 290
 tests = "T-0167"
 goal = """
 Implement ADR 0033 (`docs/adr/0033-line-of-sight-between-spacecraft.md`: read all of it; ADR 0021 for the
@@ -18,6 +22,11 @@ search `Propagator::locate` does, factored out so both use it bit for bit), and 
 run.rs` `PairDetector`, `StateEvent::other`, and `pairs` on `Run::new` and `Run::resume` with
 `Run::advance` stepping the track whose step ends earliest when there are pairs, as the ADR's Where and
 Determinism paragraphs say. Without pairs `advance` must do exactly what it does today.
+
+The stub also holds four source files with their call sites edited and nothing else: `crates/apsis-io/src/
+{scenario,trajectory}.rs`, `crates/apsis-sim/src/snapshot.rs` and `apps/apsis-cli/src/lib.rs` pass `&[]`
+for `pairs` and build `StateEvent` with `other: None`. Make exactly those edits (five lines; `diff` the stub
+against the file) and change nothing else there: the scenario key and the events column are a later task.
 
 Make the tests of `crates/apsis-sim/tests/sight.rs` pass without changing them, and every existing test
 untouched; if a test is wrong, report it, do not work around it. Samples and checkpoints must be
