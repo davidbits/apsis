@@ -68,7 +68,12 @@ impl LineOfSight {
             None => Matrix3::identity(),
         };
         let q = |s: &CartesianState| {
-            let r = self.ephemeris.transform(s, centred)?.position;
+            // Already body-centred J2000 is the common case: skip the lookup.
+            let r = if s.frame == centred {
+                s.position
+            } else {
+                self.ephemeris.transform(s, centred)?.position
+            };
             Ok(self.scale.component_mul(&(rotation * r)))
         };
         Ok([q(s[0])?, q(s[1])?])
