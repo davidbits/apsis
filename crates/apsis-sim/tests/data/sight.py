@@ -63,7 +63,7 @@ def gm_earth_km3():
 
 def initial(name, mu):
     """Earth-centred J2000 state, km and km/s, of the circular orbit of SC[name]."""
-    _, r, inc, raan, u = (SC[name][0],) + SC[name][1:]
+    _, r, inc, raan, u = SC[name]
     i, o, u = np.radians([inc, raan, u])
     x = np.array([np.cos(o) * np.cos(u) - np.sin(o) * np.sin(u) * np.cos(i),
                   np.sin(o) * np.cos(u) + np.cos(o) * np.sin(u) * np.cos(i), np.sin(u) * np.sin(i)])
