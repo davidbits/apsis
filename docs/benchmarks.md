@@ -14,19 +14,19 @@ i = 51.6 deg, Earth-centred J2000, mu = 3.986004418e14 m^3/s^2 (the `dop853_1e-1
 
 | Case | Force models | Method and tolerances | Median wall time | Simulated s per wall s |
 |---|---|---|---|---|
-| `kepler` | two-body | universal-variable Kepler, one call | 113 ns | 7.63e+11 |
-| `rk4_10s` | point mass | RK4, fixed step 10 s | 1.06 ms | 8.13e+07 |
-| `dopri5_1e-12` | point mass | Dormand-Prince 5(4), rtol = atol = 1e-12 | 1.9 ms | 4.54e+07 |
-| `dop853_1e-12` | point mass | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 465 us | 1.86e+08 |
-| `dop853_1e-12_sun_moon` | point mass, Sun (10), Moon (301) third bodies | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 24.7 ms | 3.5e+06 |
-| `dop853_1e-12_field_8` | point mass, 8 x 8 EGM2008 field | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 15.4 ms | 5.62e+06 |
-| `dop853_1e-12_field_20` | point mass, 20 x 20 EGM2008 field | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 21.9 ms | 3.95e+06 |
-| `dop853_1e-12_field_70` | point mass, 70 x 70 EGM2008 field | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 99.2 ms | 8.71e+05 |
-| `dop853_1e-12_field_20_sun_moon` | point mass, 20 x 20 field, Sun (10), Moon (301) third bodies | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 43.8 ms | 1.97e+06 |
-| `dop853_1e-12_access` | point mass, one access event function (45 N, 7.5 E, 300 m, mask 5 deg) located every step | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 3.73 ms | 2.32e+07 |
-| `dop853_1e-12_srp` | point mass, cannonball radiation pressure with the eclipse factor (Cr 1.3, 10 m^2, 1000 kg) | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 85.7 ms | 1.01e+06 |
-| `dop853_1e-12_drag_nrlmsise00` | point mass, drag with NRLMSISE-00 fed by the space-weather record, its density edges cut (Cd 2.2, 10 m^2, 1000 kg) | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 118 ms | 7.32e+05 |
-| `dop853_1e-12_full` | point mass, 20 x 20 field, Sun (10), Moon (301) third bodies, radiation pressure, NRLMSISE-00 drag | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 284 ms | 3.04e+05 |
+| `kepler` | two-body | universal-variable Kepler, one call | 113 ns | 7.63e11 |
+| `rk4_10s` | point mass | RK4, fixed step 10 s | 1.06 ms | 8.13e7 |
+| `dopri5_1e-12` | point mass | Dormand-Prince 5(4), rtol = atol = 1e-12 | 1.9 ms | 4.54e7 |
+| `dop853_1e-12` | point mass | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 465 us | 1.86e8 |
+| `dop853_1e-12_sun_moon` | point mass, Sun (10), Moon (301) third bodies | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 24.7 ms | 3.5e6 |
+| `dop853_1e-12_field_8` | point mass, 8 x 8 EGM2008 field | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 15.4 ms | 5.62e6 |
+| `dop853_1e-12_field_20` | point mass, 20 x 20 EGM2008 field | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 21.9 ms | 3.95e6 |
+| `dop853_1e-12_field_70` | point mass, 70 x 70 EGM2008 field | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 99.2 ms | 8.71e5 |
+| `dop853_1e-12_field_20_sun_moon` | point mass, 20 x 20 field, Sun (10), Moon (301) third bodies | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 43.8 ms | 1.97e6 |
+| `dop853_1e-12_access` | point mass, one access event function (45 N, 7.5 E, 300 m, mask 5 deg) located every step | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 3.73 ms | 2.32e7 |
+| `dop853_1e-12_srp` | point mass, cannonball radiation pressure with the eclipse factor (Cr 1.3, 10 m^2, 1000 kg) | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 85.7 ms | 1.01e6 |
+| `dop853_1e-12_drag_nrlmsise00` | point mass, drag with NRLMSISE-00 fed by the space-weather record, its density edges cut (Cd 2.2, 10 m^2, 1000 kg) | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 118 ms | 7.32e5 |
+| `dop853_1e-12_full` | point mass, 20 x 20 field, Sun (10), Moon (301) third bodies, radiation pressure, NRLMSISE-00 drag | Dormand-Prince 8(5,3), rtol = atol = 1e-12 | 284 ms | 3.04e5 |
 
 The bench profile is cargo's `bench` (release, opt-level 3), the tests run at the dev profile's opt-level 2. The three force rows start at ET 0, which the space-weather record covers.
 

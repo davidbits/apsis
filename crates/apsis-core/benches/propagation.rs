@@ -140,7 +140,7 @@ fn field_and_access(
         });
     } else {
         eprintln!(
-            "skipping the field and access cases: APSIS_DATASET_{{DE440S,GM_DE440,PCK00011,EARTH_BPC,EGM2008}} must be set"
+            "skipping the field, access, _srp, _drag_nrlmsise00 and _full cases: APSIS_DATASET_{{DE440S,GM_DE440,PCK00011,EARTH_BPC,EGM2008}} must be set"
         );
     }
 }
@@ -176,7 +176,9 @@ fn spacecraft(
         cases.push(("dop853_1e-12_drag_nrlmsise00", vec![earth(), drag()]));
         cases.push(("dop853_1e-12_full", full));
     } else {
-        eprintln!("skipping the drag and full cases: APSIS_DATASET_SPACE_WEATHER must be set");
+        eprintln!(
+            "skipping the _drag_nrlmsise00 and _full cases: APSIS_DATASET_SPACE_WEATHER must be set"
+        );
     }
     for (name, forces) in &cases {
         group.bench_function(*name, |b| {
