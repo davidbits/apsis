@@ -25,7 +25,7 @@ fn event(et_ns: i64, spacecraft: u32, detector: u32, rising: bool, v: [f64; 6]) 
         position: Vector3::new(v[0], v[1], v[2]),
         velocity: Vector3::new(v[3], v[4], v[5]),
     };
-    StateEvent { spacecraft: SpacecraftId(spacecraft), detector, rising, state }
+    StateEvent { spacecraft: SpacecraftId(spacecraft), detector, rising, state, other: None }
 }
 
 fn fixture() -> Vec<StateEvent> {

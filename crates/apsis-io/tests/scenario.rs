@@ -182,7 +182,7 @@ fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
     let hand_forces = vec![vec![Box::new(PointMass { mu: MU }) as Box<dyn ForceModel>]];
     // 400 samples reach past the burn, which sample 360 (6 h) already holds.
     let first = |plan, forces: &[Vec<Box<dyn ForceModel>>]| {
-        let mut run = Run::new(plan, forces, &[]).expect("run starts");
+        let mut run = Run::new(plan, forces, &[], &[]).expect("run starts");
         (0..400).map(|_| run.next_sample().unwrap().unwrap().clone()).collect::<Vec<_>>()
     };
     assert_eq!(first(s.plan.clone(), &s.forces), first(by_hand, &hand_forces));
@@ -283,7 +283,7 @@ fn geo_pair_toml_and_json_load_to_equal_plans_with_the_ephemeris_gm() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/geo-pair.json");
     assert_same_plan(&load(&path).unwrap(), &toml);
     for s in [toml, json] {
-        assert!(Run::new(s.plan.clone(), &s.forces, &[]).is_ok());
+        assert!(Run::new(s.plan.clone(), &s.forces, &[], &[]).is_ok());
     }
 }
 

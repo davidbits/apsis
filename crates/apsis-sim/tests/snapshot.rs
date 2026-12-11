@@ -73,7 +73,7 @@ fn drain(mut run: Run) -> Vec<String> {
 
 fn checkpoints() -> Vec<RunCheckpoint> {
     let f = forces();
-    let mut run = Run::new(base(), &f, &[]).expect("valid plan");
+    let mut run = Run::new(base(), &f, &[], &[]).expect("valid plan");
     let mut all = vec![run.checkpoint()];
     while run.next_sample().expect("propagates").is_some() {
         all.push(run.checkpoint());
@@ -110,11 +110,11 @@ fn with_version(bytes: &[u8], v: u16) -> Vec<u8> {
 #[test]
 fn restore_after_every_sample_is_bit_identical_to_the_uninterrupted_run() {
     let f = forces();
-    let want = drain(Run::new(base(), &f, &[]).expect("valid plan"));
+    let want = drain(Run::new(base(), &f, &[], &[]).expect("valid plan"));
     for (k, cp) in checkpoints().into_iter().enumerate() {
         let back = read(&snapshot(&cp)[..], &base(), &mus()).expect("own snapshot reads");
         assert_eq!(back, cp, "checkpoint {k}");
-        let rest = drain(Run::resume(base(), &f, &[], back).expect("valid checkpoint"));
+        let rest = drain(Run::resume(base(), &f, &[], &[], back).expect("valid checkpoint"));
         assert_eq!(rest, want[k..], "resumed from {k}");
     }
 }
@@ -194,7 +194,7 @@ fn propellant_bits(mut run: Run) -> Vec<u64> {
 #[test]
 fn resume_from_three_samples_in_the_burn_gives_the_same_propellant_in_memory_and_from_a_file() {
     let f = forces();
-    let want = propellant_bits(Run::new(base(), &f, &[]).expect("valid plan"));
+    let want = propellant_bits(Run::new(base(), &f, &[], &[]).expect("valid plan"));
     let all = checkpoints();
     // Checkpoint k follows sample k - 1: samples 11, 13 and 15 (660 s, 780 s, 900 s) are inside the burn.
     for k in [12, 14, 16] {
@@ -204,7 +204,7 @@ fn resume_from_three_samples_in_the_burn_gives_the_same_propellant_in_memory_and
         let from_file = read(&snapshot(&cp)[..], &base(), &mus()).expect("own snapshot reads");
         for from in [cp, from_file] {
             let rest =
-                propellant_bits(Run::resume(base(), &f, &[], from).expect("valid checkpoint"));
+                propellant_bits(Run::resume(base(), &f, &[], &[], from).expect("valid checkpoint"));
             assert_eq!(rest, want[k..], "resumed at {k}");
         }
     }

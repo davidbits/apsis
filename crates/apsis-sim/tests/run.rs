@@ -131,7 +131,7 @@ fn drain(mut run: Run) -> (Vec<WorldState>, World) {
 
 fn run_world(plan: Plan) -> (Vec<WorldState>, World) {
     let n = plan.world.state().spacecraft.len();
-    drain(Run::new(plan, &forces(n), &[]).expect("valid plan"))
+    drain(Run::new(plan, &forces(n), &[], &[]).expect("valid plan"))
 }
 
 fn track(samples: &[WorldState], i: usize) -> Vec<State> {
@@ -252,7 +252,7 @@ fn assert_resumes_identically(p: &Plan) {
     let f = forces(n);
     let (samples, last) = run_world(p.clone());
     assert_eq!(bits(&run_world(p.clone()).0, 0..n), bits(&samples, 0..n), "a fresh run differs");
-    let mut run = Run::new(p.clone(), &f, &[]).expect("valid plan");
+    let mut run = Run::new(p.clone(), &f, &[], &[]).expect("valid plan");
     let mut at = vec![run.checkpoint()];
     while let Some(s) = run.next_sample().expect("propagates").cloned() {
         at.push(run.checkpoint());
@@ -262,7 +262,8 @@ fn assert_resumes_identically(p: &Plan) {
     for (k, cp) in at.into_iter().enumerate() {
         let copy = cp.clone();
         assert_eq!((&copy, copy.spacecraft.len()), (&cp, f.len()), "clone {k}");
-        let (rest, end) = drain(Run::resume(p.clone(), &f, &[], cp).expect("valid checkpoint"));
+        let (rest, end) =
+            drain(Run::resume(p.clone(), &f, &[], &[], cp).expect("valid checkpoint"));
         let (got, want) = (with_end(&rest, &end), with_end(&samples[k..], &last));
         assert_eq!(bits(&got, 0..n), bits(&want, 0..n), "{k}");
     }
@@ -352,7 +353,7 @@ fn a_burn_on_another_spacecraft_at_the_same_epoch_leaves_spacecraft_2_unchanged(
 fn world_is_the_plans_before_a_sample_then_that_sample_and_finish_keeps_configuration_and_propellant()
  {
     let (p, f) = (prototype(secs(600), &burns()), forces(3));
-    let mut run = Run::new(p.clone(), &f, &[]).expect("valid plan");
+    let mut run = Run::new(p.clone(), &f, &[], &[]).expect("valid plan");
     assert_eq!(run.world().state(), p.world.state());
     // Sample 0 is at the start epoch, so it is the plan's state; sample 1 is not.
     let zero = run.next_sample().expect("propagates").cloned();
@@ -387,11 +388,11 @@ fn invalid_plans_are_rejected() {
         (world_plan(&three(), secs(60), day, &[]), 4),
     ];
     let mut errors: Vec<_> =
-        cases.into_iter().map(|(p, n)| Run::new(p, &forces(n), &[]).err()).collect();
+        cases.into_iter().map(|(p, n)| Run::new(p, &forces(n), &[], &[]).err()).collect();
     let (p, f) = (prototype(secs(60), &[]), forces(3));
-    let mut cp = Run::new(p.clone(), &f, &[]).expect("valid plan").checkpoint();
+    let mut cp = Run::new(p.clone(), &f, &[], &[]).expect("valid plan").checkpoint();
     cp.spacecraft.pop();
-    errors.push(Run::resume(p, &f, &[], cp).err());
+    errors.push(Run::resume(p, &f, &[], &[], cp).err());
     for (k, e) in errors.into_iter().enumerate() {
         assert_eq!(e, Some(RunError::InvalidPlan), "case {k}");
     }
@@ -415,7 +416,7 @@ fn zero_step_is_a_propagation_error() {
     let mut p = plan(secs(60), secs(120), &[]);
     p.world = world(&[initial()], Method::Rk4 { step: 0.0 });
     assert!(matches!(
-        Run::new(p, &forces(1), &[]).and_then(Run::finish),
+        Run::new(p, &forces(1), &[], &[]).and_then(Run::finish),
         Err(RunError::Propagation(_))
     ));
 }

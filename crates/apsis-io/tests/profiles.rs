@@ -83,7 +83,7 @@ fn refused_at(text: &str, key: &str) {
 }
 
 fn samples(s: &Scenario) -> Vec<WorldState> {
-    let mut run = Run::new(s.plan.clone(), &s.forces, &s.detectors).expect("run starts");
+    let mut run = Run::new(s.plan.clone(), &s.forces, &s.detectors, &[]).expect("run starts");
     let mut out = vec![];
     while let Some(world) = run.next_sample().expect("steps") {
         out.push(world.clone());
@@ -93,7 +93,7 @@ fn samples(s: &Scenario) -> Vec<WorldState> {
 
 /// The snapshot's digest of the plan and physics.
 fn digest(s: &Scenario) -> Vec<u8> {
-    let run = Run::new(s.plan.clone(), &s.forces, &s.detectors).expect("run starts");
+    let run = Run::new(s.plan.clone(), &s.forces, &s.detectors, &[]).expect("run starts");
     let mut bytes = vec![];
     snapshot::write(&mut bytes, &s.plan, &s.physics, &run.checkpoint()).expect("writes");
     bytes[10..42].to_vec()

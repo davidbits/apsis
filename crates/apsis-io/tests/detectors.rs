@@ -156,7 +156,7 @@ fn the_digest_text_differs_for_a_name_body_shadow_or_order_change() {
 }
 
 fn record(s: &Scenario, detectors: &[Vec<Detector>]) -> (Vec<WorldState>, Vec<StateEvent>) {
-    let mut run = Run::new(s.plan.clone(), &s.forces, detectors).expect("run starts");
+    let mut run = Run::new(s.plan.clone(), &s.forces, detectors, &[]).expect("run starts");
     let (mut samples, mut events) = (vec![], vec![]);
     loop {
         let next = run.next_sample().expect("steps").cloned();

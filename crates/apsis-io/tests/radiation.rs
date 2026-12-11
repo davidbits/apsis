@@ -106,7 +106,7 @@ fn srp(e: &Arc<Ephemeris>, area: RadiationArea) -> Box<dyn ForceModel> {
 }
 
 fn samples(plan: &Plan, forces: &[Vec<Box<dyn ForceModel>>]) -> Vec<WorldState> {
-    let mut run = Run::new(plan.clone(), forces, &[]).expect("run starts");
+    let mut run = Run::new(plan.clone(), forces, &[], &[]).expect("run starts");
     std::iter::from_fn(|| run.next_sample().expect("steps").cloned()).collect()
 }
 

@@ -77,7 +77,7 @@ fn apsis(edits: &[(&str, &str)]) -> Vec<[f64; 7]> {
         text = text.replace(from, to);
     }
     let s = parse(&text, Format::Toml).expect("scenario parses");
-    let mut run = Run::new(s.plan.clone(), &s.forces, &[]).expect("run starts");
+    let mut run = Run::new(s.plan.clone(), &s.forces, &[], &[]).expect("run starts");
     let mut rows = vec![];
     while let Some(w) = run.next_sample().expect("steps") {
         let o = &w.spacecraft[0].orbit;

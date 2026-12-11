@@ -220,7 +220,7 @@ fn adr_0030s_two_stations_parse_in_both_formats_to_equal_physics_and_the_expecte
 }
 
 fn record(s: &Scenario, detectors: &[Vec<Detector>]) -> Vec<StateEvent> {
-    let mut run = Run::new(s.plan.clone(), &s.forces, detectors).expect("run starts");
+    let mut run = Run::new(s.plan.clone(), &s.forces, detectors, &[]).expect("run starts");
     let mut events = vec![];
     while run.next_sample().expect("steps").is_some() {
         events.extend_from_slice(run.events());

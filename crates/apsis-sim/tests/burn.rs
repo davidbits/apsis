@@ -87,7 +87,8 @@ fn drain(mut run: Run) -> Vec<WorldState> {
 
 fn run_one(events: Vec<Event>, end: f64, prop: f64) -> Vec<WorldState> {
     drain(
-        Run::new(plan(&[orbit(LEO)], DRY, prop, end, events), &forces(1), &[]).expect("valid plan"),
+        Run::new(plan(&[orbit(LEO)], DRY, prop, end, events), &forces(1), &[], &[])
+            .expect("valid plan"),
     )
 }
 
@@ -136,7 +137,7 @@ fn chain(b: &FiniteBurn, impulse: Option<Impulse>, to: Epoch) -> (State, f64) {
 fn checked(events: Vec<Event>, end: f64, samples: usize) -> (Option<Epoch>, SpacecraftState) {
     let f = forces(1);
     let mut run =
-        Run::new(plan(&[orbit(LEO)], DRY, PROP, end, events), &f, &[]).expect("valid plan");
+        Run::new(plan(&[orbit(LEO)], DRY, PROP, end, events), &f, &[], &[]).expect("valid plan");
     (0..samples).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
     let stop = run.checkpoint().spacecraft[0].burn_stop;
     (stop, run.finish().expect("propagates").state().spacecraft[0])
@@ -214,15 +215,15 @@ fn a_burn_starting_on_a_sample_epoch_is_not_in_that_sample() {
 fn a_spacecraft_without_the_burn_is_alone_and_resume_after_every_sample_is_bit_identical() {
     let p = plan(&[orbit(LEO), orbit(26.56e6)], DRY, PROP, 1500.0, burn_and_impulse().0);
     let (f, alone) = (forces(2), plan(&[orbit(26.56e6)], DRY, PROP, 1500.0, vec![]));
-    let want = drain(Run::new(p.clone(), &f, &[]).expect("valid"));
-    assert_eq!(bits(&want, 1), bits(&drain(Run::new(alone, &f[..1], &[]).expect("valid")), 0));
-    let mut run = Run::new(p.clone(), &f, &[]).expect("valid");
+    let want = drain(Run::new(p.clone(), &f, &[], &[]).expect("valid"));
+    assert_eq!(bits(&want, 1), bits(&drain(Run::new(alone, &f[..1], &[], &[]).expect("valid")), 0));
+    let mut run = Run::new(p.clone(), &f, &[], &[]).expect("valid");
     let mut checkpoints = vec![run.checkpoint()];
     while run.next_sample().expect("propagates").is_some() {
         checkpoints.push(run.checkpoint());
     }
     for (k, cp) in checkpoints.into_iter().enumerate() {
-        let rest = drain(Run::resume(p.clone(), &f, &[], cp).expect("valid checkpoint"));
+        let rest = drain(Run::resume(p.clone(), &f, &[], &[], cp).expect("valid checkpoint"));
         for i in 0..2 {
             assert_eq!(bits(&rest, i), bits(&want[k..], i), "sample {k} of spacecraft {i}");
         }
@@ -242,7 +243,7 @@ fn overlapping_burns_on_one_spacecraft_and_a_massless_burner_are_invalid_plans()
     ];
     for (k, (dry, events, invalid)) in cases.into_iter().enumerate() {
         let err =
-            Run::new(plan(&[orbit(LEO); 2], dry, PROP, 3000.0, events), &forces(2), &[]).err();
+            Run::new(plan(&[orbit(LEO); 2], dry, PROP, 3000.0, events), &forces(2), &[], &[]).err();
         assert_eq!(err, invalid.then_some(RunError::InvalidPlan), "case {k}");
     }
 }
@@ -290,7 +291,8 @@ fn an_impulse_inside_a_burn_leaves_the_propellant_on_one_line_and_the_checkpoint
     let run = run_one(events.clone(), 1500.0, PROP);
     run[11..=15].iter().for_each(|w| assert_on_line(w, &b, (PROP, mdot())));
     let f = forces(1);
-    let mut run = Run::new(plan(&[orbit(LEO)], DRY, PROP, 1500.0, events), &f, &[]).expect("valid");
+    let mut run =
+        Run::new(plan(&[orbit(LEO)], DRY, PROP, 1500.0, events), &f, &[], &[]).expect("valid");
     (0..14).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
     // After sample 13 (780 s) the segment still starts with the burn; after sample 14 (840 s) at the impulse.
     assert_eq!(run.checkpoint().spacecraft[0].propellant, PROP);
@@ -324,9 +326,9 @@ fn a_burn_longer_than_its_propellant_reaches_exactly_zero_and_stays() {
 #[test]
 fn a_coasting_spacecraft_keeps_its_propellant_and_the_checkpoint_has_the_sample_value() {
     let f = forces(2);
-    let want = drain(Run::new(two(), &f, &[]).expect("valid"));
+    let want = drain(Run::new(two(), &f, &[], &[]).expect("valid"));
     assert!(propellant(&want, 1).iter().all(|p| p.to_bits() == 150.0_f64.to_bits()));
-    let mut run = Run::new(two(), &f, &[]).expect("valid");
+    let mut run = Run::new(two(), &f, &[], &[]).expect("valid");
     let start =
         |run: &Run| run.checkpoint().spacecraft.iter().map(|s| s.propellant).collect::<Vec<_>>();
     assert_eq!(start(&run), [PROP, 150.0]);
@@ -342,9 +344,10 @@ fn a_coasting_spacecraft_keeps_its_propellant_and_the_checkpoint_has_the_sample_
 fn finish_after_the_last_sample_gives_the_world_finish_alone_gives_for_a_burn_cut_by_the_end() {
     let events = vec![burn_on(0, burn(600.5, 3000.0))];
     let f = forces(1);
-    let fresh = Run::new(plan(&[orbit(LEO)], DRY, PROP, 1230.0, events.clone()), &f, &[]);
+    let fresh = Run::new(plan(&[orbit(LEO)], DRY, PROP, 1230.0, events.clone()), &f, &[], &[]);
     let alone = fresh.expect("valid").finish().expect("propagates").state().clone();
-    let mut run = Run::new(plan(&[orbit(LEO)], DRY, PROP, 1230.0, events), &f, &[]).expect("valid");
+    let mut run =
+        Run::new(plan(&[orbit(LEO)], DRY, PROP, 1230.0, events), &f, &[], &[]).expect("valid");
     while run.next_sample().expect("propagates").is_some() {}
     let end = run.finish().expect("propagates").state().clone();
     assert_eq!(bits(from_ref(&end), 0), bits(from_ref(&alone), 0));
@@ -376,8 +379,8 @@ fn left() -> f64 {
 fn a_burn_after_samples_in_an_earlier_one_stops_by_the_propellant_it_left_and_samples_follow() {
     let (events, b2) = two_burns();
     let f = forces(1);
-    let mut run =
-        Run::new(plan(&[orbit(LEO)], DRY, PROP, 3000.0, events.clone()), &f, &[]).expect("valid");
+    let mut run = Run::new(plan(&[orbit(LEO)], DRY, PROP, 3000.0, events.clone()), &f, &[], &[])
+        .expect("valid");
     (0..17).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
     let stop = run.checkpoint().spacecraft[0].burn_stop.expect("burn 2 is active");
     // The stop is the truncation to the ns below; 2 ns also covers the last bit of mdot. A stop from another
@@ -407,7 +410,8 @@ fn finish_alone_and_after_every_sample_give_the_same_final_world_over_two_burns(
     let (events, _) = two_burns();
     let f = forces(1);
     let new = || {
-        Run::new(plan(&[orbit(LEO)], DRY, PROP, 3000.0, events.clone()), &f, &[]).expect("valid")
+        Run::new(plan(&[orbit(LEO)], DRY, PROP, 3000.0, events.clone()), &f, &[], &[])
+            .expect("valid")
     };
     let alone = new().finish().expect("propagates").state().clone();
     let mut run = new();

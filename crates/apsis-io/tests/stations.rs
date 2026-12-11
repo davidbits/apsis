@@ -233,7 +233,7 @@ fn bad_access_detectors_are_refused_at_their_index_and_key() {
 }
 
 fn record(s: &Scenario, detectors: &[Vec<Detector>]) -> Vec<StateEvent> {
-    let mut run = Run::new(s.plan.clone(), &s.forces, detectors).expect("run starts");
+    let mut run = Run::new(s.plan.clone(), &s.forces, detectors, &[]).expect("run starts");
     let mut events = vec![];
     loop {
         let next = run.next_sample().expect("steps").is_some();

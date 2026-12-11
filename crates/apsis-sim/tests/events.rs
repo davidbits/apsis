@@ -115,8 +115,8 @@ struct Driven {
 fn drive(plan: Plan, mu: f64, dets: &[Vec<Detector>], from: Option<RunCheckpoint>) -> Driven {
     let (f, fresh) = (forces(plan.world.state().spacecraft.len(), mu), from.is_none());
     let mut run = match from {
-        None => Run::new(plan, &f, dets),
-        Some(cp) => Run::resume(plan, &f, dets, cp),
+        None => Run::new(plan, &f, dets, &[]),
+        Some(cp) => Run::resume(plan, &f, dets, &[], cp),
     }
     .expect("valid plan");
     assert!(!fresh || run.events().is_empty(), "events before the first call");
@@ -290,7 +290,7 @@ fn resume_after_none_stays_at_the_end_and_delivers_nothing() {
     let mut done = drive(p.clone(), MU, &dets, None);
     let cp = done.checkpoints.pop().expect("a checkpoint");
     let f = forces(3, MU);
-    let mut run = Run::resume(p, &f, &dets, cp.clone()).expect("valid checkpoint");
+    let mut run = Run::resume(p, &f, &dets, &[], cp.clone()).expect("valid checkpoint");
     assert_eq!((run.checkpoint(), run.world().state()), (cp.clone(), &done.end));
     assert!(run.next_sample().expect("propagates").is_none() && run.events().is_empty());
     assert_eq!(run.checkpoint(), cp, "the counter does not grow");
@@ -304,8 +304,8 @@ fn the_none_call_advances_the_world_to_the_end_as_finish_does() {
     let last = Event::Maneuver(SpacecraftId(0), impulse(secs(200.0), [0.0, 10.0, 0.0], Axes::Rtn));
     let p = plan(&three(), secs(200.0), vec![Event::Burn(SpacecraftId(0), burn), last]);
     let f = forces(3, MU);
-    let want = Run::new(p.clone(), &f, &[]).and_then(Run::finish).expect("valid plan");
-    let mut run = Run::new(p.clone(), &f, &[]).expect("valid plan");
+    let want = Run::new(p.clone(), &f, &[], &[]).and_then(Run::finish).expect("valid plan");
+    let mut run = Run::new(p.clone(), &f, &[], &[]).expect("valid plan");
     while let Some(sample) = run.next_sample().expect("propagates").cloned() {
         assert_eq!(run.world().state(), &sample);
     }
@@ -331,7 +331,7 @@ fn step_start_is_the_start_of_the_step_that_holds_the_last_sample() {
     let events = vec![Event::Maneuver(SpacecraftId(1), kick)];
     let p = plan_with(&three()[..2], secs(300.0), events, Method::Rk4 { step: 25.0 });
     let f = forces(2, MU);
-    let mut run = Run::new(p, &f, &[]).expect("valid plan");
+    let mut run = Run::new(p, &f, &[], &[]).expect("valid plan");
     let step_start = |run: &Run, i: usize| run.checkpoint().spacecraft[i].step_start;
     let bits = |x: f64| x.to_bits();
     assert_eq!(bits(step_start(&run, 0).t), bits(0.0));
@@ -352,17 +352,19 @@ fn step_start_is_the_start_of_the_step_that_holds_the_last_sample() {
 #[test]
 fn detectors_that_are_not_one_list_per_spacecraft_are_an_invalid_plan() {
     let (p, f) = (plan(&three(), secs(120.0), vec![]), forces(3, MU));
-    let cp = Run::new(p.clone(), &f, &[]).expect("valid plan").checkpoint();
+    let cp = Run::new(p.clone(), &f, &[], &[]).expect("valid plan").checkpoint();
     for n in [1, 2, 4] {
         let dets: Dets = (0..n).map(|_| vec![]).collect();
-        let (new, resumed) =
-            (Run::new(p.clone(), &f, &dets), Run::resume(p.clone(), &f, &dets, cp.clone()));
+        let (new, resumed) = (
+            Run::new(p.clone(), &f, &dets, &[]),
+            Run::resume(p.clone(), &f, &dets, &[], cp.clone()),
+        );
         assert_eq!(
             [new.err(), resumed.err()],
             [Some(RunError::InvalidPlan), Some(RunError::InvalidPlan)]
         );
     }
-    assert!(Run::new(p, &f, &(0..3).map(|_| vec![]).collect::<Dets>()).is_ok());
+    assert!(Run::new(p, &f, &(0..3).map(|_| vec![]).collect::<Dets>(), &[]).is_ok());
 }
 
 const EVENTS: &str = include_str!(concat!(

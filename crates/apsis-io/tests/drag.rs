@@ -111,7 +111,7 @@ fn by_hand(plan: &Plan, areas: &[f64]) -> Vec<WorldState> {
 }
 
 fn samples(plan: &Plan, forces: &[Vec<Box<dyn ForceModel>>]) -> Vec<WorldState> {
-    let mut run = Run::new(plan.clone(), forces, &[]).expect("run starts");
+    let mut run = Run::new(plan.clone(), forces, &[], &[]).expect("run starts");
     std::iter::from_fn(|| run.next_sample().expect("steps").cloned()).collect()
 }
 

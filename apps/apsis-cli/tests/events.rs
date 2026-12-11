@@ -124,7 +124,7 @@ fn season(name: &str) -> anyhow::Result<Season> {
     let bare = edited(&geo, &SEASON, &d.join("bare.toml"))?;
     let scenario = edited(&bare, &[WITH_DETECTORS], &d.join("s.toml"))?;
     let s = scenario::load(&scenario)?;
-    let mut run = Run::new(s.plan.clone(), &s.forces, &s.detectors)?;
+    let mut run = Run::new(s.plan.clone(), &s.forces, &s.detectors, &[])?;
     let (mut events, mut epochs) = (vec![], vec![]);
     loop {
         let next = run.next_sample()?.map(|w| w.spacecraft[0].orbit.epoch);

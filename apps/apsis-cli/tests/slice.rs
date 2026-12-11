@@ -189,7 +189,8 @@ fn geo_pair_validates_and_writes_one_file_per_spacecraft_equal_to_the_library_ru
     assert!(stdout.starts_with("1009 samples\n") && first.is_some() && first < second);
     assert!(!out.exists());
     let s = scenario::load(&path)?;
-    let (mut run, mut want) = (Run::new(s.plan.clone(), &s.forces, &[])?, vec![vec![], vec![]]);
+    let (mut run, mut want) =
+        (Run::new(s.plan.clone(), &s.forces, &[], &[])?, vec![vec![], vec![]]);
     while let Some(sample) = run.next_sample()? {
         for (w, sc) in want.iter_mut().zip(&sample.spacecraft) {
             w.push(*sc);

@@ -82,7 +82,7 @@ fn refused(text: &str) -> (String, String) {
 }
 
 fn samples(s: &Scenario, forces: &[Vec<Box<dyn ForceModel>>]) -> Vec<WorldState> {
-    let mut run = Run::new(s.plan.clone(), forces, &[]).expect("run starts");
+    let mut run = Run::new(s.plan.clone(), forces, &[], &[]).expect("run starts");
     let mut samples = vec![];
     while let Some(world) = run.next_sample().expect("steps") {
         samples.push(world.clone());
