@@ -39,10 +39,9 @@ reads, about 0.25 ms; at 300 km 31 crossings of 300 km a day, 16 of the antimeri
 continues bit for bit. Snapshot `VERSION` 11: an older snapshot would resume with steps its run never took.
 
 **Tests.** `apsis-core/tests/drag_edges.rs` (data): `jumps` of both weathers and `Exponential`; a 300 km day on the
-record and on constants, ends off slots: each edge root within 1 ms of a step's end (|h - 300 km|, |y| < 1 mm; epoch
-within 1 us of a slot and of midnight), resuming at each checkpoint bit for bit; 1e-11, 1e-12 and 1e-13 each within
-0.01 m of 1e-15, itself good to ~1 mm. `edges.rs`: a step across a jump ends before it and the method restarts at it,
-as two segments do. `orekit_arc.rs` at 1e-12, measured: drag 0.035 m, all 0.043 m (0.033 and 1.41 m ending on jumps).
+record and on constants: each edge root within 1 ms of a step's end (|h - 300 km|, |y| < 1 mm; epoch within 1 us of a
+slot and of midnight), each checkpoint resuming bit for bit; 1e-11 to 1e-13 within 0.01 m of 1e-15. `edges.rs`: a jump
+restarts as two segments do. `orekit_arc.rs` at 1e-12: drag 0.035 m, all 0.043 m (0.033, 1.41 m ending on jumps).
 
 ## Why
 T-0158 against Orekit (3 mm), rtol = atol 1e-11 to 1e-14: drag 0.317, 0.315, 0.076, 0.033 m; all 4.97, 10.39, 0.319,
@@ -51,8 +50,9 @@ c = 1 stage sampled the far side, and the estimate h E5^2 / sqrt(n (E5^2 + 0.01 
 storm's 12:00 slot, |da| 3.1e-7 m/s^2, h 64.6 s, 8.9e-7 m/s = b12 h |da| (b12 4.47e-2), 4.8 cm in 6 h. End against
 1e-15 at 1e-11, 1e-12, 1e-13, record and constants: ending on jumps 0.227, 0.045, 7.8e-4 and 7.3e-4, 5.3e-3, 1.4e-3 m;
 near side and restart 1.1e-3, 1.4e-3, 2.1e-3 and 1.2e-3, 6.6e-4, 2.5e-4 m. That holds for slots and midnight only: the
-heights are cut in time, and a stage's predicted height still crosses (ADR 0028). Steps ending at 300 km keep up to
-2.02e-8 m/s, b12 h |da| with |da| 4.6e-9 m/s^2, 64 % and 42 % of the summed step error at 1e-12: the millimetre floor.
+heights and the antimeridian are cut in time, and a stage's predicted state still crosses (ADR 0028). Measured at 300
+km: steps ending there keep up to 2.02e-8 m/s, b12 h |da| with |da| 4.6e-9 m/s^2, 64 % and 42 % of the summed step
+error at 1e-12, the millimetre floor; the antimeridian's remainder is not measured.
 
 ## Rejected
 - Tighter tolerance: 1.8 times the steps per factor 100, still not monotone. Size threshold: five heights unmeasured.
