@@ -1,5 +1,4 @@
-//! Line of sight between spacecraft (ADR 0033) against CSPICE `gfoclt` and a closed form for the Moon; the data is
-//! from `data/sight.py`.
+//! Line of sight between spacecraft (ADR 0033) against CSPICE `gfoclt` (`data/sight.py`) and the Moon's closed form.
 
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass};
@@ -15,16 +14,14 @@ use std::{env, f64::consts::PI, fmt::Debug, path::Path, sync::Arc};
 
 const ET0: f64 = 795_700_800.0;
 const MARGIN: f64 = 100_000.0;
-/// ADR 0033's bound on an event epoch, s, in its three parts: the position error over the tangent-height rate
-/// (8.9e-6 m of ADR 0026 over the 20 m/s `sight.py` asserts: 4.5e-7 s), one ulp of ET seconds (1.2e-7 s) and the
-/// epoch's 1 ns truncation.
+/// ADR 0033's bound on an event epoch, s: position error over tangent-height rate (8.9e-6 m of ADR 0026 over the
+/// 20 m/s `sight.py` asserts: 4.5e-7 s), one ulp of ET seconds (1.2e-7 s) and the epoch's 1 ns truncation.
 const TOL: f64 = 1e-6;
-/// The state of an event against the reference's, m: 11 times that 8.9e-6 m; the second spacecraft is km away.
+/// The state of an event against the reference's, m: 11 times that 8.9e-6 m.
 const POSITION_TOL: f64 = 1e-4;
 
 fn ephemeris() -> Arc<Ephemeris> {
-    let var =
-        |d| env::var(format!("APSIS_DATASET_{d}")).expect("dataset unset: run through the gate");
+    let var = |d| env::var(format!("APSIS_DATASET_{d}")).expect("dataset unset: use the gate");
     let [spk, bpc, gm, pck] = ["DE440S", "EARTH_BPC", "GM_DE440", "PCK00011"].map(var);
     let kernels = [Path::new(&spk), Path::new(&bpc)];
     Arc::new(Ephemeris::load(&kernels, Path::new(&gm), Path::new(&pck)).expect("kernels load"))
@@ -51,7 +48,6 @@ fn state(frame: FrameId, y: [f64; 6]) -> State {
     State { epoch: Epoch::from_et_seconds(ET0), frame, position: v(0..3), velocity: v(3..6) }
 }
 
-/// The reference's initial states of its leo spacecraft and the second of the case.
 fn earth_pair(second: &str) -> [State; 2] {
     let states = rows(include_str!("data/sight_states.csv"));
     ["leo", second].map(|n| {
@@ -69,8 +65,8 @@ fn plan(orbits: &[State], end: Duration) -> Plan {
     let config: Arc<[_]> = orbits.iter().map(|_| one.clone()).collect();
     let spacecraft = (orbits.iter()).map(|&orbit| SpacecraftState { orbit, propellant_mass: 0.0 });
     Plan {
-        world: World::new(config, WorldState { spacecraft: spacecraft.collect() })
-            .expect("lengths"),
+        #[rustfmt::skip]
+        world: World::new(config, WorldState { spacecraft: spacecraft.collect() }).expect("lengths"),
         end: orbits[0].epoch + end,
         output: 60.0 * Unit::Second,
         schedule: Schedule::new(vec![]),
@@ -86,7 +82,7 @@ fn pair(e: &Arc<Ephemeris>, body: i32, ids: [u32; 2]) -> PairDetector {
     PairDetector { id: 0, pair: ids.map(SpacecraftId), function }
 }
 
-/// The samples and events of each call up to the first `None`, and the checkpoints before the first and after each.
+/// The samples and events of each call up to the first `None`; the checkpoints before the first and after each.
 type Driven = (Vec<(Option<WorldState>, Vec<StateEvent>)>, Vec<RunCheckpoint>);
 
 fn drive(p: &Plan, mu: f64, pairs: &[PairDetector], from: Option<RunCheckpoint>) -> Driven {
@@ -152,16 +148,14 @@ fn two_circular_orbits_about_the_moon_lose_and_regain_sight_at_the_closed_form_e
     let mu = e.gm(301).expect("GM");
     let (r, sphere) = ([2e6, 3e6], 1_737_400.0 + MARGIN); // the Moon's pck00011 radius, m
     let orbit = |r: f64, at: f64| {
-        let v = (mu / r).sqrt();
-        let moon = FrameId { centre: 301, orientation: 1 };
-        state(moon, [r * at.cos(), r * at.sin(), 0.0, -v * at.sin(), v * at.cos(), 0.0])
+        let (v, frame) = ((mu / r).sqrt(), FrameId { centre: 301, orientation: 1 });
+        state(frame, [r * at.cos(), r * at.sin(), 0.0, -v * at.sin(), v * at.cos(), 0.0])
     };
-    // The tangent point T of the sight line on the sphere of radius R lies between the two spacecraft, and in the
-    // right triangle (centre, T, spacecraft i) the angle at the centre from T to i is acos(R / r_i). Sight is blocked
-    // while the angle between the spacecraft, taken in (-pi, pi], is beyond crit = acos(R / r_0) + acos(R / r_1);
-    // equal radii give cos(dtheta / 2) = R / r. Spacecraft 1 starts d0 ahead and falls behind by (w_0 - w_1) t, so
-    // dtheta = d0 - (w_0 - w_1) t passes -crit (sight lost) and +crit (acquired) each turn: -crit is reached at
-    // t = (d0 + crit + 2 pi k) / dw and +crit at (d0 - crit + 2 pi k) / dw. The tangent height moves 211 m/s there.
+    // The tangent point T of the sight line on the sphere of radius R lies between the two, and the right triangle
+    // (centre, T, spacecraft i) gives the angle at the centre acos(R / r_i). Sight is blocked while the angle between
+    // them, in (-pi, pi], is beyond crit = acos(R / r_0) + acos(R / r_1) (equal radii: cos(dtheta / 2) = R / r).
+    // Spacecraft 1 starts d0 ahead and falls behind by (w_0 - w_1) t, so dtheta = d0 - dw t passes -crit (lost, at
+    // t = (d0 + crit + 2 pi k) / dw) and +crit (acquired, at (d0 - crit + 2 pi k) / dw). The tangent height moves 211 m/s.
     let crit = (sphere / r[0]).acos() + (sphere / r[1]).acos();
     let dw = (mu / r[0].powi(3)).sqrt() - (mu / r[1].powi(3)).sqrt();
     let turn = |k: i32| 2.0 * PI * f64::from(k);
@@ -186,8 +180,7 @@ fn a_pair_changes_no_sample_or_checkpoint_and_every_resume_reports_the_rest_bit_
     let samples = |d: &Driven| d.0.iter().map(|c| bits(&c.0)).collect::<Vec<_>>();
     assert_eq!(samples(&with), samples(&without));
     assert_eq!(bits(&with.1), bits(&without.1));
-    // Every tenth checkpoint and each next to an event (before and after the call that delivers it): 24 h of
-    // resumes from all 1442 would take a thousand runs of up to a day.
+    // Every tenth checkpoint and each next to an event: resuming from all 1442 would take a thousand day-long runs.
     let n = with.0.len();
     let next_to =
         |i: usize| with.0[i.saturating_sub(1)..=i.min(n - 1)].iter().any(|c| !c.1.is_empty());
