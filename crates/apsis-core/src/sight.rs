@@ -30,13 +30,11 @@ impl LineOfSight {
     #[expect(clippy::float_cmp, reason = "a sphere is equal radii, bit for bit")]
     pub fn new(ephemeris: Arc<Ephemeris>, body: i32, margin: f64) -> Result<Self, EphemerisError> {
         let r = ephemeris.radii(body)?;
-        let axes = if r.x == r.y && r.y == r.z {
-            None
-        } else if body == FrameId::EARTH_ITRF93.centre {
-            Some(FrameId::EARTH_ITRF93.orientation)
-        } else {
+        let sphere = r.x == r.y && r.y == r.z;
+        if !sphere && body != FrameId::EARTH_ITRF93.centre {
             return Err(EphemerisError::NoAxes(body));
-        };
+        }
+        let axes = (!sphere).then_some(FrameId::EARTH_ITRF93.orientation);
         let scale = r.map(|r| 1.0 / (r + margin));
         Ok(Self { ephemeris, body, axes, scale })
     }
