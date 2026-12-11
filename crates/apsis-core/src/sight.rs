@@ -48,7 +48,6 @@ impl LineOfSight {
     pub fn value(&self, a: &CartesianState, b: &CartesianState) -> f64 {
         self.scaled([a, b]).map_or(f64::NAN, |[qa, qb]| {
             let d = qb - qa;
-            // Equal positions give 0 / 0, which `max` drops and `clamp` would keep.
             let s = (-qa.dot(&d) / d.dot(&d)).max(0.0).min(1.0);
             (qa + d * s).norm() - 1.0
         })
