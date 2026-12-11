@@ -365,6 +365,8 @@ impl<'a> Run<'a> {
         let start = orbits.first().ok_or(RunError::InvalidPlan)?.orbit.epoch;
         let span = start..=plan.end;
         let placed = |e: &Event| span.contains(&e.epoch()) && (e.spacecraft().0 as usize) < n;
+        let paired =
+            |p: &PairDetector| p.pair[0] != p.pair[1] && p.pair.iter().all(|i| (i.0 as usize) < n);
         let invalid = span.is_empty()
             || plan.output <= Duration::ZERO
             || orbits.iter().any(|o| o.orbit.epoch != start)
@@ -372,9 +374,7 @@ impl<'a> Run<'a> {
             || forces.len() != n
             || !(detectors.is_empty() || detectors.len() == n)
             || at.as_ref().is_some_and(|a| a.spacecraft.len() != n)
-            || pairs
-                .iter()
-                .any(|p| p.pair[0] == p.pair[1] || p.pair.iter().any(|id| id.0 as usize >= n));
+            || !pairs.iter().all(paired);
         if invalid {
             return Err(RunError::InvalidPlan);
         }
