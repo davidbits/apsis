@@ -21,8 +21,8 @@ pub struct Ephemeris {
     almanac: Almanac,
     /// NAIF id to gravitational parameter, m^3/s^2.
     gm: BTreeMap<i32, f64>,
-    /// NAIF id to equatorial radius, m.
-    radii: BTreeMap<i32, f64>,
+    /// NAIF id to the three `RADII`, m.
+    radii: BTreeMap<i32, Vector3<f64>>,
 }
 
 /// Why an ephemeris cannot be loaded or queried.
@@ -58,6 +58,9 @@ pub enum EphemerisError {
     /// The GM kernel has no value for this body.
     #[error("no GM for NAIF body {0}")]
     NoGm(i32),
+    /// The body's radii differ and its fixed axes are not known (ADR 0033).
+    #[error("no fixed axes for NAIF body {0}")]
+    NoAxes(i32),
     /// The kernels do not cover the body, centre or epoch, or the axes need a kernel not loaded.
     #[error("ephemeris lookup")]
     Lookup(#[source] Box<AlmanacError>),
@@ -99,7 +102,7 @@ impl Ephemeris {
     pub fn with_bodies(mut self, bodies: &[Body]) -> Self {
         for b in bodies {
             self.gm.extend(b.gm.map(|gm| (b.naif_id, gm)));
-            self.radii.extend(b.radius.map(|radius| (b.naif_id, radius)));
+            self.radii.extend(b.radius.map(|radius| (b.naif_id, Vector3::repeat(radius))));
         }
         self
     }
@@ -150,7 +153,9 @@ impl Ephemeris {
             })?
             .into_iter()
             .filter_map(|(id, item)| match item.data.get(&Parameter::Radii) {
-                Some(KPLValue::Matrix(km)) => Some((id, km.first()? * KM)),
+                Some(KPLValue::Matrix(km)) => {
+                    Some((id, Vector3::from(<[f64; 3]>::try_from(&km[..]).ok()?) * KM))
+                }
                 _ => None,
             })
             .collect();
@@ -210,6 +215,11 @@ impl Ephemeris {
 
     /// Equatorial radius of NAIF `body`, m: the first value of its `RADII` in the planetary constants kernel.
     pub fn radius(&self, body: i32) -> Result<f64, EphemerisError> {
+        Ok(self.radii(body)?.x)
+    }
+
+    /// The three `RADII` of NAIF `body`, m (ADR 0033); [`Ephemeris::radius`] is the first.
+    pub fn radii(&self, body: i32) -> Result<Vector3<f64>, EphemerisError> {
         self.radii.get(&body).copied().ok_or(EphemerisError::NoRadius(body))
     }
 
