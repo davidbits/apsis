@@ -25,7 +25,7 @@ owns = [
   "apps/apsis-cli/tests/events.rs",
   "apps/apsis-cli/tests/slice.rs",
 ]
-max_lines = 370
+max_lines = 395
 goal = """
 Write the reference tests for ADR 0033 (`docs/adr/0033-line-of-sight-between-spacecraft.md`: read all of
 it; ADR 0021 and ADR 0026 for how detectors and their CSPICE references are tested, and
@@ -78,6 +78,18 @@ Lead decision after the model's first mutation run: tests a, b and g exercise `a
 assert, to a new `crates/apsis-core/tests/sight.rs`, loading the datasets as `crates/apsis-core/tests/
 eclipse.rs` does. Mutation testing runs only the tests of the crate a mutant is in, so from `apsis-sim`
 they caught none of `sight.rs`'s or `roots`' mutants (24 missed). Tests c to f stay. The limit is 370.
+Two gaps the model's hand probes and mutants showed, both for `crates/apsis-core/tests/sight.rs`; the limit
+is 395:
+h. `value` with states that are not centred on the body: every state so far is body-centred J2000, so the
+   model's shortcut for that case and the transform beside it are indistinguishable. Add to test a hand-built
+   cases with the Moon (301) as the body and Earth-centred J2000 states placed from the Moon's position at
+   that epoch (either side of the Moon: negative; both on one side, clear: positive), and assert the value
+   equals the value of the same geometry given as Moon-centred states, to a stated relative bound.
+i. Tiling: `roots` on two adjacent intervals whose shared end is an exact zero of the function (t - 1 on
+   [0, 1] and on [1, 2], and its negative) reports the root once in all, in the first interval, with its
+   direction: the convention of `Propagator::locate`'s doc comment (a zero at a part's end is the root; a
+   part starting on a zero has none), which is what keeps a pair's event at a step end from being reported
+   twice.
 
 Scratch files under `/home/davidyoung/claude-scratch/apsis-T-0167/`, never `/tmp`. One cargo run at a time
 in the worktree. If `crates/apsis-sim` needs a dev-dependency already in `[workspace.dependencies]` to load
