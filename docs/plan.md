@@ -532,7 +532,9 @@ extended-precision reference on the pinned DE440 kernel.
 ## In progress
 
 - Line of sight (ADR 0033): contracts `tasks/T-0167.toml` (tests) and `tasks/T-0168.toml` (model) and the
-  stub `tasks/T-0168.stub/` are committed. T-0167 is dispatched (test-author); when it reports `DONE`:
+  stub `tasks/T-0168.stub/` are committed. T-0167 reported `BLOCKED` (its `src/` call sites could not build
+  without the model); the four source call sites moved into the stub and to T-0168 (05637a5), and the
+  worker was resumed to restore them and verify. When it reports `DONE`:
   reviewer on it, then dispatch T-0168, then `cargo xtask merge T-0168`. Then write a third task:
   scenario key `line_of_sight` into `Scenario.pairs`, `DetectorKind::LineOfSight`, events `EVENTS_VERSION` 2
   with the `other` column, snapshot `VERSION` 12 with its pinned bytes, the CLI passing the pairs, a shipped
@@ -637,6 +639,11 @@ extended-precision reference on the pinned DE440 kernel.
   "the burn falls on a sample" was false by 5.9 us and cost a round trip.
 - `tasks/` disappears when its last contract merges: `mkdir -p tasks` before writing the next one, and never
   dispatch in the same message as the commit that creates the contract.
+- A test task edits no file under `src/`: `xtask` builds `apsis-io`, so a source call site changed for a new
+  signature stops `verify` on the test branch (T-0167). When a model changes a signature, the stub holds
+  every source file that calls it, edited, and the model task owns those files.
+- One `cargo xtask mutants` run per task, after review and validation; after a later change, only
+  `cargo xtask mutants <commit>`. T-0163 ran the whole branch four times.
 
 ## Roadmap
 
