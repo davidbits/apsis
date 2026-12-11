@@ -522,6 +522,8 @@ The lead keeps this file current: update it after every merge.
   restarts on the far side. orekit_arc at 1e-12: drag 0.035 m (was 0.32), storm arc 0.043 m (was 10.4).
   Convergence against 1e-15 over 6 h within 2.1 mm at 1e-11 to 1e-13. Evidence:
   `/home/davidyoung/claude-scratch/apsis-T-0163/measured.txt`.
+- T-0166: all five Orekit arcs in `orekit_arc.rs` hold one tolerance, 0.1 m and 1.2e-4 m/s (measured 3.5 to
+  4.3 cm). Dropping the midnight and three-hourly edges fails the one-day drag arc at 0.128 m.
 
 **Phase 1 is complete.** Its milestone holds in the gate: Earth-orbit trajectories against the analytical
 solution and Vallado, and Earth-orbit and interplanetary N-body trajectories against an independent
@@ -529,14 +531,13 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- T-0166 (dispatched, test-author): one tolerance for all five Orekit arcs, 0.1 m and 1.2e-4 m/s. Review,
-  then `cargo xtask merge T-0166`.
 - Line of sight (ADR 0033): contracts `tasks/T-0167.toml` (tests) and `tasks/T-0168.toml` (model) and the
-  stub `tasks/T-0168.stub/` are committed. Dispatch T-0167 only after T-0166 merges (both own
-  `orekit_arc.rs`); reviewer on it, then T-0168, then `cargo xtask merge T-0168`. Then write a third task:
+  stub `tasks/T-0168.stub/` are committed. T-0167 is dispatched (test-author); when it reports `DONE`:
+  reviewer on it, then dispatch T-0168, then `cargo xtask merge T-0168`. Then write a third task:
   scenario key `line_of_sight` into `Scenario.pairs`, `DetectorKind::LineOfSight`, events `EVENTS_VERSION` 2
   with the `other` column, snapshot `VERSION` 12 with its pinned bytes, the CLI passing the pairs, a shipped
-  scenario (file list: `/home/davidyoung/claude-scratch/apsis-T-0150/tasks.txt`).
+  scenario (file list: `/home/davidyoung/claude-scratch/apsis-T-0150/tasks.txt`; where each piece lives
+  today: `/home/davidyoung/claude-scratch/apsis-lead/los/scout_third_task.txt`).
 - Decided after T-0163 (lead): state edges (heights, the antimeridian) keep their documented remainder, one
   step's b12 h |da| per crossing (2e-8 m/s at 300 km, millimetres over 6 h). A fix needs either sides passed
   to `ForceModel::accelerate` (the `nrlmsise00` crate picks its branch itself) or a stage error estimate the
