@@ -534,8 +534,11 @@ extended-precision reference on the pinned DE440 kernel.
 - Line of sight (ADR 0033): contracts `tasks/T-0167.toml` (tests) and `tasks/T-0168.toml` (model) and the
   stub `tasks/T-0168.stub/` are committed. T-0167 reported `BLOCKED` (its `src/` call sites could not build
   without the model); the four source call sites moved into the stub and to T-0168 (05637a5), and the
-  worker was resumed to restore them and verify. When it reports `DONE`:
-  reviewer on it, then dispatch T-0168, then `cargo xtask merge T-0168`. Then write a third task:
+  worker restored them. Two review passes (the second on six explicit questions found three faults, one
+  the contract's: equal positions give a finite value, not NaN); tests approved at 7f5f9ef. T-0168 is
+  dispatched (numerics-engineer): on `DONE` simplifier, reviewer, numerics-validator, then
+  `cargo xtask merge T-0168`. Then commit and dispatch the third task, drafted at
+  `/home/davidyoung/claude-scratch/apsis-lead/los/T-0169.toml` (check it against the merged code first):
   scenario key `line_of_sight` into `Scenario.pairs`, `DetectorKind::LineOfSight`, events `EVENTS_VERSION` 2
   with the `other` column, snapshot `VERSION` 12 with its pinned bytes, the CLI passing the pairs, a shipped
   scenario (file list: `/home/davidyoung/claude-scratch/apsis-T-0150/tasks.txt`; where each piece lives
