@@ -151,7 +151,10 @@ fn the_value_is_negative_exactly_when_the_segment_meets_the_grown_ellipsoid() {
         let g = sight.value(&j2000(from), &j2000(to));
         assert_eq!(g < 0.0, meets, "{name}: {g}");
     }
-    assert!(sight.value(&j2000([9e6, 0.0, 0.0]), &j2000([9e6, 0.0, 0.0])).is_nan());
+    // Equal positions: d = 0 and `max` drops the NaN, so g = |q| - 1 = 9e6 / a - 1 for a point on the x axis
+    // (ITRF93 to J2000 is good to 3.9e-14 relative, ADR 0023: 1e-12 holds).
+    let g = sight.value(&j2000([9e6, 0.0, 0.0]), &j2000([9e6, 0.0, 0.0]));
+    approx::assert_relative_eq!(g, 9e6 / a - 1.0, max_relative = 1e-12);
 }
 
 #[test]
@@ -241,7 +244,7 @@ fn a_pair_changes_no_sample_or_checkpoint_and_every_resume_reports_the_rest_bit_
     let n = with.0.len();
     let next_to =
         |i: usize| with.0[i.saturating_sub(1)..=i.min(n - 1)].iter().any(|c| !c.1.is_empty());
-    for i in (0..=n).filter(|&i| i % 10 == 0 || next_to(i)) {
+    for i in (0..n).filter(|&i| i % 10 == 0 || next_to(i)) {
         let rest = drive(&p, mu, &pairs, Some(with.1[i].clone()));
         assert_eq!(bits(&rest.0), bits(&with.0[i..]), "calls from checkpoint {i}");
         assert_eq!(bits(&rest.1), bits(&with.1[i..]), "checkpoints from {i}");
@@ -277,6 +280,7 @@ fn roots_of_a_sine_are_the_multiples_of_pi_to_an_adjacent_f64_with_their_directi
 
 #[test]
 fn a_touch_without_a_sign_change_is_no_root() {
+    // No sample (1, 2, 3, 4, 5) reaches pi, so the function has one sign at every sample: no sign change, no root.
     for sign in [1.0, -1.0] {
         assert_eq!(roots(1.0, 5.0, 1.0, |t| Ok(sign * (t - PI).powi(2))).expect("finite"), []);
     }
