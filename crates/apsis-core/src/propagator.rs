@@ -89,58 +89,8 @@ pub fn roots(
     max_check: f64,
     g: impl FnMut(f64) -> Result<f64, PropagationError>,
 ) -> Result<Vec<(f64, bool)>, PropagationError> {
-    Ok(brackets(t0, t1, max_check, g)?.into_iter().map(|(_, far, rises)| (far, rises)).collect())
-}
-
-/// [`roots`], each root with the last time before it on the near side.
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
-fn brackets(
-    t0: f64,
-    t1: f64,
-    c: f64,
-    mut g: impl FnMut(f64) -> Res<f64>,
-) -> Res<Vec<(f64, f64, bool)>> {
-    let n = if c > 0.0 { ((t1 - t0).abs() / c).ceil() as usize } else { 1 }.max(1);
-    let (mut near, mut roots) = ((t0, g(t0)?), Vec::new());
-    for k in 1..=n {
-        let t = if k == n { t1 } else { t0 + k as f64 * (t1 - t0) / n as f64 };
-        let far = (t, g(t)?);
-        if let Some((before, root)) = bisect(&mut g, [near, far])? {
-            roots.push((before, root, near.1 < 0.0));
-        }
-        near = far;
-    }
-    Ok(roots)
-}
-
-/// [`brackets`] on one part from (t, g) at its start to (t, g) at its end: the adjacent times either side of
-/// the root.
-#[expect(clippy::float_cmp, reason = "zero values and adjacent f64 are bit-exact conditions")]
-fn bisect(g: &mut impl FnMut(f64) -> Res<f64>, ends: [(f64, f64); 2]) -> Res<Option<(f64, f64)>> {
-    let [(mut near_t, g0), (mut far_t, g1)] = ends;
-    // NaN is never on the far side, so a NaN inside the bracket counts as the near side.
-    let far = |v: f64| v == 0.0 || v.signum() == -g0.signum();
-    if g0 == 0.0 || g0.is_nan() || !far(g1) {
-        return Ok(None);
-    }
-    // A zero at the end is the root unless the zero began earlier: then its first zero is, so a step cut to
-    // it does not end on a zero again.
-    let before = if far_t > near_t { far_t.next_down() } else { far_t.next_up() };
-    if g1 == 0.0 && g(before)? != 0.0 {
-        return Ok(Some((before, far_t)));
-    }
-    // Ends on adjacent f64.
-    loop {
-        let mid = f64::midpoint(near_t, far_t);
-        if mid == near_t || mid == far_t {
-            return Ok(Some((near_t, far_t)));
-        }
-        if far(g(mid)?) {
-            far_t = mid;
-        } else {
-            near_t = mid;
-        }
-    }
+    let found = Propagator::brackets(t0, t1, max_check, g)?;
+    Ok(found.into_iter().map(|(_, far, rises)| (far, rises)).collect())
 }
 
 /// A scalar function of time and state whose sign change is an event.
@@ -468,16 +418,64 @@ impl<'a> Propagator<'a> {
     #[expect(clippy::float_cmp, reason = "the step's ends take their states as accepted")]
     fn roots(&mut self, g: &dyn EventFunction) -> Res<Vec<(f64, f64, bool)>> {
         let (start, at, s) = (self.start.ok_or(E::OutsideStep)?, self.at, self.rhs.segment);
-        brackets(start.t, at.t, g.max_check(), |t| {
-            let y = if t == start.t {
-                start.y
-            } else if t == at.t {
-                at.y
-            } else {
-                self.interpolate(t)?
-            };
-            Ok(g.value(&s, t, &y))
+        Self::brackets(start.t, at.t, g.max_check(), |t| {
+            let end = [start, at].into_iter().find(|c| c.t == t);
+            Ok(g.value(&s, t, &end.map_or_else(|| self.interpolate(t), |c| Ok(c.y))?))
         })
+    }
+
+    /// [`roots`], each root with the last time before it on the near side.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
+    fn brackets(
+        t0: f64,
+        t1: f64,
+        c: f64,
+        mut g: impl FnMut(f64) -> Res<f64>,
+    ) -> Res<Vec<(f64, f64, bool)>> {
+        let n = if c > 0.0 { ((t1 - t0).abs() / c).ceil() as usize } else { 1 }.max(1);
+        let (mut near, mut roots) = ((t0, g(t0)?), Vec::new());
+        for k in 1..=n {
+            let t = if k == n { t1 } else { t0 + k as f64 * (t1 - t0) / n as f64 };
+            let far = (t, g(t)?);
+            if let Some((before, root)) = Self::bisect(&mut g, [near, far])? {
+                roots.push((before, root, near.1 < 0.0));
+            }
+            near = far;
+        }
+        Ok(roots)
+    }
+
+    /// [`Propagator::brackets`] on one part from (t, g) at its start to (t, g) at its end: the adjacent times
+    /// either side of the root.
+    #[expect(clippy::float_cmp, reason = "zero values and adjacent f64 are bit-exact conditions")]
+    fn bisect(
+        g: &mut impl FnMut(f64) -> Res<f64>,
+        ends: [(f64, f64); 2],
+    ) -> Res<Option<(f64, f64)>> {
+        let [(mut near_t, g0), (mut far_t, g1)] = ends;
+        // NaN is never on the far side, so a NaN inside the bracket counts as the near side.
+        let far = |v: f64| v == 0.0 || v.signum() == -g0.signum();
+        if g0 == 0.0 || g0.is_nan() || !far(g1) {
+            return Ok(None);
+        }
+        // A zero at the end is the root unless the zero began earlier: then its first zero is, so a step cut to
+        // it does not end on a zero again.
+        let before = if far_t > near_t { far_t.next_down() } else { far_t.next_up() };
+        if g1 == 0.0 && g(before)? != 0.0 {
+            return Ok(Some((before, far_t)));
+        }
+        // Ends on adjacent f64.
+        loop {
+            let mid = f64::midpoint(near_t, far_t);
+            if mid == near_t || mid == far_t {
+                return Ok(Some((near_t, far_t)));
+            }
+            if far(g(mid)?) {
+                far_t = mid;
+            } else {
+                near_t = mid;
+            }
+        }
     }
 
     /// The (t, y, h) to [`Propagator::restore`] from.
