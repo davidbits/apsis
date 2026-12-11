@@ -536,7 +536,13 @@ extended-precision reference on the pinned DE440 kernel.
   without the model); the four source call sites moved into the stub and to T-0168 (05637a5), and the
   worker restored them. Two review passes (the second on six explicit questions found three faults, one
   the contract's: equal positions give a finite value, not NaN); tests approved at 7f5f9ef. T-0168 is
-  dispatched (numerics-engineer): on `DONE` simplifier, reviewer, numerics-validator, then
+  dispatched (numerics-engineer); built at 9538913 on `task/T-0168` (289 Rust lines of 290; 18 and 28
+  events equal to the reference, largest epoch difference 1.2e-7 s). Its mutation run was cut off by a
+  session restart at 234 of 311 and showed 23 misses in `sight.rs` and `roots` because tests a, b and g sat
+  in `apsis-sim`: both contracts amended (8dee300), the test worker moves them to
+  `crates/apsis-core/tests/sight.rs`, the model worker does its hand probes and verify meanwhile. Then:
+  simplifier, reviewer, numerics-validator; the model worker rebases onto `task/T-0167` and runs
+  `cargo xtask mutants` once; then
   `cargo xtask merge T-0168`. Then commit and dispatch the third task, drafted at
   `/home/davidyoung/claude-scratch/apsis-lead/los/T-0169.toml` (check it against the merged code first):
   scenario key `line_of_sight` into `Scenario.pairs`, `DetectorKind::LineOfSight`, events `EVENTS_VERSION` 2
