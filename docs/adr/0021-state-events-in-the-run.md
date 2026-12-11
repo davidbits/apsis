@@ -7,7 +7,7 @@ Date: 2026-12-09
 Detectors are given like forces: one list per spacecraft, each `EventFunction` with a caller-chosen id. **They
 observe and never cut a step**: after each step a track calls `locate`, which now returns every sign change in the
 step in time order, so adding a detector changes no step, sample or checkpoint, bit for bit. A crossing that changes
-the dynamics still restarts at the root (ADR 0011), decided with the force that needs it (Phase 3 radiation pressure).
+the dynamics still restarts at the root (ADR 0011): ADR 0028 ends a step on each edge of the force that needs it.
 A record holds the dense-output state at the f64 root, labelled with the ns at or below it (hifitime truncates).
 **Order:** in a step by epoch, then the detector's place in its list; across tracks a stable sort by epoch, so ties
 keep id order. A track holds located records until delivery. **Delivery:** each `next_sample` call delivers the

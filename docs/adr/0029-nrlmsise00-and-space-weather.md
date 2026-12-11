@@ -31,7 +31,7 @@ pub fn utc_day(epoch: Epoch) -> (i64, i32, f64); // time.rs: MJD, day of year, s
 forces = ["point_mass", { drag = { model = "nrlmsise00" } }] # from `space_weather`; constant: `{ model = "nrlmsise00",
 # f107 = 150.0, f107_average = 150.0, ap = 4.0 }`, all three or none, fluxes finite > 0, ap 0..=400. Refused: a record
 # start or end outside `span`, naming it and the keys. ForceTerm::Drag { model, activity: Option<Activity> }; datasets
-# add space_weather's sha256 after egm2008's. Snapshot VERSION 6 after ADR 0028's 5 (one bump if they land together).
+# add space_weather's sha256 after egm2008's. Snapshot VERSION + 1: it merged as 9, after ADR 0031's 7 and 8.
 [space_weather]  # crates/apsis-io/datasets.toml
 url = "https://web.archive.org/web/20261205174119id_/https://celestrak.org/SpaceData/SW-All.txt"
 version = "CelesTrak SW-All.txt, CSSI v1.2, updated 2026-12-05 17:33:07 UTC, observed 1957-10-01 to 2026-12-04"
