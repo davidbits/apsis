@@ -58,10 +58,15 @@ fn first_normals_are_pinned_and_independent_of_threads_and_other_draws() {
         spawned.into_iter().flat_map(|h| h.join().expect("thread")).collect()
     });
     assert_eq!(threaded.len(), 1000);
-    assert!(threaded.contains(&(0, b0)));
+    assert!(threaded.contains(&(0, b0.clone())));
     assert!(threaded.contains(&(999, b999.clone())));
-    (0..12345).for_each(|_| _ = Draws::branch(2026, 0).uniform());
-    assert_eq!(branch_bits(999, 1000), [(999, b999)]);
+    let mut a = Draws::branch(2026, 0);
+    (0..12345).for_each(|_| _ = a.uniform());
+    assert_eq!(branch_bits(999, 1000), [(999, b999.clone())]);
+    let (mut a, mut c) = (Draws::branch(2026, 0), Draws::branch(2026, 999));
+    let (ia, ic): (Vec<_>, Vec<_>) =
+        (0..8).map(|_| (a.normal().to_bits(), c.normal().to_bits())).unzip();
+    assert_eq!((ia, ic), (b0, b999));
 }
 
 #[test]
@@ -95,4 +100,18 @@ fn multivariate_matches_mean_and_covariance() {
     let tol = 5.0 / f64::sqrt(n);
     assert!((m - mean).component_div(&sigma).amax() < tol);
     assert!((s - cov).component_div(&(sigma * sigma.transpose())).amax() < tol);
+}
+
+// A failure here means `GENERATOR` must change together with this fixture (ADR 0037).
+#[test]
+fn multivariate_draw_is_pinned() {
+    let chol = Cholesky::new(Matrix6::from_fn(|i, j| if i == j { 4.0 } else { 1.0 })).expect("spd");
+    let x = Draws::branch(2026, 1).multivariate(&Vector6::repeat(10.0), &chol);
+    assert_eq!(
+        x.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        words(
+            "402a6d6e_acff3112 4025be63_e4b3a317 4027d6c2_ebf4370c 40244378_e74644bf \
+             4021778c_80948a73 4026bb9e_289f3d55",
+        )
+    );
 }
