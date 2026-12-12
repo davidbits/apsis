@@ -4,6 +4,7 @@
 //! assert_eq!(apsis_io::dataset::manifest()["de440s"].file_name(), "de440s.bsp");
 //! ```
 
+pub mod campaign;
 pub mod dataset;
 pub mod scenario;
 pub mod trajectory;
