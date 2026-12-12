@@ -85,34 +85,23 @@ fn turn(d: Vector3<f64>, a: f64, b: f64) -> Vector3<f64> {
     d.norm() * (libm::cos(t) * d.normalize() + libm::sin(t) * (a * u1 + b * u2).normalize())
 }
 
-/// Draws `v`'s values for the event `old` (a `Magnitude`, `Pointing` or `Start`), pushes them to `inputs`
-/// and returns the edited event.
-fn edit(
-    v: &Variation,
-    old: Event,
-    draws: &mut Draws,
-    inputs: &mut Vec<f64>,
-) -> Result<Event, BranchError> {
-    Ok(match *v {
-        Variation::Magnitude(_, sigma) => {
-            let factor = libm::exp(sigma * draws.normal());
-            inputs.push(factor);
-            with_vector(old, |d| d * factor)
-        }
-        Variation::Pointing(_, sigma) => {
-            let (a, b) = (sigma * draws.normal(), sigma * draws.normal());
-            inputs.extend([a, b]);
-            with_vector(old, |d| turn(d, a, b))
-        }
-        Variation::Start(_, sigma) => {
-            let shift = sigma * draws.normal();
-            inputs.push(shift);
-            let Event::Burn(id, u) = old else { return Err(BranchError::NoSuchEvent) };
-            let start = u.start + (shift * 1e9).round() * Unit::Nanosecond;
-            Event::Burn(id, FiniteBurn { start, ..u })
-        }
-        Variation::State(..) | Variation::Scale(..) => unreachable!("not an event variation"),
-    })
+/// The burn `e` starting `shift` s later, to the nanosecond; a maneuver has no start.
+fn shifted(e: Event, shift: f64) -> Result<Event, BranchError> {
+    let Event::Burn(id, u) = e else { return Err(BranchError::NoSuchEvent) };
+    let start = u.start + (shift * 1e9).round() * Unit::Nanosecond;
+    Ok(Event::Burn(id, FiniteBurn { start, ..u }))
+}
+
+/// Replaces event `i` (as already edited, else the nominal one) by `f` of it.
+fn stage(
+    events: &mut BTreeMap<usize, Event>,
+    nominal: &Schedule,
+    i: usize,
+    f: impl FnOnce(Event) -> Result<Event, BranchError>,
+) -> Result<(), BranchError> {
+    let old = events.get(&i).or(nominal.events().get(i)).ok_or(BranchError::NoSuchEvent)?;
+    events.insert(i, f(*old)?);
+    Ok(())
 }
 
 impl Campaign {
@@ -157,11 +146,20 @@ impl Campaign {
                     *x.ok_or(BranchError::Spacecraft)? *= factor;
                     inputs.push(factor);
                 }
-                Variation::Magnitude(i, _) | Variation::Pointing(i, _) | Variation::Start(i, _) => {
-                    let old =
-                        events.get(&i).or(s.events().get(i)).ok_or(BranchError::NoSuchEvent)?;
-                    let new = edit(v, *old, &mut draws, &mut inputs)?;
-                    events.insert(i, new);
+                Variation::Magnitude(i, sigma) => {
+                    let factor = libm::exp(sigma * draws.normal());
+                    inputs.push(factor);
+                    stage(&mut events, s, i, |e| Ok(with_vector(e, |d| d * factor)))?;
+                }
+                Variation::Pointing(i, sigma) => {
+                    let (a, b) = (sigma * draws.normal(), sigma * draws.normal());
+                    inputs.extend([a, b]);
+                    stage(&mut events, s, i, |e| Ok(with_vector(e, |d| turn(d, a, b))))?;
+                }
+                Variation::Start(i, sigma) => {
+                    let shift = sigma * draws.normal();
+                    inputs.push(shift);
+                    stage(&mut events, s, i, |e| shifted(e, shift))?;
                 }
             }
         }
@@ -185,14 +183,15 @@ impl Campaign {
 /// for each of `events` (a spacecraft and a detector id) the first such event in s after the epoch the
 /// run starts at (the plan's start, or the fork epoch of a resumed run), NaN if none.
 pub fn record(mut run: Run<'_>, events: &[(SpacecraftId, u32)]) -> Result<Vec<f64>, RunError> {
-    let from = run.world().state().spacecraft[0].orbit.epoch;
+    // A run has a spacecraft, so a fresh one's world is at the plan's start.
+    let from = run.origin().fork.or(run.world().state().spacecraft.first().map(|s| s.orbit.epoch));
     let mut first = vec![f64::NAN; events.len()];
     loop {
         let more = run.next_sample()?.is_some();
         for e in run.events() {
             for (t, id) in first.iter_mut().zip(events) {
                 if t.is_nan() && *id == (e.spacecraft, e.detector) {
-                    *t = (e.state.epoch - from).to_seconds();
+                    *t = from.map_or(f64::NAN, |from| (e.state.epoch - from).to_seconds());
                 }
             }
         }
