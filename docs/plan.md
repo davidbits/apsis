@@ -546,7 +546,14 @@ extended-precision reference on the pinned DE440 kernel.
   branch count. Prototype: RFC vectors byte for byte, the same bits on 1 and 8 threads and three x86_64
   builds, 1e7 normals 246 ms. Not run on another architecture: that rests on `libm` and IEEE 754. To
   build: one task, `apsis_sim::random` (about 130 lines; owns the root `Cargo.toml`, `apsis-sim`'s
-  manifest and `lib.rs`; the ADR has the dependency lines, the four tests and the pinned bits): T-0174, open.
+  manifest and `lib.rs`; the ADR has the dependency lines, the four tests and the pinned bits).
+- T-0174 (merged): `apsis_sim::random` (`GENERATOR`, `Draws::{branch, uniform, normal, multivariate}`) with
+  `libm`, `rand_chacha` and `rand_core` pinned. ADR 0037's four tests with its bits, plus a pinned
+  `multivariate` draw (lead's addition: `mean - L z` has the same distribution as `mean + L z`, so only a
+  pin catches the sign). 21 mutants caught, none missed. Lead overruled the reviewer twice (the pin is a
+  fifth test; a fresh branch after another branch's draws is true by construction and guards only against
+  shared state). Lesson: the reviewer reads the contract, not the lead's messages: amend the contract on
+  `main` before sending a worker a changed tolerance, limit or extra test (also T-0177's 1e-14).
 - T-0172 (merged): ADR 0036 state-transition matrix and covariance. `ForceModel::partials` (analytic for
   point mass and third body, the field and radiation pressure differenced in position, drag by the default
   central differences); Phi integrated beside the state through a private 42-component type whose `len()`
