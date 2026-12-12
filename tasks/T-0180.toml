@@ -44,12 +44,12 @@ TOML example:
    ADR 0036 within the sampling error, with the bound; the chi-square of Mahalanobis distances; a
    campaign repeated bit for bit; the same results for 1 and N threads), and the tasks with the
    files they own, sized by lines, in build order.
-Write the ADR from the `library-first` template, at most 60 lines; no new crate unless a quantile or
+Write the ADR from the `library-first` template, at most 80 lines; no new crate unless a quantile or
 statistics crate earns it by the template's comparison. Out of scope: importance sampling, variance
 reduction, polynomial chaos, collision probability, optimisation.
 """
 accept = [
-  "docs/adr/0039-*.md exists, follows the template and is at most 60 lines",
+  "docs/adr/0039-*.md exists, follows the template and is at most 80 lines",
   "the closed list of sampled quantities, each with its distribution and Branch call, the draw order rule and the campaign record are given",
   "exact Rust for the campaign, branch result and aggregate types, each aggregate's definition, and the sensitivity choice with its limit are given",
   "an annotated TOML example with refusals, the output file with its header and columns, and the two command lines are given",
