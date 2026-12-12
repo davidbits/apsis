@@ -36,66 +36,20 @@ pub struct Opm {
 }
 const STATE: [&str; 6] = ["X", "Y", "Z", "X_DOT", "Y_DOT", "Z_DOT"];
 const DV: [&str; 3] = ["MAN_DV_1", "MAN_DV_2", "MAN_DV_3"];
-const COV: [&str; 21] = [
-    "CX_X",
-    "CY_X",
-    "CY_Y",
-    "CZ_X",
-    "CZ_Y",
-    "CZ_Z",
-    "CX_DOT_X",
-    "CX_DOT_Y",
-    "CX_DOT_Z",
-    "CX_DOT_X_DOT",
-    "CY_DOT_X",
-    "CY_DOT_Y",
-    "CY_DOT_Z",
-    "CY_DOT_X_DOT",
-    "CY_DOT_Y_DOT",
-    "CZ_DOT_X",
-    "CZ_DOT_Y",
-    "CZ_DOT_Z",
-    "CZ_DOT_X_DOT",
-    "CZ_DOT_Y_DOT",
-    "CZ_DOT_Z_DOT",
-];
+const COV: &str = "CX_X CY_X CY_Y CZ_X CZ_Y CZ_Z CX_DOT_X CX_DOT_Y CX_DOT_Z CX_DOT_X_DOT CY_DOT_X CY_DOT_Y \
+    CY_DOT_Z CY_DOT_X_DOT CY_DOT_Y_DOT CZ_DOT_X CZ_DOT_Y CZ_DOT_Z CZ_DOT_X_DOT CZ_DOT_Y_DOT CZ_DOT_Z_DOT";
 const COV_UNITS: [&str; 3] = ["km**2", "km**2/s", "km**2/s**2"];
-const KEYS: [&str; 28] = [
-    "CREATION_DATE",
-    "ORIGINATOR",
-    "MESSAGE_ID",
-    "OBJECT_NAME",
-    "OBJECT_ID",
-    "CENTER_NAME",
-    "REF_FRAME",
-    "TIME_SYSTEM",
-    "CCSDS_OPM_VERS",
-    "EPOCH",
-    "COV_REF_FRAME",
-    "MAN_EPOCH_IGNITION",
-    "MAN_DURATION",
-    "MAN_DELTA_MASS",
-    "MAN_REF_FRAME",
-    "SEMI_MAJOR_AXIS",
-    "ECCENTRICITY",
-    "INCLINATION",
-    "RA_OF_ASC_NODE",
-    "ARG_OF_PERICENTER",
-    "TRUE_ANOMALY",
-    "MEAN_ANOMALY",
-    "GM",
-    "MASS",
-    "SOLAR_RAD_AREA",
-    "SOLAR_RAD_COEFF",
-    "DRAG_AREA",
-    "DRAG_COEFF",
-];
+/// Header and own keys, then the Keplerian and spacecraft keys that are skipped.
+const KEYS: &str = "CREATION_DATE ORIGINATOR MESSAGE_ID OBJECT_NAME OBJECT_ID CENTER_NAME REF_FRAME \
+    TIME_SYSTEM CCSDS_OPM_VERS EPOCH COV_REF_FRAME MAN_EPOCH_IGNITION MAN_DURATION MAN_DELTA_MASS \
+    MAN_REF_FRAME SEMI_MAJOR_AXIS ECCENTRICITY INCLINATION RA_OF_ASC_NODE ARG_OF_PERICENTER \
+    TRUE_ANOMALY MEAN_ANOMALY GM MASS SOLAR_RAD_AREA SOLAR_RAD_COEFF DRAG_AREA DRAG_COEFF";
 fn lower() -> impl Iterator<Item = (usize, usize)> {
     (0..6).flat_map(|i| (0..=i).map(move |j| (i, j)))
 }
 fn covariance(l: &[Line], bias: Option<Matrix3<f64>>) -> Res<Covariance> {
     let mut p = Matrix6::zeros();
-    for ((i, j), key) in lower().zip(COV) {
+    for ((i, j), key) in lower().zip(COV.split_whitespace()) {
         p[(i, j)] = need(l, key)?.number(COV_UNITS[i / 3 + j / 3], 6)?;
         p[(j, i)] = p[(i, j)];
     }
@@ -123,7 +77,8 @@ pub fn read_opm(mut input: impl Read) -> Res<Opm> {
     let mut text = String::new();
     input.read_to_string(&mut text)?;
     let l = lines(&text)?;
-    let known = [&KEYS[..], &STATE, &DV, &COV].concat();
+    let known: Vec<_> =
+        KEYS.split_whitespace().chain(COV.split_whitespace()).chain(STATE).chain(DV).collect();
     let unknown =
         |x: &&Line| !known.contains(&x.key.as_str()) && !x.key.starts_with("USER_DEFINED_");
     l.iter().find(unknown).map_or(Ok(()), |x| Err(x.err()))?;
@@ -144,7 +99,7 @@ pub fn read_opm(mut input: impl Read) -> Res<Opm> {
     if let Some(c) = need(&l, "COV_REF_FRAME").ok().filter(|c| c.value != *ref_frame) {
         return Err(CcsdsError::CovarianceFrame(c.value.clone()));
     }
-    let covariance = need(&l, COV[0]).ok().map(|_| covariance(&l, meta.bias)).transpose()?;
+    let covariance = need(&l, "CX_X").ok().map(|_| covariance(&l, meta.bias)).transpose()?;
     let maneuvers = l
         .chunk_by(|_, b| b.key != "MAN_EPOCH_IGNITION")
         .skip_while(|m| m[0].key != "MAN_EPOCH_IGNITION")
@@ -164,7 +119,7 @@ pub fn write_opm(mut out: impl Write, m: &Opm) -> Res<()> {
     }
     if let Some(c) = &m.covariance {
         t.push(format!("COV_REF_FRAME = {reference}"));
-        for ((i, j), key) in lower().zip(COV) {
+        for ((i, j), key) in lower().zip(COV.split_whitespace()) {
             t.push(kv(key, c.matrix()[(i, j)], COV_UNITS[i / 3 + j / 3], 6)?);
         }
     }
