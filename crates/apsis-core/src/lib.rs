@@ -18,6 +18,7 @@ pub mod access;
 pub mod atmosphere;
 pub mod elements;
 pub mod ephemeris;
+pub mod estimate;
 pub mod event;
 pub mod force;
 pub mod frame;
