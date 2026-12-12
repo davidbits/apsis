@@ -750,13 +750,18 @@ extended-precision reference on the pinned DE440 kernel.
   pass over memory per `add_scaled`, stage clones), out of reach of `propagator.rs`; going lower
   means changing the stepper, a decision not taken. `rk4_10s` 5.8426M and `dop853_1e-12` 4.7949M
   without Phi, as after T-0195.
-- Open: T-0200 (scenario keys, ADR 0039 T5: `[monte_carlo]`, spacecraft `covariance`, public
-  `snapshot::digest`; `apsis-io` `scenario.rs`, `tests/scenario.rs`, `apsis-sim` `snapshot.rs`; with
-  its worker for four review points, limit 400). Then: output (ADR 0039 T6:
-  `apsis_io::campaign::write_csv`), the CLI (T8: `apsis predict`, `apsis monte-carlo`; branch plans
-  carry `covariance: None`), the milestone test. Lesson (T-0191, T-0193, T-0200): a contract near
-  350 lines meets the turn limit and needs its limit raised twice; split the output and the CLI
-  into tasks of about 200.
+- T-0200 (merged): scenario keys (ADR 0039 T5): `[[spacecraft]] covariance` (6 x 6 through
+  `Covariance::new`), `[monte_carlo]` with `seed` and `variations` into `Scenario.campaign:
+  Option<Campaign>` (global event indices after the epoch sort, ties in declared order, tested;
+  `sigma_deg` stored in rad), every refusal a table row, `snapshot::digest` public. 389 lines
+  against 320 set, one stop at the turn limit, two limit raises. A zero burn force cannot reach the
+  zero-vector check (the loader refuses `thrust_n = 0` first). Mutants 62 and 44 tested, 0 missed.
+- Open: T-0203 (campaign output, ADR 0039 T6: `apsis_io::campaign::write_csv`; `apsis-io`
+  `campaign.rs`, `lib.rs`, `tests/campaign.rs`); T-0204 (`apsis predict`: `--hours`, the
+  `<stem>.covariance.csv` file; `apsis-cli` `lib.rs`, `tests/predict.rs`, `apsis-io` `trajectory.rs`).
+  Then: `apsis monte-carlo` (after both: `apsis-cli` `lib.rs`; branch plans carry `covariance: None`;
+  `--runs 0` and a missing table refused; Wilson interval is in `summarize`), the milestone test
+  in the gate, the performance figures (latency, throughput, memory; 100x then 1000x real time).
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
