@@ -118,6 +118,10 @@ fn one_valid_value_has_its_mean_and_no_sd_and_a_constant_has_zero_sd_and_no_r() 
     let constant = one_column(&[5.5; 4]);
     assert_eq!((constant.mean, constant.sd), (5.5, 0.0));
     assert!(constant.correlation[0].is_nan());
+}
+
+#[test]
+fn correlation_of_a_rising_column_matches_the_hand_value_and_a_constant_input_gives_nan() {
     // x = k = 0..3 against y = 1, 2, 4, 8: sxy = 11.5, sxx = 5, syy = 28.75; the second input is constant.
     let rising = one_column(&[1.0, 2.0, 4.0, 8.0]);
     assert_abs_diff_eq!(rising.correlation[0], 11.5 / (5.0_f64 * 28.75).sqrt(), epsilon = TOL);
@@ -136,7 +140,7 @@ fn mean_is_summed_in_branch_order() {
     for (c, stats) in forward.columns.iter().enumerate().take(15) {
         assert_eq!(stats.mean.to_bits(), mean(c).to_bits(), "column {c}");
     }
-    // The shifted differences of the other columns sum exactly in any order; the event column, whose x_0 and terms differ, does not.
+    // The event column's terms make its sum depend on the order.
     assert!(
         (0..15).any(|c| forward.columns[c].mean.to_bits() != reversed.columns[c].mean.to_bits())
     );
