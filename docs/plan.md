@@ -784,10 +784,18 @@ extended-precision reference on the pinned DE440 kernel.
   and a repeat give equal bytes and stdout; each refusal by its message. Missed mutants, named:
   the `NotFinite` guard (three: unreachable, the integrator fails before an output is not finite)
   and the covariance drop (not visible in outputs: cost only).
-- Open: T-0206 (the milestone test: `scenarios/leo-campaign.toml`, `apsis-cli/tests/milestone.rs`).
-  Then, alone on the machine: the performance figures (`apsis-sim` bench of prediction latency,
-  campaign throughput, memory a branch, parallel scaling; `docs/benchmarks.md`; 100x then 1000x
-  real time), then tick the last two boxes and close Phase 4.
+- T-0206 (merged): **Phase 4's milestone runs in the gate**: `apps/apsis-cli/tests/milestone.rs` on
+  `scenarios/leo-campaign.toml` (24 h LEO, 8 x 8 field, Sun and Moon, drag, radiation pressure, a 2 m/s
+  maneuver, a 5 N 300 s burn, an umbra detector; state, drag coefficient, magnitude, pointing and
+  burn start varied). 300 futures, all finite; the summary compares them (a sensitivity above
+  3 / sqrt(n) is seen); the campaign takes 7.6 s on all cores (11.3 s inside the gate; bound 864 s,
+  1/100 of one future's span); a repeat and `--threads 8` give identical bytes. About 116 s of CPU
+  for the 300 futures: 0.39 s a simulated day on one core. The test adds about 58 s to the gate
+  (three campaigns). The cost is not in the field degree, the output step or the tolerance (the
+  worker varied each): T-0207 profiles it.
+- Open: T-0207 (the performance figures: `apsis-sim/benches/prediction.rs`, `docs/benchmarks.md`
+  "Prediction"; measures and documents, changes no source). Then tick the last box and close
+  Phase 4.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`

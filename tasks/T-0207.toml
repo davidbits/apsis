@@ -1,0 +1,49 @@
+title = "Performance figures of the predictive engine"
+agent = "numerics-engineer"
+owns = [
+  "crates/apsis-sim/benches/prediction.rs",
+  "crates/apsis-sim/Cargo.toml",
+  "docs/benchmarks.md",
+]
+max_lines = 160
+goal = """
+Measure and record Phase 4's performance item (`docs/plan.md`, Phase 4, last roadmap line): prediction
+latency, steps per second, memory per branch, Monte Carlo throughput, parallel scaling, error
+against reference, against the target of 100 times real time for a representative orbital scenario,
+then 1000 times. This task measures and documents; it changes no file under `src/`. The scenario is
+`scenarios/leo-campaign.toml` (24 h LEO, 8 x 8 field, Sun and Moon, drag, radiation pressure, a
+maneuver, a burn, an eclipse detector, a `[monte_carlo]` table; the milestone test
+`apps/apsis-cli/tests/milestone.rs` runs 300 futures of it: about 116 s of CPU, 7.6 s on all cores).
+(1) `crates/apsis-sim/benches/prediction.rs`, a bench in the style and harness of
+`crates/apsis-core/benches/propagation.rs` (the same dev-dependency and `[[bench]]` lines in
+`crates/apsis-sim/Cargo.toml`, nothing else added; if loading the scenario needs `apsis-io`, which
+`apsis-sim` may not depend on (`layers.toml`), build the same world in the bench by hand from the
+merged test helpers and say so, or stop and report if that is not possible): cases `fork` (one
+`Run::fork` at a sample), `branch_24h` (start and drain one unchanged branch), `branch_24h_changed`
+(`Campaign::apply` then drain), `campaign_64` (`predict` of 64 branches on 1 thread and on the
+machine's cores), `covariance_24h` (the nominal run with the covariance). (2) A new section
+"Prediction" in `docs/benchmarks.md`, in the file's existing form (command, hardware, compiler,
+scenario, table), with: latency of a fork and of one 24 h future on one core (wall and user-mode
+instructions; the method of T-0195 in `docs/plan.md`: `perf stat -e instructions:u` on a release
+driver, 11 runs minus 1 over 10, three repeats; wall time is noisy on this desktop, so give both and
+say which is which); steps per second of one future; the real-time factor of one future on one
+core (simulated seconds per wall second) against the 100 and 1000 targets, stated as met or not;
+campaign throughput in futures per second at 1, 2, 4, 8, 16 and 32 threads with the speed-up over
+1 thread (parallel scaling), through `apsis monte-carlo --runs 300 --threads t`; memory per branch
+(`size_of::<Branch>` and its heap, and the peak resident set of the command at 300 and at 3000 runs:
+the slope is the cost a branch, `/usr/bin/time -v`); the cost of the covariance (the nominal run
+with and without); error against reference: one row pointing at the tests that hold it (Orekit
+arcs 0.1 m, transition matrix 6.9e-8, campaign statistics within 5 sigma), no new measurement. (3)
+One profile (`perf record` or `valgrind --tool=callgrind`) of one 24 h future: the top entries with
+their share, in the report and as a short list under the table: the milestone task found that the
+cost is not in the field, the output step or the tolerance. Do not optimise anything: if a target is
+missed, or one entry dominates, report it with figures; the lead decides. Run the measurements when
+no other gate or test run is active (`pgrep -fa 'cargo|nextest'`), in the background slice, and
+give the load average beside the wall figures.
+"""
+accept = [
+  "the bench builds and runs under the gate's clippy and through cargo bench -p apsis-sim; the report gives each case's figure",
+  "docs/benchmarks.md has the Prediction section with every figure listed in the goal, the method and the load average, and states whether 100x and 1000x real time are met for one future on one core",
+  "the report lists the profile's top entries with their share",
+  "no file under src/ changes; cargo xtask verify passes on task/T-0207",
+]
