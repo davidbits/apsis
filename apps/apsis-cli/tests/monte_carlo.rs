@@ -5,6 +5,7 @@ use apsis_io::campaign::{event_columns, write_csv};
 use apsis_io::scenario::{self, Scenario};
 use apsis_sim::campaign::{Outcome, record, summarize};
 use apsis_sim::run::Run;
+use apsis_sim::world::SpacecraftId;
 use std::{ffi::OsString, fs, path::Path, path::PathBuf, process::Command};
 
 const N: usize = 200;
@@ -16,7 +17,9 @@ const HEAD: &str = "schema = 2\nepoch_utc = \"2025-06-01T12:00:00Z\"\nduration_s
     initial_state.cartesian = { position_m = [7.0e6, 0.0, 0.0], velocity_m_s = [0.0, 7.5e3, 0.0] }\n\
     covariance = [[100.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 100.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 100.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.01, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.01, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.01]]\n\
     maneuvers = [{ epoch_utc = \"2025-06-01T12:20:00Z\", axes = \"rtn\", delta_v_m_s = [0.0, 10.0, 0.0] }]\n\
-    burns = [{ start_utc = \"2025-06-01T12:40:00Z\", duration_s = 300.0, axes = \"rtn\", thrust_n = [0.0, 0.0, 10.0], isp_s = 300.0 }]\n";
+    burns = [{ start_utc = \"2025-06-01T12:40:00Z\", duration_s = 300.0, axes = \"rtn\", thrust_n = [0.0, 0.0, 10.0], isp_s = 300.0 }]\n\
+    [[spacecraft]]\nname = \"t\"\ndry_mass_kg = 500.0\npropellant_mass_kg = 0.0\n\
+    initial_state.cartesian = { position_m = [0.0, 7.0e6, 0.0], velocity_m_s = [-7.5e3, 0.0, 0.0] }\n";
 const TABLE: &str = "[monte_carlo]\nseed = 2026\nvariations = [\
     { spacecraft = \"s\", vary = \"state\" }, \
     { spacecraft = \"s\", maneuver = 0, vary = \"magnitude\", sigma = 0.05 }]\n";
@@ -63,7 +66,9 @@ fn rows(path: &Path) -> Vec<Vec<f64>> {
 /// Branch `k` of the library: the fork of the plan without covariances at sample 0, its inputs and outputs.
 fn library(s: &Scenario, k: u64) -> Vec<f64> {
     let mut plan = s.plan.clone();
-    plan.world.spacecraft_mut(apsis_sim::world::SpacecraftId(0)).expect("one").covariance = None;
+    for i in 0..2 {
+        plan.world.spacecraft_mut(SpacecraftId(i)).expect("two").covariance = None;
+    }
     let mut run = Run::new(plan.clone(), &s.forces, &s.detectors, &s.pairs).expect("valid plan");
     run.next_sample().expect("propagates");
     let mut branch = run.fork().expect("after a sample");
@@ -94,7 +99,7 @@ fn rows_equal_branches_of_the_plan_without_p_bit_for_bit_and_the_summary_equals_
     let outcomes: Vec<_> = got.iter().map(split).collect();
     let (mut branches, mut table) = (vec![], vec![]);
     let c = s.campaign.as_ref().expect("campaign");
-    write_csv(&mut branches, &mut table, &s, c, &outcomes, &summarize(&outcomes, 1))
+    write_csv(&mut branches, &mut table, &s, c, &outcomes, &summarize(&outcomes, 2))
         .expect("writes");
     assert_eq!(fs::read(d.join("out/c.csv")).expect("branches"), branches);
     assert_eq!(fs::read(d.join("out/c.summary.csv")).expect("summary"), table);
@@ -127,17 +132,19 @@ fn each_refusal_creates_no_file() {
     let (plain, out) = (plain.to_str().expect("utf-8"), d.join("out/c.csv"));
     let out = out.to_str().expect("utf-8");
     let bin = d.join("out/c.bin");
-    let cases: [&[&str]; 7] = [
-        &["monte-carlo", &path, "--out", out],
-        &["monte-carlo", &path, "--runs", "0", "--out", out],
-        &["monte-carlo", &path, "--runs", "x", "--out", out],
-        &["monte-carlo", &path, "--runs", "3", "--out", out, "--threads", "0"],
-        &["monte-carlo", plain, "--runs", "3", "--out", out],
-        &["monte-carlo", &path, "--runs", "3", "--out", bin.to_str().expect("utf-8")],
-        &["monte-carlo", &path, "--runs", "3"],
+    let bin = bin.to_str().expect("utf-8");
+    let cases: [(&str, &[&str]); 7] = [
+        ("--runs", &["monte-carlo", &path, "--out", out]),
+        ("--runs", &["monte-carlo", &path, "--runs", "0", "--out", out]),
+        ("--runs", &["monte-carlo", &path, "--runs", "x", "--out", out]),
+        ("--threads", &["monte-carlo", &path, "--runs", "3", "--out", out, "--threads", "0"]),
+        ("[monte_carlo]", &["monte-carlo", plain, "--runs", "3", "--out", out]),
+        (".csv", &["monte-carlo", &path, "--runs", "3", "--out", bin]),
+        ("--out", &["monte-carlo", &path, "--runs", "3"]),
     ];
-    for words in cases {
-        assert!(apsis(words).is_err(), "{words:?}");
+    for (needle, words) in cases {
+        let err = apsis(words).expect_err("refused");
+        assert!(err.contains(needle), "{words:?}: {err}");
     }
     assert_eq!(fs::read_dir(d.join("out")).expect("dir").count(), 0);
 }
@@ -171,4 +178,16 @@ fn a_failing_branch_names_the_first_k_exits_1_and_leaves_no_file() {
     assert!(first > 0, "an earlier branch succeeds");
     let stderr = failure(&d, &path);
     assert!(stderr.starts_with(&format!("error: branch {first}: ")), "{stderr}");
+}
+
+#[test]
+fn a_summary_path_that_cannot_be_written_removes_the_branches_file() {
+    let d = dir("mc_summary_dir");
+    fs::create_dir(d.join("out/c.summary.csv")).expect("directory in the way");
+    let path = write(&d, TABLE);
+    let out = d.join("out/c.csv");
+    let words = ["monte-carlo", &path, "--runs", "3", "--out", out.to_str().expect("utf-8")];
+    let err = apsis(&words).expect_err("summary unwritable");
+    assert!(err.contains("c.summary.csv"), "{err}");
+    assert!(!out.exists());
 }

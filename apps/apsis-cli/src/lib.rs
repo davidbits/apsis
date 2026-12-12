@@ -1,4 +1,4 @@
-//! The `apsis` command line (ADR 0012, 0022, 0024, 0039): `validate`, `run` with snapshots and resume, `predict` and `replay`.
+//! The `apsis` command line (ADR 0012, 0022, 0024, 0039): `validate`, `run` with snapshots and resume, `predict`, `monte-carlo` and `replay`.
 //!
 //! ```
 //! let mut out = vec![];
@@ -16,7 +16,7 @@ use apsis_sim::campaign::{CampaignError, Outcome, record, summarize};
 use apsis_sim::clock::ClockMode;
 use apsis_sim::run::{Run, RunError, StateEvent};
 use apsis_sim::snapshot;
-use apsis_sim::world::{SpacecraftId, SpacecraftState as State};
+use apsis_sim::world::{SpacecraftState as State, World, WorldState};
 use clap::{Parser, Subcommand};
 use std::sync::{OnceLock, atomic::AtomicBool};
 use std::{ffi::OsString, fs, fs::File, io::Write, num::NonZeroUsize, path::Path, path::PathBuf};
@@ -325,19 +325,16 @@ fn monte_carlo(
     let c = s.campaign.as_ref().context("the scenario has no [monte_carlo] table")?;
     // A branch must not integrate the transition matrix (ADR 0039).
     let mut plan = s.plan.clone();
-    let spacecraft = names(&s).len();
-    for id in (0..).map(SpacecraftId).take(spacecraft) {
-        plan.world.spacecraft_mut(id).into_iter().for_each(|k| k.covariance = None);
-    }
-    let fork = || -> anyhow::Result<_> {
-        let mut run = Run::new(plan.clone(), &s.forces, &s.detectors, &s.pairs)?;
-        run.next_sample()?;
-        run.fork().context("no sample to fork at")
-    };
-    fork()?;
+    let bare = plan.world.state().spacecraft.iter().map(|k| State { covariance: None, ..*k });
+    plan.world =
+        World::new(plan.world.config().clone(), WorldState { spacecraft: bare.collect() })?;
+    let spacecraft = plan.world.config().len();
+    let mut nominal = Run::new(plan.clone(), &s.forces, &s.detectors, &s.pairs)?;
+    nominal.next_sample()?;
+    let fork = nominal.fork().context("no sample to fork at")?;
     let (events, inputs) = (event_columns(&s), vec![OnceLock::new(); n.get()]);
     let branch = |k: usize| {
-        let mut b = fork().expect("the plan forked above");
+        let mut b = fork.clone();
         let drawn = c.apply(k as u64, &plan.schedule, &plan.world, &mut b)?;
         inputs[k].set(drawn).expect("each k is built once");
         Ok(b)
@@ -368,12 +365,13 @@ fn monte_carlo(
             writeln!(stdout, "{name} covariance {:?}", row.iter().collect::<Vec<_>>())?;
         }
     }
-    for (file, bytes) in
-        [(out.to_path_buf(), &branches), (out.with_extension("summary.csv"), &table)]
-    {
-        fs::write(&file, bytes).with_context(|| file.display().to_string())?;
-        writeln!(stdout, "wrote {}", file.display())?;
+    let summary_path = out.with_extension("summary.csv");
+    fs::write(out, &branches).with_context(|| out.display().to_string())?;
+    if let Err(e) = fs::write(&summary_path, &table) {
+        fs::remove_file(out)?;
+        return Err(e).with_context(|| summary_path.display().to_string());
     }
+    writeln!(stdout, "wrote {}\nwrote {}", out.display(), summary_path.display())?;
     Ok(())
 }
 
