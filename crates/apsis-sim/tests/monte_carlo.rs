@@ -37,7 +37,8 @@ fn p() -> Matrix6<f64> {
     corr.component_mul(&(sigma * sigma.transpose()))
 }
 
-fn plan() -> Plan {
+/// The case; `with_p` gives the spacecraft P (the branches carry none: ADR 0039).
+fn plan(with_p: bool) -> Plan {
     let start = Epoch::from_et_seconds(1e8);
     let v = (MU / R).sqrt();
     let orbit = State {
@@ -55,7 +56,7 @@ fn plan() -> Plan {
         radiation: None,
         integrator,
     };
-    let covariance = Some(Covariance::new(&p()).expect("positive definite"));
+    let covariance = with_p.then(|| Covariance::new(&p()).expect("positive definite"));
     let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 0.0, covariance }];
     let world = World::new(vec![config].into(), WorldState { spacecraft }).expect("lengths");
     let period = std::f64::consts::TAU * (R.powi(3) / MU).sqrt() * Unit::Second;
@@ -70,17 +71,25 @@ fn forces() -> &'static [Vec<Box<dyn ForceModel>>] {
 
 /// A branch at the plan's start (sample 0).
 fn fork() -> Branch<'static> {
-    let mut run = Run::new(plan(), forces(), &[], &[]).expect("valid plan");
+    let mut run = Run::new(plan(false), forces(), &[], &[]).expect("valid plan");
     run.next_sample().expect("propagates");
     run.fork().expect("after a sample")
 }
 
-/// The nominal end state y and its covariance C, from the last sample.
+/// The last sample's spacecraft of the nominal run of `plan`.
+fn last(plan: Plan) -> SpacecraftState {
+    let mut run = Run::new(plan, forces(), &[], &[]).expect("valid plan");
+    from_fn(|| run.next_sample().expect("propagates").cloned()).last().expect("samples").spacecraft
+        [0]
+}
+
+/// The nominal end state y and its covariance C, from the last sample of the run carrying P; y is
+/// bit-identical to that of the run without (the covariance never changes the orbit).
 fn nominal() -> (Vector6<f64>, Matrix6<f64>) {
-    let mut run = Run::new(plan(), forces(), &[], &[]).expect("valid plan");
-    let last = from_fn(|| run.next_sample().expect("propagates").cloned()).last().expect("samples");
-    let s = &last.spacecraft[0];
-    (s.orbit.to_vector(), s.covariance.expect("propagated").matrix())
+    let (with, without) = (last(plan(true)), last(plan(false)));
+    let bits = |s: &SpacecraftState| s.orbit.to_vector().map(f64::to_bits);
+    assert_eq!(bits(&with), bits(&without));
+    (with.orbit.to_vector(), with.covariance.expect("propagated").matrix())
 }
 
 fn campaign() -> Campaign {
@@ -90,7 +99,7 @@ fn campaign() -> Campaign {
 
 /// The campaign's n branches on `threads` threads, in branch order.
 fn run(threads: usize) -> Vec<Outcome> {
-    let (c, plan) = (campaign(), plan());
+    let (c, plan) = (campaign(), plan(false));
     let inputs: Vec<OnceLock<Vec<f64>>> = (0..N).map(|_| OnceLock::new()).collect();
     let cancel = AtomicBool::new(false);
     let branch = |k: usize| {
