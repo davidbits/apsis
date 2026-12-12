@@ -174,6 +174,11 @@ struct Track<'a> {
     at: SpacecraftCheckpoint,
 }
 
+/// Where the segment ends: the next event's epoch, the stop of the active burn or the plan's end, first of them.
+fn segment_end(events: &[Event], end: Epoch, next_event: usize, burn_stop: Option<Epoch>) -> Epoch {
+    events.get(next_event).map_or(end, Event::epoch).min(burn_stop.unwrap_or(end))
+}
+
 /// The track at the start of the segment from `s`, before its first step.
 fn segment_at(
     events: &[Event],
@@ -194,7 +199,7 @@ fn segment_at(
             drag: craft.drag,
             radiation: craft.radiation,
         },
-        segment_end: events.get(next_event).map_or(end, Event::epoch).min(burn_stop.unwrap_or(end)),
+        segment_end: segment_end(events, end, next_event, burn_stop),
         step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None },
         propellant,
         next_event,
@@ -409,7 +414,10 @@ impl<'a> Run<'a> {
                         let p = orbits[i].propellant_mass;
                         segment_at(&events, plan.end, &orbits[i].orbit, &config[i], p, None, 0)
                     },
-                    |t| t[i],
+                    |t| {
+                        let end = segment_end(&events, plan.end, t[i].next_event, t[i].burn_stop);
+                        SpacecraftCheckpoint { segment_end: end, ..t[i] }
+                    },
                 );
                 let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
                 let propagator = restore((&plan, id), &forces[i], &at)?;
