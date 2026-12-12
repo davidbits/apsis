@@ -40,7 +40,9 @@ velocity in m/s, every 600 s. Model choices, each made equal to Apsis:
   6378136.6 m; the Sun the apparent Sun of ADR 0018, s(t - |s|/c) scaled to |s(t)| from DE440, as a JPype
   ExtendedPositionProvider; Orekit's disc 6.957e8 m is pck00011's; IsotropicRadiationSingleCoefficient(20 m^2, Cr 1.3),
   500 kg. Orekit restarts the integrator at the shadow edges (EclipseDetector, 60 s), as Apsis retakes its steps there.
-- Set drag: plus DragForce(NRLMSISE00, IsotropicDrag(4 m^2, Cd 2.2)), 500 kg, as nrlmsise00_reference.py: UTC, MEAN local
+- Set drag: plus DragForce(NRLMSISE00, IsotropicDrag(4 m^2, Cd 2.2), False), 500 kg, as nrlmsise00_reference.py (the last argument False takes the density gradient of the state-transition matrix by automatic
+  differentiation: Orekit's default finite difference spans an NRLMSISE-00 height step after 72000 s, ADR 0043 amendment; the
+  arcs do not use it and are unchanged): UTC, MEAN local
   solar time (ADR 0029), a WGS 84 OneAxisEllipsoid in ITRF, gtd7d, Orekit's default switches, constant activity F10.7
   150, 81-day mean 150, all seven ap values 15 (switch 9 = 1: the daily Ap). The atmosphere co-rotates with the Earth:
   Orekit's Atmosphere.getVelocity, the velocity of the point fixed in ITRF, which is ADR 0027's v - w x r.
@@ -247,7 +249,7 @@ def force_models(forces, weather):
         "sun_moon": lambda: [ThirdBodyAttraction(body) for body in (sun, moon)],
         "srp": lambda: [SolarRadiationPressure(AU, P_AU, ApparentSun(), OneAxisEllipsoid(earth_radius, 0.0, gcrf),
                                                IsotropicRadiationSingleCoefficient(SRP_AREA_M2, CR))],
-        "drag": lambda: [DragForce(atmosphere(weather), IsotropicDrag(DRAG_AREA_M2, CD))],
+        "drag": lambda: [DragForce(atmosphere(weather), IsotropicDrag(DRAG_AREA_M2, CD), False)],
     }
     return [m for f in forces for m in models[f]()]
 
