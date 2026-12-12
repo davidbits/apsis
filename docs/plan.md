@@ -705,11 +705,14 @@ extended-precision reference on the pinned DE440 kernel.
   repeatable: a driver built release in a `git archive` of each commit, `perf stat -e
   instructions:u` of 11 runs minus 1, over 10, three repeats within 0.05 %. Measure in
   instructions on this machine, never wall time.
-- Open: T-0196 (`SpacecraftState.covariance`, the field and its literals only, `VERSION` 15). Then:
-  the run propagating the covariance (ADR 0036 T6: Phi = I at the plan start, M at maneuvers, P by
-  `transition` at each sample; `run.rs`), the statistical campaign tests (ADR 0039 T7), scenario
-  keys, output, the CLI. Test gap to close: five mutants of the retake-once rule in `propagator.rs`
-  (`near - t` and the `&&`, `||` beside it, now inside `if self.edged`) are missed on `main`.
+- T-0196 (merged): `SpacecraftState.covariance: Option<Covariance>`, the field only; snapshot
+  `VERSION` 15 (pinned bytes 294 to 296). The struct is now 264 bytes and `Copy`: T-0199 measures
+  what a run without a covariance pays.
+- Open: T-0198 and T-0199 (the run propagates the covariance, ADR 0036 T6: `tests/covariance.rs`,
+  `run.rs`, `branch.rs`; lead decisions in the contracts: origin always the plan start, P0 from the
+  plan, Phi in the track's checkpoint, `Branch::restart` keeps Phi); T-0197 (tests for five missed
+  mutants of the retake-once rule, `apsis-core/tests/edges.rs`). Then: the statistical campaign
+  tests (ADR 0039 T7), scenario keys, output, the CLI, the milestone test.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
