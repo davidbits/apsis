@@ -1,8 +1,10 @@
 //! Trajectory export against the byte layout of ADR 0010 and 0024 (version 2): hand-built CSV and binary,
 //! bit-exact round trips, errors.
 
-use apsis_core::{frame::FrameId, state::CartesianState};
-use apsis_io::trajectory::{TrajectoryError, read_binary, read_csv, write_binary, write_csv};
+use apsis_core::{estimate::Covariance, frame::FrameId, state::CartesianState};
+use apsis_io::trajectory::{
+    TrajectoryError, read_binary, read_csv, write_binary, write_covariance_csv, write_csv,
+};
 use apsis_sim::world::SpacecraftState;
 use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
@@ -212,4 +214,27 @@ fn csv_row_with_a_non_numeric_field_is_an_error() {
 fn csv_row_with_7_fields_is_a_csv_error() {
     let text = format!("{HEADER}1500000000,1.0,2.0,3.0,0.5,-0.25,0.0\n");
     assert!(matches!(read_csv(text.as_bytes()), Err(TrajectoryError::Csv(_))));
+}
+
+#[test]
+fn the_covariance_file_has_one_row_per_sample_that_has_one_and_parses_back_to_the_bits() {
+    let mut full = state(1_500_000_000, FRAME, [1.0; 7]);
+    let mut p = nalgebra::Matrix6::identity() * 0.1;
+    p[(0, 1)] = 0.025;
+    p[(1, 0)] = 0.025;
+    p[(5, 5)] = 1e-9;
+    full.covariance = Some(Covariance::new(&p).expect("positive definite"));
+    let bare = state(-2_000_000_000, FRAME, [1.0; 7]);
+    let mut out = vec![];
+    write_covariance_csv(&mut out, FRAME, [("a", &full), ("b", &bare), ("c b", &full)])
+        .expect("write");
+    let want = "# apsis-trajectory 2 399 1\n\
+        et_ns,spacecraft,c11,c12,c13,c14,c15,c16,c22,c23,c24,c25,c26,c33,c34,c35,c36,c44,c45,c46,c55,c56,c66\n\
+        1500000000,a,0.1,0.025,0,0,0,0,0.1,0,0,0,0,0.1,0,0,0,0.1,0,0,0.1,0,0.000000001\n\
+        1500000000,c b,0.1,0.025,0,0,0,0,0.1,0,0,0,0,0.1,0,0,0,0.1,0,0,0.1,0,0.000000001\n";
+    assert_eq!(String::from_utf8(out).expect("utf8"), want);
+    let row = want.lines().nth(2).expect("row").split(',').skip(2);
+    let back: Vec<u64> = row.map(|x| x.parse::<f64>().expect("number").to_bits()).collect();
+    let upper = (0..6).flat_map(|i| (i..6).map(move |j| (i, j))).map(|ij| p[ij].to_bits());
+    assert!(back.into_iter().eq(upper));
 }

@@ -114,6 +114,35 @@ pub fn write_csv<'a>(
     Ok(())
 }
 
+/// Writes the covariance of each `(name, sample)` that has one, in the order given and in `frame` (SI): the
+/// `# apsis-trajectory` line, the column line `et_ns,spacecraft,c11,c12,..,c66` (the 21 entries of the
+/// upper triangle by rows), one row each, numbers in the shortest form that parses back to the same bits.
+pub fn write_covariance_csv<'a>(
+    mut out: impl Write,
+    frame: FrameId,
+    rows: impl IntoIterator<Item = (&'a str, &'a SpacecraftState)>,
+) -> Result<(), TrajectoryError> {
+    writeln!(out, "{CSV_TAG} {VERSION} {} {}", frame.centre, frame.orientation)?;
+    let mut csv = csv::Writer::from_writer(out);
+    let upper: Vec<_> = (0..6).flat_map(|i| (i..6).map(move |j| (i, j))).collect();
+    csv.write_record(
+        ["et_ns", "spacecraft"]
+            .map(String::from)
+            .into_iter()
+            .chain(upper.iter().map(|(i, j)| format!("c{}{}", i + 1, j + 1))),
+    )?;
+    for (name, s) in rows {
+        let Some(c) = s.covariance else { continue };
+        let (p, et_ns) = (c.matrix(), checked_et_ns(frame, &s.orbit)?);
+        csv.write_record(
+            [et_ns.to_string(), name.to_string()]
+                .into_iter()
+                .chain(upper.iter().map(|&ij| p[ij].to_string())),
+        )?;
+    }
+    Ok(csv.flush()?)
+}
+
 /// Reads a CSV trajectory back, bit for bit.
 pub fn read_csv(input: impl Read) -> Result<Vec<SpacecraftState>, TrajectoryError> {
     let mut input = BufReader::new(input);
