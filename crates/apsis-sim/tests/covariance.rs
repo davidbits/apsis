@@ -7,6 +7,7 @@ use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState as State};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::snapshot::{read, write};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix6, Vector3, Vector6};
@@ -118,6 +119,11 @@ fn drain(mut run: Run) -> Vec<WorldState> {
     states
 }
 
+/// The states as Debug text, which prints floats exactly and tells -0.0 from 0.0.
+fn text(states: &[WorldState]) -> Vec<String> {
+    states.iter().map(|s| format!("{s:?}")).collect()
+}
+
 /// Spacecraft 0's covariance at every sample of `plan`.
 fn covariances(plan: Plan, j2: bool) -> Vec<Covariance> {
     let f = forces(1, j2);
@@ -205,4 +211,120 @@ fn impulsive_maneuvers_in_the_rtn_frame_carry_their_jacobian() {
 fn a_finite_burn_carries_the_matrix_through_its_start_and_end() {
     // The burn is 600.5 s to 900.5 s: samples 5 (750 s) to 6 (900 s) are during it, the rest after it.
     check(&[burn(0, 600.5, 300.0)], (3_000.0, 150.0), BURN_TOL, &(0..21).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_spacecraft_without_a_covariance_has_none_and_the_orbits_ignore_the_other_one() {
+    let (a, b) = (leo(), orbit(26.56e6, 1.0, 55.0));
+    let events = [
+        burn(0, 600.5, 300.0),
+        burn(1, 1200.5, 200.0),
+        impulse(1, 2000.5, [1.0, 5.0, -4.0]),
+        impulse(0, 2500.25, [0.0, 10.0, 0.0]),
+    ];
+    let run = |crafts: &[(State, Option<Covariance>)]| {
+        drain(Run::new(plan(crafts, &events, 3_600.0, 300.0), &forces(2, true), &[], &[]).unwrap())
+    };
+    let (with, without) = (run(&[(a, Some(cov0())), (b, None)]), run(&[(a, None), (b, None)]));
+    let orbits = |w: &[WorldState]| -> Vec<String> {
+        let each = |s: &WorldState| -> Vec<_> {
+            s.spacecraft.iter().map(|s| (s.orbit, s.propellant_mass)).collect()
+        };
+        w.iter().map(|s| format!("{:?}", each(s))).collect()
+    };
+    assert_eq!(orbits(&with), orbits(&without));
+    assert!(with[..with.len() - 1].iter().all(|s| s.spacecraft[0].covariance.is_some()));
+    assert!(with.iter().all(|s| s.spacecraft[1].covariance.is_none()));
+}
+
+/// A finite burn and an impulse inside it, point-mass gravity only, 60 s samples to 1500 s.
+fn restorable() -> Plan {
+    let events = [burn(0, 600.5, 300.0), impulse(0, 800.5, [0.0, 10.0, 0.0])];
+    plan(&[(leo(), Some(cov0()))], &events, 1_500.0, 60.0)
+}
+
+#[test]
+fn restore_after_every_sample_continues_to_the_uninterrupted_samples_with_the_covariance() {
+    let f = forces(1, false);
+    let mut run = Run::new(restorable(), &f, &[], &[]).expect("valid plan");
+    let mut checkpoints = vec![run.checkpoint()];
+    while run.next_sample().expect("propagates").is_some() {
+        checkpoints.push(run.checkpoint());
+    }
+    let want = drain(Run::new(restorable(), &f, &[], &[]).expect("valid plan"));
+    assert!(want[1..want.len() - 1].iter().all(|s| s.spacecraft[0].covariance.is_some()));
+    let want = text(&want);
+    for (k, cp) in checkpoints.into_iter().enumerate() {
+        let mut file = vec![];
+        write(&mut file, &restorable(), &[MU], &cp).expect("writes to memory");
+        let back = read(&file[..], &restorable(), &[MU]).expect("own snapshot reads");
+        for from in [cp, back] {
+            let rest = Run::resume(restorable(), &f, &[], &[], from).expect("valid checkpoint");
+            assert_eq!(text(&drain(rest)), want[k..], "resumed from {k}");
+        }
+    }
+}
+
+/// Impulses at 1500.5 s, before the fork, and 12000.5 s, after it; 1800 s samples to 21600 s.
+fn forked() -> Plan {
+    let events =
+        [impulse(0, 1500.5, [50.0, 200.0, 100.0]), impulse(0, 12_000.5, [-30.0, 40.0, 60.0])];
+    plan(&[(leo(), Some(cov0()))], &events, 21_600.0, 1_800.0)
+}
+
+/// The run advanced to sample `k`.
+fn run_to(f: &[Vec<Box<dyn ForceModel>>], k: usize) -> Run<'_> {
+    let mut run = Run::new(forked(), f, &[], &[]).expect("valid plan");
+    (0..=k).for_each(|_| _ = run.next_sample().expect("propagates"));
+    run
+}
+
+#[test]
+fn an_unchanged_branch_forked_after_any_sample_gives_the_uninterrupted_samples() {
+    let f = forces(1, true);
+    let want = text(&drain(Run::new(forked(), &f, &[], &[]).expect("valid plan")));
+    for k in 0..want.len() - 2 {
+        let branch = run_to(&f, k).fork().expect("after a sample");
+        assert_eq!(text(&drain(branch.start().expect("valid branch"))), want[k + 1..], "fork {k}");
+    }
+}
+
+/// Spacecraft 0's last sample of the branch forked after sample `k` and displaced by `by`.
+fn displaced(f: &[Vec<Box<dyn ForceModel>>], k: usize, by: &Vector6<f64>) -> WorldState {
+    let mut branch = run_to(f, k).fork().expect("after a sample");
+    branch.displace(SpacecraftId(0), by).expect("spacecraft 0");
+    let mut states = drain(branch.start().expect("valid branch"));
+    states.remove(states.len() - 2)
+}
+
+#[test]
+fn displacing_a_branch_keeps_the_covariance_at_the_fork_and_the_end_follows_the_new_trajectory() {
+    const K: usize = 5;
+    let f = forces(1, true);
+    let by = Vector6::new(20.0, -35.0, 10.0, 0.03, -0.02, 0.05);
+    let fork = run_to(&f, K);
+    let live = fork.world().state().spacecraft[0];
+    let mut branch = fork.fork().expect("after a sample");
+    branch.displace(SpacecraftId(0), &by).expect("spacecraft 0");
+    let run = branch.start().expect("valid branch");
+    assert_eq!(run.world().state().spacecraft[0].covariance, live.covariance);
+    assert_ne!(run.world().state().spacecraft[0].orbit, live.orbit);
+
+    let mut states = drain(run);
+    let last = states.remove(states.len() - 2);
+    // Phi from the fork to the last sample, of the displaced trajectory: 12 branches displaced further.
+    let end = |extra: Vector6<f64>| displaced(&f, K, &(by + extra)).spacecraft[0].orbit.to_vector();
+    let phi = Matrix6::from_columns(&std::array::from_fn::<_, 6, _>(|j| {
+        let d = if j < 3 { 1.0 } else { 1e-3 };
+        let (up, down) =
+            ((by[j] + d, end(Vector6::ith(j, d))), (by[j] - d, end(Vector6::ith(j, -d))));
+        (up.1 - down.1) / (up.0 - down.0)
+    }));
+    let p_fork = reference(&[impulse(0, 1500.5, [50.0, 200.0, 100.0])], 9_000.0, 1_800.0, true)[K];
+    assert_close(
+        &last.spacecraft[0].covariance.expect("a covariance"),
+        &(phi * p_fork * phi.transpose()),
+        TOL,
+        "last",
+    );
 }
