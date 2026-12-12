@@ -615,8 +615,24 @@ extended-precision reference on the pinned DE440 kernel.
   supported by the reference: set the Rust test's tolerance from the measured difference, no tighter
   than about 1e-5, and say so in the test.** The test (`apsis-io/tests/orekit_transition.rs`) is to
   write after T-0185.
-- Open: T-0184 (tests, done and reviewed) and T-0185 (the transition matrix in `propagator.rs`, ADR 0036;
-  snapshot `VERSION` 14; numerics-engineer). Next on `run.rs`, after T-0185: the fork (ADR 0035 step 2).
+- T-0184, T-0185 (merged): the state-transition matrix in the propagator (ADR 0036). `Checkpoint.phi`,
+  `Propagator::transition`; a private `Variational` state whose `len()` is 6 for
+  `differential-equations` =0.7.1 (the validator read the crate: error norm, step divisor, first step
+  and stiffness test loop to `len()`; everything that changes the state covers all 42); the plain
+  6-vector path is kept for `phi: None`; RTN thrust differenced through a private `Engine` force;
+  snapshot `VERSION` 14. Validator VALID: y, t, h bit-identical with and without Phi; the two-body
+  fixture (Jacobian of the Kepler flow by 60-digit differences) matches an independent RK4 of the
+  variational equations to 5.5e-12. **Limit pinned by a test:** with Vallado's table (`Exponential`),
+  which jumps at each band base and declares no edges, Phi differs from differenced runs by 1.0e-6 to
+  1.6e-6 (bound 3e-6), against 1.05e-7 on a smooth atmosphere (bound 1e-6): ADR 0036 omits the jump
+  term at state edges. Mutants: 155 tested, 40 caught, 109 unviable, 6 missed (2 equivalent at the
+  `init` step size, judged by the validator; 4 on `carry`'s `min_by`, unchanged from `main`).
+  **Performance:** `phi: None` costs 4.7 % more instructions on the point-mass benchmark (5.85M to
+  6.14M per 24 h), from copying the larger `Checkpoint`: for Phase 4's performance item, with `rk4_10s`.
+- Open: T-0187 (the fork, ADR 0035 step 2: `branch.rs`, `run.rs`, `snapshot.rs`, `lib.rs`) and T-0188
+  (`orekit_transition.rs` at 1e-5 per block). Then on `run.rs`, one at a time: branch changes with
+  `displace` (ADR 0035 step 3, ADR 0039 T1), `predict` (ADR 0038), covariance in the run (ADR 0036 T6,
+  `VERSION` 15), `Campaign::apply` and `record` (ADR 0039 T3), then scenario keys, output and the CLI.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
