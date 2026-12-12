@@ -11,7 +11,7 @@ use apsis_sim::run::{PairDetector, Plan, Run, StateEvent};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{read, write};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
-use hifitime::{Duration, Epoch, Unit};
+use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
 use std::{env, path::Path, sync::Arc, thread};
 
@@ -32,33 +32,21 @@ fn orbit(r: f64, k: f64, deg: f64) -> State {
 /// Three spacecraft, 6 h at 10 min output; spacecraft 0 and 2 burn off the grid.
 fn plan(burn_dv: f64) -> Plan {
     let orbits = [orbit(6.878e6, 1.005, 51.6), orbit(26.56e6, 1.0, 55.0), orbit(7e6, 1.3, 63.4)];
+    let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
     let one = SpacecraftConfig {
         name: "s".into(),
         dry_mass: 1.0,
         drag: None,
         radiation: None,
-        integrator: Integrator {
-            method: Method::Dop853 { rtol: 1e-13, atol: 1e-13 },
-            max_steps: 1_000_000,
-        },
+        integrator: Integrator { method, max_steps: 1_000_000 },
     };
-    let burn = |at: Duration, dv: [f64; 3]| Burn {
-        epoch: start() + at,
-        delta_v: dv.into(),
-        axes: Axes::Rtn,
-    };
-    let off_grid = 97 * Unit::Minute + 20_500 * Unit::Millisecond;
-    let events = [
-        Event::Maneuver(SpacecraftId(0), burn(off_grid, [0.0, burn_dv, 0.0])),
-        Event::Maneuver(SpacecraftId(2), burn(off_grid, [1.0, 5.0, -4.0])),
-    ];
-    let world = World::new(
-        vec![one; 3].into(),
-        WorldState {
-            spacecraft: orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 0.0 }).into(),
-        },
-    )
-    .expect("lengths");
+    let epoch = start() + 97 * Unit::Minute + 20_500 * Unit::Millisecond;
+    let events = [(0, [0.0, burn_dv, 0.0]), (2, [1.0, 5.0, -4.0])].map(|(id, dv)| {
+        Event::Maneuver(SpacecraftId(id), Burn { epoch, delta_v: dv.into(), axes: Axes::Rtn })
+    });
+    let spacecraft = orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 0.0 });
+    let world = World::new(vec![one; 3].into(), WorldState { spacecraft: spacecraft.into() })
+        .expect("lengths");
     let end = start() + 6 * Unit::Hour;
     Plan { world, end, output: 10 * Unit::Minute, schedule: Schedule::new(events.to_vec()) }
 }
@@ -172,11 +160,10 @@ fn provenance_is_current_for_the_live_fork_until_the_plan_or_the_changed_epoch_m
     }
 }
 
-fn assert_send_sync<T: Send + Sync>() {}
-
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn a_branch_is_send_and_sync_and_started_on_another_thread_gives_the_same_samples() {
+    fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Branch>();
     let (f, p) = (forces(), pairs());
     let mut run = live(&f, &p);
