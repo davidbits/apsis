@@ -52,6 +52,9 @@ velocity in m/s, every 600 s. Model choices, each made equal to Apsis:
   is NRLMSISE-00 in both (5e-15 relative, ADR 0029) and Orekit's drag is ADR 0027's.
 - Each header of srp, drag and all gives the effect of the added forces (Orekit with and without them on the orbit) and
   the rows near a height where the density model steps (160, 200, 240, 250, 300, 320, 450 km geodetic).
+- orekit_transition_drag.csv (ADR 0036): the drag arc again with `setupMatricesComputation("stm")`, Cartesian in GCRF, the
+  matrix d(r, v at t)/d(r, v at t0) every 7200 s, and printed checks: against central differences of 12 runs (1 m, 1e-3 m/s).
+  The state differs from orekit_arc_drag.csv by up to 2 cm: the extra equations change the steps.
 - Integrator: DormandPrince853, steps from 1e-6 s (the record's ap and F10.7 step in time, which needs steps under the
   1e-3 s of the first fixtures; they come out byte for byte the same), with a position tolerance of 1e-9 m: 1e-6 m
   differs by 2 mm over the arc of field and full, and 1e-11 m moves the end by 3.6 mm (srp), 3.4 mm (drag), 3.0 mm (all).
@@ -94,6 +97,8 @@ from org.orekit.utils import ExtendedPositionProvider, IERSConventions, TimeStam
 Vector3D = JClass("org.hipparchus.geometry.euclidean.t" + "hreed.Vector3D")
 HERE = Path(__file__).resolve().parent
 STEP_S = 600.0
+TRANSITION_STEP_S = 7200.0
+DIFFERENCE_STEPS = (1.0, 1.0, 1.0, 1e-3, 1e-3, 1e-3)  # m and m/s, central differences
 C = 299792458.0
 AU = 149597870700.0
 P_AU = 3.828e26 / (4 * math.pi * AU * AU * C)  # N/m^2 at 1 au, L = 3.828e26 W (IAU 2015 B3), as ADR 0028
@@ -245,11 +250,10 @@ def force_models(forces, weather):
     return [m for f in forces for m in models[f]()]
 
 
-def arc(name, forces):
-    """Rows (ET s, GCRF position m, velocity m/s) and their Orekit dates, the set's orbit under `forces` of it."""
+def propagator(name, forces, start=None):
+    """The set's propagator, its epoch and ET at it, from `start` (a CartesianOrbit) or the set's Keplerian orbit."""
     s = SETS[name]
     epoch = utc_date(s["epoch"])
-    et0 = epoch.offsetFrom(J2000_TDB, tdb)
     orbit = CartesianOrbit(KeplerianOrbit(
         s["a"], s["e"], math.radians(kep["inclination_deg"]), math.radians(kep["arg_periapsis_deg"]),
         math.radians(kep["raan_deg"]), math.radians(kep["true_anomaly_deg"]), PositionAngleType.TRUE, gcrf, epoch, gm_earth))
@@ -260,14 +264,48 @@ def arc(name, forces):
     gravity = HolmesFeatherstoneAttractionModel(itrf, GravityFieldFactory.getNormalizedProvider(20, 20))
     for model in (gravity, *force_models(forces, s.get("weather"))):
         prop.addForceModel(model)
-    prop.setInitialState(SpacecraftState(orbit, s["mass"]))
+    prop.setInitialState(SpacecraftState(start or orbit, s["mass"]))
+    return prop, epoch, epoch.offsetFrom(J2000_TDB, tdb), orbit
+
+
+def arc(name, forces):
+    """Rows (ET s, GCRF position m, velocity m/s) and their Orekit dates, the set's orbit under `forces` of it."""
+    prop, epoch, et0, _ = propagator(name, forces)
     rows, dates = [], []
-    for k in range(round(s["duration"] / STEP_S) + 1):
+    for k in range(round(SETS[name]["duration"] / STEP_S) + 1):
         dates.append(epoch.shiftedBy(STEP_S * k))
         pv = prop.propagate(dates[-1]).getPVCoordinates(gcrf)
         p, v = pv.getPosition(), pv.getVelocity()
         rows.append((et0 + STEP_S * k, p.getX(), p.getY(), p.getZ(), v.getX(), v.getY(), v.getZ()))
     return rows, dates
+
+
+def pv_vector(state):
+    pv = state.getPVCoordinates(gcrf)
+    return np.array([*pv.getPosition().toArray(), *pv.getVelocity().toArray()])
+
+
+def transition(name, forces):
+    """Rows (elapsed s, GCRF state, the 6 x 6 matrix d(r, v)/d(r0, v0) row by row) every TRANSITION_STEP_S, from Orekit's
+    MatricesHarvester; the matrix at the last epoch by central differences of 12 runs; and the elapsed seconds."""
+    prop, epoch, _, orbit = propagator(name, forces)
+    harvester = prop.setupMatricesComputation("stm", None, None)
+    rows = []
+    for k in range(round(SETS[name]["duration"] / TRANSITION_STEP_S) + 1):
+        state = prop.propagate(epoch.shiftedBy(TRANSITION_STEP_S * k))
+        phi = np.array(harvester.getStateTransitionMatrix(state).getData())
+        rows.append((TRANSITION_STEP_S * k, *pv_vector(state), *phi.ravel()))
+    last, diff = epoch.shiftedBy(TRANSITION_STEP_S * (len(rows) - 1)), np.zeros((6, 6))
+    pv0 = pv_vector(SpacecraftState(orbit))
+    for j, h in enumerate(DIFFERENCE_STEPS):
+        ends = []
+        for sign in (1, -1):
+            pv = pv0.copy()
+            pv[j] += sign * h
+            start = CartesianOrbit(TimeStampedPVCoordinates(epoch, Vector3D(*pv[:3]), Vector3D(*pv[3:])), gcrf, epoch, gm_earth)
+            ends.append(pv_vector(propagator(name, forces, start)[0].propagate(last)))
+        diff[:, j] = (ends[0] - ends[1]) / (2 * h)
+    return rows, diff
 
 
 def itrf93(rows, dates, weather):
@@ -361,3 +399,32 @@ for name, s in SETS.items():
     ]
     body = [",".join(repr(x) for x in r) for r in rows]
     (HERE / f"orekit_arc_{name}.csv").write_text("".join(f"# {h}\n" for h in header[:-1]) + "\n".join([header[-1], *body]) + "\n")
+
+rows, differenced = transition("drag", SETS["drag"]["forces"])
+names = [f"phi_{i}{j}" for i in range(6) for j in range(6)]
+header = [
+    f"Orekit {importlib.metadata.version('orekit_jpype')} (orekit-13.1.9.jar), state-transition matrix of set drag, generated by {command}",
+    "the drag arc of orekit_arc_drag.csv (same orbit, forces, DormandPrince853 settings), "
+    'propagator.setupMatricesComputation("stm", None, None), OrbitType.CARTESIAN, MatricesHarvester.getStateTransitionMatrix at each row',
+    f"axes GCRF (inertial, as the arc); units m, m/s, s; a row every {TRANSITION_STEP_S:.0f} s from the epoch",
+    "columns: elapsed seconds t_s, the state at t, then phi_ij row by row: i the component of (r, v) at t, j that at t0 "
+    "(0 x, 1 y, 2 z, 3 vx, 4 vy, 5 vz), phi_ij = d(state_i at t)/d(state_j at t0)",
+    *(f"sha256 {k}: {v}" for k, v in hashes.items()),
+    "t_s,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s," + ",".join(names),
+]
+body = [",".join(repr(float(x)) for x in r) for r in rows]
+(HERE / "orekit_transition_drag.csv").write_text("".join(f"# {h}\n" for h in header[:-1]) + "\n".join([header[-1], *body]) + "\n")
+
+print("checks of orekit_transition_drag.csv")
+if True:
+    arc_rows = np.loadtxt(HERE / "orekit_arc_drag.csv", delimiter=",", comments="#", skiprows=sum(h.startswith("#") for h in (HERE / "orekit_arc_drag.csv").read_text().splitlines()) + 1)
+    table = np.array(rows)
+    step = round(TRANSITION_STEP_S / STEP_S)
+    print("state vs arc rows: max abs", np.abs(table[:, 1:7] - arc_rows[::step, 1:7]).max())
+    print("phi(0) - I: max abs", np.abs(table[0, 7:] - np.eye(6).ravel()).max())
+    phi = table[-1, 7:].reshape(6, 6)
+    for bi in (0, 3):
+        for bj in (0, 3):
+            blk, ref = phi[bi:bi + 3, bj:bj + 3], differenced[bi:bi + 3, bj:bj + 3]
+            print(f"block ({bi},{bj}): max |harvester - differenced| / max|block| =", np.abs(blk - ref).max() / np.abs(blk).max())
+    print("|det - 1| at last epoch:", abs(np.linalg.det(phi) - 1), " differenced:", abs(np.linalg.det(differenced) - 1))
