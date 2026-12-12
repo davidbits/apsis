@@ -1,4 +1,4 @@
-//! The `apsis` command line (ADR 0012, 0022, 0024): `validate`, `run` with snapshots and resume, and `replay`.
+//! The `apsis` command line (ADR 0012, 0022, 0024, 0039): `validate`, `run` with snapshots and resume, `predict` and `replay`.
 //!
 //! ```
 //! let mut out = vec![];
@@ -39,11 +39,21 @@ enum Command {
         #[arg(long)]
         speed: Option<f64>,
         /// Rewrite the trajectories and write `<stem>.<k>.snp` after the first sample at or after each multiple of this many seconds.
-        #[arg(long, value_parser = interval)]
+        #[arg(long, value_parser = positive)]
         snapshot_every: Option<f64>,
         /// Resume from this snapshot and rewrite the trajectories whole.
         #[arg(long)]
         from: Option<PathBuf>,
+    },
+    /// Run for `--hours` from the start; also write `<stem>.covariance.csv` when a spacecraft has a covariance.
+    Predict {
+        scenario: PathBuf,
+        /// Hours from the scenario's start to the end of the run.
+        #[arg(long, value_parser = positive)]
+        hours: f64,
+        /// Output file, as for `run`.
+        #[arg(long, value_parser = output_format)]
+        out: Output,
     },
     /// Propagate again and compare with a recorded run, from the start or a snapshot.
     Replay {
@@ -72,10 +82,10 @@ fn output_format(path: &str) -> Result<Output, String> {
     Ok(Output { path: path.into(), binary })
 }
 
-fn interval(text: &str) -> Result<f64, String> {
+fn positive(text: &str) -> Result<f64, String> {
     match text.parse::<f64>() {
         Ok(s) if s.is_finite() && s > 0.0 => Ok(s),
-        _ => Err("the interval must be finite and positive".into()),
+        _ => Err("the value must be finite and positive".into()),
     }
 }
 
@@ -92,7 +102,10 @@ pub fn execute(
             writeln!(stdout, "ok {}", scenario.display())?;
         }
         Command::Run { scenario, out, speed, snapshot_every, from } => {
-            run(&scenario, &out, from.as_deref(), speed, snapshot_every, stdout)?;
+            run(&scenario, &out, (from.as_deref(), speed, snapshot_every), None, stdout)?;
+        }
+        Command::Predict { scenario, hours, out } => {
+            run(&scenario, &out, (None, None, None), Some(hours), stdout)?;
         }
         Command::Replay { scenario, record, from } => {
             replay(&scenario, &record, from.as_deref(), stdout)?;
@@ -235,14 +248,30 @@ fn propagate(
 fn run(
     path: &Path,
     out: &Output,
-    from: Option<&Path>,
-    speed: Option<f64>,
-    every: Option<f64>,
+    (from, speed, every): (Option<&Path>, Option<f64>, Option<f64>),
+    hours: Option<f64>,
     stdout: &mut impl Write,
 ) -> anyhow::Result<()> {
-    let s = scenario::load(path)?;
+    let mut s = scenario::load(path)?;
+    if let Some(h) = hours {
+        // The step is the unit, so that whole multiples of it are exact.
+        let end = s.plan.world.state().spacecraft[0].orbit.epoch
+            + s.plan.output * (h * 3600.0 / s.plan.output.to_seconds());
+        if end > s.plan.end {
+            bail!("--hours {h} ends after the scenario's end");
+        }
+        s.plan.end = end;
+    }
     let (tracks, events) = propagate(&s, out, from, speed, every)?;
     write_tracks(out, &s, &tracks, &events)?;
+    if hours.is_some() && tracks.iter().flatten().any(|t| t.covariance.is_some()) {
+        let names = names(&s);
+        let rows = (0..tracks[0].len())
+            .flat_map(|k| names.iter().zip(&tracks).map(move |(n, t)| (n.as_str(), &t[k])));
+        let path = out.path.with_extension("covariance.csv");
+        let file = File::create(&path).with_context(|| path.display().to_string())?;
+        trajectory::write_covariance_csv(file, frame(&s), rows)?;
+    }
     write!(stdout, "{} samples", tracks[0].len())?;
     for (name, last) in names(&s).iter().zip(tracks.iter().filter_map(|t| t.last())) {
         let (y, mo, d, h, mi, sec, ns) = last.orbit.epoch.to_gregorian_utc();
@@ -251,6 +280,9 @@ fn run(
         write!(stdout, "\nfinal {name} {label} position {p:?} velocity {v:?}")?;
     }
     writeln!(stdout)?;
+    if hours.is_some() {
+        writeln!(stdout, "no process noise (ADR 0036)")?;
+    }
     Ok(())
 }
 
