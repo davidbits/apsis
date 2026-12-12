@@ -1,0 +1,27 @@
+title = "CCSDS KVN reader and writer, OPM"
+agent = "implementer"
+tests = "T-0215"
+owns = ["crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/**", "crates/apsis-io/src/lib.rs"]
+max_lines = 340
+goal = """
+Implement the common KVN layer and the OPM of `apsis_io::ccsds` (ADR 0041: read all of
+`docs/adr/0041-*.md`; this is its task T2 without the OEM) so that T-0215's tests in
+`crates/apsis-io/tests/ccsds_opm.rs` pass. The exact public API is the stub
+`tasks/T-0216.stub/crates/apsis-io/src/ccsds.rs`; declare `pub mod ccsds;` in `lib.rs` as the stub's
+`lib.rs` does. Layout: `src/ccsds.rs` holds what OEM and OMM will share (`Header`, `CcsdsError`, the
+KVN line reader with units, number parsing by moving the exponent, epoch labels, `TIME_SYSTEM`,
+`REF_FRAME` with the frame bias, `CENTER_NAME`), `src/ccsds/opm.rs` holds `Opm`, `OpmManeuver`,
+`read_opm`, `write_opm`, re-exported from `ccsds`. No new dependency; no XML.
+
+Decisions already made (ADR 0041): numbers enter SI with one rounding (the exponent of the text is
+moved by 3, or 6 for covariance, before parsing; the writer prints the SI value's shortest `{:e}`
+digits with the exponent lowered), so an Apsis file re-reads to every bit; epochs are written as TAI
+labels with 9 digits; UTC input goes through `apsis_core::time::parse_utc` rules (second 60 is
+`LeapSecond`); the writer is pure. TEME stays refused in OPM (`Frame`). If a reference test looks
+wrong, report it; do not edit tests. If the count nears the limit, report the count.
+"""
+accept = [
+  "every test of crates/apsis-io/tests/ccsds_opm.rs passes",
+  "cargo xtask mutants reports no missed mutant in ccsds.rs and ccsds/opm.rs, or each is listed with its reason",
+  "cargo xtask verify passes on task/T-0216",
+]

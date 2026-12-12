@@ -1,0 +1,35 @@
+title = "Reference tests for CCSDS OPM read and write"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/ccsds_opm.rs", "crates/apsis-io/tests/data/ccsds/opm_*.kvn"]
+max_lines = 230
+goal = """
+Write the reference tests for the OPM half of `apsis_io::ccsds` (ADR 0041: read all of
+`docs/adr/0041-*.md`, then the `testing` and `numerics-validation` skills). The exact API is the stub
+`tasks/T-0216.stub/crates/apsis-io/src/ccsds.rs` (`Header`, `OpmManeuver`, `Opm`, `CcsdsError`,
+`read_opm`, `write_opm`); T-0216 implements it against your tests. OEM and OMM are later tasks.
+
+Fixtures: the KVN OPM examples of CCSDS 502.0-B-3 annex G (figures G-1 to G-4), committed verbatim
+apart from indentation, each with a first `COMMENT` line citing the figure and
+https://public.ccsds.org/Pubs/502x0b3e1.pdf (user's decision, 2026-12-12: commit them). The text of
+the book is `/home/davidyoung/claude-scratch/apsis-T-0209/bluebook/odm.txt`; G-2 and G-4 are already
+extracted beside it in `fixtures/opm_g2.kvn` and `opm_g4.kvn`: check them against the book text.
+Expected values in the tests are typed from the figures, in SI, as the exponent-moved literal (a file's
+`6503.514000` km is `6503.514000e3` m), so equality is exact (`assert_eq!`), not a tolerance.
+
+Decisions already made: epochs compare to the nanosecond; EME2000 input is rotated by the IERS 2010
+frame bias (eq. 5.21), so for an EME2000 figure assert the state within 1e-6 m and 1e-9 m/s of the
+literal rotated by a bias matrix written out in the test from the three published angles, and the
+frame `FrameId::EARTH_J2000`; a figure whose `REF_FRAME`, `TIME_SYSTEM` or `CENTER_NAME` the ADR
+refuses is a refusal test with that error variant; a maneuver's `MAN_REF_FRAME` RTN is `Axes::Rtn`;
+`delta_mass` is kg, at most 0; Keplerian elements, spacecraft and user-defined parameters are skipped
+without error. Refusals not in the figures are made by editing one line of a fixture in the test
+(`str::replace`), not by new files. If the stub does not compile, report `BLOCKED` with the message.
+If the count nears the limit, report the count; do not trim assertions.
+"""
+accept = [
+  "each of G-1 to G-4 is read: state, epoch, frame, centre, covariance (G-4 or whichever carries one), maneuvers, each equal to literals typed from the figure, or refused with the variant ADR 0041 names",
+  "write_opm then read_opm returns an Opm equal to the first (assert_eq!), for every readable figure and for a state with f64 values that do not survive a km round trip",
+  "write_opm output is the same bytes on a repeat, states TIME_SYSTEM = TAI and CCSDS_OPM_VERS = 3.0, and writes GCRF for centre 399 and ICRF for another centre",
+  "refusals by variant: Xml, Version, Kvn with its line number (unknown key, bad number, bad unit), Missing, LeapSecond, TimeSystem(UT1), Frame(TEME), Frame(ITRF2000), CovarianceFrame(RTN), ManeuverFrame, Centre, Unwritable, NonFinite",
+  "cargo xtask verify passes on task/T-0215 against the stub",
+]
