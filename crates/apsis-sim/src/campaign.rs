@@ -136,7 +136,6 @@ impl Campaign {
         for v in &self.variations {
             match *v {
                 Variation::State(id, p) => {
-                    // A `Covariance` is positive definite by construction.
                     let l = Cholesky::new(p.matrix()).expect("positive definite");
                     let by = draws.multivariate(&Vector6::zeros(), &l);
                     inputs.extend(by.iter());
