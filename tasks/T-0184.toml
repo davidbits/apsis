@@ -9,7 +9,7 @@ owns = [
   "crates/apsis-core/benches/propagation.rs",
   "crates/apsis-io/tests/nrlmsise00.rs",
 ]
-max_lines = 240
+max_lines = 270
 goal = """
 Write the tests that define correct for the state-transition matrix of ADR 0036
 (`docs/adr/0036-state-transition-matrix-and-covariance.md`: read all of it; the Integration, Bits and
@@ -34,9 +34,16 @@ blocks differ by factors of 1e3 to 1e6 in size):
    source in the script) evaluated by a 40-digit `mpmath` script `tests/data/transition_reference.py`
    beside its CSV (header states the command; venv under `<scratch>/`; no host paths), 1e-8. Add an
    e = 0.7 orbit over two periods at the same bound if the script supports it.
-2. A LEO day with point mass, the 8 x 8 field, exponential drag and radiation pressure (areas in the
-   `Segment`), DOP853 1e-12: against the matrix differenced from 12 runs of the same propagator
-   (central, 1 m and 1e-3 m/s, built in the test from `Propagator::restore` without a matrix), 1e-6.
+2. A LEO day with point mass, the 8 x 8 field, drag and radiation pressure (areas in the `Segment`),
+   DOP853 1e-12: against the matrix differenced from 12 runs of the same propagator (central, 1 m and
+   1e-3 m/s, built in the test from `Propagator::restore` without a matrix), 1e-6, with a smooth
+   atmosphere: a one-band exponential `Atmosphere` defined in the test (one scale height, no table).
+   Amended after T-0185 measured it: Vallado's table (`Exponential`) jumps in density at each band base
+   and declares no edges, and ADR 0036 leaves the jump term out of Phi at state edges ("omit it"); the
+   differenced runs agree with each other to 2e-7 to 9e-7 and differ from Phi by 1.0e-6 to 1.6e-6
+   there, against 1.05e-7 with the smooth atmosphere. So the same case with `Exponential` is asserted
+   too, at 3e-6, with a comment naming the omitted term as the cause: a documented limit, not a looser
+   reference.
 3. A finite burn in RTN axes across a 600 s segment (see `tests/burn.rs`): against the differenced runs,
    1e-6.
 4. Point mass and the 8 x 8 field, 24 h: the symplectic residual max|Phi^T J Phi - J| under 1e-4 and
