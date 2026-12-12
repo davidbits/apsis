@@ -7,20 +7,20 @@ Date: 2026-12-12
 No new crate: `apsis_sim::branch::predict` runs branches 0..n on `std::thread::scope` workers taking k from a shared
 `AtomicUsize`; each builds branch k (`Fn(k)`: at most `threads` alive, never n), starts its `!Send` `Run` there and
 drains it with the caller's `drain`; slot k holds k's result. **Pool:** none kept, none global: a call spawns
-`min(threads, n)` threads and joins them before returning, so a viewer or server in the process loses only the cores
-it passes; apps default to `available_parallelism()`. **Same bits for any thread count:** result k is a function of k,
-stream (seed, k) (ADR 0037) and shared `&` data (forces, detectors, pairs, `Arc<Ephemeris>`: `&self`, no `Cell`, lock
-or atomic in `apsis-core`, `apsis-sim`, `anise` 0.10.6; `rotation`'s allocations touch the allocator, not values);
-slot k is written once, from the join; nothing is summed across branches, so no reduction order exists. **Cancel:**
-the caller's `AtomicBool`, read before each branch and atop `Run::next_sample` (`cancel_on`); the longest wait is one
-`next_sample` per running branch, its steps to the next sample epoch (0.05 ms below). Unfinished slots are
-`Err(RunError::Cancelled)`, finished ones kept. **Staleness:** the live run's owner sets a call's flag on a replan,
-when `Provenance::current(&live.origin())` fails for the call's plan; a branch whose `until` alone passed runs on and
-is dropped on read by that test. **Limits:** `min(threads, n)` branches alive, each ADR 0035's fork, its `Run` and a
-thread stack, about 43 KB measured on `leo-gravity`; the n `T`s stay until return, so `T` holds only what the caller
-keeps and a million-branch campaign calls in chunks (ADR 0039). A **`RunError` or `BranchError`** fills slot k, the
-others run on unchanged. A **panic** is a bug, not a result: its worker stops the handout, the others finish their
-current branch, and the call re-raises the payload on the caller's thread; a server catches at its boundary.
+`min(threads, n)` threads, no other cap (excess threads cost speed, not bits), and joins them before returning: a viewer
+or server in the process loses only the cores it passes; apps default to `available_parallelism()`. **Same bits for any
+thread count:** result k is a function of k, stream (seed, k) (ADR 0037) and shared `&` data (forces, detectors, pairs,
+`Arc<Ephemeris>`: `&self`, no `Cell`, lock or atomic in `apsis-core`, `apsis-sim`, `anise` 0.10.6; `rotation`'s
+allocations touch the allocator, not values); slot k is written once, from the join; nothing is summed across branches,
+so no reduction order exists. **Cancel:** the caller's `AtomicBool`, read before each branch and atop `Run::next_sample`
+(`cancel_on`); the longest wait is one `next_sample` per running branch, its steps to the next sample epoch (Why).
+Unfinished slots are `Err(RunError::Cancelled)`, finished ones kept. **Staleness:** the live run's owner sets a call's
+flag on a replan, when `Provenance::current(&live.origin())` fails for the call's plan; a branch whose `until` alone
+passed runs on and is dropped on read by that test. **Limits:** `min(threads, n)` branches alive, each ADR 0035's fork,
+its `Run` and a thread stack, about 43 KB on `leo-gravity` (Why); the n `T`s stay until return, so `T` holds only what
+the caller keeps and a million-branch campaign calls in chunks (ADR 0039). A **`RunError` or `BranchError`** fills slot
+k, the others run on unchanged. A **panic** is a bug, not a result: its worker stops the handout, the others finish
+their current branch, and the call re-raises the payload to the caller; a server catches at its boundary.
 ```rust
 pub fn predict<'a, T: Send>(threads: NonZeroUsize, n: usize, cancel: &'a AtomicBool, // in apsis_sim::branch
     branch: impl Fn(usize) -> Result<Branch<'a>, BranchError> + Sync,
@@ -46,12 +46,12 @@ the rest equal serial; a panic in branch 3 re-raises its payload. **Task** (afte
 lines: `apsis-sim` `src/branch.rs` (~30), `src/run.rs` (~15), `tests/predict.rs`; no dependency line.
 
 ## Why
-Rule 2, BRIEF section 9. Prototype (`<scratch>/apsis-T-0179/`, release, `Run::resume` for `start`, the flag read in
-`drain`): 256 unchanged forks of `leo-gravity` at sample 30, 6 h, 331 samples and 21 events each; shared desktop (load
-44 to 71), two runs of two rounds. Wall time on 1, 2, 4, 8 threads 4.33-4.78, 2.07-2.39, 1.10-1.30, 0.63-0.71 s,
-speed-up on 1 thread's round 2.00-2.09, 3.41-4.16, 6.49-6.93; all bit-identical to a serial loop. Cancel at 300 ms:
-back 0.16, 0.18 ms after the store, 106, 112 done, equal serial. An invalid plan in 7: 255 equal serial. Peak RSS
-97.8 MB on 1 thread, 98.1 on 8. A cancel keeps finished slots: valid, and dropping them repeats work.
+Rule 2, BRIEF section 9. Prototype (`<scratch>/apsis-T-0179/`, release, `Run::resume` as `start`, the flag read in
+`drain`): 256 unchanged forks of `leo-gravity` at sample 30, 6 h, 331 samples, 21 events each; shared desktop (load
+44-71), two runs of two rounds. Wall time on 1, 2, 4, 8 threads 4.33-4.78, 2.07-2.39, 1.10-1.30, 0.63-0.71 s, speed-up
+vs 1 thread 2.00-2.09, 3.41-4.16, 6.49-6.93; all bit-identical to a serial loop. Cancel at 300 ms: back 0.16, 0.18 ms
+after the store (one sample: 0.047, 0.084 ms serial), 106, 112 done, equal serial. An invalid plan in 7: the rest equal.
+Peak RSS 97.8, 98.1 MB on 1, 8 threads (same results): 0.3 MB / 7 more live branches. Cancel keeps done slots: no rerun.
 
 ## Rejected
 - `rayon` 1.12.0 (MIT OR Apache-2.0): the 10-line body becomes ~5 for rayon-core 1.13.0 and three crossbeam crates and
