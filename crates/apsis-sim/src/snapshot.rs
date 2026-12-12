@@ -74,7 +74,8 @@ pub fn read(
     if rest.is_empty() { Ok(at) } else { Err(SnapshotError::Corrupt) }
 }
 
-fn digest(plan: &Plan, forces: &impl Serialize) -> Result<[u8; 32], postcard::Error> {
+/// SHA-256 of the postcard bytes of `plan` and `forces`, the digest a snapshot writes.
+pub fn digest(plan: &Plan, forces: &impl Serialize) -> Result<[u8; 32], postcard::Error> {
     Ok(Sha256::digest(postcard::to_allocvec(&(plan, forces))?).into())
 }
 
