@@ -8,7 +8,8 @@ use apsis_core::frame::FrameId;
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::state::CartesianState as State;
-use apsis_sim::run::{Plan, Run};
+use apsis_sim::branch::BranchError::{NoSuchEvent, Outside, Spacecraft};
+use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::digest;
 use apsis_sim::twin::{Input, Twin};
@@ -137,4 +138,85 @@ fn an_estimate_leaves_the_others_propagated_with_their_covariance_and_propellant
     assert_ne!(new.spacecraft[1].covariance, base().world.state().spacecraft[1].covariance);
     assert_eq!(new.spacecraft[0].propellant_mass, old.state().spacecraft[0].propellant_mass);
     assert!(new.spacecraft[0].propellant_mass < 200.0);
+}
+
+#[test]
+fn schedule_and_cancel_give_the_plan_written_so_and_each_refusal_changes_nothing() {
+    let f = forces();
+    let mut twin = Twin::new(base(), &f, &[], &[]);
+    let (added, last) = (maneuver(1400.0), maneuver(SPAN));
+    twin.apply(&Input::Schedule(added)).expect("inside");
+    twin.apply(&Input::Schedule(last)).expect("the end is inside");
+    assert_eq!(
+        id(twin.plan()),
+        id(&plan(vec![burn(600.0, 300.0), maneuver(1020.0), maneuver(1300.0), added, last]))
+    );
+    twin.apply(&Input::Cancel(maneuver(1020.0))).expect("scheduled");
+    twin.apply(&Input::Cancel(added)).expect("scheduled");
+    twin.apply(&Input::Cancel(last)).expect("scheduled");
+    assert_eq!(id(twin.plan()), id(&plan(vec![burn(600.0, 300.0), maneuver(1300.0)])));
+
+    let before = id(twin.plan());
+    let past_end = maneuver_at(at(SPAN) + Unit::Nanosecond);
+    let refusals = [
+        (Input::Schedule(maneuver(0.0)), Outside),
+        (Input::Schedule(past_end), Outside),
+        (Input::Cancel(maneuver(0.0)), Outside),
+        (Input::Cancel(maneuver(1000.0)), NoSuchEvent),
+    ];
+    for (input, error) in refusals {
+        assert_eq!(twin.apply(&input), Err(RunError::Branch(error)));
+        assert_eq!(id(twin.plan()), before);
+    }
+}
+
+#[test]
+fn an_estimate_outside_the_plan_or_of_another_spacecraft_or_frame_is_refused_and_changes_nothing() {
+    let f = forces();
+    let mut twin = Twin::new(base(), &f, &[], &[]);
+    let before = id(twin.plan());
+    let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
+    let state = base().world.state().spacecraft[0].orbit;
+    let estimate = |state| EstimatedState { state, covariance, provenance: Provenance::Given };
+    let early = State { epoch: at(-1.0), ..state };
+    let other_frame = State { frame: FrameId::EARTH_ITRF93, ..state };
+    let refusals = [(0, early, Outside), (2, state, Spacecraft), (0, other_frame, Spacecraft)];
+    for (i, state, error) in refusals {
+        assert_eq!(
+            twin.apply(&Input::Estimate(SpacecraftId(i), estimate(state))),
+            Err(RunError::Branch(error))
+        );
+        assert_eq!(id(twin.plan()), before);
+    }
+}
+
+#[test]
+fn equal_inputs_give_equal_plans_and_an_estimate_outdates_a_fork_of_the_old_plan() {
+    let f = forces();
+    let state = State { epoch: at(300.0), ..base().world.state().spacecraft[0].orbit };
+    let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
+    let inputs = [
+        Input::Schedule(maneuver(1400.0)),
+        Input::Estimate(
+            SpacecraftId(0),
+            EstimatedState { state, covariance, provenance: Provenance::Given },
+        ),
+        Input::Cancel(maneuver(1300.0)),
+    ];
+    let fold = || {
+        let mut twin = Twin::new(base(), &f, &[], &[]);
+        let fork = twin.fork().expect("plan runs");
+        inputs.iter().try_for_each(|i| twin.apply(i)).expect("accepted");
+        (id(twin.plan()), fork.provenance(), twin)
+    };
+    let ((a, fork, twin), (b, ..)) = (fold(), fold());
+    assert_eq!(a, b);
+    let origin = |plan: Plan| {
+        let mut run = Run::new(plan, &f, &[], &[]).expect("valid");
+        run.next_sample().expect("propagates");
+        run.origin()
+    };
+    assert!(fork.current(&origin(base())));
+    assert!(!fork.current(&origin(twin.plan().clone())));
+    assert_eq!(twin.fork().expect("plan runs").provenance().origin, origin(twin.plan().clone()));
 }
