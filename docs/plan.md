@@ -567,6 +567,12 @@ extended-precision reference on the pinned DE440 kernel.
   `VERSION` bump), the Orekit `MatricesHarvester` arc, covariance in the run (another bump). ADR 0035 also
   bumps `VERSION` (areas into `Segment`) and edits `force.rs`: its first task goes after T-0176 merges,
   and the version numbers in both ADRs are taken in merge order, not as written.
+- T-0175, T-0176 (merged): `ForceModel::partials` and `force::difference` (ADR 0036): point mass and third
+  body analytic, the field differenced in Earth-fixed axes with one rotation (through `difference` on a
+  private wrapper), radiation pressure in position only, drag by default. Validator VALID; fixtures from
+  40-digit `mpmath` (point mass to 4e-16; field Hessians trace-free to 1.6e-16); 48 mutants caught, none
+  missed. Known weakness: the third-body test compares with the closed form the code uses (that form is
+  checked against `mpmath` through the point-mass test). Nothing calls `partials` yet.
 - T-0177, T-0178 (merged): `apsis_core::estimate::{Covariance, CovarianceError, Provenance, EstimatedState}`
   and `ImpulsiveManeuver::jacobian` (ADR 0036). Validator VALID: the Jacobian within 1.9e-9 of a 50-digit
   reference at four states; the test's tolerance is per 3 x 3 block (the validator found the whole-matrix
