@@ -17,6 +17,10 @@ the shift in s for Start). Pointing turns the vector d by hypot(a, b) toward a u
 unit(d x e), e the coordinate axis least along d (the first on ties), u2 = d x u1 normalised, using
 `libm::sin` and `libm::cos`. A refusal is the underlying `BranchError`, and nothing is applied when any
 variation is refused. `record` drains the run and returns the outputs as the stub's doc line says.
+Lead decisions: event times in `record` count from the epoch the run starts at: the plan's start for a
+fresh run, the fork epoch (`Run::origin().fork`) for a forked or resumed one, not from the first sample
+the drain returns (one output step later); an event index out of range and a Start on a maneuver are
+`BranchError::NoSuchEvent`.
 `libm` is already a dependency of `apsis-sim`; add none. The statistics in the same file are merged:
 do not change them. The reference tests are `crates/apsis-sim/tests/campaign.rs` on the branch you are
 stacked on (T-0193): do not edit them; a test you believe wrong goes in your report.
