@@ -34,6 +34,9 @@ Newtonian attraction; it is gm_de440's BODY399_GM). Orekit restarts the integrat
   3e-16), rows every 600 s.
 - leo: one day of the orbit of scenarios/leo-24h.toml (a 6878000 m, e 0.01, i 51.6, raan 30, argp 0, nu 0) from
   2025-06-01T12:00 TDB, point mass and SRP only, rows every 300 s.
+ADR 0043: the two arcs are Earth-centred and advance in TT. Row k, labelled ET et0 + step k, is at the Orekit date
+shifted by step k minus the change of NAIF's ET - TT since et0 (K sin(M + EB sin M), naif0012 DELTET/K, EB, M), so rows
+are at equal physical instants. The accelerations are instantaneous and unchanged.
 """
 
 import argparse
@@ -106,6 +109,22 @@ tdb = TimeScalesFactory.getTDB()
 J2000_TDB = AbsoluteDate(DateComponents.J2000_EPOCH, TimeComponents.H12, tdb)
 sun, moon = CelestialBodyFactory.getSun(), CelestialBodyFactory.getMoon()
 BODY = {399: CelestialBodyFactory.getEarth(), 301: moon, 10: sun}
+
+
+def deltet(key):
+    """The numbers of `DELTET/key = x` or `( x y )` in naif0012.tls, Fortran exponents read."""
+    for line in dataset("naif0012").read_text().splitlines():
+        if line.split("=")[0].strip() == f"DELTET/{key}":
+            return [float(x.replace("D", "e")) for x in line.split("=")[1].strip("() ").split()]
+    raise KeyError(key)
+
+
+(K,), (EB,), (M0, M1) = deltet("K"), deltet("EB"), deltet("M")
+
+
+def et_minus_tt(et):
+    m = M0 + M1 * et
+    return K * math.sin(m + EB * math.sin(m))
 
 
 def date(et):
@@ -254,7 +273,7 @@ def arc(name, what, y0, et0, duration, step, bodies):
     prop.setInitialState(SpacecraftState(orbit, MASS))
     out = []
     for k in range(round(duration / step) + 1):
-        pv = prop.propagate(start.shiftedBy(step * k)).getPVCoordinates(gcrf)
+        pv = prop.propagate(start.shiftedBy(step * k - (et_minus_tt(et0 + step * k) - et_minus_tt(et0)))).getPVCoordinates(gcrf)
         p, v = pv.getPosition(), pv.getVelocity()
         out.append(",".join(repr(x) for x in (et0 + step * k, p.getX(), p.getY(), p.getZ(), v.getX(), v.getY(), v.getZ())))
     (HERE / f"radiation_{name}.csv").write_text(header(what, command, "et_s,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s") + "\n".join(out) + "\n")
