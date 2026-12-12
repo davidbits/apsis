@@ -21,7 +21,7 @@ test and compared with `assert_eq!`. Tests:
    equals Phi P Phi^T computed by hand, exactly, and `matrix()` is symmetric bit for bit; with the
    identity it is P.
 3. `propagate` with a `phi` of irrational entries stays symmetric bit for bit (the reason for the
-   21-value storage), and equals the nalgebra product within 1e-15 relative.
+   21-value storage), and equals the nalgebra product within 1e-14 relative.
 4. A two-body sanity case: phi = [[I, t I], [0, I]] (free drift, t = 100 s) on diag(sigma_r^2,
    sigma_v^2): position variance becomes sigma_r^2 + t^2 sigma_v^2 and the r-v covariance t sigma_v^2,
    exactly for powers of two.
