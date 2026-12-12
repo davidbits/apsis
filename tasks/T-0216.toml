@@ -17,7 +17,10 @@ Decisions already made (ADR 0041): numbers enter SI with one rounding (the expon
 moved by 3, or 6 for covariance, before parsing; the writer prints the SI value's shortest `{:e}`
 digits with the exponent lowered), so an Apsis file re-reads to every bit; epochs are written as TAI
 labels with 9 digits; UTC input goes through `apsis_core::time::parse_utc` rules (second 60 is
-`LeapSecond`); the writer is pure. TEME stays refused in OPM (`Frame`). If a reference test looks
+`LeapSecond`); the writer is pure. TEME stays refused in OPM (`Frame`). The tests also fix: `CREATION_DATE`
+is read as UTC; a positive `MAN_DELTA_MASS` is `Kvn` with its line; `MESSAGE_ID` is ignored; `Missing`
+carries the key name (`EPOCH`); the frame bias is B = R1(-eta0) R2(xi0) R3(dalpha0), applied to the state,
+an inertial delta-v and the covariance. If a reference test looks
 wrong, report it; do not edit tests. If the count nears the limit, report the count.
 """
 accept = [
