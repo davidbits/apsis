@@ -88,7 +88,8 @@ impl Sgp4 {
 
     /// The TEME state at `epoch`, m and m/s.
     pub fn teme(&self, epoch: Epoch) -> Result<Catalogue, CatalogueError> {
-        let since = epoch - self.epoch;
+        // TAI, not ET: hifitime subtracts in the left operand's scale and ET carries a periodic term (ADR 0042).
+        let since = epoch.to_tai_duration() - self.epoch.to_tai_duration();
         if since.abs() > self.max_age {
             return Err(CatalogueError::Stale { epoch });
         }
