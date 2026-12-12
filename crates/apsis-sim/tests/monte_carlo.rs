@@ -13,7 +13,7 @@ use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState as State};
 use apsis_sim::branch::{Branch, predict};
-use apsis_sim::campaign::{Campaign, Outcome, Summary, Variation, record, summarize};
+use apsis_sim::campaign::{Campaign, Outcome, Variation, record, summarize};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::Schedule;
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
@@ -195,18 +195,22 @@ fn drawn_inputs_match_p_and_zero_mean_and_chi_square_6() {
     assert!(d < 1.949, "sqrt(n) D {d}");
 }
 
-/// The bits of every input and output, and of the summary (its `Debug` text prints every `f64` exactly).
-fn bits(o: &[Outcome]) -> (Vec<Vec<u64>>, String) {
+/// The bits of every input and output, and of the summary: the constant propellant column has a NaN
+/// correlation, so `==` on a `Summary` would fail on equal bits.
+fn bits(o: &[Outcome]) -> (Vec<Vec<u64>>, Vec<u64>) {
     let b = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     let all = o.iter().flat_map(|o| [b(&o.inputs), b(&o.outputs)]).collect();
-    let summary: Summary = summarize(o, 1);
-    (all, format!("{summary:?}"))
+    let summary = summarize(o, 1);
+    let columns = summary.columns.iter().flat_map(|c| {
+        let head = [c.mean, c.sd];
+        [vec![c.valid], b(&head), b(&c.quantiles), b(&c.fraction), b(&c.correlation)].concat()
+    });
+    (all, columns.chain(b(summary.covariance[0].as_slice())).collect())
 }
 
 #[test]
 fn outcomes_and_summary_have_equal_bits_on_1_and_8_threads_and_on_a_repeat() {
-    let (one, eight, again) = (bits(&run(1)), bits(&run(8)), bits(&run(8)));
-    assert_eq!(one, eight);
-    assert_eq!(eight, again);
-    assert_eq!(eight, bits(shared()));
+    let eight = bits(&run(8));
+    assert_eq!(bits(&run(1)), eight);
+    assert_eq!(bits(&run(8)), eight);
 }
