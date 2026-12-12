@@ -9,12 +9,13 @@
 
 use crate::branch::{Branch, BranchError, Origin, Provenance};
 use crate::schedule::{Event, Schedule};
-use crate::world::{SpacecraftConfig, SpacecraftId, World, WorldState};
+use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::force::{ForceModel, Segment};
 use apsis_core::maneuver::{ManeuverError, Thrust};
 use apsis_core::propagator::{Checkpoint, EventFunction, PropagationError, Propagator, roots};
 use apsis_core::state::CartesianState;
 use hifitime::{Duration, Epoch};
+use nalgebra::Matrix6;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::{
@@ -194,11 +195,11 @@ fn segment_end(events: &[Event], end: Epoch, next_event: usize, burn_stop: Optio
     events.get(next_event).map_or(end, Event::epoch).min(burn_stop.unwrap_or(end))
 }
 
-/// The track at the start of the segment from `s`, before its first step.
+/// The track at the start of the segment from `s` with transition matrix `phi`, before its first step.
 pub(crate) fn segment_at(
     events: &[Event],
     end: Epoch,
-    s: &CartesianState,
+    (s, phi): (&CartesianState, Option<Matrix6<f64>>),
     craft: &SpacecraftConfig,
     propellant: f64,
     burn: Option<(Thrust, Epoch)>,
@@ -215,7 +216,7 @@ pub(crate) fn segment_at(
             radiation: craft.radiation,
         },
         segment_end: segment_end(events, end, next_event, burn_stop),
-        step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None },
+        step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi },
         propellant,
         next_event,
         burn_stop,
@@ -240,17 +241,21 @@ impl Track<'_> {
     }
 
     /// The state at `epoch`, after the events at or before it; `epoch` is at or after every earlier request.
-    /// `propellant` receives the spacecraft's propellant at `epoch`.
+    /// Its covariance is the plan's propagated from the plan start (ADR 0036).
     fn state_at(
         &mut self,
         plan: &Plan,
         epoch: Epoch,
         craft: &SpacecraftConfig,
-        propellant: &mut f64,
-    ) -> Result<CartesianState, RunError> {
+    ) -> Result<SpacecraftState, RunError> {
         while self.step_before(plan, epoch, craft)? {}
-        *propellant = self.propellant_at(epoch);
-        self.in_segment(epoch)
+        let (orbit, phi) = self.in_segment(epoch)?;
+        let p0 = plan.world.state().spacecraft[self.id.0 as usize].covariance;
+        Ok(SpacecraftState {
+            orbit,
+            propellant_mass: self.propellant_at(epoch),
+            covariance: p0.zip(phi).map(|(p0, phi)| p0.propagate(&phi)),
+        })
     }
 
     /// Takes the step [`Track::state_at`] at `epoch` takes next, after crossing the boundaries before it;
@@ -274,7 +279,7 @@ impl Track<'_> {
             if epoch < self.at.segment_end || !boundary {
                 return Ok(false);
             }
-            let mut s = self.in_segment(self.at.segment_end)?;
+            let (mut s, mut phi) = self.in_segment(self.at.segment_end)?;
             let left = self.propellant_at(self.at.segment_end);
             let seg = self.at.segment;
             let mut burn =
@@ -282,14 +287,18 @@ impl Track<'_> {
             while let Some(e) = self.events.get(self.at.next_event).filter(|e| e.epoch() == s.epoch)
             {
                 match e {
-                    Event::Maneuver(_, m) => s = m.apply(&s)?,
+                    Event::Maneuver(_, m) => {
+                        phi = phi.map(|phi| m.jacobian(&s).map(|j| j * phi)).transpose()?;
+                        s = m.apply(&s)?;
+                    }
                     Event::Burn(_, b) => {
                         burn = Some(b.stop(left)).filter(|&e| e > s.epoch).map(|e| (b.thrust, e));
                     }
                 }
                 self.at.next_event += 1;
             }
-            self.at = segment_at(&self.events, plan.end, &s, craft, left, burn, self.at.next_event);
+            let next = self.at.next_event;
+            self.at = segment_at(&self.events, plan.end, (&s, phi), craft, left, burn, next);
             self.propagator = restore((plan, self.id), self.forces, &self.at)?;
         }
     }
@@ -321,19 +330,29 @@ impl Track<'_> {
         (a < b).then_some([a, b])
     }
 
-    /// The state at `epoch` in the current segment, which a step taken contains.
+    /// The state and Phi at `epoch` in the current segment, which a step taken contains.
     #[expect(clippy::float_cmp, reason = "at the step end, or before any step, take its state")]
-    fn in_segment(&mut self, epoch: Epoch) -> Result<CartesianState, RunError> {
+    fn in_segment(
+        &mut self,
+        epoch: Epoch,
+    ) -> Result<(CartesianState, Option<Matrix6<f64>>), RunError> {
         // Seconds since the segment epoch; at `segment_end` this is the propagator's `dt`, bit for bit.
         let t = (epoch - self.at.segment.epoch).to_seconds();
         let reached = self.propagator.checkpoint();
-        let y = if reached.t == t { reached.y } else { self.propagator.interpolate(t)? };
-        Ok(CartesianState {
+        let (y, phi) = if reached.t == t {
+            (reached.y, reached.phi)
+        } else if reached.phi.is_none() {
+            (self.propagator.interpolate(t)?, None)
+        } else {
+            (self.propagator.interpolate(t)?, self.propagator.transition(t)?)
+        };
+        let state = CartesianState {
             epoch,
             frame: self.at.segment.frame,
             position: y.fixed_rows::<3>(0).into(),
             velocity: y.fixed_rows::<3>(3).into(),
-        })
+        };
+        Ok((state, phi))
     }
 
     /// Keeps every root of every detector in the step just taken, by epoch, then the detector's place.
@@ -377,8 +396,10 @@ fn track<'a>(
     if overlap || (!burns.is_empty() && config.dry_mass <= 0.0) {
         return Err(RunError::InvalidPlan);
     }
+    // The plan start is Phi's origin (ADR 0036).
+    let start = (&orbit.orbit, orbit.covariance.map(|_| Matrix6::identity()));
     let at = at.map_or_else(
-        || segment_at(&events, plan.end, &orbit.orbit, config, orbit.propellant_mass, None, 0),
+        || segment_at(&events, plan.end, start, config, orbit.propellant_mass, None, 0),
         |t| {
             let end = segment_end(&events, plan.end, t.next_event, t.burn_stop);
             SpacecraftCheckpoint { segment_end: end, ..*t }
@@ -387,6 +408,19 @@ fn track<'a>(
     let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
     let propagator = restore((plan, id), forces, &at)?;
     Ok(Track { id, forces, detectors, pending: vec![], events, propagator, at })
+}
+
+/// Spacecraft `i`'s Phi at `epoch` in the step its checkpoint `at` holds, that step retaken.
+pub(crate) fn transition_at(
+    plan: &Plan,
+    i: usize,
+    forces: &[Box<dyn ForceModel>],
+    at: &SpacecraftCheckpoint,
+    epoch: Epoch,
+) -> Result<Option<Matrix6<f64>>, RunError> {
+    let mut track = track(plan, i, (forces, &[]), Some(at))?;
+    while track.step_before(plan, epoch, &plan.world.config()[i])? {}
+    Ok(track.in_segment(epoch)?.1)
 }
 
 impl<'a> Run<'a> {
@@ -567,8 +601,7 @@ impl<'a> Run<'a> {
         let config = Arc::clone(self.world.config());
         for (id, track) in (0..).map(SpacecraftId).zip(&mut self.tracks) {
             if let Some(s) = self.world.spacecraft_mut(id) {
-                let craft = &config[id.0 as usize];
-                s.orbit = track.state_at(&self.plan, epoch, craft, &mut s.propellant_mass)?;
+                *s = track.state_at(&self.plan, epoch, &config[id.0 as usize])?;
             }
         }
         Ok(())

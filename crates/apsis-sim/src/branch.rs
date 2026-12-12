@@ -1,6 +1,8 @@
 //! Prediction branches (ADR 0035): a run's plan and checkpoint, started as [`Run::resume`], so unchanged it is the run.
 
-use crate::run::{Detector, PairDetector, Plan, Run, RunCheckpoint, RunError, segment_at};
+use crate::run::{
+    Detector, PairDetector, Plan, Run, RunCheckpoint, RunError, segment_at, transition_at,
+};
 use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World};
 use apsis_core::force::ForceModel;
@@ -130,7 +132,7 @@ impl<'a> Branch<'a> {
         (self.detectors, self.pairs) = (detectors, pairs);
     }
 
-    /// Gives `id` `config` and `state` at t0 and restarts its track there, as `Run::new` would.
+    /// Gives `id` `config` and `state` at t0 and restarts its track there, as `Run::new` would, Phi kept.
     fn restart(
         &mut self,
         id: SpacecraftId,
@@ -147,7 +149,9 @@ impl<'a> Branch<'a> {
         }
         // Nothing is written before this point. `resume` recomputes `segment_end`, so no events or end are needed.
         let (orbit, propellant) = (&state.orbit, state.propellant_mass);
-        let track = segment_at(&[], self.t0, orbit, &config, propellant, None, next_event);
+        let phi = transition_at(&self.plan, i, &self.forces[i], &self.at.spacecraft[i], self.t0)
+            .map_err(|_| BranchError::Spacecraft)?;
+        let track = segment_at(&[], self.t0, (orbit, phi), &config, propellant, None, next_event);
         let mut configs = self.plan.world.config().to_vec();
         configs[i] = config;
         let world = World::new(configs.into(), self.plan.world.state().clone());
