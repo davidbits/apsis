@@ -157,7 +157,10 @@ impl ODE<f64, Vector6<f64>> for Rhs<'_> {
         for f in self.forces {
             f.accelerate(&self.segment, t, y, &mut a);
         }
-        Engine.accelerate(&self.segment, t, y, &mut a);
+        // Tested here as well, so a coast makes no call at every stage.
+        if self.segment.thrust.is_some() {
+            Engine.accelerate(&self.segment, t, y, &mut a);
+        }
         dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
         dydt.fixed_rows_mut::<3>(3).copy_from(&a);
     }
@@ -314,6 +317,8 @@ pub struct Propagator<'a> {
     steps_left: usize,
     /// Where `at` carried across an edge is: the next step starts the method afresh there (`carry`).
     restart: Option<Checkpoint>,
+    /// Whether a force has edges; without, a step searches for none.
+    edged: bool,
 }
 
 /// An edge this close after a step's start, s, is not cut, nor one this close before the segment's end, whose
@@ -378,8 +383,10 @@ impl<'a> Propagator<'a> {
         if dt - at.t != 0.0 {
             at.h = method.init(&rhs, &at, dt, h)?;
         }
-        let steps_left = integrator.max_steps;
-        let mut p = Self { rhs, method, end: dt, at, start: None, steps_left, restart: None };
+        let (steps_left, edged) =
+            (integrator.max_steps, forces.iter().any(|f| !f.edges().is_empty()));
+        let mut p =
+            Self { rhs, method, end: dt, at, start: None, steps_left, restart: None, edged };
         p.restart = p.carry(CARRY).map(|(_, c)| c);
         Ok(p)
     }
@@ -433,19 +440,23 @@ impl<'a> Propagator<'a> {
                     (true, None) => Checkpoint { t: self.end, ..at },
                     (true, Some(h)) => Checkpoint { h, ..at },
                 };
-                let carried = self.carry(CARRY);
-                // A step that ends within the margin before an edge, which the next would then step through (a
-                // retaken step whose own path meets its edge later, or the crate's own), is retaken once to it.
-                let aim = !aimed && carried.is_none();
-                let short = aim.then(|| self.carry(EDGE_MARGIN)).flatten().map(|(near, _)| near);
-                if let Some(near) = self.edge(t)?.or(short) {
-                    self.method.init(&self.rhs, &start, self.end, near - t)?;
-                    next.get_or_insert(at.h);
-                    (stop, h, aimed) = (near, near - t, aimed || short.is_some());
-                    continue;
+                if self.edged {
+                    let carried = self.carry(CARRY);
+                    // A step that ends within the margin before an edge, which the next would then step through
+                    // (a retaken step whose own path meets its edge later, or the crate's own), is retaken once
+                    // to it.
+                    let aim = !aimed && carried.is_none();
+                    let short =
+                        aim.then(|| self.carry(EDGE_MARGIN)).flatten().map(|(near, _)| near);
+                    if let Some(near) = self.edge(t)?.or(short) {
+                        self.method.init(&self.rhs, &start, self.end, near - t)?;
+                        next.get_or_insert(at.h);
+                        (stop, h, aimed) = (near, near - t, aimed || short.is_some());
+                        continue;
+                    }
+                    self.restart = carried.map(|(_, c)| c);
                 }
                 self.steps_left -= 1;
-                self.restart = carried.map(|(_, c)| c);
                 return Ok(self.at.t == self.end);
             }
             h = at.h;
