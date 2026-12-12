@@ -1,7 +1,7 @@
 title = "The live plan: apsis_sim::twin"
 agent = "implementer"
 owns = ["crates/apsis-sim/src/twin.rs", "crates/apsis-sim/src/lib.rs", "crates/apsis-sim/tests/twin.rs"]
-max_lines = 260
+max_lines = 365
 goal = """
 Build `apsis_sim::twin::{Input, Twin}`, task (1) of ADR 0040 (read all of
 `docs/adr/0040-service-boundary.md`, then ADR 0035 and `crates/apsis-sim/src/{branch,run,world,snapshot}.rs`).
@@ -20,6 +20,8 @@ Decisions already made, beyond the ADR's text:
   spacecraft's; `Schedule` and `Cancel` refuse exactly as `Branch::schedule` and `Branch::cancel` do
   (an event at or before the plan start or after its end, `NoSuchEvent`). A refused input leaves the
   plan unchanged.
+- `Schedule` of an event naming an unknown spacecraft is refused with `Spacecraft` (beyond
+  `Branch::schedule`: a live plan must never hold an event that makes every later input fail).
 - `fork` is `Run::new` on the plan, the first sample, `Run::fork`.
 Tests in `tests/twin.rs` build their world by hand as `tests/branch_changes.rs` does. If the count
 nears the limit, report the count; do not trim assertions or switch a check off.
@@ -29,6 +31,7 @@ accept = [
   "after an Estimate at t the other spacecraft's state, covariance and propellant in the new plan equal the old plan's run finished at t",
   "an Estimate during a burn: the new plan's run equals Run::new on a hand-written plan with the shortened burn",
   "Schedule and Cancel give the plan written so; each refusal returns its BranchError and leaves plan() equal to before",
+  "Schedule for an unknown spacecraft returns BranchError::Spacecraft, plan() unchanged, and a later fork succeeds",
   "two Twins fed the same inputs have equal snapshot::digest of their plans; a prediction forked before an Estimate fails Provenance::current against the origin after it",
   "cargo xtask mutants reports no missed mutant in twin.rs, or each is listed with its reason",
   "cargo xtask verify passes on task/T-0214",
