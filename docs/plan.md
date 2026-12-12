@@ -582,6 +582,30 @@ extended-precision reference on the pinned DE440 kernel.
   differenced runs and `orekit_transition.rs`); measure the cost of the rate in instructions on the
   point-mass benchmark (a sine and two cosines per evaluation); callers of `kepler::propagate`
   comparing with a run pass TT elapsed seconds.
+- T-0214 (merged): `apsis_sim::twin::{Input, Twin}` (ADR 0040 task 1). An `Estimate` at t builds a new
+  plan from the old plan's run finished at t (the others' states, covariances and propellant kept,
+  so `Run::finish` does carry the covariance), compared sample for sample with a hand-written plan;
+  a burn firing at t continues from t with the remaining duration; `Schedule` and `Cancel` as
+  `Branch`; a refused input leaves the plan unchanged; equal inputs give equal digests; a fork from
+  before an estimate fails `Provenance::current`. Lead decision: an event for an unknown spacecraft
+  is refused with `Spacecraft` (the worker found it poisoned every later fork); an event both
+  outside the plan and for an unknown id reports `Outside`. 40 mutants, none missed. 372 lines
+  against 260 set. Next from ADR 0040: (2) `apsis-io` `session.rs`, after T-0216 (both own
+  `apsis-io`'s `lib.rs`); (3) `apsis replay --session`.
+- SGP4 pair, validator INVALID (T-0212 tests back with the test worker, then T-0213): model and
+  tests both counted minutes since the elements in ET, not TAI (hifitime subtracts in the left
+  operand's scale; ET - TAI has a 1.657 ms periodic term: 0.63 m at 3 days, 14 m at 90 days), and no
+  test pinned `Sgp4::epoch()`. Also: a unit test in `apsis-io` `dataset.rs` counts the pinned
+  datasets and failed only once the model ran (T-0213 now owns it).
+- Lessons: (1) pin datasets in their own mechanic task that owns `datasets.toml` and the count test
+  in `dataset.rs`; a test task cannot own `src/` and its tests do not run against a stub. (2) Epoch
+  arithmetic in a contract names its scale: "minutes in TAI: `to_tai_duration` differences", never
+  "the epoch plus a duration". (3) The lead never runs a command from inside a worker's worktree
+  (`git -C <path>` instead): agents spawned afterwards inherited it and their Stop hooks failed on
+  that branch's scope. (4) A model branch whose contract changed on `main` fails verify's scope step
+  until its test branch is rebased; go to review and let the train rebase. (5) One behaviour per
+  test costs lines: T-0215 needed 351 against 230, T-0214 372 against 260; size test files at 25
+  lines a behaviour.
 - T-0218 (merged): ADR 0043 task 2: `apsis-core/tests/edges.rs` propagates in an SSB-centred frame (one
   constant, assertions unchanged), so the coming TT rate for centre 399 moves none of its 11 tests.
 - Lessons, T-0215: a test worker again met its limit exactly by `#[rustfmt::skip]` (230 set, 294
