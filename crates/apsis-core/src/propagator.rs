@@ -132,17 +132,15 @@ pub fn propagate(
 struct Rhs<'a> {
     forces: &'a [Box<dyn ForceModel>],
     segment: Segment,
+    /// The segment epoch, s past J2000 ET, iff the segment is Earth-centred and so advances in TT; any other
+    /// centre advances in ET (ADR 0043). Converted once: at every evaluation it cost 57 instructions.
+    tt_epoch: Option<f64>,
 }
 
 impl Rhs<'_> {
-    /// dTT/dET at `t` s past the segment epoch for an Earth-centred segment, which advances in TT; 1 for
-    /// any other centre, which advances in ET (ADR 0043).
+    /// dTT/dET at `t` s past the segment epoch; 1 for a segment advancing in ET.
     fn rate(&self, t: f64) -> f64 {
-        if self.segment.frame.centre == 399 {
-            tt_rate(self.segment.epoch.to_et_seconds() + t)
-        } else {
-            1.0
-        }
+        self.tt_epoch.map_or(1.0, |et| tt_rate(et + t))
     }
 }
 
@@ -423,7 +421,8 @@ impl<'a> Propagator<'a> {
         if !valid || integrator.max_steps == 0 {
             return Err(E::InvalidConfig);
         }
-        let rhs = Rhs { forces, segment };
+        let tt_epoch = (segment.frame.centre == 399).then(|| segment.epoch.to_et_seconds());
+        let rhs = Rhs { forces, segment, tt_epoch };
         let mut method = match at.phi {
             None => stepper::<Vector6<f64>>(integrator.method),
             Some(_) => stepper::<Variational>(integrator.method),

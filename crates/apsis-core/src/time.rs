@@ -95,7 +95,8 @@ pub fn utc_day(epoch: Epoch) -> (i64, i32, f64) {
 #[must_use]
 pub fn tt_rate(et: f64) -> f64 {
     let m = NAIF_M0 + NAIF_M1 * et;
-    1.0 - NAIF_K * NAIF_M1 * (m + NAIF_EB * m.sin()).cos() * (1.0 + NAIF_EB * m.cos())
+    let (sin, cos) = m.sin_cos();
+    1.0 - NAIF_K * NAIF_M1 * (m + NAIF_EB * sin).cos() * (1.0 + NAIF_EB * cos)
 }
 
 #[cfg(test)]
