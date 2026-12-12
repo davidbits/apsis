@@ -2,53 +2,109 @@
 
 mod opm;
 
-use apsis_core::{estimate::CovarianceError, frame::FrameId, time::format_utc};
+use apsis_core::time::{TimeError, format_utc, parse_utc};
+use apsis_core::{estimate::CovarianceError, frame::FrameId};
 use hifitime::{Epoch, TimeScale};
 use nalgebra::{Matrix3, Rotation3, Vector3};
 
 pub use opm::{Opm, OpmManeuver, read_opm, write_opm};
 type Res<T> = Result<T, CcsdsError>;
 
-/// Message header: originator, creation date (UTC), object name and id.
-#[allow(missing_docs)] // the names say it
+/// Message header.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Header {
+    /// `ORIGINATOR`: the creating organisation.
     pub originator: String,
+    /// `CREATION_DATE`, always read and written as a UTC label.
     pub created: Epoch,
+    /// `OBJECT_NAME`.
     pub object_name: String,
+    /// `OBJECT_ID`, e.g. the international designator.
     pub object_id: String,
 }
 
 /// Why a message was refused or cannot be written.
-#[allow(missing_docs)] // the messages say it
-#[rustfmt::skip]
 #[derive(Debug, thiserror::Error)]
 pub enum CcsdsError {
-    #[error("io: {0}")] Io(#[from] std::io::Error),
-    #[error("xml is not read")] Xml,
-    #[error("version {0}")] Version(String),
-    #[error("line {line}: {text}")] Kvn { line: usize, text: String },
-    #[error("missing {0}")] Missing(&'static str),
-    #[error("leap second at line {line}")] LeapSecond { line: usize },
-    #[error("time system {0}")] TimeSystem(String),
-    #[error("frame {0}")] Frame(String),
-    #[error("covariance frame {0}")] CovarianceFrame(String),
-    #[error("maneuver frame {0}")] ManeuverFrame(String),
-    #[error("centre {0}")] Centre(String),
-    #[error("theory {0}")] Theory(String),
-    #[error("covariance: {0}")] Covariance(#[from] CovarianceError),
-    #[error("unwritable frame {0:?}")] Unwritable(FrameId),
-    #[error("non-finite value")] NonFinite,
+    /// The stream failed or is not UTF-8.
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    /// The input is XML, which is not read.
+    #[error("xml is not read")]
+    Xml,
+    /// `CCSDS_*_VERS` is not 2.0 or 3.0.
+    #[error("version {0}")]
+    Version(String),
+    /// A line that is not KVN, or has an unknown key, a bad number, unit or epoch (1-based `line`).
+    #[error("line {line}: {text}")]
+    Kvn {
+        /// 1-based line number.
+        line: usize,
+        /// The key and value of the line.
+        text: String,
+    },
+    /// A required key is absent.
+    #[error("missing {0}")]
+    Missing(&'static str),
+    /// A UTC epoch with second 60, at 1-based `line`.
+    #[error("leap second at line {line}")]
+    LeapSecond {
+        /// 1-based line number.
+        line: usize,
+    },
+    /// A `TIME_SYSTEM` other than UTC, TAI, TT, GPS or TDB.
+    #[error("time system {0}")]
+    TimeSystem(String),
+    /// A `REF_FRAME` other than ICRF, GCRF or EME2000.
+    #[error("frame {0}")]
+    Frame(String),
+    /// A `COV_REF_FRAME` other than `REF_FRAME`.
+    #[error("covariance frame {0}")]
+    CovarianceFrame(String),
+    /// A `MAN_REF_FRAME` that is neither RTN nor `REF_FRAME`.
+    #[error("maneuver frame {0}")]
+    ManeuverFrame(String),
+    /// A `CENTER_NAME` that is not a NAIF body name of `de440s`.
+    #[error("centre {0}")]
+    Centre(String),
+    /// An OMM `MEAN_ELEMENT_THEORY` other than SGP/SGP4.
+    #[error("theory {0}")]
+    Theory(String),
+    /// The matrix is not a covariance.
+    #[error("covariance: {0}")]
+    Covariance(#[from] CovarianceError),
+    /// A state frame with no CCSDS name: not orientation 1, or a centre outside the table.
+    #[error("unwritable frame {0:?}")]
+    Unwritable(FrameId),
+    /// A NaN or infinite value.
+    #[error("non-finite value")]
+    NonFinite,
 }
-#[rustfmt::skip]
-const SCALES: [(&str, TimeScale); 5] = [("UTC", TimeScale::UTC), ("TAI", TimeScale::TAI),
-    ("TT", TimeScale::TT), ("GPS", TimeScale::GPST), ("TDB", TimeScale::ET)];
-#[rustfmt::skip]
-const CENTRES: [(&str, i32); 15] = [("SOLAR SYSTEM BARYCENTER", 0), ("MERCURY BARYCENTER", 1),
-    ("VENUS BARYCENTER", 2), ("EARTH BARYCENTER", 3), ("MARS BARYCENTER", 4),
-    ("JUPITER BARYCENTER", 5), ("SATURN BARYCENTER", 6), ("URANUS BARYCENTER", 7),
-    ("NEPTUNE BARYCENTER", 8), ("PLUTO BARYCENTER", 9), ("SUN", 10), ("MERCURY", 199),
-    ("VENUS", 299), ("MOON", 301), ("EARTH", 399)];
+
+const SCALES: [(&str, TimeScale); 5] = [
+    ("UTC", TimeScale::UTC),
+    ("TAI", TimeScale::TAI),
+    ("TT", TimeScale::TT),
+    ("GPS", TimeScale::GPST),
+    ("TDB", TimeScale::ET),
+];
+const CENTRES: [(&str, i32); 15] = [
+    ("SOLAR SYSTEM BARYCENTER", 0),
+    ("MERCURY BARYCENTER", 1),
+    ("VENUS BARYCENTER", 2),
+    ("EARTH BARYCENTER", 3),
+    ("MARS BARYCENTER", 4),
+    ("JUPITER BARYCENTER", 5),
+    ("SATURN BARYCENTER", 6),
+    ("URANUS BARYCENTER", 7),
+    ("NEPTUNE BARYCENTER", 8),
+    ("PLUTO BARYCENTER", 9),
+    ("SUN", 10),
+    ("MERCURY", 199),
+    ("VENUS", 299),
+    ("MOON", 301),
+    ("EARTH", 399),
+];
 
 struct Line {
     n: usize,
@@ -96,11 +152,17 @@ impl Line {
             .filter(|x| x.is_finite() && self.unit.as_deref().is_none_or(|u| u == unit))
             .ok_or_else(|| self.err())
     }
-    /// The epoch as an ET epoch; UTC second 60 is refused as `time::parse_utc` does.
+    /// The epoch as an ET epoch; a UTC label is read by `parse_utc`.
     fn epoch(&self, scale: TimeScale) -> Res<Epoch> {
         let (y, mo, d, h, mi, s, ns) = label(&self.value).ok_or_else(|| self.err())?;
-        if scale == TimeScale::UTC && s == 60 {
-            return Err(CcsdsError::LeapSecond { line: self.n });
+        if scale == TimeScale::UTC {
+            // `parse_utc` reads only `YYYY-MM-DDThh:mm:ss.fffffffffZ`; `label` has put every CCSDS form (day of
+            // year, no `Z`, any fraction) into that one.
+            let utc = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{ns:09}Z");
+            return parse_utc(&utc).map_err(|e| match e {
+                TimeError::LeapSecond => CcsdsError::LeapSecond { line: self.n },
+                TimeError::Invalid(_) => self.err(),
+            });
         }
         Epoch::maybe_from_gregorian(y, mo, d, h, mi, s, ns, scale)
             .map(|e| e.to_time_scale(TimeScale::ET))

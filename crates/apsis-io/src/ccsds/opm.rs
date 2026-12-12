@@ -11,37 +11,85 @@ use hifitime::{Duration, Unit};
 use nalgebra::{Matrix2, Matrix3, Matrix6, Vector3};
 use std::io::{Read, Write};
 
-/// A maneuver of an OPM: ignition epoch, delta-v in m/s, duration (zero for an impulse), mass change in kg (<= 0).
-#[allow(missing_docs)]
+/// A maneuver of an OPM.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OpmManeuver {
+    /// Ignition epoch, delta-v in m/s and the axes it is given in.
     pub burn: ImpulsiveManeuver,
+    /// Burn duration, zero for an impulse.
     pub duration: Duration,
+    /// Propellant mass change, kg, not positive.
     pub delta_mass: f64,
 }
 
-/// An OPM: the state (SI, in the file's centre and orientation 1), its covariance in the state's frame, maneuvers.
-#[allow(missing_docs)]
+/// An OPM: one state, optionally its covariance and the planned maneuvers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opm {
+    /// Originator, creation date and object.
     pub header: Header,
+    /// Position m and velocity m/s, in the centre named by the file and orientation 1 (ADR 0008).
     pub state: CartesianState,
+    /// Covariance of `state` in its frame: SI, m^2, m^2/s, m^2/s^2.
     pub covariance: Option<Covariance>,
+    /// Maneuvers in file order.
     pub maneuvers: Vec<OpmManeuver>,
 }
 const STATE: [&str; 6] = ["X", "Y", "Z", "X_DOT", "Y_DOT", "Z_DOT"];
 const DV: [&str; 3] = ["MAN_DV_1", "MAN_DV_2", "MAN_DV_3"];
-#[rustfmt::skip]
-const COV: [&str; 21] = ["CX_X", "CY_X", "CY_Y", "CZ_X", "CZ_Y", "CZ_Z", "CX_DOT_X", "CX_DOT_Y",
-    "CX_DOT_Z", "CX_DOT_X_DOT", "CY_DOT_X", "CY_DOT_Y", "CY_DOT_Z", "CY_DOT_X_DOT", "CY_DOT_Y_DOT",
-    "CZ_DOT_X", "CZ_DOT_Y", "CZ_DOT_Z", "CZ_DOT_X_DOT", "CZ_DOT_Y_DOT", "CZ_DOT_Z_DOT"];
+const COV: [&str; 21] = [
+    "CX_X",
+    "CY_X",
+    "CY_Y",
+    "CZ_X",
+    "CZ_Y",
+    "CZ_Z",
+    "CX_DOT_X",
+    "CX_DOT_Y",
+    "CX_DOT_Z",
+    "CX_DOT_X_DOT",
+    "CY_DOT_X",
+    "CY_DOT_Y",
+    "CY_DOT_Z",
+    "CY_DOT_X_DOT",
+    "CY_DOT_Y_DOT",
+    "CZ_DOT_X",
+    "CZ_DOT_Y",
+    "CZ_DOT_Z",
+    "CZ_DOT_X_DOT",
+    "CZ_DOT_Y_DOT",
+    "CZ_DOT_Z_DOT",
+];
 const COV_UNITS: [&str; 3] = ["km**2", "km**2/s", "km**2/s**2"];
-#[rustfmt::skip]
-const KEYS: [&str; 28] = ["CREATION_DATE", "ORIGINATOR", "MESSAGE_ID", "OBJECT_NAME", "OBJECT_ID",
-    "CENTER_NAME", "REF_FRAME", "TIME_SYSTEM", "CCSDS_OPM_VERS", "EPOCH", "COV_REF_FRAME", "MAN_EPOCH_IGNITION",
-    "MAN_DURATION", "MAN_DELTA_MASS", "MAN_REF_FRAME", "SEMI_MAJOR_AXIS", "ECCENTRICITY",
-    "INCLINATION", "RA_OF_ASC_NODE", "ARG_OF_PERICENTER", "TRUE_ANOMALY", "MEAN_ANOMALY", "GM",
-    "MASS", "SOLAR_RAD_AREA", "SOLAR_RAD_COEFF", "DRAG_AREA", "DRAG_COEFF"];
+const KEYS: [&str; 28] = [
+    "CREATION_DATE",
+    "ORIGINATOR",
+    "MESSAGE_ID",
+    "OBJECT_NAME",
+    "OBJECT_ID",
+    "CENTER_NAME",
+    "REF_FRAME",
+    "TIME_SYSTEM",
+    "CCSDS_OPM_VERS",
+    "EPOCH",
+    "COV_REF_FRAME",
+    "MAN_EPOCH_IGNITION",
+    "MAN_DURATION",
+    "MAN_DELTA_MASS",
+    "MAN_REF_FRAME",
+    "SEMI_MAJOR_AXIS",
+    "ECCENTRICITY",
+    "INCLINATION",
+    "RA_OF_ASC_NODE",
+    "ARG_OF_PERICENTER",
+    "TRUE_ANOMALY",
+    "MEAN_ANOMALY",
+    "GM",
+    "MASS",
+    "SOLAR_RAD_AREA",
+    "SOLAR_RAD_COEFF",
+    "DRAG_AREA",
+    "DRAG_COEFF",
+];
 fn lower() -> impl Iterator<Item = (usize, usize)> {
     (0..6).flat_map(|i| (0..=i).map(move |j| (i, j)))
 }
