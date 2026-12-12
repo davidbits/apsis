@@ -135,18 +135,20 @@ impl<'a> Branch<'a> {
     ) -> Result<(), BranchError> {
         let i = id.0 as usize;
         let old = self.plan.world.config().get(i).ok_or(BranchError::Spacecraft)?;
-        let track = &mut self.at.spacecraft[i];
+        let (next_event, burning) =
+            (self.at.spacecraft[i].next_event, self.at.spacecraft[i].burn_stop);
         let areas = (old.drag.is_some(), old.radiation.is_some());
-        if track.burn_stop.is_some() || areas != (config.drag.is_some(), config.radiation.is_some())
-        {
+        if burning.is_some() || areas != (config.drag.is_some(), config.radiation.is_some()) {
             return Err(BranchError::Spacecraft);
         }
+        // Nothing is written before this point. `resume` recomputes `segment_end`, so no events or end are needed.
         let (orbit, propellant) = (&state.orbit, state.propellant_mass);
-        *track = segment_at(&[], self.t0, orbit, &config, propellant, None, track.next_event);
+        let track = segment_at(&[], self.t0, orbit, &config, propellant, None, next_event);
         let mut configs = self.plan.world.config().to_vec();
         configs[i] = config;
         let world = World::new(configs.into(), self.plan.world.state().clone());
-        self.plan.world = world.map_err(|_| BranchError::Spacecraft)?;
+        self.plan.world = world.expect("one config per state");
+        self.at.spacecraft[i] = track;
         self.at.world.spacecraft[i] = state;
         self.lower(self.t0 + Unit::Nanosecond);
         Ok(())
