@@ -95,8 +95,10 @@ fn applied(c: &Campaign, k: u64) -> (Branch<'static>, Result<Vec<f64>, BranchErr
     (b, inputs)
 }
 
-fn rest(b: Branch<'_>) -> WorldState {
-    b.start().expect("valid branch").finish().expect("propagates").state().clone()
+fn rest(b: Branch<'_>) -> (Vec<WorldState>, WorldState) {
+    let mut run = b.start().expect("valid branch");
+    let samples = std::iter::from_fn(|| run.next_sample().expect("propagates").cloned());
+    (samples.collect(), run.finish().expect("propagates").state().clone())
 }
 
 fn drawn(c: &Campaign, k: u64) -> Vec<f64> {
@@ -200,7 +202,7 @@ fn pointed(d: Vector3<f64>, k: u64) -> ([f64; 2], Vector3<f64>) {
     let mut b = fork_of(plan.clone(), &forces);
     let c = Campaign { seed: SEED, variations: vec![V::Pointing(0, 0.3)] };
     let inputs = c.apply(k, &plan.schedule, &plan.world, &mut b).expect("accepted");
-    ([inputs[0], inputs[1]], rest(b).spacecraft[0].orbit.velocity)
+    ([inputs[0], inputs[1]], rest(b).1.spacecraft[0].orbit.velocity)
 }
 
 /// ADR 0039's construction of the turned vector.
@@ -243,6 +245,7 @@ fn magnitude_changes_the_event_at_its_global_index_and_no_other() {
 
 #[test]
 fn refusals_are_the_branch_errors_and_leave_the_branch_unchanged() {
+    // Burn 3 starts 4800 s after t0 and the plan ends 16800 s later: sigma 1e6 s leaves the span either way.
     let (cd, far) = (V::Scale(SC0, Scale::Cd, 0.1), V::Start(3, 1e6));
     let cases = [
         (vec![far], BranchError::Outside),
@@ -267,9 +270,37 @@ impl EventFunction for Level {
     }
 }
 
+/// `record` against a hand drain whose times count from `from`; also the epoch of the first sample.
+fn check<'a>(
+    make: impl Fn() -> Run<'a>,
+    from: Epoch,
+    ids: &[(SpacecraftId, u32)],
+) -> (Vec<f64>, Option<Epoch>) {
+    let got = record(make(), ids).expect("propagates");
+    let (mut run, mut found, mut more, mut first) = (make(), vec![], true, None);
+    while more {
+        let sample = run.next_sample().expect("propagates").map(|w| w.spacecraft[0].orbit.epoch);
+        more = sample.is_some();
+        first = first.or(sample);
+        found.extend(run.events().iter().map(|e| (e.spacecraft, e.detector, e.state.epoch)));
+    }
+    let mut want = vec![];
+    for s in &run.finish().expect("propagates").state().spacecraft {
+        want.extend(s.orbit.to_vector().iter().chain([&s.propellant_mass]));
+    }
+    want.extend(ids.iter().map(|&(s, d)| {
+        let seconds = |e: &(_, _, Epoch)| (e.2 - from).to_seconds();
+        found.iter().find(|e| (e.0, e.1) == (s, d)).map_or(f64::NAN, seconds)
+    }));
+    let same = |a: &f64, b: &f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+    assert!(got.len() == 18 && got.iter().zip(&want).all(|(a, b)| same(a, b)), "{got:?} {want:?}");
+    assert!(got[16].is_nan() && got[17].is_nan(), "detector 2 never fires");
+    (got, first)
+}
+
 #[test]
 fn record_returns_end_states_propellant_and_first_event_times_equal_to_a_hand_drain() {
-    let (r, orbits) = (7e6, [orbit(7e6, 51.6), orbit(7e6, 63.4)]);
+    let (r, orbits) = (7e6_f64, [orbit(7e6, 51.6), orbit(7e6, 63.4)]);
     let plan = plan_of(&orbits, vec![config(None, None); 2], 180, vec![nominal()[3]]);
     let forces: Forces = (0..2).map(|_| vec![Box::new(PointMass { mu: MU }) as _]).collect();
     // Detector 1 fires on both spacecraft, detector 2 (z > -1e9 m always) never.
@@ -278,23 +309,18 @@ fn record_returns_end_states_propellant_and_first_event_times_equal_to_a_hand_dr
         (0..2).map(|_| [(1, 1e6), (2, -1e9)].map(level).into()).collect();
     let new = || Run::new(plan.clone(), &forces, &detectors, &[]).expect("valid plan");
     let ids = [(SC0, 1), (SpacecraftId(1), 1), (SC0, 2), (SpacecraftId(1), 2)];
-    let got = record(new(), &ids).expect("propagates");
-    let (mut run, mut found, mut more) = (new(), vec![], true);
-    while more {
-        more = run.next_sample().expect("propagates").is_some();
-        found.extend(run.events().iter().map(|e| (e.spacecraft, e.detector, e.state.epoch)));
+    let (fresh, first) = check(new, start(), &ids);
+    assert_eq!(first, Some(start()), "a fresh run's first sample is the plan's start");
+    let mut live = new();
+    (0..4).for_each(|_| _ = live.next_sample().expect("propagates"));
+    let forked = || live.fork().expect("after a sample").start().expect("valid branch");
+    let fork_epoch = start() + 30 * MIN;
+    let (branch, _) = check(forked, fork_epoch, &ids);
+    // Circular orbit z = r sin(i) sin(n t) crosses 1e6 m rising at asin(1e6 / (r sin i)) / n, falling at pi / n less that.
+    let n = (MU / r.powi(3)).sqrt();
+    let t = (1e6 / (r * 63.4_f64.to_radians().sin())).asin() / n;
+    let next = std::f64::consts::PI / n - t - 1800.0;
+    for (got, want) in [(fresh[15], t), (branch[15], next)] {
+        assert!((got - want).abs() <= 1e-6 * want, "first crossing {got} s for {want} s");
     }
-    let mut want = vec![];
-    for s in &run.finish().expect("propagates").state().spacecraft {
-        want.extend(s.orbit.to_vector().iter().chain([&s.propellant_mass]));
-    }
-    want.extend(ids.iter().map(|&(s, d)| {
-        let seconds = |e: &(_, _, Epoch)| (e.2 - start()).to_seconds();
-        found.iter().find(|e| (e.0, e.1) == (s, d)).map_or(f64::NAN, seconds)
-    }));
-    let same = |a: &f64, b: &f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
-    assert!(got.len() == 18 && got.iter().zip(&want).all(|(a, b)| same(a, b)), "{got:?} {want:?}");
-    // Circular orbit z = r sin(i) sin(n t) crosses 1e6 m at asin(1e6 / (r sin i)) / n, to 1e-6 relative.
-    let t = (1e6 / (r * 63.4_f64.to_radians().sin())).asin() / (MU / r.powi(3)).sqrt();
-    assert!((got[15] - t).abs() <= 1e-6 * t, "first crossing {} s for {t} s", got[15]);
 }
