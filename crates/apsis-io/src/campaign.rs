@@ -103,7 +103,9 @@ pub fn write_csv(
 ) -> Result<(), TrajectoryError> {
     let (record, (inputs, outputs)) = (record(s, c, o.len())?, columns(s, c));
     let num = |x: f64| format!("{x:?}");
-    let mut rows = vec![[vec!["branch".to_owned()], inputs.clone(), outputs.clone()].concat()];
+    let mut rows = vec![
+        ["branch".to_owned()].into_iter().chain(inputs.iter().chain(&outputs).cloned()).collect(),
+    ];
     rows.extend(o.iter().zip(0..).map(|(b, k): (_, u64)| {
         [k.to_string()]
             .into_iter()
