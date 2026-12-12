@@ -158,16 +158,19 @@ fn schedule_and_cancel_give_the_plan_written_so_and_each_refusal_changes_nothing
 
     let before = id(twin.plan());
     let past_end = maneuver_at(at(SPAN) + Unit::Nanosecond);
+    let Event::Maneuver(_, m) = maneuver(1400.0) else { unreachable!() };
     let refusals = [
         (Input::Schedule(maneuver(0.0)), Outside),
         (Input::Schedule(past_end), Outside),
         (Input::Cancel(maneuver(0.0)), Outside),
         (Input::Cancel(maneuver(1000.0)), NoSuchEvent),
+        (Input::Schedule(Event::Maneuver(SpacecraftId(2), m)), Spacecraft),
     ];
     for (input, error) in refusals {
         assert_eq!(twin.apply(&input), Err(RunError::Branch(error)));
         assert_eq!(id(twin.plan()), before);
     }
+    twin.fork().expect("the plan still runs");
 }
 
 #[test]

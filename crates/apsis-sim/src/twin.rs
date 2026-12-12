@@ -51,9 +51,13 @@ impl<'a> Twin<'a> {
 
     /// Takes `input` into the plan; a refusal leaves the plan unchanged.
     pub fn apply(&mut self, input: &Input) -> Result<(), RunError> {
+        let known = self.plan.world.state().spacecraft.len();
         match input {
             Input::Estimate(id, e) => self.estimate(*id, e),
             Input::Schedule(event) => self.edit(event.epoch(), |events| {
+                if event.spacecraft().0 as usize >= known {
+                    return Err(BranchError::Spacecraft);
+                }
                 events.push(*event);
                 Ok(())
             }),
