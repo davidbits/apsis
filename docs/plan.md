@@ -774,10 +774,20 @@ extended-precision reference on the pinned DE440 kernel.
   text (statistics of offsets 0, 10, 20 in closed form, Wilson of 3/3 and 2/3) and parsed back to
   the bits. `apsis-io` gained `postcard` (workspace pin, one manifest line). Lesson: before a
   contract names a digest or an encoding, check the crate lists what computes it.
-- Open: T-0205 (`apsis monte-carlo`: `apsis-cli` `lib.rs`, `tests/monte_carlo.rs`). Then: the
-  milestone test in the gate (hundreds of futures compared faster than real time, reproducibly),
-  the performance figures (latency, throughput, memory; 100x then 1000x real time), ticking the
-  Phase 4 roadmap.
+- T-0205 (merged): **`apsis monte-carlo <scenario> --runs <n> --out <f.csv> [--threads <t>]`**: one
+  nominal run on a plan without covariances, forked once at the plan start, the `Branch` cloned per
+  k (`Branch` derives `Clone`), `apply`, `predict`, `record`, `summarize`, `write_csv` to `<f.csv>`
+  and `<stem>.summary.csv`; stdout repeats the header and gives each spacecraft's mean end state
+  and covariance. The first failing k in index order ends it: exit 1, no file (a failed second
+  write removes the first). Tests (two spacecraft, n = 200): every row equals the library's branch
+  bit for bit; the summary equals `write_csv` of `summarize` byte for byte; 1 thread, 8 threads
+  and a repeat give equal bytes and stdout; each refusal by its message. Missed mutants, named:
+  the `NotFinite` guard (three: unreachable, the integrator fails before an output is not finite)
+  and the covariance drop (not visible in outputs: cost only).
+- Open: T-0206 (the milestone test: `scenarios/leo-campaign.toml`, `apsis-cli/tests/milestone.rs`).
+  Then, alone on the machine: the performance figures (`apsis-sim` bench of prediction latency,
+  campaign throughput, memory a branch, parallel scaling; `docs/benchmarks.md`; 100x then 1000x
+  real time), then tick the last two boxes and close Phase 4.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
@@ -1032,18 +1042,19 @@ Met (T-0109, T-0166): `crates/apsis-io/tests/orekit_arc.rs`, five three-day arcs
 
 ### Phase 4 - Predictive engine
 
-- [ ] Independent branches forked from an immutable snapshot; shared read-only environment; the live simulation
+- [x] Independent branches forked from an immutable snapshot; shared read-only environment; the live simulation
       is never mutated by a prediction.
-- [ ] Branch modifications: maneuvers, configuration, component failures, schedules, station availability.
-- [ ] Parallel branch execution: bounded threads, cancellation, resource limits (ADR 0038: scoped threads,
+- [x] Branch modifications: maneuvers, burns, configuration, displacement, end, output, detectors (station
+      availability). Component failures come with Phase 6's components: there is none to fail yet.
+- [x] Parallel branch execution: bounded threads, cancellation, resource limits (ADR 0038: scoped threads,
       no `rayon`).
-- [ ] Prediction versioning and invalidation when the live state updates.
-- [ ] Estimated state type: state, covariance, epoch, frame, provenance.
-- [ ] State-transition matrix and covariance propagation. Reference: finite-difference check; Orekit.
-- [ ] Monte Carlo: parameter sampling with a named seeded generator, deterministic per-branch seeds, stable
+- [x] Prediction versioning and invalidation when the live state updates.
+- [x] Estimated state type: state, covariance, epoch, frame, provenance.
+- [x] State-transition matrix and covariance propagation. Reference: finite-difference check; Orekit.
+- [x] Monte Carlo: parameter sampling with a named seeded generator, deterministic per-branch seeds, stable
       ordering of aggregated results. Reference: statistical reference distributions.
-- [ ] Sensitivity analysis and statistical aggregation; outputs report uncertainty and model assumptions.
-- [ ] CLI: `apsis predict` and `apsis monte-carlo`.
+- [x] Sensitivity analysis and statistical aggregation; outputs report uncertainty and model assumptions.
+- [x] CLI: `apsis predict` and `apsis monte-carlo`.
 - [ ] Performance: prediction latency, steps per second, memory per branch, Monte Carlo throughput, parallel
       scaling, error against reference; target 100x real time for a representative orbital scenario, then 1000x.
       Start with the per-step cost Phase 3 added: `rk4_10s` went from 771 us to about 1.1 ms per 24 h (40 ns

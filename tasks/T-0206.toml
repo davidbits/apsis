@@ -1,0 +1,40 @@
+title = "Phase 4 milestone test: hundreds of futures, faster than real time, reproducibly"
+agent = "implementer"
+owns = ["scenarios/leo-campaign.toml", "apps/apsis-cli/tests/milestone.rs"]
+max_lines = 150
+goal = """
+Put Phase 4's milestone in the gate: "hundreds of alternative mission futures run and compare faster
+than real time, reproducibly" (`docs/plan.md`, Phase 4). Everything is merged; this task adds one
+scenario and one test file and changes no source. (1) `scenarios/leo-campaign.toml`: a representative
+orbital mission in the style of the existing `scenarios/leo-*.toml` (read `leo-gravity.toml`,
+`leo-drag.toml` and how `apps/apsis-cli/tests/scenarios.rs` checks every file there): one LEO
+spacecraft over 24 h under the Earth's gravity field (8 x 8), Sun and Moon, drag and radiation
+pressure as those scenarios configure them, with a `covariance`, one impulsive maneuver and one
+finite burn after the start, a ground-station or eclipse detector whose first event is an output,
+and a `[monte_carlo]` table (ADR 0039, `docs/adr/0039-monte-carlo-campaigns.md`; the keys are those
+`crates/apsis-io/tests/scenario.rs` exercises) varying the state, the drag coefficient, the
+maneuver's magnitude and pointing and the burn's start, with sigmas a mission analyst would
+recognise (state: tens of metres and centimetres a second; 10 % drag; 1 % magnitude; 0.5 deg
+pointing; 2 s start). (2) `apps/apsis-cli/tests/milestone.rs`, in the style of
+`apps/apsis-cli/tests/monte_carlo.rs`, gated on the datasets exactly as the existing data tests are
+(`#[ignore]` and the `APSIS_DATASET_*` variables: copy the convention), one test that runs `apsis
+monte-carlo scenarios/leo-campaign.toml --runs 300` and asserts: hundreds: the branches file has 300
+rows and every end state is finite; compare: the summary file has a row for every output with
+`valid` = 300 for the end-state columns, a standard deviation above zero for each position
+component, and at least one input whose |r| with an output exceeds 3 / sqrt(300) (a sensitivity is
+seen); faster than real time: the whole campaign's wall time, measured with `std::time::Instant`
+around the command, is under 1/100 of the simulated span of ONE future (864 s for 24 h; the
+campaign simulates 300 x 24 h, so this is a floor of 30 000 times real time in aggregate and is not
+sensitive to machine load: state the measured time in the report, do not tighten the bound to it);
+reproducibly: a second run and a run with `--threads 1` give byte-identical files (if `--threads
+1` makes the test's gate time unreasonable, compare 2 threads against the default and say so). Report
+the measured wall time of the campaign in the gate's test profile and the test's total time; if
+the test adds more than about a minute to the gate on this machine, reduce the span of the
+detector-free part of the work (a coarser field), not the 300 runs, and say what you chose.
+"""
+accept = [
+  "scenarios/leo-campaign.toml loads and passes the existing scenario checks; the milestone test passes in the gate with the datasets present",
+  "the test asserts 300 finite futures, the summary's comparison, the wall-time bound and byte-identical repeats",
+  "the report gives the campaign's measured wall time and the test's time in the gate",
+  "cargo xtask verify passes on task/T-0206",
+]
