@@ -144,7 +144,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn manifest_parses_with_the_eight_pinned_datasets() {
+    fn manifest_parses_with_the_ten_pinned_datasets() {
         let manifest = manifest();
         assert_eq!(
             manifest.keys().collect::<Vec<_>>(),
@@ -156,6 +156,8 @@ mod tests {
                 "mar099s",
                 "naif0012",
                 "pck00011",
+                "sgp4_tcppver",
+                "sgp4_ver_tle",
                 "space_weather",
             ]
         );
