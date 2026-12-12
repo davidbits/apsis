@@ -186,14 +186,11 @@ fn label(text: &str) -> Option<(i32, u8, u8, u8, u8, u8, u32)> {
     let t = hms.split(':').map(digits).collect::<Option<Vec<_>>>()?;
     let (y, mo, day) = match d[..] {
         [y, mo, day] => (y, mo, day),
-        [y, doy]
-            if (1..=365 + u32::from(y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)))
-                .contains(&doy) =>
-        {
-            let (_, mo, d, ..) =
-                Epoch::from_day_of_year(y.try_into().ok()?, f64::from(doy), TimeScale::TAI)
-                    .to_gregorian(TimeScale::TAI);
-            (y, mo.into(), d.into())
+        [y, doy] => {
+            let first = Epoch::from_day_of_year(y.try_into().ok()?, f64::from(doy), TimeScale::TAI);
+            // `from_day_of_year` does not range-check: a day outside the year lands in another year.
+            let (year, mo, d, ..) = first.to_gregorian(TimeScale::TAI);
+            (u32::try_from(year).ok().filter(|&n| n == y && doy > 0)?, mo.into(), d.into())
         }
         _ => return None,
     };
