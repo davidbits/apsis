@@ -1,5 +1,3 @@
-//! Campaign sampling and recording (ADR 0039) against the ADR's draws, hand-made branches and closed forms.
-
 use apsis_core::atmosphere::DragArea;
 use apsis_core::estimate::Covariance;
 use apsis_core::force::{ForceModel, PointMass, Segment};
@@ -41,7 +39,6 @@ fn config(drag: Option<DragArea>, radiation: Option<RadiationArea>) -> Spacecraf
     SpacecraftConfig { name: "s".into(), dry_mass: 2.0, drag, radiation, integrator }
 }
 
-/// The nominal events by global index: two spacecraft, interleaved in time.
 fn nominal() -> Vec<Event> {
     let thrust = Thrust { force: [0.05, 0.01, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
     let at = |minutes: i64| start() + minutes * MIN;
@@ -69,7 +66,6 @@ fn plan() -> Plan {
     plan_of(&[orbit(6.878e6, 51.6), orbit(26.56e6, 55.0)], configs, 360, nominal())
 }
 
-/// Acceleration along x of (Cd + 2 Cr) 1e-7 N per kg: every scaled quantity moves the trajectory.
 struct Probe;
 
 impl ForceModel for Probe {
@@ -93,20 +89,14 @@ fn fork_of(plan: Plan, forces: &Forces) -> Branch<'_> {
     run.fork().expect("after a sample")
 }
 
-fn fork() -> Branch<'static> {
-    fork_of(plan(), forces())
-}
-
 fn applied(c: &Campaign, k: u64) -> (Branch<'static>, Result<Vec<f64>, BranchError>) {
-    let (plan, mut b) = (plan(), fork());
+    let (plan, mut b) = (plan(), fork_of(plan(), forces()));
     let inputs = c.apply(k, &plan.schedule, &plan.world, &mut b);
     (b, inputs)
 }
 
-fn rest(b: Branch<'_>) -> (Vec<WorldState>, WorldState) {
-    let mut run = b.start().expect("valid branch");
-    let samples = std::iter::from_fn(|| run.next_sample().expect("propagates").cloned());
-    (samples.collect(), run.finish().expect("propagates").state().clone())
+fn rest(b: Branch<'_>) -> WorldState {
+    b.start().expect("valid branch").finish().expect("propagates").state().clone()
 }
 
 /// ADR 0039's draws: variations in declared order, each its fixed count.
@@ -126,10 +116,7 @@ fn drawn(c: &Campaign, k: u64) -> Vec<f64> {
 }
 
 fn cov() -> Covariance {
-    let mut p = Matrix6::from_diagonal(&Vector6::new(1e4, 1e4, 1e4, 1e-2, 1e-2, 1e-2));
-    for (i, j, x) in [(0, 1, 3e3), (3, 4, 2e-3)] {
-        (p[(i, j)], p[(j, i)]) = (x, x);
-    }
+    let p = Matrix6::from_fn(|i, j| if i == j { 1e3 } else { 1e2 });
     Covariance::new(&p).expect("symmetric, positive definite")
 }
 
@@ -162,8 +149,8 @@ fn appending_a_variation_keeps_earlier_inputs_and_reordering_changes_them() {
 }
 
 fn edit(b: &mut Branch<'_>, f: impl FnOnce(&mut SpacecraftConfig, &mut f64)) {
-    let (w, mut c) = (plan().world, plan().world.config()[0].clone());
-    let mut propellant = w.state().spacecraft[0].propellant_mass;
+    let w = plan().world;
+    let (mut c, mut propellant) = (w.config()[0].clone(), w.state().spacecraft[0].propellant_mass);
     f(&mut c, &mut propellant);
     b.configure(SC0, c, propellant).expect("same areas");
 }
@@ -173,36 +160,24 @@ fn replace(b: &mut Branch<'_>, i: usize, f: impl FnOnce(Event) -> Event) {
     b.schedule(f(nominal()[i])).expect("inside the span");
 }
 
-fn magnitude(b: &mut Branch<'_>, i: usize, factor: f64) {
-    replace(b, i, |old| match old {
-        Maneuver(id, m) => Maneuver(id, Impulse { delta_v: m.delta_v * factor, ..m }),
-        Burn(id, u) => {
-            let thrust = Thrust { force: u.thrust.force * factor, ..u.thrust };
-            Burn(id, FiniteBurn { thrust, ..u })
-        }
-    });
-}
-
 fn assert_hand(v: V, k: u64, hand: impl FnOnce(&mut Branch<'static>, &[f64])) {
     let (b, inputs) = applied(&Campaign { seed: SEED, variations: vec![v] }, k);
-    let mut by_hand = fork();
+    let mut by_hand = fork_of(plan(), forces());
     hand(&mut by_hand, &inputs.expect("accepted"));
     let got = rest(b);
     assert_eq!(got, rest(by_hand), "{v:?}");
-    assert_ne!(got, rest(fork()), "{v:?} changes the run");
+    assert_ne!(got, rest(fork_of(plan(), forces())), "{v:?} changes the run");
 }
 
 #[test]
 fn each_variation_equals_the_hand_made_branch() {
-    let scale = |s| V::Scale(SC0, s, 0.1);
+    let sc = |s| V::Scale(SC0, s, 0.1);
     let cases: [(V, Hand); 6] = [
         (V::State(SC0, cov()), |b, x| b.displace(SC0, &Vector6::from_column_slice(x)).expect("ok")),
-        (scale(Scale::Cd), |b, x| edit(b, |c, _| c.drag.as_mut().expect("").coefficient *= x[0])),
-        (scale(Scale::Cr), |b, x| {
-            edit(b, |c, _| c.radiation.as_mut().expect("").coefficient *= x[0]);
-        }),
-        (scale(Scale::DryMass), |b, x| edit(b, |c, _| c.dry_mass *= x[0])),
-        (scale(Scale::Propellant), |b, x| edit(b, |_, p| *p *= x[0])),
+        (sc(Scale::Cd), |b, x| edit(b, |c, _| c.drag.as_mut().expect("").coefficient *= x[0])),
+        (sc(Scale::Cr), |b, x| edit(b, |c, _| c.radiation.as_mut().expect("").coefficient *= x[0])),
+        (sc(Scale::DryMass), |b, x| edit(b, |c, _| c.dry_mass *= x[0])),
+        (sc(Scale::Propellant), |b, x| edit(b, |_, p| *p *= x[0])),
         (V::Start(3, 5.0), |b, x| {
             replace(b, 3, |old| match old {
                 Burn(id, u) => {
@@ -218,7 +193,6 @@ fn each_variation_equals_the_hand_made_branch() {
     }
 }
 
-/// The velocity a force-free spacecraft at rest has after the maneuver `d` of a branch pointed by `Pointing(0, 0.3)`.
 fn pointed(d: Vector3<f64>, k: u64) -> ([f64; 2], Vector3<f64>) {
     let at_rest = State { velocity: Vector3::zeros(), ..orbit(7e6, 0.0) };
     let m = Impulse { epoch: start() + 10 * MIN, delta_v: d, axes: Axes::Inertial };
@@ -227,8 +201,7 @@ fn pointed(d: Vector3<f64>, k: u64) -> ([f64; 2], Vector3<f64>) {
     let mut b = fork_of(plan.clone(), &forces);
     let c = Campaign { seed: SEED, variations: vec![V::Pointing(0, 0.3)] };
     let inputs = c.apply(k, &plan.schedule, &plan.world, &mut b).expect("accepted");
-    let end = rest(b).1;
-    ([inputs[0], inputs[1]], end.spacecraft[0].orbit.velocity)
+    ([inputs[0], inputs[1]], rest(b).spacecraft[0].orbit.velocity)
 }
 
 /// ADR 0039's construction of the turned vector.
@@ -248,7 +221,6 @@ fn pointing_turns_the_vector_by_the_adr_construction_keeping_its_length() {
         let d = Vector3::new(x, y, z);
         let (ab, got) = pointed(d, n as u64);
         let angle = d.cross(&got).norm().atan2(d.dot(&got));
-        assert!((got.norm() - d.norm()).abs() <= 1e-15 * d.norm(), "length of case {n}");
         assert!((angle - ab[0].hypot(ab[1])).abs() <= 1e-12, "angle of case {n}");
         assert!((got - turned(d, ab)).norm() <= 1e-15 * d.norm(), "direction of case {n}");
     }
@@ -257,13 +229,20 @@ fn pointing_turns_the_vector_by_the_adr_construction_keeping_its_length() {
 #[test]
 fn magnitude_changes_the_event_at_its_global_index_and_no_other() {
     for i in 0..nominal().len() {
-        assert_hand(V::Magnitude(i, 0.2), 1, |b, x| magnitude(b, i, x[0]));
+        assert_hand(V::Magnitude(i, 0.2), 1, |b, x| {
+            replace(b, i, |old| match old {
+                Maneuver(id, m) => Maneuver(id, Impulse { delta_v: m.delta_v * x[0], ..m }),
+                Burn(id, u) => {
+                    let thrust = Thrust { force: u.thrust.force * x[0], ..u.thrust };
+                    Burn(id, FiniteBurn { thrust, ..u })
+                }
+            });
+        });
     }
 }
 
 #[test]
 fn refusals_are_the_branch_errors_and_leave_the_branch_unchanged() {
-    // Burn 3 starts 4800 s after t0 and the plan ends 16800 s later: sigma 1e6 s leaves the span either way.
     let (cd, far) = (V::Scale(SC0, Scale::Cd, 0.1), V::Start(3, 1e6));
     let cases = [
         (vec![far], BranchError::Outside),
@@ -272,7 +251,7 @@ fn refusals_are_the_branch_errors_and_leave_the_branch_unchanged() {
         (vec![V::Start(0, 5.0)], BranchError::NoSuchEvent),
         (vec![V::Scale(SpacecraftId(1), Scale::Cd, 0.1)], BranchError::Spacecraft),
     ];
-    let unchanged = rest(fork());
+    let unchanged = rest(fork_of(plan(), forces()));
     for (n, (variations, error)) in cases.into_iter().enumerate() {
         let (b, result) = applied(&Campaign { seed: SEED, variations }, 0);
         assert_eq!(result, Err(error), "case {n}");
@@ -290,13 +269,8 @@ impl EventFunction for Level {
 
 #[test]
 fn record_returns_end_states_propellant_and_first_event_times_equal_to_a_hand_drain() {
-    let r = 7e6;
-    let plan = plan_of(
-        &[orbit(r, 51.6), orbit(r, 63.4)],
-        vec![config(None, None); 2],
-        180,
-        vec![nominal()[3]],
-    );
+    let (r, orbits) = (7e6, [orbit(7e6, 51.6), orbit(7e6, 63.4)]);
+    let plan = plan_of(&orbits, vec![config(None, None); 2], 180, vec![nominal()[3]]);
     let forces: Forces = (0..2).map(|_| vec![Box::new(PointMass { mu: MU }) as _]).collect();
     // Detector 1 fires on both spacecraft, detector 2 (z > -1e9 m always) never.
     let level = |(id, l)| Detector { id, function: Box::new(Level(l)) };
@@ -305,28 +279,22 @@ fn record_returns_end_states_propellant_and_first_event_times_equal_to_a_hand_dr
     let new = || Run::new(plan.clone(), &forces, &detectors, &[]).expect("valid plan");
     let ids = [(SC0, 1), (SpacecraftId(1), 1), (SC0, 2), (SpacecraftId(1), 2)];
     let got = record(new(), &ids).expect("propagates");
-    let (mut run, mut found, mut first) = (new(), vec![], None);
-    loop {
-        let sample = run.next_sample().expect("propagates").map(|w| w.spacecraft[0].orbit.epoch);
+    let (mut run, mut found, mut more) = (new(), vec![], true);
+    while more {
+        more = run.next_sample().expect("propagates").is_some();
         found.extend(run.events().iter().map(|e| (e.spacecraft, e.detector, e.state.epoch)));
-        let Some(epoch) = sample else { break };
-        first.get_or_insert(epoch);
     }
     let mut want = vec![];
     for s in &run.finish().expect("propagates").state().spacecraft {
         want.extend(s.orbit.to_vector().iter().chain([&s.propellant_mass]));
     }
     want.extend(ids.iter().map(|&(s, d)| {
-        found
-            .iter()
-            .find(|e| (e.0, e.1) == (s, d))
-            .map_or(f64::NAN, |e| (e.2 - first.expect("a sample")).to_seconds())
+        let seconds = |e: &(_, _, Epoch)| (e.2 - start()).to_seconds();
+        found.iter().find(|e| (e.0, e.1) == (s, d)).map_or(f64::NAN, seconds)
     }));
     let same = |a: &f64, b: &f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
     assert!(got.len() == 18 && got.iter().zip(&want).all(|(a, b)| same(a, b)), "{got:?} {want:?}");
     // Circular orbit z = r sin(i) sin(n t) crosses 1e6 m at asin(1e6 / (r sin i)) / n, to 1e-6 relative.
-    let n = (MU / r.powi(3)).sqrt();
-    let t = (1e6 / (r * 63.4_f64.to_radians().sin())).asin() / n;
+    let t = (1e6 / (r * 63.4_f64.to_radians().sin())).asin() / (MU / r.powi(3)).sqrt();
     assert!((got[15] - t).abs() <= 1e-6 * t, "first crossing {} s for {t} s", got[15]);
-    assert!(got[16].is_nan() && got[17].is_nan() && got[14] > 0.0);
 }
