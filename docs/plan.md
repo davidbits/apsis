@@ -793,9 +793,40 @@ extended-precision reference on the pinned DE440 kernel.
   for the 300 futures: 0.39 s a simulated day on one core. The test adds about 58 s to the gate
   (three campaigns). The cost is not in the field degree, the output step or the tolerance (the
   worker varied each): T-0207 profiles it.
-- Open: T-0207 (the performance figures: `apsis-sim/benches/prediction.rs`, `docs/benchmarks.md`
-  "Prediction"; measures and documents, changes no source). Then tick the last box and close
-  Phase 4.
+- T-0207 (merged): the performance figures, `docs/benchmarks.md` "Prediction" and
+  `apsis-sim/benches/prediction.rs` (the world built by hand: `apsis-sim` may not load scenarios; a
+  scratch driver showed the same plan digest and end-state bits as the file). On
+  `scenarios/leo-campaign.toml`: a fork 111 ns (807 instructions); one 24 h future on one core 324 ms,
+  2.3719e9 instructions, about 835 steps, **2.7e5 times real time: the 100x and 1000x targets are
+  met**; a campaign 3.07 futures/s on 1 thread, 40.7 on 32 (12.6x); a branch 312 B plus 1256 B of
+  heap, 0.54 kB of resident set each; the nominal run with a covariance 3.89x. Wall figures at load
+  31 to 91, instruction counts within 0.13 %. Profile of one future (inclusive, overlapping):
+  `Ephemeris::state` 75.4 %; the shadow function 59.2 % (radiation edges 33.8 %, `SolarRadiation`
+  20.3 %, the umbra detector 5.3 %); `hifitime` `Epoch::from_et_seconds` 30.1 %, built about 43
+  times per SPK evaluation inside `anise`'s Chebyshev evaluation; `Propagator::roots` 27.3 %; third
+  bodies 17.7 %; the field 11.6 % (10.0 % the Earth rotation, the 8 x 8 sum about 1 %); drag
+  10.5 %. Nothing optimised.
+- **Phase 4 is complete (2026-12-12).** Every roadmap item is ticked and the milestone runs in the
+  gate (`apps/apsis-cli/tests/milestone.rs`). ADRs 0035 to 0039 are fully built. `tasks/` is empty.
+  **Wait for the user before turning Phase 5 items into contracts.** Carried forward, none blocking:
+  - Performance, largest first: ephemeris queries are 75 % of a future (cache the Sun and Moon
+    states a step stage shares between third bodies, radiation, shadow and detectors; the 43
+    `Epoch` constructions per SPK evaluation are inside `anise`: an upstream issue or a direct
+    Chebyshev evaluation, an ADR either way); the shadow root search; parallel scaling stops at
+    12.6x on 32 threads (unexplained: memory bandwidth, the shared ephemeris, or the loaded
+    machine); Phi costs 4.3x (the rest is in the stepper crate).
+  - The milestone test adds about 58 s to the gate (three 300-run campaigns).
+  - `propagator.rs`: the dead `near - t` passed to `method.init` in a retake; retakes are not
+    counted against `max_steps`; edges closer together than a step are stepped through after a
+    rejected retake (check against ADR 0029).
+  - Drag partials: a backward run restarting exactly on an edge takes the side it leaves.
+  - Component failures as a branch change come with Phase 6's components.
+  - Process: orphaned test processes of a deleted worktree ran for hours (three `branch_changes`
+    tests of T-0191, 87 % CPU each, found by T-0207 and stopped by the lead): after a merge, check
+    `pgrep -fa nextest` for runs whose worktree is gone; a `retro` item for `cargo xtask merge`.
+    Contracts near 350 lines met the turn limit three times: keep tasks near 200. Amend the
+    contract on `main` before telling a worker a changed limit, tolerance or test. Check that a
+    crate lists what a contract asks it to compute. `.claude/ledger.jsonl` was not read this phase.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
@@ -1063,12 +1094,16 @@ Met (T-0109, T-0166): `crates/apsis-io/tests/orekit_arc.rs`, five three-day arcs
       ordering of aggregated results. Reference: statistical reference distributions.
 - [x] Sensitivity analysis and statistical aggregation; outputs report uncertainty and model assumptions.
 - [x] CLI: `apsis predict` and `apsis monte-carlo`.
-- [ ] Performance: prediction latency, steps per second, memory per branch, Monte Carlo throughput, parallel
+- [x] Performance: prediction latency, steps per second, memory per branch, Monte Carlo throughput, parallel
       scaling, error against reference; target 100x real time for a representative orbital scenario, then 1000x.
       Start with the per-step cost Phase 3 added: `rk4_10s` went from 771 us to about 1.1 ms per 24 h (40 ns
       a step) between b92c04b and d8a3e54; and measure on a machine with nothing else running.
 
 **Milestone:** hundreds of alternative mission futures run and compare faster than real time, reproducibly.
+
+Met (T-0206, T-0207): `apps/apsis-cli/tests/milestone.rs`, 300 futures of `scenarios/leo-campaign.toml` compared
+in 7.6 s, byte-identical on a repeat and on 8 threads; one future runs 2.7e5 times real time on one core.
+Phase 4 is complete (2026-12-12).
 
 ### Phase 5 - Real-time digital twin
 
