@@ -240,22 +240,23 @@ impl Track<'_> {
         (self.at.propellant - self.at.segment.thrust.map_or(0.0, |t| t.mass_flow() * dt)).max(0.0)
     }
 
-    /// The state at `epoch`, after the events at or before it; `epoch` is at or after every earlier request.
-    /// Its covariance is the plan's propagated from the plan start (ADR 0036).
+    /// Writes into `s` the state at `epoch`, after the events at or before it; `epoch` is at or after every
+    /// earlier request. Its covariance is the plan's propagated from the plan start (ADR 0036).
     fn state_at(
         &mut self,
         plan: &Plan,
         epoch: Epoch,
         craft: &SpacecraftConfig,
-    ) -> Result<SpacecraftState, RunError> {
+        s: &mut SpacecraftState,
+    ) -> Result<(), RunError> {
         while self.step_before(plan, epoch, craft)? {}
-        let (orbit, phi) = self.in_segment(epoch)?;
-        let p0 = plan.world.state().spacecraft[self.id.0 as usize].covariance;
-        Ok(SpacecraftState {
-            orbit,
-            propellant_mass: self.propellant_at(epoch),
-            covariance: p0.zip(phi).map(|(p0, phi)| p0.propagate(&phi)),
-        })
+        s.orbit = self.in_segment(epoch)?;
+        s.propellant_mass = self.propellant_at(epoch);
+        if let Some(phi) = self.transition(epoch)? {
+            let p0 = plan.world.state().spacecraft[self.id.0 as usize].covariance;
+            s.covariance = p0.map(|p0| p0.propagate(&phi));
+        }
+        Ok(())
     }
 
     /// Takes the step [`Track::state_at`] at `epoch` takes next, after crossing the boundaries before it;
@@ -279,7 +280,8 @@ impl Track<'_> {
             if epoch < self.at.segment_end || !boundary {
                 return Ok(false);
             }
-            let (mut s, mut phi) = self.in_segment(self.at.segment_end)?;
+            let (mut s, mut phi) =
+                (self.in_segment(self.at.segment_end)?, self.transition(self.at.segment_end)?);
             let left = self.propellant_at(self.at.segment_end);
             let seg = self.at.segment;
             let mut burn =
@@ -330,29 +332,30 @@ impl Track<'_> {
         (a < b).then_some([a, b])
     }
 
-    /// The state and Phi at `epoch` in the current segment, which a step taken contains.
+    /// The state at `epoch` in the current segment, which a step taken contains.
     #[expect(clippy::float_cmp, reason = "at the step end, or before any step, take its state")]
-    fn in_segment(
-        &mut self,
-        epoch: Epoch,
-    ) -> Result<(CartesianState, Option<Matrix6<f64>>), RunError> {
+    fn in_segment(&mut self, epoch: Epoch) -> Result<CartesianState, RunError> {
         // Seconds since the segment epoch; at `segment_end` this is the propagator's `dt`, bit for bit.
         let t = (epoch - self.at.segment.epoch).to_seconds();
         let reached = self.propagator.checkpoint();
-        let (y, phi) = if reached.t == t {
-            (reached.y, reached.phi)
-        } else if reached.phi.is_none() {
-            (self.propagator.interpolate(t)?, None)
-        } else {
-            (self.propagator.interpolate(t)?, self.propagator.transition(t)?)
-        };
-        let state = CartesianState {
+        let y = if reached.t == t { reached.y } else { self.propagator.interpolate(t)? };
+        Ok(CartesianState {
             epoch,
             frame: self.at.segment.frame,
             position: y.fixed_rows::<3>(0).into(),
             velocity: y.fixed_rows::<3>(3).into(),
-        };
-        Ok((state, phi))
+        })
+    }
+
+    /// Phi at `epoch` in the current segment, as [`Track::in_segment`]; `None` without a covariance.
+    #[expect(clippy::float_cmp, reason = "at the step end, or before any step, take its matrix")]
+    fn transition(&mut self, epoch: Epoch) -> Result<Option<Matrix6<f64>>, RunError> {
+        if self.at.step_start.phi.is_none() {
+            return Ok(None);
+        }
+        let t = (epoch - self.at.segment.epoch).to_seconds();
+        let reached = self.propagator.checkpoint();
+        Ok(if reached.t == t { reached.phi } else { self.propagator.transition(t)? })
     }
 
     /// Keeps every root of every detector in the step just taken, by epoch, then the detector's place.
@@ -420,7 +423,7 @@ pub(crate) fn transition_at(
 ) -> Result<Option<Matrix6<f64>>, RunError> {
     let mut track = track(plan, i, (forces, &[]), Some(at))?;
     while track.step_before(plan, epoch, &plan.world.config()[i])? {}
-    Ok(track.in_segment(epoch)?.1)
+    track.transition(epoch)
 }
 
 impl<'a> Run<'a> {
@@ -601,7 +604,7 @@ impl<'a> Run<'a> {
         let config = Arc::clone(self.world.config());
         for (id, track) in (0..).map(SpacecraftId).zip(&mut self.tracks) {
             if let Some(s) = self.world.spacecraft_mut(id) {
-                *s = track.state_at(&self.plan, epoch, &config[id.0 as usize])?;
+                track.state_at(&self.plan, epoch, &config[id.0 as usize], s)?;
             }
         }
         Ok(())
