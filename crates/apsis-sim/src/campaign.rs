@@ -1,6 +1,213 @@
 //! Monte Carlo campaigns: per-branch outcomes and their statistics (ADR 0039).
+use crate::branch::{Branch, BranchError};
+use crate::random::Draws;
+use crate::run::{Run, RunError};
+use crate::schedule::{Event, Schedule};
+use crate::world::{SpacecraftConfig, SpacecraftId, World};
+use apsis_core::estimate::Covariance;
+use apsis_core::maneuver::{FiniteBurn, ImpulsiveManeuver, Thrust};
+use hifitime::Unit;
+use nalgebra::{Cholesky, Matrix6, Vector3, Vector6};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-use nalgebra::Matrix6;
+/// A quantity of a spacecraft scaled by a log-normal factor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scale {
+    /// Drag coefficient.
+    Cd,
+    /// Radiation pressure coefficient.
+    Cr,
+    /// Dry mass.
+    DryMass,
+    /// Propellant mass at the fork.
+    Propellant,
+}
+
+/// One sampled input (ADR 0039). An event index is the global index in the nominal `Schedule::events()`.
+/// Each `f64` is a sigma, finite and positive.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Variation {
+    /// The state at the fork plus L z, L the covariance's Cholesky factor (m, m/s): 6 normals, 6 inputs.
+    State(SpacecraftId, Covariance),
+    /// The quantity times exp(sigma z): 1 normal, 1 input (the factor).
+    Scale(SpacecraftId, Scale, f64),
+    /// A maneuver's delta-v or a burn's thrust, its magnitude times exp(sigma z): 1 normal, 1 input.
+    Magnitude(usize, f64),
+    /// Its direction turned by sigma z about two axes, rad: 2 normals, 2 inputs (a and b).
+    Pointing(usize, f64),
+    /// A burn's start plus sigma z, s, to the nanosecond: 1 normal, 1 input.
+    Start(usize, f64),
+}
+
+/// A Monte Carlo campaign: branch k draws its variations, in order, from `Draws::branch(seed, k)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Campaign {
+    /// The campaign seed.
+    pub seed: u64,
+    /// The sampled inputs, in draw order.
+    pub variations: Vec<Variation>,
+}
+
+/// Why a campaign stopped: the first failing branch k and its failure.
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub enum CampaignError {
+    /// A sampled change was refused.
+    #[error("branch {0}: {1}")]
+    Branch(u64, BranchError),
+    /// The branch's run failed.
+    #[error("branch {0}: {1}")]
+    Run(u64, RunError),
+    /// An output is not finite.
+    #[error("branch {0}: an output is not finite")]
+    NotFinite(u64),
+}
+
+/// `f` of the event's vector: a maneuver's delta-v or a burn's thrust force.
+fn with_vector(e: Event, f: impl FnOnce(Vector3<f64>) -> Vector3<f64>) -> Event {
+    match e {
+        Event::Maneuver(id, m) => {
+            Event::Maneuver(id, ImpulsiveManeuver { delta_v: f(m.delta_v), ..m })
+        }
+        Event::Burn(id, u) => {
+            let thrust = Thrust { force: f(u.thrust.force), ..u.thrust };
+            Event::Burn(id, FiniteBurn { thrust, ..u })
+        }
+    }
+}
+
+/// `d` turned by hypot(a, b) toward a u1 + b u2 (ADR 0039), keeping its length.
+fn turn(d: Vector3<f64>, a: f64, b: f64) -> Vector3<f64> {
+    let e = (0..3).min_by(|&i, &j| d[i].abs().total_cmp(&d[j].abs())).unwrap_or(0);
+    let u1 = d.cross(&Vector3::ith(e, 1.0)).normalize();
+    let u2 = d.cross(&u1).normalize();
+    let t = a.hypot(b);
+    d.norm() * (libm::cos(t) * d.normalize() + libm::sin(t) * (a * u1 + b * u2).normalize())
+}
+
+/// Draws `v`'s values for the event `old` (a `Magnitude`, `Pointing` or `Start`), pushes them to `inputs`
+/// and returns the edited event.
+fn edit(
+    v: &Variation,
+    old: Event,
+    draws: &mut Draws,
+    inputs: &mut Vec<f64>,
+) -> Result<Event, BranchError> {
+    Ok(match *v {
+        Variation::Magnitude(_, sigma) => {
+            let factor = libm::exp(sigma * draws.normal());
+            inputs.push(factor);
+            with_vector(old, |d| d * factor)
+        }
+        Variation::Pointing(_, sigma) => {
+            let (a, b) = (sigma * draws.normal(), sigma * draws.normal());
+            inputs.extend([a, b]);
+            with_vector(old, |d| turn(d, a, b))
+        }
+        Variation::Start(_, sigma) => {
+            let shift = sigma * draws.normal();
+            inputs.push(shift);
+            let Event::Burn(id, u) = old else { return Err(BranchError::NoSuchEvent) };
+            let start = u.start + (shift * 1e9).round() * Unit::Nanosecond;
+            Event::Burn(id, FiniteBurn { start, ..u })
+        }
+        Variation::State(..) | Variation::Scale(..) => unreachable!("not an event variation"),
+    })
+}
+
+impl Campaign {
+    /// Draws branch `k`'s inputs, all of them and in order, then applies them to `b`, forked at `at` from
+    /// the run of the nominal schedule `s`: `displace`, `configure`, `cancel` and `schedule`. Returns the
+    /// inputs, one column per drawn value. A refusal leaves `b` unchanged.
+    ///
+    /// # Panics
+    /// Never for a `Covariance`, which is positive definite by construction.
+    pub fn apply(
+        &self,
+        k: u64,
+        s: &Schedule,
+        at: &World,
+        b: &mut Branch<'_>,
+    ) -> Result<Vec<f64>, BranchError> {
+        let mut draws = Draws::branch(self.seed, k);
+        let (mut inputs, mut moves) = (vec![], vec![]);
+        let mut configs: BTreeMap<SpacecraftId, (SpacecraftConfig, f64)> = BTreeMap::new();
+        let mut events: BTreeMap<usize, Event> = BTreeMap::new();
+        for v in &self.variations {
+            match *v {
+                Variation::State(id, p) => {
+                    // A `Covariance` is positive definite by construction.
+                    let l = Cholesky::new(p.matrix()).expect("positive definite");
+                    let by = draws.multivariate(&Vector6::zeros(), &l);
+                    inputs.extend(by.iter());
+                    moves.push((id, by));
+                }
+                Variation::Scale(id, scale, sigma) => {
+                    let factor = libm::exp(sigma * draws.normal());
+                    let i = id.0 as usize;
+                    let state = at.state().spacecraft.get(i).ok_or(BranchError::Spacecraft)?;
+                    let (c, propellant) = configs
+                        .entry(id)
+                        .or_insert_with(|| (at.config()[i].clone(), state.propellant_mass));
+                    let x = match scale {
+                        Scale::Cd => c.drag.as_mut().map(|a| &mut a.coefficient),
+                        Scale::Cr => c.radiation.as_mut().map(|a| &mut a.coefficient),
+                        Scale::DryMass => Some(&mut c.dry_mass),
+                        Scale::Propellant => Some(propellant),
+                    };
+                    *x.ok_or(BranchError::Spacecraft)? *= factor;
+                    inputs.push(factor);
+                }
+                Variation::Magnitude(i, _) | Variation::Pointing(i, _) | Variation::Start(i, _) => {
+                    let old =
+                        events.get(&i).or(s.events().get(i)).ok_or(BranchError::NoSuchEvent)?;
+                    let new = edit(v, *old, &mut draws, &mut inputs)?;
+                    events.insert(i, new);
+                }
+            }
+        }
+        let mut t = Branch { plan: b.plan.clone(), at: b.at.clone(), ..*b };
+        for (id, by) in moves {
+            t.displace(id, &by)?;
+        }
+        for (id, (c, propellant)) in configs {
+            t.configure(id, c, propellant)?;
+        }
+        for (i, new) in events {
+            t.cancel(&s.events()[i])?;
+            t.schedule(new)?;
+        }
+        *b = t;
+        Ok(inputs)
+    }
+}
+
+/// Drains `run` and returns its outputs: per spacecraft the end state (m, m/s) and propellant (kg), then
+/// for each of `events` (a spacecraft and a detector id) the first such event in s after the epoch the
+/// run starts at (the plan's start, or the fork epoch of a resumed run), NaN if none.
+pub fn record(mut run: Run<'_>, events: &[(SpacecraftId, u32)]) -> Result<Vec<f64>, RunError> {
+    let from = run.world().state().spacecraft[0].orbit.epoch;
+    let mut first = vec![f64::NAN; events.len()];
+    loop {
+        let more = run.next_sample()?.is_some();
+        for e in run.events() {
+            for (t, id) in first.iter_mut().zip(events) {
+                if t.is_nan() && *id == (e.spacecraft, e.detector) {
+                    *t = (e.state.epoch - from).to_seconds();
+                }
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    let mut out = vec![];
+    for s in &run.finish()?.state().spacecraft {
+        out.extend(s.orbit.to_vector().iter().chain([&s.propellant_mass]));
+    }
+    out.extend(first);
+    Ok(out)
+}
 
 /// One branch: the sampled inputs and the recorded outputs, in the campaign's column order.
 #[derive(Clone, Debug, PartialEq)]
