@@ -1,0 +1,56 @@
+title = "ADR 0046: remote service API and apsis serve"
+agent = "architect"
+owns = ["docs/adr/0046-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: the remote interface of a running twin (`BRIEF.md` lines 15, 304 to 318 and the
+service and API sections; `docs/plan.md`, Phase 5: "Remote service API: Protobuf and gRPC (`prost`,
+`tonic`); `apsis serve`"). Everything it serves is decided: ADR 0040 (`apsis_net::session::spawn`
+gives a `Session`: an `mpsc::Sender<Input>`, `watch` receivers for the estimate plan and the latest
+`Prediction`; one twin thread per session; the session record), ADR 0044 (`apsis_net::ingest`,
+`Transport::{Tcp, File}`, `Health`; `tokio` =1.54.2 with features fs, io-util, net, rt, sync, time; it
+left `macros` and `rt-multi-thread` to the binary and names `apsis serve --telemetry`), ADR 0045
+(`Input::Observe`, refusals recorded), ADR 0047 (catalogue files by hash). Read those four ADRs, ADR
+0012 (the CLI), 0001 (`apsis-net` is the only async and network crate; `apps/apsis-cli` sits above
+it), the `library-first` skill, `deny.toml` and the root `Cargo.toml`.
+
+Decide:
+1. The crates and exact versions with licences: `tonic`, `prost`, their build step (`tonic-build` or
+   `prost-build` needs `protoc`: a vendored or pure-Rust alternative, or checked-in generated code;
+   say which and why the gate stays hermetic), and the extra `tokio` features. At most one
+   alternative to gRPC weighed (for example JSON Lines over TCP, as ADR 0044 already speaks). Each
+   crate must pass `cargo deny`; state the count of new crates in the lock file.
+2. The schema, as the `.proto` text of every service, method and message in the first build: at most
+   these: submit an input (estimate, observation, schedule, cancel) and get its outcome (accepted or
+   the refusal); stream the current estimate; stream predictions; read health. How f64, epochs (ET
+   nanoseconds or a label: one), frames and the 21-value covariance are encoded so a state crosses
+   the wire to the bit (rule 2 of `CLAUDE.md`).
+3. Back-pressure and deadlines: what a submit does when the session channel is full (ADR 0040:
+   producers await room), which deadline applies, and what a slow stream reader costs (`watch`:
+   latest wins).
+4. `apsis serve <scenario> --record <file> [--listen <addr>] [--telemetry <transport>]...`: exact
+   flags, the default bind address (loopback), start-up and shut-down order, what is flushed, exit
+   codes. No authentication in this build: say so and why loopback is the default.
+5. Where the code lives: the service in `apsis-net`, the command in `apps/apsis-cli`; the runtime
+   (`rt-multi-thread` or current-thread) and how many threads beside the twin and predictor.
+6. The test references: a client in the test submits inputs over loopback and the session record
+   replays to equal digests (`apsis replay --session`); a state sent and read back equal to the bit;
+   a full channel delays a submit and loses nothing; shut-down flushes the record.
+7. The tasks that follow with owned files and Rust lines (near 200 each), and the exact
+   `[workspace.dependencies]` lines.
+Prototype (not merged, under `<scratch>/`): only the chosen stack on one case: a server and a client
+on loopback, 1000 submitted estimates and one estimate stream: the round trip of one state to the
+bit, wall time, and the count of crates added. No other measured case. Use at most 40 tool calls
+before writing. Write the ADR from the `library-first` template, at most 60 lines (the `.proto` text
+counts). Out of scope: authentication and TLS, the viewer (Phase 7), multiple scenarios in one
+server, a web gateway.
+"""
+accept = [
+  "docs/adr/0046-*.md exists, follows the template and is at most 60 lines",
+  "the ADR names each crate with exact version and licence, how protobuf code is generated without breaking a hermetic gate, and the number of crates added, passing cargo deny",
+  "the ADR gives the .proto text of the first build and states how a state crosses the wire to the bit",
+  "the ADR gives the exact flags of apsis serve, the default bind address, back-pressure and shut-down behaviour",
+  "the prototype's numbers are stated: one state round trip to the bit, wall time for 1000 submits, crates added",
+  "the ADR lists the tasks with owned files, sizes, dependency lines and test references",
+  "cargo xtask verify passes on task/T-0224",
+]

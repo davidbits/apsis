@@ -582,6 +582,32 @@ extended-precision reference on the pinned DE440 kernel.
   differenced runs and `orekit_transition.rs`); measure the cost of the rate in instructions on the
   point-mass benchmark (a sine and two cosines per evaluation); callers of `kepler::propagate`
   comparing with a run pass TT elapsed seconds.
+- T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
+  code on `nalgebra` static matrices (`apsis_core::filter`): a position fix and a two-way station
+  range **with light time** (geometric range is up to 45.4 m off); Joseph update, stored
+  symmetrised; outliers gated at chi-square 0.9973 (9.0 range, 14.156 fix), refused and recorded
+  with digest `None`; `Input::Observe` takes `Estimate`'s path; batch determination a later ADR.
+  **Lead's corrections before merge:** (1) ADR 0044 does not reorder and every update restarts the
+  plan, so an observation that arrives after a later one from any source is refused `Outside`,
+  recorded and lost; (2) process noise is mapped by Phi in 30 s pieces (`Twin::prior`, a
+  crate-private `Run::transition`): the unmapped Q(dt) was off 6.5e-2 at 300 s and gave 0.51 of the
+  reference position sigma after a 1.7 h gap; mapped, within 7.4e-4 to 6 h; default none.
+  `Twin::new` gains `process_noise: &'a [f64]`, digested with the physics. Prototype (q = 0): end
+  error 87.9 m against 3 sigma 138.7 m; over 50 branches the consistency means inside their 99 %
+  bands. **Limit: a 1 km, 1 m/s prior is 26 km wide at the first pass and the EKF diverges: the
+  twin needs a good first `Estimate` until batch determination exists.** Six tasks: 1-2
+  `apsis-core` filter pair (after T-0219 and T-0220: its fixtures go under `apsis-core/tests/data/`),
+  3 Orekit `Range`, 4-5 `apsis-sim` pair (230 and 110 lines), 6 Orekit `KalmanEstimator`.
+- T-0223 (merged): ADR 0047 public catalogue download. CelesTrak `gp.php` by `CATNR` or `GROUP`,
+  `FORMAT=JSON` (the `sgp4` crate reads it; a group reply holds many objects), `ureq` =3.6.0 with
+  `rustls`, `ring` and the OS roots; a stored file is named by SHA-256, never "latest"; no default
+  `max_age` (`--max-age-days` required: no sourced validity figure); catalogue states never become
+  `Input::Estimate` (no covariance). Prototype: one request for 25544, 423 bytes, state equal to
+  python-sgp4 2.27 in every printed digit. Five tasks: T1, T2 `apsis-io` catalogue file (after
+  T-0216: `lib.rs`), T3, T4 `apsis-net` download (after the scaffold), T5 the CLI commands.
+- Open: T-0224 (ADR 0046, gRPC and `apsis serve`), the last Phase 5 ADR.
+- **`apsis-io` `lib.rs` queue after T-0216** (one at a time): the OEM pair, ADR 0040's `session.rs`,
+  ADR 0044's `telemetry.rs`, ADR 0047's `catalogue.rs`, the OMM pair.
 - T-0221 (merged): ADR 0044 telemetry ingestion. Wire: JSON Lines (64 KiB a line), fields through ADR
   0041's epoch, frame and centre readers; transports: a TCP client and a file read once; **no
   reorder buffer** (arrival order; the twin judges epochs); per source a 128-number window
