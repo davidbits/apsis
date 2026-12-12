@@ -1,0 +1,49 @@
+title = "ADR 0035: prediction branches"
+agent = "architect"
+owns = ["docs/adr/0035-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: what a prediction branch is and how one is forked from a run (`BRIEF.md` section 9,
+lines 320 to 354, and the API shape at lines 478 to 481; `docs/plan.md`, Phase 4, the first, second and
+fourth items). The parts exist: `apsis_sim::run::{Plan, Run, RunCheckpoint}` with `Run::resume` bit for bit
+(ADR 0011, 0015), `World { config: Arc<[SpacecraftConfig]>, state: WorldState }` where a fork is a clone
+(ADR 0013), the schedule of maneuvers and burns (ADR 0016), forces, detectors and pairs passed to `Run::new`
+and `resume` by reference (ADR 0021, 0033), one `Arc<Ephemeris>`, and `apsis_io::scenario::Scenario`, which
+builds all of them. Read those ADRs and `crates/apsis-sim/src/{run,world,schedule,snapshot}.rs` and
+`crates/apsis-io/src/scenario.rs` (what `Run` borrows and what it owns, what a checkpoint holds, what is
+shared).
+
+This is a design decision from reading the code: build no prototype. Use at most 40 tool calls for reading,
+then write. Decide, with exact Rust for every new or changed public type and function:
+1. The branch type and where it lives (`apsis-sim`): what it owns (a `RunCheckpoint`, its own `Plan` or
+   schedule), what it shares read-only (`Arc`: configuration, forces, ephemeris), and how the types make
+   it impossible for a branch to mutate the live run. Forces are `Box<dyn ForceModel>` borrowed today: say
+   whether they must become `Arc<dyn ForceModel + Send + Sync>` or stay borrowed, from the code.
+2. Forking: from a live `Run` at its current epoch, from a `RunCheckpoint`, from a snapshot file; the rule
+   that an unmodified branch run to an epoch equals the live run there bit for bit.
+3. Modifications before the branch runs, each with its exact call and its refusals: added, removed or
+   changed maneuvers and burns; spacecraft configuration (mass, drag and radiation areas, integrator:
+   `config` is a shared `Arc` slice, say how a branch changes one entry); the plan's end and sample step;
+   station availability (detectors). Component failures wait for Phase 6 subsystems: say what hook, if
+   any, is left for them.
+4. Versioning and invalidation: what identifies the live state a branch came from (the checkpoint's
+   epoch, a counter, a digest: ADR 0019 has one for the plan), what a result carries so a consumer can
+   tell it is stale, and what "invalidate" does when the live run advances or is updated. No telemetry
+   exists before Phase 5: decide the least that Phase 4 needs.
+5. What a branch returns (samples, state events, the final `World`, its provenance) and the cost of a
+   fork in bytes and clones, from the types.
+6. The reference for the tests (an unmodified branch against the uninterrupted run, bit for bit; a
+   branch with one added maneuver against a scenario with that maneuver written in; the live run's
+   later samples unchanged by any number of branches) and the tasks it splits into, each with the files
+   it owns, sized by lines.
+Write the ADR from the `library-first` template, at most 60 lines. Out of scope, each a later ADR: running
+branches in parallel with `rayon` (pools, cancellation, limits), random sampling and seeds, covariance,
+the `apsis predict` command line. Leave room for them: a branch must be `Send`, say whether it is.
+"""
+accept = [
+  "docs/adr/0035-*.md exists, follows the template and is at most 60 lines",
+  "exact Rust for the branch type, the fork calls and each modification, with refusals, is given",
+  "the ADR states from the code (files and types named) what is shared and what is owned, whether a branch is Send, and what must change in Run for that",
+  "the ADR states the bit-for-bit rule, the versioning and invalidation decision, the test references and the tasks with owned files",
+  "cargo xtask verify passes on task/T-0171",
+]

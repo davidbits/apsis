@@ -1,0 +1,53 @@
+title = "ADR 0036: state-transition matrix and covariance propagation"
+agent = "architect"
+owns = ["docs/adr/0036-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how Apsis propagates a state-transition matrix and, with it, a covariance (`BRIEF.md`
+section 10, lines 374 to 401; `docs/plan.md`, Phase 4: "Estimated state type: state, covariance, epoch,
+frame, provenance" and "State-transition matrix and covariance propagation. Reference: finite-difference
+check; Orekit"). The parts exist: `ForceModel::accelerate` adds an acceleration given a `Segment`, seconds
+and the raw `Vector6` (ADR 0006); the forces are point mass, third bodies, the EGM2008 field (own
+Cunningham recursion, ADR 0025), drag on the exponential atmosphere and NRLMSISE-00 (ADR 0027, 0029),
+radiation pressure with shadow (ADR 0028), finite thrust (ADR 0016); the propagator wraps
+`differential-equations` =0.7.1 on a `Vector6` with dense output, checkpoints and steps that end on force
+edges (ADR 0002, 0028, 0034). Read those ADRs, `crates/apsis-core/src/{force,propagator,gravity,
+atmosphere,radiation,state}.rs` and ADR 0004 (packing cost).
+
+Decide, with exact Rust for every new or changed public type and function:
+1. Where the partial derivatives da/dr and da/dv come from. Candidates, at most these three: (a) an
+   analytic `ForceModel` method per force, with a default; (b) central differences of `accelerate` inside
+   the variational right-hand side; (c) no variational equations: the matrix from differencing whole
+   propagations (13 runs). Say for each force which is feasible (the `nrlmsise00` crate is a black box;
+   the field's second derivatives need the recursion one degree further), the accuracy and the cost.
+2. How the 6 + 36 components are integrated: one 42-vector through the same crate and the same step
+   control as the state (does the matrix take part in the error norm? Orekit's default is no), or a
+   second pass on the stored dense output; what happens at an impulsive maneuver, a finite burn and a
+   force edge (density jumps, shadow edges: the matrix is continuous, its derivative is not).
+3. The rule that the state's bits do not change when a matrix is propagated beside it (rule 2 of
+   `CLAUDE.md`: a run with and without covariance gives the same trajectory), and whether (2) keeps it.
+4. `EstimatedState` (state, covariance, epoch, frame, provenance): its exact type, the symmetric
+   6 x 6 storage, the propagation P1 = Phi P0 Phi^T, what provenance holds before Phase 5 exists, and
+   whether process noise is in scope (decide the least Phase 4 needs).
+5. The reference for the tests with tolerances: the two-body matrix in closed form (name the source),
+   a finite-difference matrix from the existing propagator, Orekit 13.1.9's `MatricesHarvester` on one
+   of the arcs of `crates/apsis-io/tests/orekit_arc.rs` (generator beside it), the symplectic identity
+   for conservative forces.
+6. The tasks it splits into, each with the files it owns, sized by lines, in build order; where the run
+   loop, the checkpoint and the snapshot `VERSION` are touched.
+Prototype (not merged, under `<scratch>/`): only candidate (b) against (c) on one case, a 24 h LEO with
+point mass and the 8 x 8 field at DOP853 1e-12: the largest relative difference between the two
+matrices, the run time of each against the plain run, and whether the 6-state bits are unchanged. No
+other measured case. Use at most 50 tool calls before writing. Write the ADR from the `library-first`
+template, at most 60 lines; a new dependency (automatic differentiation, for example) needs the
+template's comparison, else say none is added. Out of scope: filters and measurement updates (Phase 5),
+Monte Carlo sampling, consider parameters and sensitivity to force coefficients (say only whether the
+design extends to them).
+"""
+accept = [
+  "docs/adr/0036-*.md exists, follows the template and is at most 60 lines",
+  "the ADR chooses the source of the partials for every existing force and the integration scheme, with the measured case's three numbers",
+  "exact Rust for EstimatedState and the new or changed propagator and force items is given, with the behaviour at maneuvers, burns and edges",
+  "the ADR states whether the 6-state bits are unchanged, names the test references with tolerances and lists the tasks with owned files",
+  "cargo xtask verify passes on task/T-0172",
+]

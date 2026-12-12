@@ -531,6 +531,13 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+- **Phase 4 started (user, 2026-12-12: "continue with plan").** Decisions first, three ADR tasks open, each
+  owning only its ADR file: T-0171 (ADR 0035, prediction branches: fork, modifications, versioning),
+  T-0172 (ADR 0036, state-transition matrix and covariance, `EstimatedState`), T-0173 (ADR 0037, random
+  numbers for Monte Carlo). To write after them: the `rayon` ADR (pools, cancellation, limits; needs ADR
+  0035's branch type), the Monte Carlo campaign and aggregation ADR (needs 0035 and 0037), then
+  `apsis predict` and `apsis monte-carlo`. The `rk4_10s` per-step cost (Phase 4's performance item) is not
+  dispatched yet: it owns `propagator.rs`, which ADR 0036 may change.
 - **Phase 3 is complete (2026-12-11).** Every roadmap item is ticked and the milestone runs in the gate
   (`crates/apsis-io/tests/orekit_arc.rs`: five multi-day arcs against Orekit within 0.1 m and 1.2e-4 m/s).
   No task is open and no later phase is started: the user's scope ended with Phase 3. Wait for the user
