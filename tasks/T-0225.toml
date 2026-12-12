@@ -1,0 +1,48 @@
+title = "Diagnose the transition matrix against Orekit after 72000 s with the TT rate"
+agent = "numerics-engineer"
+owns = ["docs/adr/0043-*.md"]
+max_lines = 0
+goal = """
+Find out which side is wrong, and record the rule that follows as an amendment to ADR 0043 (read all
+of `docs/adr/0043-time-scales-of-real-timestamps.md`, then `docs/plan.md` entries T-0186, T-0188 to
+T-0190 for the last diagnosis of this test and its method). You edit only the ADR; all experiments
+run in a scratch copy under `<scratch>/` (`/home/davidyoung/claude-scratch/apsis-T-0225/`).
+
+Facts. `task/T-0219` (worktree `/home/davidyoung/projects/apsis/.claude/worktrees/agent-a6ddc1b3f8ac6225b`,
+read-only for you) holds the references regenerated for ADR 0043: Orekit rows at equal physical
+instants. With ADR 0043's rate applied to `propagator.rs` (the ADR's code block; state and Phi both
+scaled) every test passes except `apsis-io` `tests/orekit_transition.rs`
+`drag_arc_matrix_matches_orekit_every_two_hours` (NRLMSISE-00 drag arc at 300 km, Phi every 2 h,
+bound 1e-6): Apsis against Orekit's `MatricesHarvester` is at most 4e-8 up to 72000 s, then 4.8e-6
+at 79200 s and 9.8e-6 at 86400 s. Before the regeneration (on `main`, equal elapsed seconds) it was
+6.9e-8 at all 13 epochs. `drag_arc_matrix_matches_differenced_runs` (Apsis Phi against Apsis
+differenced runs, bound 1e-5) passes. Orekit's own harvester against Orekit's differenced runs, per
+epoch from 0 to 86400 s: 2.2e-11, 6.2e-7, 2e-6, 3.2e-6, 3.8e-6, 4.1e-6, 4.6e-6, 5e-6, 5.2e-6,
+5.7e-6, 6.2e-6, 3.4e-6, 7.6e-6: it rises steadily (differencing noise), so it does not single out
+the two rows. The generator with that self-check is
+`/home/davidyoung/claude-scratch/t0219/orekit_arc_selfcheck.py`; the Orekit 13.1.9 venv is
+`/home/davidyoung/claude-scratch/apsis-T-0156/venv`, orekit-data
+`/home/davidyoung/claude-scratch/apsis-T-0109/dl/orekit-data-main`. Density jumps: three-hourly ap
+and daily values (ADR 0034: Apsis ends steps on them), and the model's height steps (300 km).
+
+Find, with numbers at 72000, 79200 and 86400 s:
+1. Apsis Phi (rate applied) against Apsis differenced runs (rate applied), with a stencil small
+   enough to resolve 1e-7 (state the stencil and its noise floor).
+2. Apsis differenced runs against Orekit's harvester, and against Orekit's differenced runs.
+3. What moved between the old and the new Orekit reference in those two rows: Orekit's Phi itself
+   (compare the old and new CSV rows after mapping one to the other's instants), and whether Orekit's
+   Phi changes when its step is forced smaller or made to end on the 75600 s and 86400 s jumps.
+From these say which is wrong after 72000 s: Apsis's Phi, Apsis's flow, or Orekit's harvester (and
+why only there), or that the comparison instants differ (a row not at the instant the test assumes).
+Then amend ADR 0043 with at most 8 lines under a heading "Amendment: transition reference": the
+finding with its numbers and the rule for `orekit_transition.rs` (which rows hold 1e-6, what bound
+the others take and from which measured quantity, or a generator change that restores 1e-6
+everywhere). If Apsis is wrong, say what must change in `propagator.rs` and stop: do not fix code.
+Use at most 45 tool calls before writing.
+"""
+accept = [
+  "the three comparisons are stated with numbers at 72000, 79200 and 86400 s and the stencil's noise floor",
+  "the amendment names which side is wrong after 72000 s and why, or says plainly that it is not determined and what was ruled out",
+  "the amendment gives one rule for orekit_transition.rs that a test worker can apply without a further decision",
+  "docs/adr/0043-*.md is at most 68 lines and cargo xtask verify passes on task/T-0225",
+]
