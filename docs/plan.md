@@ -551,6 +551,18 @@ extended-precision reference on the pinned DE440 kernel.
   Lead decision in T-0214, beyond the ADR: a burn firing at the estimate epoch continues in the new
   plan with start t and the remaining duration. Unchecked by the architect: `Run::finish` carrying the
   propagated covariance (an accept item of T-0214).
+- T-0209 (merged): ADR 0041 CCSDS orbit messages. **Own code, KVN only** (`apsis_io::ccsds`, about 490
+  lines, no dependency): `ccsds-ndm` 0.0.9 read the four annex files right but fails `cargo deny`
+  (RUSTSEC-2025-0003 `fast-float` segfault, no fix; -2026-0194, -0195 `quick-xml`; on git main too) and
+  accepts nonsense frames and second 60. Numbers enter SI by moving the exponent (one rounding); Apsis
+  files re-read to the bit; epochs written as TAI labels. Accepted: UTC, TAI, TT, GPS, TDB (as ET);
+  ICRF, GCRF, EME2000 (through the IERS 2010 frame bias, the one conversion). Refused by name: UT1,
+  TCB, TCG and others; TEME, TOD, MOD, every ITRF; an RTN covariance. OMM gives `MeanElements` in
+  file units for SGP4. Four tasks (T1 tests and Orekit second reader, T2 OPM and OEM, T3 and T4 OMM).
+  **Open, the user's: whether the annex examples (no licence stated in the PDF) are committed as
+  fixtures**, or fetched as a pinned dataset; T1 waits for it. To settle in the contracts: TEME in
+  OPM and OEM now has an id (`FrameId::EARTH_TEME`, ADR 0042) but stays refused unless decided
+  otherwise; ADR 0043 may change what "TT" input means for the run, not for the reader.
 - T-0210 (merged): ADR 0042 SGP4 and TEME. `sgp4` =2.4.0 (MIT; adds `chrono`), Vallado's improved mode,
   WGS 72 fixed (`Constants::new`; never `from_elements`, which is WGS 84, nor AFSPC mode: 964 m off on
   23599); `apsis_core::catalogue::{Sgp4, Catalogue, CatalogueError}`, a free evaluator, not a run
