@@ -10,9 +10,7 @@ const PLAIN: &str = "schema = 2\nepoch_utc = \"2025-06-01T12:00:00Z\"\nduration_
     integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1000 }\n\
     [[spacecraft]]\nname = \"s\"\ndry_mass_kg = 1.0\npropellant_mass_kg = 0.0\n\
     initial_state.cartesian = { position_m = [7.0e6, 0.0, 0.0], velocity_m_s = [0.0, 7.5e3, 0.0] }\n";
-const COVARIANCE: &str = "covariance = [[100.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 100.0, 0.0, 0.0, 0.0, 0.0], \
-    [0.0, 0.0, 100.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.01, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.01, 0.0], \
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.01]]\n";
+const COVARIANCE: &str = "covariance = [[100.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 100.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 100.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.01, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.01, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.01]]\n";
 
 /// A fresh directory under the workspace `target/`, one per test.
 fn dir(name: &str) -> PathBuf {
@@ -59,12 +57,8 @@ fn predict_equals_run_to_the_same_end_and_the_covariance_follows_the_library() -
         let (p, r) = (d.join(format!("p.{ext}")), d.join(format!("r.{ext}")));
         let out =
             apsis(&["predict", &long, "--hours", "0.5", "--out", p.to_str().unwrap_or_default()])?;
-        assert!(
-            out.starts_with("4 samples\nfinal s ")
-                && out.ends_with("\nno process noise (ADR 0036)\n")
-        );
         let run_out = apsis(&["run", &short, "--out", r.to_str().unwrap_or_default()])?;
-        assert_eq!(out.trim_end_matches("no process noise (ADR 0036)\n"), run_out);
+        assert_eq!(out, run_out + "no process noise (ADR 0036)\n");
         let track = fs::read(d.join(format!("p.s.{ext}")))?;
         assert_eq!(track, fs::read(d.join(format!("r.s.{ext}")))?);
         assert_eq!(track.starts_with(b"APSISTRJ"), ext == "bin");
