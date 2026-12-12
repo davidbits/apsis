@@ -348,6 +348,37 @@ impl Track<'_> {
     }
 }
 
+/// Spacecraft `i`'s track, from its own events and, when resuming, its checkpoint `at`.
+fn track<'a>(
+    plan: &Plan,
+    i: usize,
+    (forces, detectors): (&'a [Box<dyn ForceModel>], &'a [Detector]),
+    at: Option<&SpacecraftCheckpoint>,
+) -> Result<Track<'a>, RunError> {
+    let (orbit, config) = (&plan.world.state().spacecraft[i], &plan.world.config()[i]);
+    let events: Vec<_> = (plan.schedule.events().iter())
+        .filter(|e| e.spacecraft().0 as usize == i)
+        .copied()
+        .collect();
+    let burns: Vec<_> = (events.iter())
+        .filter_map(|e| if let Event::Burn(_, b) = e { Some(b) } else { None })
+        .collect();
+    let overlap = burns.windows(2).any(|w| w[1].start < w[0].start + w[0].duration);
+    if overlap || (!burns.is_empty() && config.dry_mass <= 0.0) {
+        return Err(RunError::InvalidPlan);
+    }
+    let at = at.map_or_else(
+        || segment_at(&events, plan.end, &orbit.orbit, config, orbit.propellant_mass, None, 0),
+        |t| {
+            let end = segment_end(&events, plan.end, t.next_event, t.burn_stop);
+            SpacecraftCheckpoint { segment_end: end, ..*t }
+        },
+    );
+    let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
+    let propagator = restore((plan, id), forces, &at)?;
+    Ok(Track { id, forces, detectors, pending: vec![], events, propagator, at })
+}
+
 impl<'a> Run<'a> {
     /// Starts `plan` at its world; `forces[i]` act on `SpacecraftId(i)` and `detectors[i]` observe it
     /// (`&[]` for no detectors at all).
@@ -372,7 +403,6 @@ impl<'a> Run<'a> {
         Self::build(plan, forces, detectors, pairs, Some(at))
     }
 
-    #[expect(clippy::too_many_lines, reason = "one pass validates, then builds each track")]
     fn build(
         plan: Plan,
         forces: &'a [Vec<Box<dyn ForceModel>>],
@@ -404,44 +434,31 @@ impl<'a> Run<'a> {
         };
         let tracks = (0..n)
             .map(|i| {
-                let events: Vec<_> = (plan.schedule.events().iter())
-                    .filter(|e| e.spacecraft().0 as usize == i)
-                    .copied()
-                    .collect();
-                let burns: Vec<_> = (events.iter())
-                    .filter_map(|e| if let Event::Burn(_, b) = e { Some(b) } else { None })
-                    .collect();
-                let overlap = burns.windows(2).any(|w| w[1].start < w[0].start + w[0].duration);
-                if overlap || (!burns.is_empty() && config[i].dry_mass <= 0.0) {
-                    return Err(RunError::InvalidPlan);
-                }
-                let at = tracked.as_ref().map_or_else(
-                    || {
-                        let p = orbits[i].propellant_mass;
-                        segment_at(&events, plan.end, &orbits[i].orbit, &config[i], p, None, 0)
-                    },
-                    |t| {
-                        let end = segment_end(&events, plan.end, t[i].next_event, t[i].burn_stop);
-                        SpacecraftCheckpoint { segment_end: end, ..t[i] }
-                    },
-                );
-                let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
-                let propagator = restore((&plan, id), &forces[i], &at)?;
-                let detectors = detectors.get(i).map_or(&[][..], Vec::as_slice);
-                let forces = &forces[i];
-                Ok(Track { id, forces, detectors, pending: vec![], events, propagator, at })
+                let found = detectors.get(i).map_or(&[][..], Vec::as_slice);
+                track(&plan, i, (&forces[i], found), tracked.as_ref().map(|t| &t[i]))
             })
             .collect::<Result<_, RunError>>()?;
         let world = world.map_err(|_| RunError::InvalidPlan)?;
         let delivered = next_sample.checked_sub(1).map(|k| sample_epoch(&plan, start, k));
         let done = delivered.is_some_and(|e| e > plan.end);
         let delivered = delivered.map(|e| e.min(plan.end));
-        let (events, paired) = (vec![], vec![]);
         let digest =
             Sha256::digest(postcard::to_allocvec(&plan).map_err(|_| RunError::InvalidPlan)?).into();
-        #[rustfmt::skip]
-        let run = Self { plan, start, world, tracks, next_sample, events, delivered, done, forces, detectors, pairs, digest, paired };
-        Ok(run)
+        Ok(Self {
+            plan,
+            start,
+            world,
+            tracks,
+            next_sample,
+            events: vec![],
+            delivered,
+            done,
+            forces,
+            detectors,
+            pairs,
+            digest,
+            paired: vec![],
+        })
     }
 
     /// The world state at the next sample epoch, events at it applied; `None` once past the plan's end.
@@ -497,10 +514,14 @@ impl<'a> Run<'a> {
     /// `None`. It borrows the slices this run was given, not the run.
     #[must_use]
     pub fn fork(&self) -> Option<Branch<'a>> {
-        let provenance = Provenance { origin: self.origin(), until: None };
-        #[rustfmt::skip]
-        let branch = Branch { plan: self.plan.clone(), at: self.checkpoint(), forces: self.forces, detectors: self.detectors, pairs: self.pairs, provenance };
-        (!self.done && self.delivered.is_some()).then_some(branch)
+        (!self.done && self.delivered.is_some()).then(|| Branch {
+            plan: self.plan.clone(),
+            at: self.checkpoint(),
+            forces: self.forces,
+            detectors: self.detectors,
+            pairs: self.pairs,
+            provenance: Provenance { origin: self.origin(), until: None },
+        })
     }
 
     /// The world at the last sample, or the plan's before any; at the plan's end, events there applied, once
