@@ -1,0 +1,12 @@
+//! Simulation clock, event schedule, world, run and run snapshots (ADR 0011, 0013, 0015, 0019).
+//! ```
+//! assert!(apsis_sim::schedule::Schedule::new(vec![]).events().is_empty());
+//! ```
+
+pub mod campaign;
+pub mod clock;
+pub mod random;
+pub mod run;
+pub mod schedule;
+pub mod snapshot;
+pub mod world;

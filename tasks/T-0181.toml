@@ -1,0 +1,46 @@
+title = "Tests for the campaign statistics"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/summary.rs", "crates/apsis-sim/tests/data/summary_*"]
+max_lines = 190
+goal = """
+Write the tests that define correct for `apsis_sim::campaign::summarize` of ADR 0039
+(`docs/adr/0039-monte-carlo-campaigns.md`: read all of it; the Aggregates and Sensitivity entries and the
+`Outcome`, `Statistics`, `Summary`, `summarize` lines are the specification), which task T-0182 will
+implement. The exact API, with each field's definition and its empty and degenerate cases (lead
+decisions beyond the ADR: NaN for a mean or quantile of no values, for sd of fewer than two, for r when
+either column is constant; `columns` holds one entry per output column; `QUANTILES` is public), is the
+stub `tasks/T-0182.stub/crates/apsis-sim/src/campaign.rs`. This task builds only the statistics: no
+branch, run or random draw is involved, so the outcomes are plain numbers from a fixture. (The ADR
+names `tests/campaign.rs` for a later task: this file is `tests/summary.rs`.)
+
+Reference, independent of the Rust: `tests/data/summary_reference.py` (run in a venv under `<scratch>/`
+with `numpy` and `mpmath`; header lines state the command and both versions, no host paths; the other
+generators under `crates/apsis-core/tests/data/` show the form) writes `summary_outcomes.csv` (1000 rows:
+3 inputs, then 2 spacecraft x 7 outputs, then 2 event columns, from `numpy.random.default_rng(2026)`,
+written with `repr` so every double reads back exactly) and `summary_expected.csv`. Make the data hard:
+state outputs near 7e6 m with a spread of metres (so an unshifted or single-precision sum fails), outputs
+correlated with the inputs at about 0.9, 0.1 and -0.5, one event column with about 30 % NaN and one all
+NaN. Expected values: `numpy.mean`, `std(ddof=1)`, `quantile` (default method, which is type 7),
+`corrcoef`, `cov(ddof=1)` computed on `numpy.longdouble` or with `mpmath` at 40 digits where numpy's
+own rounding would exceed the tolerance (say which you used for each), over the non-NaN rows of each
+column; the Wilson interval with `mpmath` at 40 digits from the ADR's formula. Tests:
+1. Every field of every column and both covariances against the fixture, 1e-13 relative (1e-13
+   absolute for r and the fraction).
+2. Quantiles on a hand case of 5 values, literals worked by hand (type 7: h = (v - 1) p), and p = 0 and
+   1 equal to the minimum and maximum exactly.
+3. The all-NaN column: valid 0, mean, sd and quantiles NaN, fraction [0, 0, Wilson high for 0 of n], r NaN.
+4. A column with one valid value: mean equal to it exactly, sd NaN; a constant column: sd 0.0 exactly
+   and r NaN.
+5. Branch order: the mean of a column is bit-identical to x_0 + sum(x_k - x_0) / v summed in order (the
+   test computes it that way), and summarize of the reversed outcomes differs in at least one mean's
+   bits on the fixture (this pins that the order is the branch order).
+6. Shapes: `columns.len()` is the output count, each `correlation.len()` the input count,
+   `covariance.len()` the spacecraft count; an empty slice gives an empty summary without panicking.
+If the 1e-13 bound cannot hold for a field for a reason you can show from the reference, report the
+measured bound instead of loosening it silently.
+"""
+accept = [
+  "tests/summary.rs holds the six tests with the stated tolerances and compiles against the T-0182 stub",
+  "summary_reference.py regenerates both fixtures byte for byte and its header states the command and versions",
+  "cargo xtask verify passes on task/T-0181",
+]
