@@ -601,7 +601,7 @@ fn an_edge_that_is_zero_over_an_interval_does_not_stall_the_run() {
 fn a_step_ending_within_a_microsecond_before_an_edge_is_not_retaken_to_it() {
     // RK4 ends its first step at 70 s. An edge 0.1 us after is inside `CARRY`: the step stays, and the next
     // starts afresh on the edge's far side (ADR 0034), so no step ends on the edge. One further than that, 1 us
-    // to 1 ms, is retaken to it (the next test).
+    // to 1 ms, is retaken to it (`a_step_ending_1_us_to_1_ms_before_an_edge_is_retaken_to_it`).
     for d in [1.0, -1.0] {
         let te = 70.0 + 1e-7;
         let edge = g(INF, move |t, _| d * t - te);
@@ -611,6 +611,26 @@ fn a_step_ending_within_a_microsecond_before_an_edge_is_not_retaken_to_it() {
         assert_eq!(ends_at(&ends, d * te, 1e-9), 0, "{case}");
         let want = expected(d * DT, &[(1, vec![(d * te, 1.0)])]);
         assert!(miss(&state, &want) <= BOUND, "{case}: miss {}", miss(&state, &want));
+    }
+}
+
+#[test]
+fn a_step_ending_1_us_to_1_ms_before_an_edge_is_retaken_to_it() {
+    // The first steps end at 70 s (RK4) or elsewhere (adaptive); the edge is 10 us to 100 us past 70 s.
+    for d in [1.0, -1.0] {
+        for after in [1e-5, 1e-4] {
+            let te = 70.0 + after;
+            let edge = g(INF, move |t, _| d * t - te);
+            let want = expected(d * DT, &[(1, vec![(d * te, 1.0)])]);
+            for method in methods(70.0) {
+                let (ends, state) = run1(&ramp_of(&edge), vec![edge.clone()], method, d * DT);
+                let case = format!("d = {d}, edge at {te}, {method:?}: {:?}", &ends[..3]);
+                assert_eq!(ends_at(&ends, d * te, ulps(te)), 1, "{case}");
+                let inside = |e: &f64| d * (d * te - e) > ulps(te) && d * (d * te - e) < MARGIN;
+                assert!(!ends.iter().any(inside), "{case}: a step ends inside the margin");
+                assert!(miss(&state, &want) <= BOUND, "{case}: miss {}", miss(&state, &want));
+            }
+        }
     }
 }
 
@@ -631,17 +651,38 @@ const CAP: usize = 200;
 fn a_step_retaken_to_an_edge_and_rejected_is_not_retaken_again() {
     // A fast force makes the adaptive steps about 1 ms, so one retaken up to 1 ms longer to an edge is often
     // rejected, and ends short of the edge. It is then not retaken once more; a retake loop never ends.
-    let kinks: Kinks = (1..30).map(|k| (f64::from(k) * 0.0137, 1.0)).collect();
-    let edges = kinks.iter().map(|&(te, _)| g(INF, move |t, _| t - te)).collect();
-    let fast = g(INF, |t, _| 1e5 * (1500.0 * t).sin());
+    let (a, w, dt) = (1e5, 1500.0_f64, 0.4);
+    let tes: Vec<f64> = (1..30).map(|k| f64::from(k) * 0.0137).collect();
+    let kinks: Kinks = tes.iter().map(|&te| (te, 1.0)).collect();
+    let edges = tes.iter().map(|&te| g(INF, move |t, _| t - te)).collect();
+    let fast = g(INF, move |t, _| a * (w * t).sin());
     let count = Arc::new(AtomicUsize::new(0));
     let counted = Box::new(Counted(count.clone()));
-    let forces: Forces = vec![kick(1, &fast, vec![]), kick(1, &ramps(1.0, kinks), edges), counted];
+    let forces: Forces =
+        vec![kick(1, &fast, vec![]), kick(1, &ramps(1.0, kinks.clone()), edges), counted];
+    // The fast force's closed form: y = a (t / w - sin(w t) / w^2), v = a (1 - cos(w t)) / w.
+    let mut want = expected(dt, &[(1, kinks)]);
+    want[1] += a * (dt / w - (w * dt).sin() / (w * w));
+    want[4] += a * (1.0 - (w * dt).cos()) / w;
     for method in &methods(0.0)[1..] {
-        let mut p = propagator(&forces, *method, 0.4);
-        while {
+        let mut p = propagator(&forces, *method, dt);
+        let mut ends = Vec::new();
+        loop {
             count.store(0, Ordering::Relaxed);
-            !p.step().expect("within max_steps")
-        } {}
+            let done = p.step().expect("within max_steps");
+            ends.push(p.checkpoint().t);
+            if done {
+                break;
+            }
+        }
+        let case = format!("{method:?}: {} steps", ends.len());
+        let short = |e: &f64| tes.iter().any(|te| te - e > ulps(*te) && te - e < MARGIN);
+        assert!(ends.iter().any(short), "{case}: no step ends short of an edge");
+        // Some edge was retaken to: 1e-9 s is the rounding of a few ulp of t <= 0.4 s.
+        let cut = tes.iter().filter(|&&te| ends_at(&ends, te, 1e-9) == 1).count();
+        assert!(cut > 0, "{case}: no edge ended a step");
+        // At most 1e3 steps each off by rtol = 1e-6 of the 27 m travelled: 3e-2 m; an uncut kink adds under 1e-9.
+        let off = miss(&p.state(), &want);
+        assert!(off <= 3e-2, "{case}: miss {off}");
     }
 }
