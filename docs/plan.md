@@ -582,6 +582,21 @@ extended-precision reference on the pinned DE440 kernel.
   differenced runs and `orekit_transition.rs`); measure the cost of the rate in instructions on the
   point-mass benchmark (a sine and two cosines per evaluation); callers of `kepler::propagate`
   comparing with a run pass TT elapsed seconds.
+- T-0212, T-0213 (merged): **SGP4** (ADR 0042): `apsis_core::catalogue::{Sgp4, Catalogue, CatalogueError}`,
+  `FrameId::EARTH_TEME`, `sgp4` =2.4.0 pinned; datasets `sgp4_ver_tle` and `sgp4_tcppver` (ten
+  datasets). 666 rows of `tcppver.out` within 1 cm and 1e-5 m/s; the decays and divergences one step
+  past each last row (20413: its second case only); `Stale` edges; the element epoch of 00005 within
+  1 us of its UTC label; Appendix C to J2000 within 1 m. Validator INVALID then VALID: minutes since
+  the elements are a TAI difference (`to_tai_duration`), in the model and in the tests. One
+  equivalent mutant (`<` to `<=` at the decay radius). To write: the Orekit `TLEPropagator`
+  cross-check (5e-7 |r|), after T-0219 (it owns `apsis-core/tests/data/*`).
+- Tooling (retro, 2d2fc0c): `cargo xtask merge` verified each branch with the main checkout's
+  binary, whose compiled-in dataset manifest lacks a dataset the branch pins, so the branch's data
+  tests panicked on an unset `APSIS_DATASET_*` (they passed in the worker's own verify). The train
+  now runs `cargo xtask verify` inside each worktree.
+- Open, ADRs: T-0221 (ADR 0044, telemetry ingestion), T-0222 (ADR 0045, measurement models and
+  filters, `Input::Observe`). After them: ADR 0047 catalogue download (needs 0044's client), ADR
+  0046 gRPC and `apsis serve`.
 - T-0217 (merged): `time::tt_rate` (ADR 0043 task 1), dTT/dET from hifitime's `NAIF_*` constants.
   Validator VALID (formula re-derived; each sign flip breaks a test by over 3 times its tolerance);
   23 mutants caught. The difference test's tolerance is 2e-12, not the contract's first 1e-13:
