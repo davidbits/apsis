@@ -66,7 +66,8 @@ fn written(m: &Opm) -> String {
 fn header(o: &str, created: Epoch, name: &str, id: &str) -> Header {
     Header { originator: o.into(), created, object_name: name.into(), object_id: id.into() }
 }
-/// GCRS = B * J2000: IERS Conventions 2010 eq. 5.21, B = R1(-eta0) R2(xi0) R3(dalpha0), angles from the text below it.
+/// IERS Conventions 2010 eq. 5.21, B takes GCRS to mean J2000 (a read EME2000 vector is B^T x): IERS Conventions 2010 eq. 5.21, B = R1(-eta0) R2(xi0) R3(dalpha0),
+/// angles from the text below it.
 fn bias() -> Matrix3<f64> {
     let arcsec = std::f64::consts::PI / 648_000.0;
     let (da, xi, eta) = (-0.0146 * arcsec, -0.016617 * arcsec, -0.0068192 * arcsec);
@@ -169,8 +170,16 @@ fn g2_state_in_eme2000_is_rotated_by_the_bias() {
     assert_eq!(state.frame, FrameId::EARTH_J2000);
     assert_eq!(state.epoch, utc(2021, 6, 3, 0, 0, 0, 0));
     // The bias moves r by 3 m here; 1e-6 m and 1e-9 m/s cover the order of the three rotations (4e-7 m).
-    assert_close(&state.position, &(bias() * expected_g4().state.position), 1e-6);
-    assert_close(&state.velocity, &(bias() * expected_g4().state.velocity), 1e-9);
+    assert_close(&state.position, &(bias().transpose() * expected_g4().state.position), 1e-6);
+    assert_close(&state.velocity, &(bias().transpose() * expected_g4().state.velocity), 1e-9);
+}
+
+#[test]
+fn g2_position_in_eme2000_matches_orekit() {
+    // Orekit 13.1.9 `eme2000.getTransformTo(gcrf, J2000_EPOCH)` applied to the figure's r, m; 1e-3 m is its
+    // printed precision (B instead of B^T would be 5.7 m off).
+    let want = Vector3::new(6655991.3599, -40218575.5684, -82918.4934);
+    assert_close(&g2_eme2000().state.position, &want, 1e-3);
 }
 
 #[test]
@@ -180,7 +189,7 @@ fn g2_inertial_maneuver_is_rotated_by_the_bias() {
     assert_eq!(first.burn.axes, Axes::Inertial);
     assert_eq!((first.duration, first.delta_mass), (132_600 * Unit::Millisecond, -18.418));
     let dv = Vector3::new(-0.02325700e3, 0.01683160e3, -0.00893444e3);
-    assert_close(&first.burn.delta_v, &(bias() * dv), 1e-9);
+    assert_close(&first.burn.delta_v, &(bias().transpose() * dv), 1e-9);
 }
 
 #[test]
@@ -204,8 +213,10 @@ fn maneuver_with_zero_delta_mass_is_read() {
 fn eme2000_covariance_is_rotated_by_the_bias_in_all_blocks() {
     let got = read(&frame(G3, "EME2000")).unwrap().covariance.unwrap().matrix();
     let b = bias();
-    let t = Matrix6::from_fn(|i, j| if i / 3 == j / 3 { b[(i % 3, j % 3)] } else { 0.0 });
-    let want = t * cov().matrix() * t.transpose();
+    let block = |m: &Matrix3<f64>| {
+        Matrix6::from_fn(|i, j| if i / 3 == j / 3 { m[(i % 3, j % 3)] } else { 0.0 })
+    };
+    let want = block(&b.transpose()) * cov().matrix() * block(&b);
     for (i, j) in (0..36).map(|k| (k / 6, k % 6)) {
         // Rounding of two 3 x 3 products is 1e-15 of sqrt(P_ii P_jj); a missing bias moves entries by 1e-7 of it.
         assert!(
@@ -226,6 +237,32 @@ fn epoch_version_and_frame_spellings_read_equal() {
         ("REF_FRAME", "REF_FRAME = ICRF"),
     ] {
         assert_eq!(read(&edit(&g3, key, line)).unwrap(), expected_g3(), "{line}");
+    }
+}
+
+#[test]
+fn day_of_year_epochs_read_as_their_calendar_dates() {
+    let g3 = frame(G3, "GCRF");
+    for (doy, date) in [
+        ("2022-001T14:28:15.1172", "2022-01-01T14:28:15.1172"),
+        ("2022-365T14:28:15.1172", "2022-12-31T14:28:15.1172"),
+        ("2024-366T14:28:15.1172", "2024-12-31T14:28:15.1172"),
+    ] {
+        let read_epoch =
+            |text: &str| read(&edit(&g3, "EPOCH", &format!("EPOCH = {text}"))).unwrap();
+        assert_eq!(read_epoch(doy), read_epoch(date), "{doy}");
+    }
+}
+
+#[test]
+fn impossible_day_of_year_epochs_are_refused_with_their_line() {
+    let g3 = frame(G3, "GCRF");
+    for doy in ["2022-000T14:28:15.1172", "2022-366T14:28:15.1172", "2022-400T14:28:15.1172"] {
+        let err = read(&edit(&g3, "EPOCH", &format!("EPOCH = {doy}"))).unwrap_err();
+        assert!(
+            matches!(err, CcsdsError::Kvn { line, .. } if line == line_of(&g3, "EPOCH")),
+            "{doy}"
+        );
     }
 }
 
