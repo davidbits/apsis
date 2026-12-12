@@ -23,20 +23,9 @@ pub enum CovarianceError {
 }
 
 /// (row, column) of each stored entry: the upper triangle by rows.
-const UPPER: [(usize, usize); 21] = {
-    let mut u = [(0, 0); 21];
-    let (mut k, mut i) = (0, 0);
-    while i < 6 {
-        let mut j = i;
-        while j < 6 {
-            u[k] = (i, j);
-            k += 1;
-            j += 1;
-        }
-        i += 1;
-    }
-    u
-};
+fn upper() -> impl Iterator<Item = (usize, usize)> {
+    (0..6).flat_map(|i| (i..6).map(move |j| (i, j)))
+}
 
 impl Covariance {
     /// Checks `p`: symmetric bit for bit, then positive definite by Cholesky.
@@ -48,14 +37,20 @@ impl Covariance {
             return Err(CovarianceError::NotSymmetric);
         }
         Cholesky::new(*p).ok_or(CovarianceError::NotPositiveDefinite)?;
-        Ok(Self(std::array::from_fn(|k| p[UPPER[k]])))
+        Ok(Self::pack(p))
+    }
+
+    fn pack(p: &Matrix6<f64>) -> Self {
+        let mut a = [0.0; 21];
+        a.iter_mut().zip(upper()).for_each(|(x, ij)| *x = p[ij]);
+        Self(a)
     }
 
     /// The full symmetric matrix.
     #[must_use]
     pub fn matrix(&self) -> Matrix6<f64> {
         let mut p = Matrix6::zeros();
-        for (&(i, j), &x) in UPPER.iter().zip(&self.0) {
+        for ((i, j), &x) in upper().zip(&self.0) {
             p[(i, j)] = x;
             p[(j, i)] = x;
         }
@@ -66,7 +61,7 @@ impl Covariance {
     #[must_use]
     pub fn propagate(&self, phi: &Matrix6<f64>) -> Self {
         let p = (phi * self.matrix()) * phi.transpose();
-        Self(std::array::from_fn(|k| p[UPPER[k]]))
+        Self::pack(&p)
     }
 }
 
@@ -120,5 +115,16 @@ impl EstimatedState {
             covariance: self.covariance.propagate(phi),
             provenance: Provenance::Predicted { from },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serde_conversion_gives_the_full_matrix() {
+        let p = Matrix6::from_diagonal_element(2.0);
+        assert_eq!(Matrix6::from(Covariance::new(&p).unwrap()), p);
     }
 }

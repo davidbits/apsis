@@ -123,17 +123,19 @@ impl ImpulsiveManeuver {
             return Ok(m);
         }
         let step = f64::EPSILON.cbrt();
-        for j in 0..6 {
-            let scale = if j < 3 { state.position.norm() } else { state.velocity.norm() };
+        for (block, scale) in [state.position.norm(), state.velocity.norm()].into_iter().enumerate()
+        {
             let h = step * scale.max(1.0);
-            let shifted = |sign: f64| {
-                let mut s = *state;
-                let x = if j < 3 { &mut s.position[j] } else { &mut s.velocity[j - 3] };
-                *x += sign * h;
-                self.apply(&s).map(|a| a.velocity)
-            };
-            m.fixed_view_mut::<3, 1>(3, j)
-                .copy_from(&((shifted(1.0)? - shifted(-1.0)?) / (2.0 * h)));
+            for i in 0..3 {
+                let shifted = |sign: f64| {
+                    let mut s = *state;
+                    let x = if block == 0 { &mut s.position[i] } else { &mut s.velocity[i] };
+                    *x += sign * h;
+                    self.apply(&s).map(|a| a.velocity)
+                };
+                m.fixed_view_mut::<3, 1>(3, 3 * block + i)
+                    .copy_from(&((shifted(1.0)? - shifted(-1.0)?) / (2.0 * h)));
+            }
         }
         Ok(m)
     }
