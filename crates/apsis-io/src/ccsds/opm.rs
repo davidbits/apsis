@@ -133,6 +133,5 @@ pub fn write_opm(mut out: impl Write, m: &Opm) -> Res<()> {
             t.push(kv(key, *x, "km/s", 3)?);
         }
     }
-    out.write_all((t.join("\n") + "\n").as_bytes())?;
-    Ok(())
+    Ok(out.write_all((t.join("\n") + "\n").as_bytes())?)
 }
