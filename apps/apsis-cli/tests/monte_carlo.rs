@@ -90,12 +90,8 @@ fn rows_equal_branches_of_the_plan_without_p_bit_for_bit_and_the_summary_equals_
     for (k, row) in got.iter().enumerate() {
         assert_eq!(bits(row), bits(&library(&s, k as u64)), "row {k}: the plan without P");
     }
-    let (n_in, n_out) = (7, 7);
-    assert_eq!(got[0].len(), n_in + n_out);
-    let outcomes: Vec<_> = got
-        .iter()
-        .map(|r| Outcome { inputs: r[..n_in].to_vec(), outputs: r[n_in..].to_vec() })
-        .collect();
+    let split = |r: &Vec<f64>| Outcome { inputs: r[..7].to_vec(), outputs: r[7..].to_vec() };
+    let outcomes: Vec<_> = got.iter().map(split).collect();
     let (mut branches, mut table) = (vec![], vec![]);
     let c = s.campaign.as_ref().expect("campaign");
     write_csv(&mut branches, &mut table, &s, c, &outcomes, &summarize(&outcomes, 1))
@@ -114,11 +110,12 @@ fn one_thread_eight_threads_and_a_repeat_give_equal_files_and_stdout() {
         let files = ["out/c.csv", "out/c.summary.csv"].map(|f| fs::read(d.join(f)).expect("file"));
         seen.push((stdout, files));
     }
-    assert_eq!(seen[0], seen[1]);
-    assert_eq!(seen[1], seen[2]);
+    assert!(seen[0] == seen[1] && seen[1] == seen[2]);
     let stdout = &seen[0].0;
     let hashes = stdout.lines().take_while(|l| l.starts_with('#')).count();
-    assert!(hashes >= 10 && stdout.contains("s mean ") && stdout.contains("c.summary.csv"));
+    assert!(hashes >= 10 && stdout.contains("c.summary.csv"));
+    let mean = stdout.lines().find(|l| l.starts_with("s mean ")).expect("mean line");
+    assert_eq!(mean.matches(',').count(), 5);
     assert_eq!(stdout.matches("s covariance ").count(), 6);
 }
 
@@ -145,6 +142,19 @@ fn each_refusal_creates_no_file() {
     assert_eq!(fs::read_dir(d.join("out")).expect("dir").count(), 0);
 }
 
+/// Runs the command on 8 threads in the binary; its stderr, after exit code 1 and no file in `d/out`.
+fn failure(d: &Path, path: &str) -> String {
+    let out = d.join("out/c.csv");
+    let run = Command::new(env!("CARGO_BIN_EXE_apsis"))
+        .args(["monte-carlo", path, "--runs", "200", "--threads", "8", "--out"])
+        .arg(out)
+        .output()
+        .expect("spawn");
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(fs::read_dir(d.join("out")).expect("dir").count(), 0);
+    String::from_utf8(run.stderr).expect("utf-8")
+}
+
 #[test]
 fn a_failing_branch_names_the_first_k_exits_1_and_leaves_no_file() {
     let d = dir("mc_failing");
@@ -159,14 +169,6 @@ fn a_failing_branch_names_the_first_k_exits_1_and_leaves_no_file() {
     };
     let first = (0..N as u64).find(|&k| fails(k)).expect("some k fails at sigma 800 s");
     assert!(first > 0, "an earlier branch succeeds");
-    let out = d.join("out/c.csv");
-    let run = Command::new(env!("CARGO_BIN_EXE_apsis"))
-        .args(["monte-carlo", &path, "--runs", "200", "--out", out.to_str().expect("utf-8")])
-        .args(["--threads", "8"])
-        .output()
-        .expect("spawn");
-    assert_eq!(run.status.code(), Some(1));
-    let stderr = String::from_utf8(run.stderr).expect("utf-8");
+    let stderr = failure(&d, &path);
     assert!(stderr.starts_with(&format!("error: branch {first}: ")), "{stderr}");
-    assert_eq!(fs::read_dir(d.join("out")).expect("dir").count(), 0);
 }

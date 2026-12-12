@@ -327,9 +327,7 @@ fn monte_carlo(
     let mut plan = s.plan.clone();
     let spacecraft = names(&s).len();
     for id in (0..).map(SpacecraftId).take(spacecraft) {
-        if let Some(k) = plan.world.spacecraft_mut(id) {
-            k.covariance = None;
-        }
+        plan.world.spacecraft_mut(id).into_iter().for_each(|k| k.covariance = None);
     }
     let fork = || -> anyhow::Result<_> {
         let mut run = Run::new(plan.clone(), &s.forces, &s.detectors, &s.pairs)?;
@@ -356,7 +354,7 @@ fn monte_carlo(
         Ok(o) if o.outputs[..7 * spacecraft].iter().all(|x| x.is_finite()) => Ok(o),
         Ok(_) => Err(CampaignError::NotFinite(k)),
     });
-    let outcomes = outcomes.collect::<Result<Vec<_>, _>>()?;
+    let outcomes: Vec<_> = outcomes.collect::<Result<_, _>>()?;
     let summary = summarize(&outcomes, spacecraft);
     let (mut branches, mut table) = (vec![], vec![]);
     write_csv(&mut branches, &mut table, &s, c, &outcomes, &summary)?;
@@ -370,9 +368,9 @@ fn monte_carlo(
             writeln!(stdout, "{name} covariance {:?}", row.iter().collect::<Vec<_>>())?;
         }
     }
-    let summary_path = out.with_extension("summary.csv");
-    for (file, bytes) in [(out, branches), (summary_path.as_path(), table)] {
-        fs::write(file, bytes).with_context(|| file.display().to_string())?;
+    for (file, bytes) in [(out.to_path_buf(), branches), (out.with_extension("summary.csv"), table)]
+    {
+        fs::write(&file, bytes).with_context(|| file.display().to_string())?;
         writeln!(stdout, "wrote {}", file.display())?;
     }
     Ok(())
