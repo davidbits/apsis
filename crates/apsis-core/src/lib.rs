@@ -16,6 +16,7 @@
 
 pub mod access;
 pub mod atmosphere;
+pub mod catalogue;
 pub mod elements;
 pub mod ephemeris;
 pub mod estimate;

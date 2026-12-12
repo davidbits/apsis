@@ -22,6 +22,9 @@ impl FrameId {
     pub const EARTH_J2000: Self = Self { centre: 399, orientation: 1 };
     /// Earth-centred, Earth-fixed ITRF93, from the Earth orientation kernel.
     pub const EARTH_ITRF93: Self = Self { centre: 399, orientation: 3000 };
+    /// Earth-centred true equator, mean equinox of date (IAU-76/80), the frame of SGP4 (ADR 0042).
+    pub const EARTH_TEME: Self =
+        Self { centre: 399, orientation: anise::constants::orientations::EARTH_TEME_LEGACY };
 }
 
 /// WGS 84 semi-major axis, m (`NGA.STND.0036_1.0.0_WGS84`).

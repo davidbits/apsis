@@ -15,6 +15,7 @@ hifitime.workspace = true
 nalgebra.workspace = true
 nrlmsise00.workspace = true
 serde.workspace = true
+sgp4.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
