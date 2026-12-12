@@ -358,7 +358,7 @@ fn monte_carlo(
     let summary = summarize(&outcomes, spacecraft);
     let (mut branches, mut table) = (vec![], vec![]);
     write_csv(&mut branches, &mut table, &s, c, &outcomes, &summary)?;
-    for line in String::from_utf8(branches.clone())?.lines().take_while(|l| l.starts_with('#')) {
+    for line in std::str::from_utf8(&branches)?.lines().take_while(|l| l.starts_with('#')) {
         writeln!(stdout, "{line}")?;
     }
     for (i, name) in names(&s).iter().enumerate() {
@@ -368,7 +368,8 @@ fn monte_carlo(
             writeln!(stdout, "{name} covariance {:?}", row.iter().collect::<Vec<_>>())?;
         }
     }
-    for (file, bytes) in [(out.to_path_buf(), branches), (out.with_extension("summary.csv"), table)]
+    for (file, bytes) in
+        [(out.to_path_buf(), &branches), (out.with_extension("summary.csv"), &table)]
     {
         fs::write(&file, bytes).with_context(|| file.display().to_string())?;
         writeln!(stdout, "wrote {}", file.display())?;
