@@ -7,7 +7,7 @@ owns = [
   "crates/apsis-sim/src/snapshot.rs",
   "crates/apsis-sim/tests/branch.rs",
 ]
-max_lines = 280
+max_lines = 330
 goal = """
 Carry out task (2) of ADR 0035 (`docs/adr/0035-prediction-branches.md`: read all of it; the Branch, Bit
 for bit, Versioning and Returns entries and the Rust block): a prediction branch forked from a run,
