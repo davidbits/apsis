@@ -538,6 +538,15 @@ extended-precision reference on the pinned DE440 kernel.
   0035's branch type), the Monte Carlo campaign and aggregation ADR (needs 0035 and 0037), then
   `apsis predict` and `apsis monte-carlo`. The `rk4_10s` per-step cost (Phase 4's performance item) is not
   dispatched yet: it owns `propagator.rs`, which ADR 0036 may change.
+- T-0173 (merged): ADR 0037 random numbers for Monte Carlo. `rand_chacha` =0.10.0 `ChaCha20Rng` over
+  `rand_core` =0.10.1; branch k of seed s is the RFC 8439 keystream under key s and stream k
+  (`Draws::branch(seed, k)`), independent of threads and order; own uniform and Box-Muller normal through
+  `libm` =0.2.16 (`rand_distr` calls the host's `exp` and `ln`); multivariate normal on static `Matrix6`
+  only (`DMatrix` products above 5 x 5 use run-time FMA kernels); a campaign records `GENERATOR`, seed and
+  branch count. Prototype: RFC vectors byte for byte, the same bits on 1 and 8 threads and three x86_64
+  builds, 1e7 normals 246 ms. Not run on another architecture: that rests on `libm` and IEEE 754. To
+  build: one task, `apsis_sim::random` (about 130 lines; owns the root `Cargo.toml`, `apsis-sim`'s
+  manifest and `lib.rs`; the ADR has the dependency lines, the four tests and the pinned bits).
 - **Phase 3 is complete (2026-12-11).** Every roadmap item is ticked and the milestone runs in the gate
   (`crates/apsis-io/tests/orekit_arc.rs`: five multi-day arcs against Orekit within 0.1 m and 1.2e-4 m/s).
   No task is open and no later phase is started: the user's scope ended with Phase 3. Wait for the user
