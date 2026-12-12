@@ -147,3 +147,12 @@ fn multivariate_matches_mean_and_covariance() {
         }
     }
 }
+
+#[test]
+fn multivariate_with_unit_covariance_adds_normals_in_order_to_the_mean() {
+    let chol = Cholesky::new(Matrix6::identity()).expect("identity is positive definite");
+    let mean = Vector6::repeat(10.0);
+    let mut normals = Draws::branch(7, 3);
+    let z = Vector6::from_fn(|_, _| normals.normal());
+    assert_eq!(Draws::branch(7, 3).multivariate(&mean, &chol), mean + z);
+}
