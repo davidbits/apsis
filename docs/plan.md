@@ -692,13 +692,24 @@ extended-precision reference on the pinned DE440 kernel.
   branch. Mutants 65 tested, 0 missed. Lesson: the test worker met its first limit (300) by trimming
   assertions and stopped once at the turn limit; seven tests need 350 lines, and a worker at the
   limit must report the count, not cut.
-- Open: T-0195 (the propagator's per-step cost; with its worker for two review points; first report:
-  `rk4_10s` 15.40M to 5.84M instructions a day, 6.13M at b92c04b; bits unchanged); T-0196
-  (`SpacecraftState.covariance`, the field and its literals only, `VERSION` 15). Then: the run
-  propagating the covariance (ADR 0036 T6: Phi = I at the plan start, M at maneuvers, P by
+- T-0195 (merged): **the propagator's per-step cost is below its level before Phase 3**, every bit of
+  every trajectory, checkpoint and event unchanged. User-mode instructions per 24 h run (b92c04b /
+  T-0185's parent / main before / after): `rk4_10s` 6.127M / 9.549M / 15.40M / 5.843M; `dop853_1e-12`
+  point mass 5.567M / 5.848M / 6.119M / 4.795M; `dop853_1e-12_srp` n/a / 1273.55M / 1276.71M /
+  1272.86M. The regression was 2.5x, not the 1.4x wall time showed. Cause: 5 to 6 copies of the
+  360-byte `Checkpoint` a step and the two `carry` probes run with no edges. Fix: whether any force
+  has edges is decided when the propagator is built; no thrust call at each stage when coasting;
+  `at`, `start`, `restart` are boxed and swapped (two allocations a `Propagator`, none a step). A
+  `started` flag stays beside the boxed `start` behind one helper: `Option<Box<_>>` measured 0.9 %
+  slower. Do not `#[inline]` `Engine::accelerate` (it stops `Rhs::diff` inlining: slower). Method,
+  repeatable: a driver built release in a `git archive` of each commit, `perf stat -e
+  instructions:u` of 11 runs minus 1, over 10, three repeats within 0.05 %. Measure in
+  instructions on this machine, never wall time.
+- Open: T-0196 (`SpacecraftState.covariance`, the field and its literals only, `VERSION` 15). Then:
+  the run propagating the covariance (ADR 0036 T6: Phi = I at the plan start, M at maneuvers, P by
   `transition` at each sample; `run.rs`), the statistical campaign tests (ADR 0039 T7), scenario
   keys, output, the CLI. Test gap to close: five mutants of the retake-once rule in `propagator.rs`
-  (`near - t`, `&&`, `||` around main's lines 439 to 444) are missed on `main`.
+  (`near - t` and the `&&`, `||` beside it, now inside `if self.edged`) are missed on `main`.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
