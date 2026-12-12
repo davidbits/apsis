@@ -185,7 +185,7 @@ fn segment_end(events: &[Event], end: Epoch, next_event: usize, burn_stop: Optio
 }
 
 /// The track at the start of the segment from `s`, before its first step.
-fn segment_at(
+pub(crate) fn segment_at(
     events: &[Event],
     end: Epoch,
     s: &CartesianState,
@@ -514,7 +514,8 @@ impl<'a> Run<'a> {
     /// `None`. It borrows the slices this run was given, not the run.
     #[must_use]
     pub fn fork(&self) -> Option<Branch<'a>> {
-        (!self.done && self.delivered.is_some()).then(|| Branch {
+        self.delivered.filter(|_| !self.done).map(|t0| Branch {
+            t0,
             plan: self.plan.clone(),
             at: self.checkpoint(),
             forces: self.forces,

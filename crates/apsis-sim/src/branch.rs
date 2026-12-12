@@ -1,8 +1,11 @@
 //! Prediction branches (ADR 0035): a run's plan and checkpoint, started as [`Run::resume`], so unchanged it is the run.
 
-use crate::run::{Detector, PairDetector, Plan, Run, RunCheckpoint, RunError};
+use crate::run::{Detector, PairDetector, Plan, Run, RunCheckpoint, RunError, segment_at};
+use crate::schedule::{Event, Schedule};
+use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World};
 use apsis_core::force::ForceModel;
-use hifitime::Epoch;
+use hifitime::{Duration, Epoch, Unit};
+use nalgebra::Vector6;
 
 /// What a run was at a fork.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,9 +58,120 @@ pub struct Branch<'a> {
     pub(crate) detectors: &'a [Vec<Detector>],
     pub(crate) pairs: &'a [PairDetector],
     pub(crate) provenance: Provenance,
+    pub(crate) t0: Epoch,
 }
 
 impl<'a> Branch<'a> {
+    fn lower(&mut self, epoch: Epoch) {
+        let until = self.provenance.until;
+        self.provenance.until = Some(until.map_or(epoch, |u| u.min(epoch)));
+    }
+
+    /// Edits the events at `epoch`, which must be in (t0, end]; the branch changes from there.
+    fn edit(
+        &mut self,
+        epoch: Epoch,
+        change: impl FnOnce(&mut Vec<Event>) -> Result<(), BranchError>,
+    ) -> Result<(), BranchError> {
+        if epoch <= self.t0 || epoch > self.plan.end {
+            return Err(BranchError::Outside);
+        }
+        let mut events = self.plan.schedule.events().to_vec();
+        change(&mut events)?;
+        self.plan.schedule = Schedule::new(events);
+        self.lower(epoch);
+        Ok(())
+    }
+
+    /// Adds `event`.
+    pub fn schedule(&mut self, event: Event) -> Result<(), BranchError> {
+        self.edit(event.epoch(), |events| {
+            events.push(event);
+            Ok(())
+        })
+    }
+
+    /// Removes the first scheduled event equal to `event`.
+    pub fn cancel(&mut self, event: &Event) -> Result<(), BranchError> {
+        self.edit(event.epoch(), |events| {
+            events.remove(events.iter().position(|e| e == event).ok_or(BranchError::NoSuchEvent)?);
+            Ok(())
+        })
+    }
+
+    /// Ends the branch at `end`, which is after t0 and not before a scheduled event.
+    pub fn set_end(&mut self, end: Epoch) -> Result<(), BranchError> {
+        let last = self.plan.schedule.events().last().map(Event::epoch);
+        if end <= self.t0 || last.is_some_and(|l| end < l) {
+            return Err(BranchError::Outside);
+        }
+        self.plan.end = end;
+        Ok(())
+    }
+
+    /// Samples every `output` from the plan's start; t0 must be one of them.
+    pub fn set_output(&mut self, output: Duration) -> Result<(), BranchError> {
+        let start = self.plan.world.state().spacecraft[0].orbit.epoch;
+        let (step, since) = (output.total_nanoseconds(), (self.t0 - start).total_nanoseconds());
+        if output <= Duration::ZERO || since % step != 0 {
+            return Err(BranchError::Output);
+        }
+        self.at.next_sample = u64::try_from(since / step + 1).map_err(|_| BranchError::Output)?;
+        self.plan.output = output;
+        Ok(())
+    }
+
+    /// Replaces the detectors; the samples are unchanged.
+    pub fn observe(&mut self, detectors: &'a [Vec<Detector>], pairs: &'a [PairDetector]) {
+        (self.detectors, self.pairs) = (detectors, pairs);
+    }
+
+    /// Gives `id` `config` and `state` at t0 and restarts its track there, as `Run::new` would.
+    fn restart(
+        &mut self,
+        id: SpacecraftId,
+        config: SpacecraftConfig,
+        state: SpacecraftState,
+    ) -> Result<(), BranchError> {
+        let i = id.0 as usize;
+        let old = self.plan.world.config().get(i).ok_or(BranchError::Spacecraft)?;
+        let track = &mut self.at.spacecraft[i];
+        let areas = (old.drag.is_some(), old.radiation.is_some());
+        if track.burn_stop.is_some() || areas != (config.drag.is_some(), config.radiation.is_some())
+        {
+            return Err(BranchError::Spacecraft);
+        }
+        let (orbit, propellant) = (&state.orbit, state.propellant_mass);
+        *track = segment_at(&[], self.t0, orbit, &config, propellant, None, track.next_event);
+        let mut configs = self.plan.world.config().to_vec();
+        configs[i] = config;
+        let world = World::new(configs.into(), self.plan.world.state().clone());
+        self.plan.world = world.map_err(|_| BranchError::Spacecraft)?;
+        self.at.world.spacecraft[i] = state;
+        self.lower(self.t0 + Unit::Nanosecond);
+        Ok(())
+    }
+
+    /// Replaces `id`'s config and propellant (kg) from t0 on.
+    pub fn configure(
+        &mut self,
+        id: SpacecraftId,
+        config: SpacecraftConfig,
+        propellant: f64,
+    ) -> Result<(), BranchError> {
+        let state = self.at.world.spacecraft.get(id.0 as usize).ok_or(BranchError::Spacecraft)?;
+        self.restart(id, config, SpacecraftState { propellant_mass: propellant, ..*state })
+    }
+
+    /// Adds `by` (m, m/s, in the state's frame) to `id`'s state at t0.
+    pub fn displace(&mut self, id: SpacecraftId, by: &Vector6<f64>) -> Result<(), BranchError> {
+        let i = id.0 as usize;
+        let mut state = *self.at.world.spacecraft.get(i).ok_or(BranchError::Spacecraft)?;
+        state.orbit.position += by.fixed_rows::<3>(0);
+        state.orbit.velocity += by.fixed_rows::<3>(3);
+        self.restart(id, self.plan.world.config()[i].clone(), state)
+    }
+
     /// Where the branch came from; read before [`Branch::start`].
     #[must_use]
     pub fn provenance(&self) -> Provenance {
