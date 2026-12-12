@@ -1,0 +1,30 @@
+title = "Tests that pin the propagator's retake of a step to an edge"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/edges.rs"]
+max_lines = 120
+goal = """
+Close a gap the mutation runs of T-0185 and T-0195 found: five mutants in the block of
+`crates/apsis-core/src/propagator.rs` that retakes a step to a force edge (inside `if self.edged`,
+near line 467) survive every test. They are, in that block: `let aim = !aimed && carried.is_none()`
+with `&&` replaced by `||`; `self.method.init(&self.rhs, start, self.end, near - t)` with `-` replaced
+by `+` and by `/`; `(stop, h, aimed) = (near, near - t, aimed || short.is_some())` with `-` replaced
+by `+`, and with `||` replaced by `&&`. Read the block, its comment, `carry`, `edge`, `EDGE_MARGIN` and
+ADR 0029 and ADR 0034 (`docs/adr/`) for what the rule is meant to do (a step ends on the edge; a step
+that ends within the margin before an edge is retaken once to it, never twice), and the existing
+`crates/apsis-core/tests/edges.rs` and `drag_edges.rs` for the helpers and the force models with
+declared edges. Add tests to `edges.rs` that fail under each of the five. Each test asserts something
+the rule promises and a user can observe: the checkpoint epochs of the steps around an edge (a step
+ends exactly on the edge epoch; the retaken step's length; no step ends strictly inside the margin
+before an edge), the step count of a run crossing known edges, or the state after an edge against an
+independent reference (the same arc integrated in two legs split at the edge, or a closed form); not
+the private variables. For each mutant, check it by hand: apply the one-token change in your working
+tree, run `cargo xtask check -p apsis-core`, see a new test fail, and revert it with `git checkout`
+(the file is outside `owns`: never commit it). If a mutant changes no observable behaviour at all,
+say which and why (which inputs reach it, and why the result is the same): that is a finding for the
+lead, not a test to force. Do not edit `propagator.rs`.
+"""
+accept = [
+  "for each of the five mutants the report names the new test that fails under it, or shows why it is equivalent",
+  "every new assertion is on checkpoints, step counts or states, with expected values from the edge epochs or an independent reference",
+  "propagator.rs is unchanged on the branch; cargo xtask verify passes on task/T-0197",
+]
