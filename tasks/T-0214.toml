@@ -1,0 +1,35 @@
+title = "The live plan: apsis_sim::twin"
+agent = "implementer"
+owns = ["crates/apsis-sim/src/twin.rs", "crates/apsis-sim/src/lib.rs", "crates/apsis-sim/tests/twin.rs"]
+max_lines = 260
+goal = """
+Build `apsis_sim::twin::{Input, Twin}`, task (1) of ADR 0040 (read all of
+`docs/adr/0040-service-boundary.md`, then ADR 0035 and `crates/apsis-sim/src/{branch,run,world,snapshot}.rs`).
+The ADR's code block is the exact public API: `Input::{Estimate, Schedule, Cancel}`, `Twin::{new, apply,
+plan, fork}`. Std only: no thread, no clock, no new dependency. Declare the module in `lib.rs`.
+
+Decisions already made, beyond the ADR's text:
+- `apply(Estimate(id, e))` at t = `e`'s epoch: the world at t is `Run::new` on the plan cut to end at t
+  with the events at or before t, then `finish`; spacecraft id's orbit and covariance become `e`'s,
+  every other value (the others' states and propagated covariances, all propellant) is the finished
+  world's; the new plan starts at t with that world, the events after t, and end t + horizon.
+- A burn with start <= t < start + duration continues in the new plan as the same burn with start t
+  and the duration reduced by t - start.
+- Refusals are `RunError::Branch(..)` with `BranchError`'s existing variants: `Outside` for t before
+  the plan start; `Spacecraft` for an unknown id or an estimate in another frame than that
+  spacecraft's; `Schedule` and `Cancel` refuse exactly as `Branch::schedule` and `Branch::cancel` do
+  (an event at or before the plan start or after its end, `NoSuchEvent`). A refused input leaves the
+  plan unchanged.
+- `fork` is `Run::new` on the plan, the first sample, `Run::fork`.
+Tests in `tests/twin.rs` build their world by hand as `tests/branch_changes.rs` does. If the count
+nears the limit, report the count; do not trim assertions or switch a check off.
+"""
+accept = [
+  "after an Estimate the run of twin.plan() equals, sample for sample by assert_eq!, Run::new on a plan written by hand from the replaced world",
+  "after an Estimate at t the other spacecraft's state, covariance and propellant in the new plan equal the old plan's run finished at t",
+  "an Estimate during a burn: the new plan's run equals Run::new on a hand-written plan with the shortened burn",
+  "Schedule and Cancel give the plan written so; each refusal returns its BranchError and leaves plan() equal to before",
+  "two Twins fed the same inputs have equal snapshot::digest of their plans; a prediction forked before an Estimate fails Provenance::current against the origin after it",
+  "cargo xtask mutants reports no missed mutant in twin.rs, or each is listed with its reason",
+  "cargo xtask verify passes on task/T-0214",
+]

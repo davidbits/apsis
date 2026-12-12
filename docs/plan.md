@@ -538,6 +538,30 @@ extended-precision reference on the pinned DE440 kernel.
   timestamps: T-0109's 0.55 m). To write after them: telemetry ingestion on `tokio` and the filters
   (both need ADR 0040), catalogue download (needs 0041 and 0042), gRPC and `apsis serve` (last).
   `crates/apsis-net` is not created yet: the first task that needs it scaffolds it.
+- T-0208 (merged): ADR 0040 service boundary. One process; `tokio` in `apsis-net` only; a session is a
+  std twin thread owning the scenario and every `Run`, fed `Input`s over a bounded `tokio` mpsc (1024,
+  producers await, nothing dropped), publishing on `watch`. **An update is a new plan** (the world at
+  the estimate epoch from `Run::new(..).finish()`, then restart), not `displace`: the new
+  `Origin::plan` cancels older predictions. The record (`apsis_io::session`: each input as taken and
+  its plan digest) is what replay folds and compares; no wall clock enters. Split into processes only
+  when a session publishes under half its forks with every core busy. No prototype. Tasks: (1)
+  `apsis_sim::twin` (T-0214, open); (2) `apsis-io` `session.rs` (150 lines); (3) `apsis replay
+  --session` (80); (4) `crates/apsis-net` after ADR 0044 (200). ADRs to write: 0044 ingestion, 0045
+  filters (`Input::Observe`), 0046 gRPC and `apsis serve`, 0047 catalogue download (after 0041, 0042).
+  Lead decision in T-0214, beyond the ADR: a burn firing at the estimate epoch continues in the new
+  plan with start t and the remaining duration. Unchecked by the architect: `Run::finish` carrying the
+  propagated covariance (an accept item of T-0214).
+- T-0210 (merged): ADR 0042 SGP4 and TEME. `sgp4` =2.4.0 (MIT; adds `chrono`), Vallado's improved mode,
+  WGS 72 fixed (`Constants::new`; never `from_elements`, which is WGS 84, nor AFSPC mode: 964 m off on
+  23599); `apsis_core::catalogue::{Sgp4, Catalogue, CatalogueError}`, a free evaluator, not a run
+  track; `FrameId::EARTH_TEME` is anise's `EARTH_TEME_LEGACY`; own `Decayed` check; `max_age` gives
+  `Stale`; no covariance (GP publishes none). Prototype: 666 of 667 `tcppver.out` rows within 4.2 mm
+  and 2e-6 m/s (row 667 is a stale reference line); TEME to J2000 0.82 m against AIAA 2006-6753 App.
+  C (**not** Vallado's Example 3-15: the book was not available; the gap is the size of the omitted
+  dpsi, deps, unproven). `sgp4`'s `libm` feature has no effect here (host maths, as every model).
+  Datasets from the python-sgp4 2.27 tag (CelesTrak's zip lacks `tcppver.out`). Open: T-0212 (tests,
+  pins the two datasets), T-0213 (model; owns the root `Cargo.toml`). To write after: the Orekit
+  `TLEPropagator` cross-check (5e-7 |r|), split off so the test task stays near 200 lines.
 - **Phase 4 started (user, 2026-12-12: "continue with plan").** Decisions first, three ADR tasks open, each
   owning only its ADR file: T-0171 (ADR 0035, prediction branches: fork, modifications, versioning),
   T-0172 (ADR 0036, state-transition matrix and covariance, `EstimatedState`), T-0173 (ADR 0037, random

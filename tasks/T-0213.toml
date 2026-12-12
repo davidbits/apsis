@@ -1,0 +1,35 @@
+title = "SGP4 propagation of catalogue elements"
+agent = "implementer"
+tests = "T-0212"
+owns = [
+  "crates/apsis-core/src/catalogue.rs",
+  "crates/apsis-core/src/frame.rs",
+  "crates/apsis-core/src/lib.rs",
+  "crates/apsis-core/Cargo.toml",
+  "Cargo.toml",
+  "Cargo.lock",
+]
+max_lines = 110
+goal = """
+Implement `apsis_core::catalogue` (ADR 0042: read all of `docs/adr/0042-sgp4-and-teme.md`) so that
+T-0212's tests in `crates/apsis-core/tests/catalogue.rs` pass. The exact API and the manifest lines
+are the stub `tasks/T-0213.stub/`: copy its `Cargo.toml` and `crates/apsis-core/Cargo.toml` lines
+(`sgp4 = "=2.4.0"` under `[workspace.dependencies]`, `sgp4.workspace = true`), its `pub mod catalogue;`
+in `lib.rs` and its `FrameId::EARTH_TEME` in `frame.rs`, then write `catalogue.rs` with the stub's
+public items, documented (`docs` skill).
+
+Decisions already made (ADR 0042): Vallado's improved mode with WGS 72 through `sgp4::Constants::new(
+sgp4::WGS72, sgp4::iau_epoch_to_sidereal_time, ..)` and `Orbit::from_kozai_elements`, never
+`Constants::from_elements` and never AFSPC mode; minutes since the elements are the TAI difference of
+the two epochs; output m and m/s in `FrameId::EARTH_TEME` at the asked epoch; `Decayed` when |r| is
+below 6378.135 km (the crate does not check); `Stale` when |epoch - element epoch| exceeds `max_age`
+(equal is allowed), checked before propagating; `Sgp4::epoch` is the elements' UTC `datetime` as an
+ET epoch (use `crate::time`, ADR 0003: no arithmetic on UTC-scale epochs). If a reference test looks
+wrong, report it; do not edit tests.
+"""
+accept = [
+  "every test of crates/apsis-core/tests/catalogue.rs passes, including the data tests",
+  "catalogue.rs has no call to Constants::from_elements or an afspc function",
+  "cargo xtask mutants reports no missed mutant in catalogue.rs, or each is listed with its reason",
+  "cargo xtask verify passes on task/T-0213",
+]

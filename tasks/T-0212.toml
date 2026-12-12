@@ -1,0 +1,37 @@
+title = "Reference tests for SGP4 against Vallado's verification vectors"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/catalogue.rs", "crates/apsis-io/datasets.toml"]
+max_lines = 220
+goal = """
+Write the reference tests for `apsis_core::catalogue` (ADR 0042: read all of
+`docs/adr/0042-sgp4-and-teme.md`, then ADR 0007 on datasets and the `numerics-validation` and `testing`
+skills). The exact API is the stub `tasks/T-0213.stub/crates/apsis-core/src/catalogue.rs` and
+`FrameId::EARTH_TEME` in the stub's `frame.rs`; `sgp4` =2.4.0 is in the stub's manifests. T-0213
+implements the model against your tests.
+
+1. Pin two datasets in `crates/apsis-io/datasets.toml`, in the form of the existing entries: `sgp4_ver_tle`
+   and `sgp4_tcppver`, with the urls, sizes, SHA-256 and retrieval time ADR 0042 gives (lines 31 to 36),
+   version "python-sgp4 2.27", licence "MIT (python-sgp4); data from Vallado et al., AIAA 2006-6753".
+   `cargo xtask fetch` downloads them; a data test is `#[ignore = "dataset: <name>"]` and reads the
+   path from `APSIS_DATASET_<NAME>` (see `crates/apsis-core/tests/` for an existing data test).
+2. `crates/apsis-core/tests/catalogue.rs`, following ADR 0042's "T1 tests" exactly: pair the blocks of
+   `tcppver.out` with the TLEs by order (20413 appears twice); repair in the test, with a comment, the
+   TLE of 11801 (column 63 blank) and of 33333 to 33335 (checksums); `Sgp4::new` with a `max_age` large
+   enough for every row. Times in `tcppver.out` are minutes since the element epoch; build each epoch
+   as `sgp4.epoch()` plus that duration. Values are km and km/s in TEME; ours are m and m/s.
+Decisions already made: the tolerance is 1 cm and 1e-5 m/s on each of the 666 states (measured 4.2 mm
+and 2e-6 m/s); the frame of every returned state is `FrameId::EARTH_TEME` and `Catalogue::elements`
+equals `Sgp4::epoch()`; the TEME example is AIAA 2006-6753 Rev 3 Appendix C (state its numbers and
+source in the test), through `Ephemeris::transform` to `FrameId::EARTH_J2000` within 1 m and 1e-3 m/s
+(needs `de440s`, `earth_bpc`, `gm_de440`, `pck00011`: see how `tests/frames.rs` or a neighbour loads
+them). The Orekit cross-check is a later task: do not write it. If the stub does not compile, report
+`BLOCKED` with the compiler's message; do not edit it.
+"""
+accept = [
+  "datasets.toml pins sgp4_ver_tle and sgp4_tcppver with ADR 0042's hashes and sizes, and cargo xtask fetch verifies both",
+  "666 rows of tcppver.out within 1 cm and 1e-5 m/s, each state in FrameId::EARTH_TEME",
+  "33334 gives CatalogueError::Diverged at 0 min; one output step past the last row 22312, 28350 and 33333 give Diverged and 28872, 29141 and 20413 give Decayed",
+  "an epoch further than max_age from the elements gives CatalogueError::Stale, on both sides, and exactly max_age does not",
+  "the Appendix C example through Ephemeris::transform to EARTH_J2000 within 1 m and 1e-3 m/s",
+  "cargo xtask verify passes on task/T-0212 against the stub",
+]
