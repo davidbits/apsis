@@ -4,13 +4,13 @@ use apsis_core::atmosphere::DragArea;
 use apsis_core::estimate::Covariance;
 use apsis_core::force::{ForceModel, PointMass, Segment};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver as Impulse, Thrust};
-use apsis_core::propagator::{Integrator, Method};
+use apsis_core::propagator::{EventFunction, Integrator, Method};
 use apsis_core::radiation::RadiationArea;
 use apsis_core::{frame::FrameId, state::CartesianState as State};
 use apsis_sim::branch::{Branch, BranchError};
-use apsis_sim::campaign::{Campaign, Scale, Variation as V};
+use apsis_sim::campaign::{Campaign, Scale, Variation as V, record};
 use apsis_sim::random::Draws;
-use apsis_sim::run::{Plan, Run};
+use apsis_sim::run::{Detector, Plan, Run};
 use apsis_sim::schedule::{Event, Event::Burn, Event::Maneuver, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
@@ -278,4 +278,55 @@ fn refusals_are_the_branch_errors_and_leave_the_branch_unchanged() {
         assert_eq!(result, Err(error), "case {n}");
         assert_eq!(rest(b), unchanged, "case {n}");
     }
+}
+
+struct Level(f64);
+
+impl EventFunction for Level {
+    fn value(&self, _: &Segment, _: f64, y: &Vector6<f64>) -> f64 {
+        y[2] - self.0
+    }
+}
+
+#[test]
+fn record_returns_end_states_propellant_and_first_event_times_equal_to_a_hand_drain() {
+    let r = 7e6;
+    let plan = plan_of(
+        &[orbit(r, 51.6), orbit(r, 63.4)],
+        vec![config(None, None); 2],
+        180,
+        vec![nominal()[3]],
+    );
+    let forces: Forces = (0..2).map(|_| vec![Box::new(PointMass { mu: MU }) as _]).collect();
+    // Detector 1 fires on both spacecraft, detector 2 (z > -1e9 m always) never.
+    let level = |(id, l)| Detector { id, function: Box::new(Level(l)) };
+    let detectors: Vec<Vec<Detector>> =
+        (0..2).map(|_| [(1, 1e6), (2, -1e9)].map(level).into()).collect();
+    let new = || Run::new(plan.clone(), &forces, &detectors, &[]).expect("valid plan");
+    let ids = [(SC0, 1), (SpacecraftId(1), 1), (SC0, 2), (SpacecraftId(1), 2)];
+    let got = record(new(), &ids).expect("propagates");
+    let (mut run, mut found, mut first) = (new(), vec![], None);
+    loop {
+        let sample = run.next_sample().expect("propagates").map(|w| w.spacecraft[0].orbit.epoch);
+        found.extend(run.events().iter().map(|e| (e.spacecraft, e.detector, e.state.epoch)));
+        let Some(epoch) = sample else { break };
+        first.get_or_insert(epoch);
+    }
+    let mut want = vec![];
+    for s in &run.finish().expect("propagates").state().spacecraft {
+        want.extend(s.orbit.to_vector().iter().chain([&s.propellant_mass]));
+    }
+    want.extend(ids.iter().map(|&(s, d)| {
+        found
+            .iter()
+            .find(|e| (e.0, e.1) == (s, d))
+            .map_or(f64::NAN, |e| (e.2 - first.expect("a sample")).to_seconds())
+    }));
+    let same = |a: &f64, b: &f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+    assert!(got.len() == 18 && got.iter().zip(&want).all(|(a, b)| same(a, b)), "{got:?} {want:?}");
+    // Circular orbit z = r sin(i) sin(n t) crosses 1e6 m at asin(1e6 / (r sin i)) / n, to 1e-6 relative.
+    let n = (MU / r.powi(3)).sqrt();
+    let t = (1e6 / (r * 63.4_f64.to_radians().sin())).asin() / n;
+    assert!((got[15] - t).abs() <= 1e-6 * t, "first crossing {} s for {t} s", got[15]);
+    assert!(got[16].is_nan() && got[17].is_nan() && got[14] > 0.0);
 }
