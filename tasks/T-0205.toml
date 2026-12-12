@@ -1,7 +1,7 @@
 title = "apsis monte-carlo: run a campaign and write its two files"
 agent = "implementer"
 owns = ["apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/monte_carlo.rs"]
-max_lines = 270
+max_lines = 310
 goal = """
 Build the `apsis monte-carlo` command of ADR 0039 (`docs/adr/0039-monte-carlo-campaigns.md`: read all
 of it; the Draws, Failure and Record entries and the comment line `# apsis monte-carlo <scenario>
