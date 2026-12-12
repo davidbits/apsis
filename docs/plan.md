@@ -560,6 +560,18 @@ extended-precision reference on the pinned DE440 kernel.
   `VERSION` bump), the Orekit `MatricesHarvester` arc, covariance in the run (another bump). ADR 0035 also
   bumps `VERSION` (areas into `Segment`) and edits `force.rs`: its first task goes after T-0176 merges,
   and the version numbers in both ADRs are taken in merge order, not as written.
+- T-0171 (merged): ADR 0035 prediction branches. `apsis_sim::branch::Branch` owns a clone of the plan and a
+  `RunCheckpoint` and borrows the run's forces, detectors and pairs; `Run::fork` at the last sample;
+  unchanged, a branch is `resume` bit for bit; changes (`schedule`, `cancel`, `configure`, `set_end`,
+  `set_output`, `observe`) act after the fork epoch; `Origin` (SHA-256 of the plan, fork epoch) and
+  `Provenance::current` are the whole of invalidation; `Branch` is `Send + Sync`, `Run` is not and is built
+  on the worker in `start`. Drag and radiation areas move from the force models into `Segment` so forces
+  stay borrowed. No prototype: the bit-for-bit claim for changed events rests on `resume` recomputing
+  `segment_end`, to be proven by the tests. Three build steps. **Order (shared files):** (1) areas into
+  `Segment` after T-0176 merges (it edits `force.rs`, `radiation.rs` and every `Segment` literal, also in
+  `tests/partials.rs`); (2) then, one at a time on `run.rs` and `snapshot.rs`: the fork, ADR 0036's
+  `propagator.rs` step, the branch changes, covariance in the run. The fork needs `apsis-sim`'s `lib.rs`
+  after T-0174.
 - **Phase 3 is complete (2026-12-11).** Every roadmap item is ticked and the milestone runs in the gate
   (`crates/apsis-io/tests/orekit_arc.rs`: five multi-day arcs against Orekit within 0.1 m and 1.2e-4 m/s).
   No task is open and no later phase is started: the user's scope ended with Phase 3. Wait for the user
