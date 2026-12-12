@@ -1,0 +1,37 @@
+title = "Per-step cost of the propagator"
+agent = "numerics-engineer"
+owns = ["crates/apsis-core/src/propagator.rs"]
+max_lines = 120
+goal = """
+Remove the per-step cost the propagator has gained since Phase 3 began, without changing one bit of any
+trajectory, checkpoint or event. Two measured regressions (`docs/plan.md`, T-0170 and T-0185;
+`docs/benchmarks.md`; `crates/apsis-core/benches/propagation.rs`):
+1. `rk4_10s` (24 h, 8640 steps): 771 us at commit b92c04b, 1.06 to 1.11 ms at d8a3e54, about 40 ns a
+   step. In between, `propagator.rs` gained steps that end on force edges (T-0128, T-0162, T-0163:
+   `ForceModel::edges`, `carry`, the retake of a crossing step) and `roots` (T-0168). The cause is not
+   known: find it (`git log -p b92c04b..d8a3e54 -- crates/apsis-core/src/propagator.rs`).
+2. `dop853_1e-12` point mass: 5.85M to 6.14M instructions per 24 h run (+4.7 %) when `Checkpoint`
+   gained `phi: Option<Matrix6<f64>>` (T-0185: 296 more bytes copied wherever a `Checkpoint` is copied
+   or returned by value).
+Measure in instructions, not wall time: this machine is a desktop with other work running, and two
+timed runs of one binary differ by up to 34 %. Use `perf stat -e instructions` (or `valgrind
+--tool=callgrind` if `perf` is not permitted) on a release build of the bench cases, through a small
+driver under `<scratch>/`, repeated enough to give three stable digits; state the method in the report
+so the lead can repeat it. First record the baseline at b92c04b, at T-0185's parent and at `main` for
+`rk4_10s`, `dop853_1e-12` point mass and one case with edges (`dop853_1e-12_srp`), then attribute the
+difference (per-step work that runs even with no edges and no matrix: edge scans over an empty slice,
+checkpoint copies, `Option` matches in the step loop, a `Vec` allocated per step), then remove what
+can go: hoist no-edge and no-matrix checks out of the step loop, pass `Checkpoint` by reference or
+keep the matrix out of the hot copy, avoid per-step allocation. `Checkpoint`'s public fields and its
+serialised form do not change (snapshot `VERSION` stays 14). Do not change what is computed: every
+existing test passes unchanged, among them the bit-identity tests of `tests/{propagator,edges,
+transition}.rs`. If a fix needs another file, or a public signature to change, stop and report it
+with the instructions it would save: that is the lead's decision.
+"""
+accept = [
+  "the report gives instructions per run for rk4_10s, dop853 point mass and dop853 srp at b92c04b, at T-0185's parent, at main and at this branch, with the method",
+  "rk4_10s and dop853 point mass on this branch are within 2 % of b92c04b in instructions, or the report names what remains and why it cannot go inside propagator.rs",
+  "every existing test passes unchanged; Checkpoint's fields and snapshot VERSION 14 are unchanged",
+  "cargo xtask mutants: no missed mutant in the changed lines, or each one named with the reason",
+  "cargo xtask verify passes on task/T-0195",
+]

@@ -675,9 +675,18 @@ extended-precision reference on the pinned DE440 kernel.
   the side is chosen along a straight line (a grazing crossing can choose wrongly); a stencil across
   the antimeridian and a height at once keeps the central difference. One equivalent mutant
   (`atmosphere.rs`, `v * side` to `v / side`).
-- Open: T-0192 (`predict`, ADR 0038: `branch.rs`, `run.rs`, `tests/predict.rs`); T-0193 and T-0194
-  (`Campaign::apply` and `record`, ADR 0039: `campaign.rs`, `tests/campaign.rs`). Then: covariance in
-  the run (ADR 0036 T6), the statistical campaign tests (ADR 0039 T7), scenario keys, output, the CLI.
+- T-0192 (merged): `apsis_sim::branch::predict` (ADR 0038), `Run::cancel_on`, `RunError::{Cancelled,
+  Branch}`. 64 changed branches on 1, 2 and 8 threads equal a serial loop bit for bit; cancel between
+  samples, a cancelled run's checkpoint resumes; errors keep their slot; a panic is re-raised. No
+  dependency. Weak spots: the two mutants that disable cancelling are caught only by timing out (the
+  cancel tests then run all 64 branches); the test world has no drag and no pair detector (the line
+  limit), so `predict` is not exercised with datasets.
+- Open: T-0193 and T-0194 (`Campaign::apply` and `record`, ADR 0039: `campaign.rs`,
+  `tests/campaign.rs`); T-0195 (the propagator's per-step cost, measured in instructions). Next,
+  after T-0194 (it holds a test file with a `SpacecraftState` literal): covariance in the run (ADR
+  0036 T6: `SpacecraftState.covariance`, 21 literals in 16 files, snapshot `VERSION` 15: size it by
+  the literals, 8 lines each, and split the literal edits from the logic). Then the statistical
+  campaign tests (ADR 0039 T7), scenario keys, output, the CLI.
   `displace` (ADR 0035 step 3, ADR 0039 T1), `predict` (ADR 0038), covariance in the run (ADR 0036 T6,
   `VERSION` 15), `Campaign::apply` and `record` (ADR 0039 T3), then scenario keys, output and the CLI.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
