@@ -247,16 +247,28 @@ fn magnitude_changes_the_event_at_its_global_index_and_no_other() {
 fn refusals_are_the_branch_errors_and_leave_the_branch_unchanged() {
     // Burn 3 starts 4800 s after t0 and the plan ends 16800 s later: sigma 1e6 s leaves the span either way.
     let (cd, far) = (V::Scale(SC0, Scale::Cd, 0.1), V::Start(3, 1e6));
+    // Start of burn 3 shifted by exactly `shift` s: the branch k has the sign of its first draw z, and
+    // sigma = |shift / z| (positive) gives sigma z = shift to within 1e-12 s, which rounds to the exact ns.
+    let by = |shift: f64| {
+        let k = (0..64).find(|&k| (Draws::branch(SEED, k).normal() < 0.0) == (shift < 0.0));
+        let k = k.expect("a draw of that sign");
+        (k, V::Start(3, (shift / Draws::branch(SEED, k).normal()).abs()))
+    };
+    // The fork epoch, 1 s before it, 1 us past the plan's end (16800 s after the burn's start).
+    let [fork, before, past] = [-4800.0, -4801.0, 16800.000001].map(by);
     let cases = [
-        (vec![far], BranchError::Outside),
-        (vec![far, cd], BranchError::Outside),
-        (vec![V::Magnitude(4, 0.1)], BranchError::NoSuchEvent),
-        (vec![V::Start(0, 5.0)], BranchError::NoSuchEvent),
-        (vec![V::Scale(SpacecraftId(1), Scale::Cd, 0.1)], BranchError::Spacecraft),
+        (fork.0, vec![fork.1], BranchError::Outside),
+        (before.0, vec![before.1], BranchError::Outside),
+        (past.0, vec![past.1], BranchError::Outside),
+        (0, vec![far], BranchError::Outside),
+        (0, vec![far, cd], BranchError::Outside),
+        (0, vec![V::Magnitude(4, 0.1)], BranchError::NoSuchEvent),
+        (0, vec![V::Start(0, 5.0)], BranchError::NoSuchEvent),
+        (0, vec![V::Scale(SpacecraftId(1), Scale::Cd, 0.1)], BranchError::Spacecraft),
     ];
     let unchanged = rest(fork_of(plan(), forces()));
-    for (n, (variations, error)) in cases.into_iter().enumerate() {
-        let (b, result) = applied(&Campaign { seed: SEED, variations }, 0);
+    for (n, (k, variations, error)) in cases.into_iter().enumerate() {
+        let (b, result) = applied(&Campaign { seed: SEED, variations }, k);
         assert_eq!(result, Err(error), "case {n}");
         assert_eq!(rest(b), unchanged, "case {n}");
     }
@@ -315,7 +327,17 @@ fn record_returns_end_states_propellant_and_first_event_times_equal_to_a_hand_dr
     (0..4).for_each(|_| _ = live.next_sample().expect("propagates"));
     let forked = || live.fork().expect("after a sample").start().expect("valid branch");
     let fork_epoch = start() + 30 * MIN;
-    let (branch, _) = check(forked, fork_epoch, &ids);
+    assert_eq!(
+        live.origin().fork,
+        Some(fork_epoch),
+        "the fork epoch is the live run's last sample"
+    );
+    let (branch, first) = check(forked, fork_epoch, &ids);
+    assert_eq!(
+        first,
+        Some(fork_epoch + 10 * MIN),
+        "the branch's first drained sample is one step on"
+    );
     // Circular orbit z = r sin(i) sin(n t) crosses 1e6 m rising at asin(1e6 / (r sin i)) / n, falling at pi / n less that.
     let n = (MU / r.powi(3)).sqrt();
     let t = (1e6 / (r * 63.4_f64.to_radians().sin())).asin() / n;
