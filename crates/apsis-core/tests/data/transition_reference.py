@@ -7,6 +7,9 @@ the six columns is a central difference of the flow in 60 digits, step 1e-14 m (
 (truncation about 1e-28 relative, rounding about 1e-46), so it carries no integrator and no variational equation.
 Cases: the benchmark LEO of benches/propagation.rs over 24 h, and an e = 0.7 orbit (perigee 7200 km, same inclination)
 over two periods. mu is the double the test uses, taken as exact; initial states are rounded to doubles.
+ADR 0043: an Earth-centred segment advances in TT, so Phi is that of the flow at the TT seconds elapsed, not the ET span
+(column t, which the test integrates over): ET - TT = K sin(M + EB sin M), M = M0 + M1 ET (naif0012.tls DELTET/K, EB, M), taken
+at the test's epoch EPOCH_ET and at its end.
 """
 import os
 import mpmath as mp
@@ -15,6 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 mp.mp.dps = 60
 MU = mp.mpf(3.986004418e14)
 INC = mp.radians(mp.mpf("51.6"))
+EPOCH_ET = mp.mpf(802051200)  # the epoch of tests/transition.rs, ET s past J2000
+K, EB, M0, M1 = mp.mpf("1.657e-3"), mp.mpf("1.671e-2"), mp.mpf("6.239996"), mp.mpf("1.99096871e-7")  # naif0012.tls DELTET
 
 
 def stumpff(z):
@@ -64,6 +69,14 @@ def transition(y0, t):
     return phi
 
 
+def tt_elapsed(span):
+    """TT seconds in `span` ET seconds after EPOCH_ET."""
+    def et_minus_tt(et):
+        m = M0 + M1 * et
+        return K * mp.sin(m + EB * mp.sin(m))
+    return span - (et_minus_tt(EPOCH_ET + span) - et_minus_tt(EPOCH_ET))
+
+
 def leo():
     r = mp.mpf(6878000)
     v = mp.sqrt(MU / r) * mp.mpf("1.005")
@@ -81,11 +94,11 @@ def main():
     cases = [("leo", leo(), mp.mpf(86400)), ("e07", y_e, mp.mpf(float(2 * period)))]
     cols = [f"p{i}{j}" for i in range(6) for j in range(6)]
     with open(f"{HERE}/transition_two_body.csv", "w") as f:
-        f.write("# Phi = dy(t)/dy(0) of the two-body flow, mu = 398600441800000.0 m^3/s^2, row-major (p<row><col>); y0 in m and m/s\n")
+        f.write("# Phi = dy(t)/dy(0) of the two-body flow, mu = 398600441800000.0 m^3/s^2, row-major (p<row><col>); y0 in m and m/s; t the ET span, the flow taken at its TT elapsed (ADR 0043)\n")
         f.write(f"# tool: mpmath {mp.__version__}, 60 digits, Jacobian of the closed-form Kepler flow (Battin 1999, ch. 4 and 9); command: python transition_reference.py\n")
         f.write("case,t," + ",".join(["x", "y", "z", "vx", "vy", "vz"] + cols) + "\n")
         for name, y0, t in cases:
-            phi = transition([mp.mpf(c) for c in y0], t)
+            phi = transition([mp.mpf(c) for c in y0], tt_elapsed(t))
             f.write(",".join([name, repr(float(t)), *map(repr, y0), *(repr(float(c)) for row in phi for c in row)]) + "\n")
 
 
