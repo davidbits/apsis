@@ -629,13 +629,25 @@ extended-precision reference on the pinned DE440 kernel.
   `init` step size, judged by the validator; 4 on `carry`'s `min_by`, unchanged from `main`).
   **Performance:** `phi: None` costs 4.7 % more instructions on the point-mass benchmark (5.85M to
   6.14M per 24 h), from copying the larger `Checkpoint`: for Phase 4's performance item, with `rk4_10s`.
-- **Open finding (T-0188, closed without a merge):** Apsis's Phi against Orekit's on the drag arc
-  (NRLMSISE-00, 300 km): 1.5e-6 at 2 h, 1.1e-5 at 6 h, 1.4e-4 at 24 h, the same in every block, growing
-  about as t^2; positions agree to 3.5 cm. Orekit's matrix agrees with its own differenced runs to
-  3e-6, so the suspect is Apsis's drag partials on NRLMSISE-00 (42 m stencil, height jumps crossed each
-  revolution): never compared with differenced Apsis runs. T-0189 (numerics-engineer) diagnoses and
-  pins what is true in `orekit_transition.rs`; any fix under `src/` is a lead decision after it.
-- Open: T-0187 (the fork, ADR 0035 step 2: `branch.rs`, `run.rs`, `snapshot.rs`, `lib.rs`) and T-0189. Then on `run.rs`, one at a time: branch changes with
+- **Defect found in the merged transition matrix (T-0188, T-0189), fix open (T-0190).** Against Orekit on
+  the drag arc (NRLMSISE-00, 300 km) Phi was off by 1.5e-6 at 2 h and 1.4e-4 at 24 h, growing as t^2.
+  T-0189's diagnosis: Apsis's Phi misses its own differenced runs by the same 1.4e-4, while those runs
+  match Orekit's matrix to 3.4e-6, so the flows agree and our Phi was wrong. Cause: drag's partials are
+  central differences on a 42 m stencil, and the propagator ends a step on each declared density jump
+  (ADR 0034), so the stages on both sides of every crossing difference across the 2.8e-4 jump at
+  300 km: jump / (2 h) in da/dr twice a revolution, one sign (the error falls as 1/h with the stencil;
+  15 km higher it is 5.6e-8). Differenced from the state's side, Phi matches Orekit to 2.3e-7; the
+  omitted jump term is under 5e-6. **Lead decision: fix it; ADR 0036 amended** (`Drag` keeps its
+  stencil on the state's side of a declared jump). T-0189's tests now define the fixed behaviour (1e-5
+  against our differenced runs, 1e-6 against Orekit: ADR 0036's original figure holds after all);
+  T-0190 (numerics-engineer, `atmosphere.rs`) implements it. Rejected for now: a 10 times larger
+  stencil (leaves 1.4e-5), automatic differentiation through `nrlmsise00` with `num-dual` (a new
+  dependency). `Exponential` declares no jumps and keeps its documented 3e-6. **Lesson: T-0184's
+  contract compared Phi with differenced runs only on a smooth atmosphere and Vallado's table; a
+  model's tests must cover every force variant that has edges, here NRLMSISE-00, and the external
+  reference must be compared before the model merges, not after.**
+- Open: T-0187 (the fork, ADR 0035 step 2: `branch.rs`, `run.rs`, `snapshot.rs`, `lib.rs`; back with the
+  worker to remove lint and rustfmt escapes), T-0189 and T-0190.
   `displace` (ADR 0035 step 3, ADR 0039 T1), `predict` (ADR 0038), covariance in the run (ADR 0036 T6,
   `VERSION` 15), `Campaign::apply` and `record` (ADR 0039 T3), then scenario keys, output and the CLI.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
