@@ -1,0 +1,57 @@
+title = "References and tests for Earth-centred orbits advancing in TT"
+agent = "test-author"
+owns = [
+  "crates/apsis-core/tests/burn.rs",
+  "crates/apsis-core/tests/transition.rs",
+  "crates/apsis-core/tests/access.rs",
+  "crates/apsis-core/tests/nbody.rs",
+  "crates/apsis-core/tests/radiation.rs",
+  "crates/apsis-core/tests/sight.rs",
+  "crates/apsis-core/tests/data/*",
+  "crates/apsis-sim/tests/run.rs",
+  "crates/apsis-sim/tests/events.rs",
+  "crates/apsis-sim/tests/sight.rs",
+  "crates/apsis-sim/tests/data/*",
+  "crates/apsis-io/tests/orekit_arc.rs",
+  "crates/apsis-io/tests/orekit_transition.rs",
+  "crates/apsis-io/tests/data/*",
+  "apps/apsis-cli/tests/slice.rs",
+]
+max_lines = 120
+goal = """
+Move the reference tests to ADR 0043 (read all of `docs/adr/0043-time-scales-of-real-timestamps.md`,
+then the `numerics-validation` skill): an Earth-centred segment advances in TT, so its whole derivative
+is multiplied by `apsis_core::time::tt_rate` (on `main`). T-0220 changes `propagator.rs` against your
+tests; until then they fail on `main`, which is expected: this branch is linted, not run. The ADR's
+"Why" lists the 39 tests in 13 files that move (`tests/edges.rs` is done; the one `propagator.rs` unit
+test is T-0220's). Two kinds:
+1. Closed form or Kepler at ET elapsed seconds (`propagator`-style comparisons in `apsis-core`
+   `tests/burn.rs` 2, `tests/transition.rs` 3; `apsis-sim` `tests/run.rs` 6, `tests/events.rs` 2;
+   `apsis-cli` `tests/slice.rs` 1): for an Earth-centred orbit pass
+   `(end.to_tt_duration() - start.to_tt_duration()).to_seconds()` instead. Tolerances unchanged.
+2. Generated references whose generator integrates an Earth-centred orbit: the generator gains the
+   rate (dTT/dET from the LSK's `DELTET/K`, `DELTET/EB`, `DELTET/M`, as ADR 0043 lines 37 to 39 show
+   for `orekit_arc.py`: Orekit dates shifted so rows are at equal physical instants, ET labels kept)
+   and its data files are regenerated: `orekit_arc.py` (5 arcs and `orekit_transition_drag.csv`),
+   `radiation_reference.py`, `nbody_reference.py` (the Earth-centred arc only; the heliocentric one
+   must not change by a bit), `burn_reference.py`, `transition_reference.py`, `access_reference.py`,
+   `access_mask_reference.py`, and the line-of-sight generator. A generator's header states the change.
+Tools on this machine: the Orekit 13.1.9 venv `/home/davidyoung/claude-scratch/apsis-T-0156/venv` with
+orekit-data at `/home/davidyoung/claude-scratch/apsis-T-0109/dl/orekit-data-main`; the architect's
+prototype (changed `orekit_arc.py`, the regenerated field arc, the list of failing tests) under
+`/home/davidyoung/claude-scratch/claude-1000/s/378393194322/scratchpad/proto`. No host path may enter
+a committed file (placeholders, as the existing generators do).
+To run your tests before T-0220 exists, copy the repo to a scratch directory, apply the ADR's code
+block to `propagator.rs` there and run the gate in the copy; never commit that. Decisions already
+made: test tolerances stay as they are (the ADR expects `POSITION_M` 0.1 and `EPOCH_S` 3e-7 to hold);
+if one must move, report the measured value instead of changing it. Work one generator at a time and
+commit after each (generator, its data, its test edits). If you near your turn limit, stop and
+report which generators are done.
+"""
+accept = [
+  "in a scratch copy with ADR 0043's rate applied, cargo xtask check passes: all 39 moved tests pass with unchanged tolerances, and the largest orekit_arc difference is stated per arc (expected about 0.035 m on the field arc)",
+  "on main without the rate the regenerated orekit_arc field arc differs by about 0.54 m: the tests can fail",
+  "the heliocentric and other non-Earth-centred data files are byte-identical to main (git diff --stat lists only Earth-centred references)",
+  "each changed generator reruns to byte-identical output twice, and no committed file holds a host path",
+  "cargo xtask verify passes on task/T-0219",
+]

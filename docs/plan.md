@@ -582,6 +582,12 @@ extended-precision reference on the pinned DE440 kernel.
   differenced runs and `orekit_transition.rs`); measure the cost of the rate in instructions on the
   point-mass benchmark (a sine and two cosines per evaluation); callers of `kepler::propagate`
   comparing with a run pass TT elapsed seconds.
+- T-0217 (merged): `time::tt_rate` (ADR 0043 task 1), dTT/dET from hifitime's `NAIF_*` constants.
+  Validator VALID (formula re-derived; each sign flip breaks a test by over 3 times its tolerance);
+  23 mutants caught. The difference test's tolerance is 2e-12, not the contract's first 1e-13:
+  hifitime truncates ET - TT to 1 ns. Open: the switch as a stacked pair, T-0219 (generators, data
+  files and test edits; test-author) and T-0220 (`propagator.rs`; numerics-engineer), merged together
+  so `main` stays green.
 - T-0214 (merged): `apsis_sim::twin::{Input, Twin}` (ADR 0040 task 1). An `Estimate` at t builds a new
   plan from the old plan's run finished at t (the others' states, covariances and propellant kept,
   so `Run::finish` does carry the covariance), compared sample for sample with a hand-written plan;
