@@ -6,7 +6,7 @@ owns = [
   "crates/apsis-sim/tests/branch.rs",
   "crates/apsis-sim/tests/branch_changes.rs",
 ]
-max_lines = 400
+max_lines = 460
 goal = """
 Carry out task (3) of ADR 0035 (`docs/adr/0035-prediction-branches.md`: read all of it; the Bit for bit
 and Changes entries, the `impl Branch` lines with their comments, and the Tests sentence) and task T1
