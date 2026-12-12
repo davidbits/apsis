@@ -33,6 +33,8 @@ const STATE_EDGE: f64 = 1e-10;
 /// ADR 0028's `EDGE_MARGIN`, s.
 const MARGIN: f64 = 1e-3;
 const INF: f64 = f64::INFINITY;
+/// Solar System barycentre, with the axes of `FrameId::EARTH_J2000`.
+const FRAME: FrameId = FrameId { centre: 0, orientation: 1 };
 
 type Forces = Vec<Box<dyn ForceModel>>;
 type Value = dyn Fn(f64, &Vector6<f64>) -> f64 + Send + Sync;
@@ -100,7 +102,7 @@ fn methods(step: f64) -> [Method; 3] {
 fn start() -> CartesianState {
     CartesianState {
         epoch: Epoch::from_et_seconds(0.0),
-        frame: FrameId::EARTH_J2000,
+        frame: FRAME,
         position: Vector3::zeros(),
         velocity: Vector3::new(V0, 0.0, 0.0),
     }
