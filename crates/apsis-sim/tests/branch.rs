@@ -32,17 +32,33 @@ fn orbit(r: f64, k: f64, deg: f64) -> State {
 /// Three spacecraft, 6 h at 10 min output; spacecraft 0 and 2 burn off the grid.
 fn plan(burn_dv: f64) -> Plan {
     let orbits = [orbit(6.878e6, 1.005, 51.6), orbit(26.56e6, 1.0, 55.0), orbit(7e6, 1.3, 63.4)];
-    #[rustfmt::skip]
-    let one = SpacecraftConfig { name: "s".into(), dry_mass: 1.0, drag: None, radiation: None, integrator: Integrator { method: Method::Dop853 { rtol: 1e-13, atol: 1e-13 }, max_steps: 1_000_000 } };
-    #[rustfmt::skip]
-    let burn = |at: Duration, dv: [f64; 3]| Burn { epoch: start() + at, delta_v: dv.into(), axes: Axes::Rtn };
+    let one = SpacecraftConfig {
+        name: "s".into(),
+        dry_mass: 1.0,
+        drag: None,
+        radiation: None,
+        integrator: Integrator {
+            method: Method::Dop853 { rtol: 1e-13, atol: 1e-13 },
+            max_steps: 1_000_000,
+        },
+    };
+    let burn = |at: Duration, dv: [f64; 3]| Burn {
+        epoch: start() + at,
+        delta_v: dv.into(),
+        axes: Axes::Rtn,
+    };
     let off_grid = 97 * Unit::Minute + 20_500 * Unit::Millisecond;
     let events = [
         Event::Maneuver(SpacecraftId(0), burn(off_grid, [0.0, burn_dv, 0.0])),
         Event::Maneuver(SpacecraftId(2), burn(off_grid, [1.0, 5.0, -4.0])),
     ];
-    #[rustfmt::skip]
-    let world = World::new(vec![one; 3].into(), WorldState { spacecraft: orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 0.0 }).into() }).expect("lengths");
+    let world = World::new(
+        vec![one; 3].into(),
+        WorldState {
+            spacecraft: orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 0.0 }).into(),
+        },
+    )
+    .expect("lengths");
     let end = start() + 6 * Unit::Hour;
     Plan { world, end, output: 10 * Unit::Minute, schedule: Schedule::new(events.to_vec()) }
 }
