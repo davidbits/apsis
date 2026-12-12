@@ -6,7 +6,7 @@
 
 use crate::{ephemeris::Ephemeris, force::ForceModel, force::Segment};
 use hifitime::Duration;
-use nalgebra::{Vector3, Vector6};
+use nalgebra::{Matrix3, Matrix3x6, Vector3, Vector6};
 use std::{io, io::BufRead, str::FromStr, sync::Arc};
 
 /// A gravity field truncated to a degree and order, ready to evaluate.
@@ -168,13 +168,38 @@ impl GravityField {
     }
 }
 
+impl GravityField {
+    /// J2000 to Earth-fixed rotation at `s.epoch + t`; `None` if it fails or `t` is not finite, which an
+    /// adaptive step reaches after a NaN and `Duration::from_seconds` panics on.
+    fn rotation(&self, s: &Segment, t: f64) -> Option<Matrix3<f64>> {
+        let epoch = t.is_finite().then(|| s.epoch + Duration::from_seconds(t))?;
+        self.ephemeris.rotation(self.orientation, epoch).ok().map(|(r, _)| r)
+    }
+}
+
 impl ForceModel for GravityField {
     fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
-        // `Duration::from_seconds` panics on a non-finite `t`, which an adaptive step reaches after a NaN.
-        let epoch = t.is_finite().then(|| s.epoch + Duration::from_seconds(t));
-        let rotation = epoch.and_then(|e| self.ephemeris.rotation(self.orientation, e).ok());
-        *a += rotation.map_or(Vector3::repeat(f64::NAN), |(r, _)| {
+        *a += self.rotation(s, t).map_or(Vector3::repeat(f64::NAN), |r| {
             r.transpose() * self.harmonics.acceleration(&(r * y.fixed_rows::<3>(0)))
         });
+    }
+
+    fn partials(&self, s: &Segment, t: f64, y: &Vector6<f64>, jac: &mut Matrix3x6<f64>) {
+        let Some(r) = self.rotation(s, t) else {
+            jac.fixed_view_mut::<3, 3>(0, 0).add_scalar_mut(f64::NAN);
+            return;
+        };
+        let (fixed, mut j) = (r * y.fixed_rows::<3>(0), Matrix3::zeros());
+        let h = f64::EPSILON.cbrt() * fixed.norm().max(1.0);
+        for k in 0..3 {
+            let at = |sign: f64| {
+                let mut p = fixed;
+                p[k] += sign * h;
+                self.harmonics.acceleration(&p)
+            };
+            j.set_column(k, &((at(1.0) - at(-1.0)) / (2.0 * h)));
+        }
+        let mut block = jac.fixed_view_mut::<3, 3>(0, 0);
+        block += r.transpose() * j * r;
     }
 }

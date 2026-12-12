@@ -2,9 +2,9 @@
 
 use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::event::{C, Discs, SUN, Shadow, shadow};
-use crate::force::{ForceModel, Segment};
+use crate::force::{ForceModel, Segment, difference};
 use crate::propagator::EventFunction;
-use nalgebra::{Vector3, Vector6};
+use nalgebra::{Matrix3x6, Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 use std::{f64::consts::PI, sync::Arc};
 
@@ -66,6 +66,10 @@ impl ForceModel for SolarRadiation {
 
     fn edges(&self) -> &[Box<dyn EventFunction>] {
         &self.edges
+    }
+
+    fn partials(&self, s: &Segment, t: f64, y: &Vector6<f64>, jac: &mut Matrix3x6<f64>) {
+        difference(self, s, t, y, false, jac);
     }
 }
 

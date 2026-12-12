@@ -5,7 +5,7 @@ use crate::frame::FrameId;
 use crate::maneuver::Thrust;
 use crate::propagator::EventFunction;
 use hifitime::{Duration, Epoch};
-use nalgebra::{Vector3, Vector6};
+use nalgebra::{Matrix3, Matrix3x6, Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -40,6 +40,42 @@ pub trait ForceModel: Send + Sync {
     fn edges(&self) -> &[Box<dyn EventFunction>] {
         &[]
     }
+
+    /// Adds [da/dr | da/dv], 1/s^2 and 1/s, into `jac` (ADR 0036). Central differences by default.
+    fn partials(&self, s: &Segment, t: f64, y: &Vector6<f64>, jac: &mut Matrix3x6<f64>) {
+        difference(self, s, t, y, true, jac);
+    }
+}
+
+/// Adds central differences of `f.accelerate` into `jac`; the da/dv columns only if `velocity`.
+pub fn difference<F: ForceModel + ?Sized>(
+    f: &F,
+    s: &Segment,
+    t: f64,
+    y: &Vector6<f64>,
+    velocity: bool,
+    jac: &mut Matrix3x6<f64>,
+) {
+    for k in (0..if velocity { 6 } else { 3 }).step_by(3) {
+        let h = f64::EPSILON.cbrt() * y.fixed_rows::<3>(k).norm().max(1.0);
+        for j in k..k + 3 {
+            let at = |sign: f64| {
+                let (mut y, mut a) = (*y, Vector3::zeros());
+                y[j] += sign * h;
+                f.accelerate(s, t, &y, &mut a);
+                a
+            };
+            jac.column_mut(j).zip_apply(&((at(1.0) - at(-1.0)) / (2.0 * h)), |j, c| *j += c);
+        }
+    }
+}
+
+/// Adds (mu / d^3)(3 u u^T - I) to the da/dr block, d the vector from the attracting body to the spacecraft.
+fn add_tidal(mu: f64, d: &Vector3<f64>, jac: &mut Matrix3x6<f64>) {
+    let n = d.norm();
+    let u = d / n;
+    let mut block = jac.fixed_view_mut::<3, 3>(0, 0);
+    block += (3.0 * u * u.transpose() - Matrix3::identity()) * (mu / n.powi(3));
 }
 
 /// Point-mass gravity at the frame origin.
@@ -53,6 +89,10 @@ impl ForceModel for PointMass {
     fn accelerate(&self, _: &Segment, _: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
         let r = y.fixed_rows::<3>(0);
         *a -= r * (self.mu / r.norm().powi(3));
+    }
+
+    fn partials(&self, _: &Segment, _: f64, y: &Vector6<f64>, jac: &mut Matrix3x6<f64>) {
+        add_tidal(self.mu, &y.fixed_rows::<3>(0).into_owned(), jac);
     }
 }
 
@@ -87,6 +127,17 @@ impl ForceModel for ThirdBody {
         // The indirect term is the frame centre's own acceleration; the barycentre is inertial.
         if s.frame.centre != 0 {
             *a -= state.position * (self.mu / state.position.norm().powi(3));
+        }
+    }
+
+    fn partials(&self, s: &Segment, t: f64, y: &Vector6<f64>, jac: &mut Matrix3x6<f64>) {
+        let state = t
+            .is_finite()
+            .then(|| self.ephemeris.state(self.body, s.frame, s.epoch + Duration::from_seconds(t)))
+            .and_then(Result::ok);
+        match state {
+            Some(b) => add_tidal(self.mu, &(y.fixed_rows::<3>(0) - b.position), jac),
+            None => jac.fixed_view_mut::<3, 3>(0, 0).add_scalar_mut(f64::NAN),
         }
     }
 }
