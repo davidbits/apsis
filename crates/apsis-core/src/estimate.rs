@@ -30,10 +30,9 @@ fn upper() -> impl Iterator<Item = (usize, usize)> {
 impl Covariance {
     /// Checks `p`: symmetric bit for bit, then positive definite by Cholesky.
     pub fn new(p: &Matrix6<f64>) -> Result<Self, CovarianceError> {
-        let symmetric = (0..6).all(|i| {
-            (i..6).all(|j| p[(i, j)].is_finite() && p[(i, j)].to_bits() == p[(j, i)].to_bits())
-        });
-        if !symmetric {
+        if !upper()
+            .all(|(i, j)| p[(i, j)].is_finite() && p[(i, j)].to_bits() == p[(j, i)].to_bits())
+        {
             return Err(CovarianceError::NotSymmetric);
         }
         Cholesky::new(*p).ok_or(CovarianceError::NotPositiveDefinite)?;
@@ -41,9 +40,7 @@ impl Covariance {
     }
 
     fn pack(p: &Matrix6<f64>) -> Self {
-        let mut a = [0.0; 21];
-        a.iter_mut().zip(upper()).for_each(|(x, ij)| *x = p[ij]);
-        Self(a)
+        Self(std::array::from_fn(|k| p[upper().nth(k).unwrap_or_default()]))
     }
 
     /// The full symmetric matrix.
@@ -60,8 +57,7 @@ impl Covariance {
     /// The upper triangle of (phi P) phi^T: the covariance carried by the transition matrix `phi`.
     #[must_use]
     pub fn propagate(&self, phi: &Matrix6<f64>) -> Self {
-        let p = (phi * self.matrix()) * phi.transpose();
-        Self::pack(&p)
+        Self::pack(&((phi * self.matrix()) * phi.transpose()))
     }
 }
 
@@ -123,7 +119,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn serde_conversion_gives_the_full_matrix() {
+    fn conversion_gives_the_full_matrix() {
         let p = Matrix6::from_diagonal_element(2.0);
         assert_eq!(Matrix6::from(Covariance::new(&p).unwrap()), p);
     }

@@ -2,7 +2,7 @@
 
 use crate::state::CartesianState;
 use hifitime::{Duration, Epoch, Unit};
-use nalgebra::{Matrix3, Matrix6, Vector3};
+use nalgebra::{Matrix3, Matrix6, Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 
 /// The axes a delta-v is expressed in.
@@ -122,20 +122,16 @@ impl ImpulsiveManeuver {
         if self.axes == Axes::Inertial {
             return Ok(m);
         }
-        let step = f64::EPSILON.cbrt();
-        for (block, scale) in [state.position.norm(), state.velocity.norm()].into_iter().enumerate()
-        {
-            let h = step * scale.max(1.0);
-            for i in 0..3 {
-                let shifted = |sign: f64| {
-                    let mut s = *state;
-                    let x = if block == 0 { &mut s.position[i] } else { &mut s.velocity[i] };
-                    *x += sign * h;
-                    self.apply(&s).map(|a| a.velocity)
-                };
-                m.fixed_view_mut::<3, 1>(3, 3 * block + i)
-                    .copy_from(&((shifted(1.0)? - shifted(-1.0)?) / (2.0 * h)));
-            }
+        let y = state.to_vector();
+        let at = |y: Vector6<f64>| {
+            let (position, velocity) = (y.fixed_rows::<3>(0).into(), y.fixed_rows::<3>(3).into());
+            self.apply(&CartesianState { position, velocity, ..*state }).map(|a| a.velocity)
+        };
+        let scale = [state.position.norm(), state.velocity.norm()];
+        for j in 0..6 {
+            let h = f64::EPSILON.cbrt() * scale[j / 3].max(1.0);
+            let e = Vector6::ith(j, h);
+            m.fixed_view_mut::<3, 1>(3, j).copy_from(&((at(y + e)? - at(y - e)?) / (2.0 * h)));
         }
         Ok(m)
     }
