@@ -41,12 +41,12 @@ Decide, with exact Rust for every new public type and function:
 Prototype (not merged, under `<scratch>/`): only the chosen filter on one case: a 6 h LEO arc with
 one station's range measurements every 30 s in view, seeded noise: the position error and the 3
 sigma bound at the end, and NIS mean against its expectation. No other measured case. Use at most 45
-tool calls before writing. Write the ADR from the `library-first` template; 80 lines are allowed by
+tool calls before writing. Write the ADR from the `library-first` template; 85 lines are allowed by
 exception (seven decisions). Out of scope: telemetry transport (ADR 0044), the wire format of an
 observation, attitude, manoeuvre estimation, smoothing.
 """
 accept = [
-  "docs/adr/0045-*.md exists, follows the template and is at most 80 lines",
+  "docs/adr/0045-*.md exists, follows the template and is at most 85 lines",
   "the ADR gives exact Rust for the measurement types, the filter update, process noise and Input::Observe, with each formula stated",
   "the ADR states own code or the crate with exact version and licence, and why the update gives the same bits on every run",
   "the ADR decides late measurements, outlier rejection and whether batch determination is in this build",
