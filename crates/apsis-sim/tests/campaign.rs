@@ -1,3 +1,4 @@
+//! Campaign sampling and recording (ADR 0039).
 use apsis_core::atmosphere::DragArea;
 use apsis_core::estimate::Covariance;
 use apsis_core::force::{ForceModel, PointMass, Segment};
@@ -14,7 +15,6 @@ use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, W
 use hifitime::{Epoch, Unit};
 use nalgebra::{Cholesky, Matrix6, Vector3, Vector6};
 use std::sync::LazyLock;
-
 const MU: f64 = 3.986004418e14;
 const MIN: Unit = Unit::Minute;
 const SEED: u64 = 2026;
