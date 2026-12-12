@@ -1,7 +1,7 @@
 title = "The live plan: apsis_sim::twin"
 agent = "implementer"
 owns = ["crates/apsis-sim/src/twin.rs", "crates/apsis-sim/src/lib.rs", "crates/apsis-sim/tests/twin.rs"]
-max_lines = 365
+max_lines = 385
 goal = """
 Build `apsis_sim::twin::{Input, Twin}`, task (1) of ADR 0040 (read all of
 `docs/adr/0040-service-boundary.md`, then ADR 0035 and `crates/apsis-sim/src/{branch,run,world,snapshot}.rs`).
