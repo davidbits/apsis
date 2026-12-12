@@ -1,7 +1,7 @@
 title = "Reference tests for CCSDS OPM read and write"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_opm.rs", "crates/apsis-io/tests/data/ccsds/opm_*.kvn"]
-max_lines = 315
+max_lines = 360
 goal = """
 Write the reference tests for the OPM half of `apsis_io::ccsds` (ADR 0041: read all of
 `docs/adr/0041-*.md`, then the `testing` and `numerics-validation` skills). The exact API is the stub
