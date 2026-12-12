@@ -1,0 +1,44 @@
+title = "ADR 0041: CCSDS Orbit Data Messages"
+agent = "architect"
+owns = ["docs/adr/0041-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how Apsis reads and writes CCSDS Orbit Data Messages, OPM, OMM and OEM (`BRIEF.md`
+lines 290 to 303; `docs/plan.md`, Phase 5: "CCSDS Orbit Data Messages: OPM, OMM, OEM read and write.
+Reference: CCSDS example messages"). Known (`docs/plan.md`, dependency findings): `ccsds-ndm` is the
+only broad parser, version 0.0.x, to be tested before it is trusted. Read the `library-first` skill,
+ADR 0003 (time: epochs in `TimeScale::ET`, UTC only through `time::parse_utc`), 0004 (state), 0008
+(frames: J2000 axes are ICRF-aligned, ITRF93, TEME through `anise`), 0010 (trajectory formats), 0036
+(`Covariance`, `EstimatedState`), `crates/apsis-io/src/` and `deny.toml`.
+
+Decide:
+1. The crate and exact version with its licence, or own code: at most three candidates (`ccsds-ndm` and
+   up to two others). A crate is chosen only if it reads the CCSDS 502.0-B-3 annex examples correctly;
+   otherwise say how many lines the own reader and writer take.
+2. Encodings: KVN, XML, or both, for each of the three messages, and which are written.
+3. The mapping, as exact Rust in `apsis-io`: OPM to `CartesianState` or `EstimatedState` (with its
+   maneuvers and covariance), OEM to and from a sampled trajectory (interpolation is the consumer's:
+   say so or not), OMM to the input of SGP4 (ADR 0042 chooses the propagator: give only the plain
+   struct of mean elements). Which `REF_FRAME` and `TIME_SYSTEM` values are accepted, which refused by
+   name (no silent conversion), and how `CENTER_NAME` maps to NAIF ids.
+4. Units and precision: km and km/s in the files against SI inside; the round trip a written file must
+   meet (bits, or a stated number of digits).
+5. The reference for the tests: the Blue Book's example messages as fixtures (their source URL, licence
+   or terms, and whether they may be committed), and a second reader (Orekit 13.1.9 is on this machine
+   for fixture generation) for files Apsis writes.
+6. The exact `[workspace.dependencies]` lines and the tasks with their owned files, sized by lines, as
+   test and model pairs.
+Prototype (not merged, under `<scratch>/`): only the chosen candidate, on three cases: one annex OPM,
+one annex OEM with covariance, one annex OMM, each read and written back; state what differs. Use at
+most 45 tool calls before writing. Write the ADR from the `library-first` template, at most 60 lines.
+Out of scope: SGP4 itself (ADR 0042), catalogue download, tracking data messages (TDM), attitude
+messages.
+"""
+accept = [
+  "docs/adr/0041-*.md exists, follows the template and is at most 60 lines",
+  "the ADR names the crate with exact version and licence or own code, and the candidates rejected with reasons",
+  "the ADR gives exact Rust for the OPM, OEM and OMM mappings and lists accepted and refused REF_FRAME and TIME_SYSTEM values",
+  "the prototype's result is stated for the three annex messages: read, written back, what differs",
+  "the ADR gives the fixture sources with their terms, the dependency lines and the tasks with owned files",
+  "cargo xtask verify passes on task/T-0209",
+]

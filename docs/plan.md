@@ -531,6 +531,13 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+- **Phase 5 started (user, 2026-12-12: "continue with plan").** Decisions first, four ADR tasks open,
+  each owning only its ADR file: T-0208 (ADR 0040, service boundary: who owns the live `Run`, how
+  updates enter it, what a live session records), T-0209 (ADR 0041, CCSDS OPM, OMM, OEM), T-0210
+  (ADR 0042, SGP4 and TEME), T-0211 (ADR 0043, time scale of geocentric orbits against real
+  timestamps: T-0109's 0.55 m). To write after them: telemetry ingestion on `tokio` and the filters
+  (both need ADR 0040), catalogue download (needs 0041 and 0042), gRPC and `apsis serve` (last).
+  `crates/apsis-net` is not created yet: the first task that needs it scaffolds it.
 - **Phase 4 started (user, 2026-12-12: "continue with plan").** Decisions first, three ADR tasks open, each
   owning only its ADR file: T-0171 (ADR 0035, prediction branches: fork, modifications, versioning),
   T-0172 (ADR 0036, state-transition matrix and covariance, `EstimatedState`), T-0173 (ADR 0037, random
