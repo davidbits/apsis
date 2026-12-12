@@ -60,8 +60,7 @@ fn first_normals_are_pinned_and_independent_of_threads_and_other_draws() {
     assert_eq!(threaded.len(), 1000);
     assert!(threaded.contains(&(0, b0)));
     assert!(threaded.contains(&(999, b999.clone())));
-    let mut other = Draws::branch(2026, 0);
-    (0..12345).for_each(|_| _ = other.uniform());
+    (0..12345).for_each(|_| _ = Draws::branch(2026, 0).uniform());
     assert_eq!(branch_bits(999, 1000), [(999, b999)]);
 }
 
