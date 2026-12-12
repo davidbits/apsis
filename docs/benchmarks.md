@@ -66,6 +66,8 @@ is the other wall figure.
 | `campaign_64`: `predict` of 64 changed branches, 1 thread | | | 22.0 s, 2.91 futures/s |
 | `campaign_64`: the same on 32 threads | | | 1.81 s, 35.3 futures/s, 12.1x |
 
+A second Criterion run of the first three rows at load 31 gave 98 ns, 302 ms and 353 ms.
+
 One future: about 835 steps (DOP853 steps of the same day coasting, counted with `Propagator::step`),
 2.84M instructions a step, 2575 steps per wall second (Criterion). Real-time factor of one future on one
 core: 86400 s / 0.324 s = 2.7e5 (1.9e5 at the slowest `perf stat` wall); **the 100x and 1000x targets are

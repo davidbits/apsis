@@ -15,7 +15,7 @@ use apsis_core::radiation::{RadiationArea, SolarRadiation};
 use apsis_core::time::parse_utc;
 use apsis_sim::branch::predict;
 use apsis_sim::campaign::{Campaign, Scale, Variation, record};
-use apsis_sim::run::{Detector, Plan, Run, RunError};
+use apsis_sim::run::{Detector, Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -107,11 +107,6 @@ fn leo(paths: [String; 5]) -> Leo {
     (plan(mu, covariance), vec![forces], detectors, Campaign { seed: 2026, variations })
 }
 
-fn drain(mut run: Run<'_>) -> Result<(), RunError> {
-    while run.next_sample()?.is_some() {}
-    Ok(())
-}
-
 fn bench(c: &mut Criterion) {
     let names = ["DE440S", "EARTH_BPC", "GM_DE440", "PCK00011", "EGM2008"];
     let [Ok(spk), Ok(bpc), Ok(gm), Ok(pck), Ok(egm)] =
@@ -139,9 +134,9 @@ fn bench(c: &mut Criterion) {
     let mut group = c.benchmark_group("prediction");
     group.sample_size(10);
     group.bench_function("fork", |b| b.iter(|| nominal.fork()));
-    group.bench_function("branch_24h", |b| b.iter(|| drain(fork.clone().start()?)));
+    group.bench_function("branch_24h", |b| b.iter(|| record(fork.clone().start()?, &[])));
     group.bench_function("branch_24h_changed", |b| {
-        b.iter(|| drain(changed(0)?.start()?));
+        b.iter(|| record(changed(0)?.start()?, &[]));
     });
     let cores = available_parallelism().expect("core count");
     for (name, threads) in
@@ -155,7 +150,7 @@ fn bench(c: &mut Criterion) {
         });
     }
     group.bench_function("covariance_24h", |b| {
-        b.iter(|| drain(Run::new(with_covariance.clone(), &forces, &detectors, &[])?));
+        b.iter(|| record(Run::new(with_covariance.clone(), &forces, &detectors, &[])?, &[]));
     });
     group.finish();
 }
