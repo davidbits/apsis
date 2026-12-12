@@ -195,6 +195,12 @@ fn g2_rtn_maneuver_is_read_exactly() {
 }
 
 #[test]
+fn maneuver_with_zero_delta_mass_is_read() {
+    let g2 = edit(&frame(G2, "EME2000"), "MAN_DELTA_MASS", "MAN_DELTA_MASS = 0.000 [kg]");
+    assert_eq!(read(&g2).unwrap().maneuvers[0].delta_mass, 0.0);
+}
+
+#[test]
 fn eme2000_covariance_is_rotated_by_the_bias_in_all_blocks() {
     let got = read(&frame(G3, "EME2000")).unwrap().covariance.unwrap().matrix();
     let b = bias();
