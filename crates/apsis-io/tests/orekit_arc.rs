@@ -3,14 +3,15 @@
 //! (`srp`), plus NRLMSISE-00 drag on constant activity (`drag`), and plus both with the pinned record (`all`). The
 //! fixtures are `tests/data/orekit_arc_<set>.csv`; `tests/data/orekit_arc.py` makes them and lists every model choice.
 //!
-//! Measured, Apsis against the fixtures at every epoch (position difference in radial, along-track, cross-track; the
-//! effect is the one of the added forces, from the fixture header):
+//! Measured with the fixtures at equal physical instants (ADR 0043: Earth-centred arcs advance in TT; at equal ET
+//! elapsed seconds the field arc was 0.5552 m off), Apsis against the fixtures at every epoch (position difference
+//! in radial, along-track, cross-track; the effect is the one of the added forces, from the fixture header):
 //!   field: 433 epochs, largest 0.0350 m (0.0006, 0.0346, 0.0080 largest each), end 0.0100 m; velocity 3.9e-5 m/s.
-//!   full:  433 epochs, largest 0.0356 m (0.0006, 0.0352, 0.0080 largest each), end 0.0105 m; velocity 3.9e-5 m/s.
-//!   srp:   433 epochs, largest 0.0355 m (0.0006, 0.0352, 0.0080), end 0.0101 m (0.0000, 0.0070, 0.0074); velocity
-//!          3.9e-5 m/s. Effect 104 m at the end: the end difference is 1.0e-4 of it.
-//!   drag:  145 epochs (1 day), largest 0.0349 m; velocity 4.0e-5 m/s. Effect 139.7 km: 2.5e-7 of it.
-//!   all:   433 epochs, largest 0.0432 m; velocity 4.9e-5 m/s. Effect 446.6 km: 9.7e-8 of it.
+//!   full:  433 epochs, largest 0.0347 m, end 0.0098 m; velocity 3.8e-5 m/s.
+//!   srp:   433 epochs, largest 0.0303 m, end 0.0074 m; velocity 3.3e-5 m/s. Effect 104 m at the end: the end
+//!          difference is 0.7e-4 of it.
+//!   drag:  145 epochs (1 day), largest 0.0332 m; velocity 3.8e-5 m/s. Effect 139.7 km: 2.4e-7 of it.
+//!   all:   433 epochs, largest 0.0421 m; velocity 4.8e-5 m/s. Effect 446.6 km: 9.4e-8 of it.
 //!
 //! Attributed, `field`, `full`, `srp`: by rerunning Orekit with its ITRF replaced by SPICE's ITRF93 from the pinned
 //! BPC, the Earth rotation differs by up to 14 mas (mean 7 mas) and moves the field's tesseral terms; with it removed

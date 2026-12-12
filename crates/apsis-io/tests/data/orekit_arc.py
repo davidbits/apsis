@@ -25,11 +25,12 @@ velocity in m/s, every 600 s. Model choices, each made equal to Apsis:
   (IERS Rapid, ITRF2014 to 2026-06-02). Apsis uses ITRF93 from the JPL Earth BPC; the two rotations differ by up to
   14 mas (mean 7 mas) over the arc. Closest Orekit option: IERS 2010 (used) leaves the arc 3.5 cm from Apsis, IERS 2003
   3.3 cm, IERS 2010 with simple EOP 4.0 cm.
-- Time: the state is propagated for the elapsed seconds and the same seconds are the Apsis ET seconds, so both
-  integrate the same equation; only the epochs at which the Earth's rotation and the Sun and Moon are evaluated
-  differ, by the TT/TDB offset (below 2 ms, drifting 85 us over the arc: below 1 mm). The epoch is UTC 2025-06-01T12:00
-  through leap seconds of tai-utc.dat; the ET column is the first epoch's TDB seconds since J2000 TDB plus 600 k elapsed
-  seconds, as in Apsis, not the TDB of each Orekit date (which drifts 72 to 85 us).
+- Time (ADR 0043): an Earth-centred orbit advances in TT, in Orekit and, by the factor dTT/dET, in Apsis. Row k is at the
+  same physical instant in both: the Orekit date is the epoch shifted by 600 k s minus the change of NAIF's ET - TT (the
+  LSK's DELTET/K, EB, M, the two-term model of SPICE) since the epoch, so the ET column keeps its label. This replaces
+  equal elapsed seconds in ET, which left 0.55 m on the field arc. The epoch is UTC 2025-06-01T12:00 through leap
+  seconds of tai-utc.dat; the ET column is the first epoch's TDB seconds since J2000 TDB plus 600 k elapsed seconds, as
+  in Apsis, not the TDB of each Orekit date (which drifts 72 to 85 us).
 - Sun and Moon (set `full`): point masses, JPL DE440 (lnxp1990.440, full DE440; Apsis reads de440s, the same
   ephemeris), positions in GCRF at the propagation date, GMs from the file itself (1.3271244004127946e20 and
   4902800118457.551 m^3/s^2, equal to gm_de440 to 3e-16).
@@ -269,12 +270,24 @@ def propagator(name, forces, start=None):
     return prop, epoch, epoch.offsetFrom(J2000_TDB, tdb), orbit
 
 
+def physical(name, epoch, elapsed):
+    """The Orekit date of `elapsed` ET seconds after the set's epoch: TT elapsed, ET - TT of the LSK taken from NAIF's model."""
+    k, eb, (m0, m1) = (sp.gdpool("DELTET/K", 0, 1)[0], sp.gdpool("DELTET/EB", 0, 1)[0], sp.gdpool("DELTET/M", 0, 2))
+    et0 = sp.str2et(SETS[name]["epoch"].rstrip("Z"))
+
+    def et_minus_tt(et):
+        m = m0 + m1 * et
+        return k * math.sin(m + eb * math.sin(m))
+
+    return epoch.shiftedBy(elapsed - (et_minus_tt(et0 + elapsed) - et_minus_tt(et0)))
+
+
 def arc(name, forces):
     """Rows (ET s, GCRF position m, velocity m/s) and their Orekit dates, the set's orbit under `forces` of it."""
     prop, epoch, et0, _ = propagator(name, forces)
     rows, dates = [], []
     for k in range(round(SETS[name]["duration"] / STEP_S) + 1):
-        dates.append(epoch.shiftedBy(STEP_S * k))
+        dates.append(physical(name, epoch, STEP_S * k))
         pv = prop.propagate(dates[-1]).getPVCoordinates(gcrf)
         p, v = pv.getPosition(), pv.getVelocity()
         rows.append((et0 + STEP_S * k, p.getX(), p.getY(), p.getZ(), v.getX(), v.getY(), v.getZ()))
@@ -294,10 +307,10 @@ def transition(name, forces):
     harvester = prop.setupMatricesComputation("stm", None, None)
     rows = []
     for k in range(round(SETS[name]["duration"] / TRANSITION_STEP_S) + 1):
-        state = prop.propagate(epoch.shiftedBy(TRANSITION_STEP_S * k))
+        state = prop.propagate(physical(name, epoch, TRANSITION_STEP_S * k))
         phi = np.array(harvester.getStateTransitionMatrix(state).getData())
         rows.append((TRANSITION_STEP_S * k, *pv_vector(state), *phi.ravel()))
-    last, pv0, differenced = epoch.shiftedBy(TRANSITION_STEP_S * (len(rows) - 1)), pv_vector(SpacecraftState(orbit)), []
+    last, pv0, differenced = physical(name, epoch, TRANSITION_STEP_S * (len(rows) - 1)), pv_vector(SpacecraftState(orbit)), []
     for scale in (1.0, DIFFERENCE_SCALE):
         diff = np.zeros((6, 6))
         for j, step in enumerate(DIFFERENCE_STEPS):
