@@ -596,3 +596,52 @@ fn an_edge_that_is_zero_over_an_interval_does_not_stall_the_run() {
         assert!(ends.len() < 1000 && off <= BOUND, "{method:?}: {} steps, miss {off}", ends.len());
     }
 }
+
+#[test]
+fn a_step_ending_within_a_microsecond_before_an_edge_is_not_retaken_to_it() {
+    // RK4 ends its first step at 70 s. An edge 0.1 us after is inside `CARRY`: the step stays, and the next
+    // starts afresh on the edge's far side (ADR 0034), so no step ends on the edge. One further than that, 1 us
+    // to 1 ms, is retaken to it (the next test).
+    for d in [1.0, -1.0] {
+        let te = 70.0 + 1e-7;
+        let edge = g(INF, move |t, _| d * t - te);
+        let (ends, state) = run1(&ramp_of(&edge), vec![edge], methods(70.0)[0], d * DT);
+        let case = format!("d = {d}: {:?}", &ends[..3]);
+        assert!((ends[0] - d * 70.0).abs() <= ulps(70.0), "{case}");
+        assert_eq!(ends_at(&ends, d * te, 1e-9), 0, "{case}");
+        let want = expected(d * DT, &[(1, vec![(d * te, 1.0)])]);
+        assert!(miss(&state, &want) <= BOUND, "{case}: miss {}", miss(&state, &want));
+    }
+}
+
+/// Counts its evaluations, and panics at `CAP`.
+struct Counted(Arc<AtomicUsize>);
+
+impl ForceModel for Counted {
+    fn accelerate(&self, _: &Segment, _: f64, _: &Vector6<f64>, _: &mut Vector3<f64>) {
+        assert!(self.0.fetch_add(1, Ordering::Relaxed) < CAP, "a step took over {CAP} evaluations");
+    }
+}
+
+/// Most force evaluations one step may take: an attempt is at most 13 stages, and a step is attempted, retaken
+/// once and rejected a few times each. The run below needs under 80; a retake loop never ends.
+const CAP: usize = 200;
+
+#[test]
+fn a_step_retaken_to_an_edge_and_rejected_is_not_retaken_again() {
+    // A fast force makes the adaptive steps about 1 ms, so one retaken up to 1 ms longer to an edge is often
+    // rejected, and ends short of the edge. It is then not retaken once more; a retake loop never ends.
+    let kinks: Kinks = (1..30).map(|k| (f64::from(k) * 0.0137, 1.0)).collect();
+    let edges = kinks.iter().map(|&(te, _)| g(INF, move |t, _| t - te)).collect();
+    let fast = g(INF, |t, _| 1e5 * (1500.0 * t).sin());
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = Box::new(Counted(count.clone()));
+    let forces: Forces = vec![kick(1, &fast, vec![]), kick(1, &ramps(1.0, kinks), edges), counted];
+    for method in &methods(0.0)[1..] {
+        let mut p = propagator(&forces, *method, 0.4);
+        while {
+            count.store(0, Ordering::Relaxed);
+            !p.step().expect("within max_steps")
+        } {}
+    }
+}
