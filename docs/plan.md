@@ -606,9 +606,17 @@ extended-precision reference on the pinned DE440 kernel.
   1000-row fixture by 40-digit `mpmath` (checked against `numpy` longdouble) to 1e-13. Lead decisions:
   NaN for a mean or quantile of no values, sd of fewer than two, r with a constant column; `columns` is
   one entry per output. No missed mutant after the last change (the whole branch was not re-run).
+- T-0186 (merged): `orekit_transition_drag.csv` from `orekit_arc.py` (Orekit 13.1.9 `MatricesHarvester`,
+  the drag arc, every 2 h, Cartesian GCRF, row = component at t, column = at t0). The reference's own
+  trust, in its header: against differenced Orekit runs 2.8e-5 to 3.3e-5 of each block at 1 m and
+  1e-3 m/s, 2.4e-6 to 3.2e-6 at 10 m and 1e-2 m/s (noise falling as 1/h: the bound on the harvester's
+  error is 3e-6, not shown tighter); Orekit's state moves by up to 1.9 cm when the matrix is on (its
+  steps change; ours must not); |det - 1| 5.8e-4 (drag). **ADR 0036's 1e-6 for this test cannot be
+  supported by the reference: set the Rust test's tolerance from the measured difference, no tighter
+  than about 1e-5, and say so in the test.** The test (`apsis-io/tests/orekit_transition.rs`) is to
+  write after T-0185.
 - Open: T-0184 (tests, done and reviewed) and T-0185 (the transition matrix in `propagator.rs`, ADR 0036;
-  snapshot `VERSION` 14; numerics-engineer); T-0186 (the Orekit `MatricesHarvester` fixture for the drag
-  arc; its Rust test is written after T-0185). Next on `run.rs`, after T-0185: the fork (ADR 0035 step 2).
+  snapshot `VERSION` 14; numerics-engineer). Next on `run.rs`, after T-0185: the fork (ADR 0035 step 2).
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
