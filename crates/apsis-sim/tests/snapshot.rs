@@ -174,9 +174,9 @@ fn a_changed_plan_or_forces_is_a_plan_mismatch_and_the_right_plan_still_reads() 
 }
 
 #[test]
-fn version_12_is_written_and_versions_1_to_11_are_refused() {
-    assert_eq!(VERSION, 12);
-    for v in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
+fn version_13_is_written_and_versions_1_to_12_are_refused() {
+    assert_eq!(VERSION, 13);
+    for v in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
         let got = rejection(&with_version(&mid_burn(), v));
         assert!(matches!(got, SnapshotError::UnsupportedVersion(w) if w == v), "{v}: {got:?}");
     }

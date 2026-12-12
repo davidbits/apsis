@@ -3,7 +3,7 @@
 //!
 //! Tests that read datasets are `#[ignore]`d: the gate runs them when every dataset is cached.
 
-use apsis_core::atmosphere::{Drag, DragArea, Exponential};
+use apsis_core::atmosphere::{Drag, Exponential};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::event::{Eclipse, Shadow};
 use apsis_core::force::{ForceModel, PointMass, Segment, ThirdBody};
@@ -101,8 +101,8 @@ fn area(coefficient: f64, area: f64) -> RadiationArea {
     RadiationArea { coefficient, area }
 }
 
-fn srp(e: &Arc<Ephemeris>, area: RadiationArea) -> Box<dyn ForceModel> {
-    Box::new(SolarRadiation::new(e.clone(), area).expect("radii known"))
+fn srp(e: &Arc<Ephemeris>) -> Box<dyn ForceModel> {
+    Box::new(SolarRadiation::new(e.clone()).expect("radii known"))
 }
 
 fn samples(plan: &Plan, forces: &[Vec<Box<dyn ForceModel>>]) -> Vec<WorldState> {
@@ -110,18 +110,18 @@ fn samples(plan: &Plan, forces: &[Vec<Box<dyn ForceModel>>]) -> Vec<WorldState> 
     std::iter::from_fn(|| run.next_sample().expect("steps").cloned()).collect()
 }
 
-/// `plan` run with a `PointMass` of `centre` and then the forces `extra` builds for spacecraft `i`.
+/// `plan` run with a `PointMass` of `centre` and then the forces `extra` builds, for each spacecraft.
 fn by_hand(
     plan: &Plan,
     centre: i32,
-    extra: impl Fn(&Arc<Ephemeris>, usize) -> Vec<Box<dyn ForceModel>>,
+    extra: impl Fn(&Arc<Ephemeris>) -> Vec<Box<dyn ForceModel>>,
 ) -> Vec<WorldState> {
     let e = ephemeris();
     let forces: Vec<_> = (0..plan.world.config().len())
-        .map(|i| {
+        .map(|_| {
             let mut list: Vec<Box<dyn ForceModel>> =
                 vec![Box::new(PointMass { mu: e.gm(centre).expect("gm") })];
-            list.extend(extra(&e, i));
+            list.extend(extra(&e));
             list
         })
         .collect();
@@ -296,7 +296,14 @@ fn shadow_edges(e: &Arc<Ephemeris>, run: &[WorldState]) -> usize {
         .iter()
         .map(|w| {
             let o = w.spacecraft[0].orbit;
-            let s = Segment { epoch: o.epoch, frame: o.frame, mass: 600.0, thrust: None };
+            let s = Segment {
+                epoch: o.epoch,
+                frame: o.frame,
+                mass: 600.0,
+                thrust: None,
+                drag: None,
+                radiation: Some(area(1.5, 20.0)),
+            };
             [Shadow::Penumbra, Shadow::Umbra].map(|shadow| {
                 Eclipse::new(e.clone(), 399, shadow).expect("radii").value(&s, 0.0, &o.to_vector())
                     < 0.0
@@ -312,7 +319,7 @@ fn two_geo_spacecraft_differing_in_area_run_as_the_hand_built_forces_across_the_
     let s = ok(&geo(&format!("[\"point_mass\", {SRP}]"), &[2.0, 40.0]));
     let run = samples(&s.plan, &s.forces);
     assert_eq!(run.len(), 217);
-    let hand = by_hand(&s.plan, 399, |e, i| vec![srp(e, area(1.5, [2.0, 40.0][i]))]);
+    let hand = by_hand(&s.plan, 399, |e| vec![srp(e)]);
     assert_eq!(run, hand);
     // Starting in the umbra at -x, the first spacecraft leaves the umbra and then the penumbra within the
     // first hour, re-enters both near +23 h and leaves both near +24.5 h: six edges, each ending a step.
@@ -342,7 +349,7 @@ fn solar_radiation_keeps_its_place_in_the_force_list_of_the_run() {
             Box::new(ThirdBody::new(e.clone(), 301).expect("moon")),
             Box::new(PointMass { mu: e.gm(399).expect("gm") }),
         ];
-        list.insert(srp_at, srp(&e, area(1.5, 20.0)));
+        list.insert(srp_at, srp(&e));
         samples(&s.plan, &[list])
     };
     let run = samples(&s.plan, &s.forces);
@@ -363,10 +370,10 @@ fn a_heliocentric_scenario_with_solar_radiation_runs_as_the_hand_built_forces() 
     let s = ok(&sun);
     let run = samples(&s.plan, &s.forces);
     assert_eq!(run.len(), 1441);
-    assert_eq!(run, by_hand(&s.plan, 10, |e, _| vec![srp(e, area(1.5, 20.0))]));
+    assert_eq!(run, by_hand(&s.plan, 10, |e| vec![srp(e)]));
     // 4.54e-6 N/m^2 * 1.5 * 20 m^2 / 600 kg = 2.3e-7 m/s^2 for 10 d: 1/2 a t^2 is 85 km, so well over 1 km
     // from the point mass alone.
-    let bare = by_hand(&s.plan, 10, |_, _| vec![]);
+    let bare = by_hand(&s.plan, 10, |_| vec![]);
     let (last, bare_last) = (run.last().unwrap(), bare.last().unwrap());
     let apart = (last.spacecraft[0].orbit.position - bare_last.spacecraft[0].orbit.position).norm();
     assert!(apart > 1000.0, "{apart}");
@@ -387,12 +394,8 @@ fn drag_and_solar_radiation_together_equal_the_hand_built_run_bit_for_bit() {
     assert_eq!(radiations(&s), [Some(area(1.5, 5.0)), Some(area(1.5, 30.0))]);
     let run = samples(&s.plan, &s.forces);
     assert!(run.len() >= 36, "{} samples", run.len());
-    let hand = by_hand(&s.plan, 399, |e, i| {
-        let drag = DragArea { coefficient: 2.2, area: [2.0, 20.0][i] };
-        vec![
-            Box::new(Drag::new(Arc::new(Exponential), e.clone(), drag)),
-            srp(e, area(1.5, [5.0, 30.0][i])),
-        ]
+    let hand = by_hand(&s.plan, 399, |e| {
+        vec![Box::new(Drag::new(Arc::new(Exponential), e.clone())), srp(e)]
     });
     assert_eq!(run, hand);
     assert_eq!(

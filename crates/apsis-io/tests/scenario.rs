@@ -297,7 +297,14 @@ fn geo_pair_forces_sum_point_mass_sun_and_moon_in_order_bit_for_bit() {
         Box::new(ThirdBody::new(e, 301).unwrap()),
     ];
     let at = orbit(&s, 0);
-    let segment = Segment { epoch: at.epoch, frame: at.frame, mass: 1800.0, thrust: None };
+    let segment = Segment {
+        epoch: at.epoch,
+        frame: at.frame,
+        mass: 1800.0,
+        thrust: None,
+        drag: None,
+        radiation: None,
+    };
     let sum = |models: &[Box<dyn ForceModel>]| {
         let mut a = Vector3::zeros();
         for m in models {

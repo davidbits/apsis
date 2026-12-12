@@ -882,7 +882,7 @@ fn radiation_areas(
 
 type Models = (Vec<Vec<Box<dyn ForceModel>>>, Vec<ForceTerm>);
 
-/// The profile's forces for each of its `count` spacecraft (one probe, of area 1, when it has none), and
+/// The profile's forces for each of its `count` spacecraft (one probe when it has none), and
 /// each force's description from the same values.
 fn build(
     p: &Profile,
@@ -891,22 +891,18 @@ fn build(
     mu: Option<f64>,
     frame: FrameId,
     (start, end): (Epoch, Epoch),
-    (drags, radiations, air): (&[DragArea], &[RadiationArea], &Air),
+    air: &Air,
 ) -> Res<Models> {
     let field = harmonics(p, ephemeris, frame, (start, end))?;
-    let model = |n: usize, i, force| -> Res<(Box<dyn ForceModel>, ForceTerm)> {
+    let model = |i, force| -> Res<(Box<dyn ForceModel>, ForceTerm)> {
         let key = format!("{}forces[{i}]", p.at);
         Ok(match (force, &ephemeris, &field) {
             (Force::Drag { model, .. }, Some(e), _) => {
-                let unit = DragArea { coefficient: 1.0, area: 1.0 };
-                let area = drags.get(n).copied().unwrap_or(unit);
-                let drag = Drag::new(Arc::clone(&air.0), Arc::clone(e), area);
+                let drag = Drag::new(Arc::clone(&air.0), Arc::clone(e));
                 (Box::new(drag), ForceTerm::Drag { model, activity: air.1 })
             }
             (Force::SolarRadiation, Some(e), _) => {
-                let unit = RadiationArea { coefficient: 1.0, area: 1.0 };
-                let area = radiations.get(n).copied().unwrap_or(unit);
-                (Box::new(SolarRadiation::new(Arc::clone(e), area)?), ForceTerm::SolarRadiation)
+                (Box::new(SolarRadiation::new(Arc::clone(e))?), ForceTerm::SolarRadiation)
             }
             (Force::PointMass, ..) => {
                 let mu = mu.ok_or_else(|| invalid(key, "the central body has no GM"))?;
@@ -927,7 +923,7 @@ fn build(
         })
     };
     let built = (0..count.max(1))
-        .map(|n| p.forces.iter().enumerate().map(|(i, &force)| model(n, i, force)).collect())
+        .map(|_| p.forces.iter().enumerate().map(|(i, &force)| model(i, force)).collect())
         .collect::<Res<Vec<Vec<_>>>>()?;
     let terms = built[0].iter().map(|m| m.1).collect();
     let forces: Vec<Vec<_>> =
@@ -1120,8 +1116,7 @@ fn models(
         let air = air(p, &mut record, (!users.is_empty()).then_some(span))?;
         let drags = drag_areas(p, &users, ephemeris, frame, span)?;
         let radiations = radiation_areas(p, &users, ephemeris, frame, span)?;
-        let (lists, profile_terms) =
-            build(p, users.len(), ephemeris, mu, frame, span, (&drags, &radiations, &air))?;
+        let (lists, profile_terms) = build(p, users.len(), ephemeris, mu, frame, span, &air)?;
         for ((j, &(n, _)), list) in users.iter().enumerate().zip(lists) {
             area[n] = (drags.get(j).copied(), radiations.get(j).copied());
             forces[n] = list;

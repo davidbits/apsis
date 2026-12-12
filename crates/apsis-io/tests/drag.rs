@@ -99,14 +99,14 @@ fn drags(s: &Scenario) -> Vec<Option<DragArea>> {
     s.plan.world.config().iter().map(|c| c.drag).collect()
 }
 
-/// `plan` run with `PointMass` and a `Drag` of each of `areas` (Cd 2.2) per spacecraft, built by hand.
-fn by_hand(plan: &Plan, areas: &[f64]) -> Vec<WorldState> {
+/// `plan` run with `PointMass` and a `Drag` per spacecraft, built by hand.
+fn by_hand(plan: &Plan) -> Vec<WorldState> {
     let e = ephemeris();
-    let craft = |&area| -> Vec<Box<dyn ForceModel>> {
-        let drag = Drag::new(Arc::new(Exponential), e.clone(), DragArea { coefficient: 2.2, area });
+    let craft = |_| -> Vec<Box<dyn ForceModel>> {
+        let drag = Drag::new(Arc::new(Exponential), e.clone());
         vec![Box::new(PointMass { mu: e.gm(399).expect("gm") }), Box::new(drag)]
     };
-    let forces: Vec<_> = areas.iter().map(craft).collect();
+    let forces: Vec<_> = (0..plan.world.config().len()).map(craft).collect();
     samples(plan, &forces)
 }
 
@@ -295,7 +295,7 @@ fn two_spacecraft_differing_in_area_run_as_the_hand_built_forces_and_the_larger_
     let s = ok(&text(&forces, &[craft("small", &keys(2.0)), craft("large", &keys(20.0))]));
     let run = samples(&s.plan, &s.forces);
     assert!(run.len() >= 36, "{} samples", run.len());
-    assert_eq!(run, by_hand(&s.plan, &[2.0, 20.0]));
+    assert_eq!(run, by_hand(&s.plan));
     // At 300 km rho is about 2e-11 kg/m^3 (Vallado Table 8-4): over 4 revolutions the semi-major axis falls by
     // about 0.15 km (2 m^2) and 1.5 km (20 m^2), so the radii differ by over 500 m and the spacecraft by more than that.
     let [small, large] = run.last().unwrap().spacecraft[..] else { panic!("two spacecraft") };
@@ -310,7 +310,7 @@ fn drag_across_a_finite_burn_uses_the_falling_mass_and_equals_the_hand_built_run
         ok(&text(&format!("[\"point_mass\", {DRAG}]"), &[craft("a", &format!("{KEYS}\n{BURN}"))]));
     let run = samples(&s.plan, &s.forces);
     assert!(run.len() >= 36, "{} samples", run.len());
-    assert_eq!(run, by_hand(&s.plan, &[10.0]));
+    assert_eq!(run, by_hand(&s.plan));
     // 200 N at isp 300 s burns 200 / (9.80665 * 300) * 600 = 40.8 kg of the 100 kg.
     let propellant = run.last().unwrap().spacecraft[0].propellant_mass;
     assert!((59.0..60.0).contains(&propellant), "{propellant}");
@@ -322,13 +322,12 @@ fn drag_keeps_its_place_in_the_force_list_of_the_run() {
     let forces = format!("[{DRAG}, {{ third_body = 301 }}, \"point_mass\"]");
     let s = ok(&text(&forces, &[craft("a", KEYS)]));
     let e = ephemeris();
-    let area = DragArea { coefficient: 2.2, area: 10.0 };
     let by_order = |drag_at: usize| {
         let mut list: Vec<Box<dyn ForceModel>> = vec![
             Box::new(ThirdBody::new(e.clone(), 301).expect("moon")),
             Box::new(PointMass { mu: e.gm(399).expect("gm") }),
         ];
-        list.insert(drag_at, Box::new(Drag::new(Arc::new(Exponential), e.clone(), area)));
+        list.insert(drag_at, Box::new(Drag::new(Arc::new(Exponential), e.clone())));
         samples(&s.plan, &[list])
     };
     let run = samples(&s.plan, &s.forces);

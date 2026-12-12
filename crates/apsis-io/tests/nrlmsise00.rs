@@ -3,10 +3,10 @@
 //!
 //! Tests that read datasets are `#[ignore]`d: the gate runs them when every dataset is cached.
 
-use apsis_core::atmosphere::{Activity, Drag, DragArea, Nrlmsise00, Weather};
+use apsis_core::atmosphere::{Activity, Drag, Nrlmsise00, Weather};
 use apsis_core::ephemeris::Ephemeris;
-use apsis_core::force::{ForceModel, PointMass};
-use apsis_core::propagator::{PropagationError, Propagator};
+use apsis_core::force::{ForceModel, PointMass, Segment};
+use apsis_core::propagator::{Checkpoint, PropagationError, Propagator};
 use apsis_core::space_weather::SpaceWeather;
 use apsis_io::dataset::{locate, manifest};
 use apsis_io::scenario::{AtmosphereModel, ForceTerm, Format, Scenario, ScenarioError, parse};
@@ -20,7 +20,6 @@ const CONSTANT_DRAG: &str =
     "{ drag = { model = \"nrlmsise00\", f107 = 180.0, f107_average = 140.0, ap = 27.0 } }";
 const RECORD_DRAG: &str = "{ drag = { model = \"nrlmsise00\" } }";
 const EXPONENTIAL: &str = "{ drag = { model = \"exponential\" } }";
-const AREA: DragArea = DragArea { coefficient: 2.2, area: 10.0 };
 const INTEGRATOR: &str = "dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1_000_000 }";
 const NEEDS: [&str; 3] = [
     "needs f107: give f107, f107_average and ap, or none",
@@ -76,7 +75,7 @@ fn record() -> Arc<SpaceWeather> {
 /// The scenario's plan run with `PointMass` and `Drag` of `weather`, built by hand, and the scenario's own run.
 fn both(s: &Scenario, weather: Weather) -> (Vec<WorldState>, Vec<WorldState>) {
     let e = ephemeris();
-    let drag = Drag::new(Arc::new(Nrlmsise00::new(weather)), e.clone(), AREA);
+    let drag = Drag::new(Arc::new(Nrlmsise00::new(weather)), e.clone());
     let by_hand: Vec<Vec<Box<dyn ForceModel>>> =
         vec![vec![Box::new(PointMass { mu: e.gm(399).expect("gm") }), Box::new(drag)]];
     (samples(&s.plan, &by_hand), samples(&s.plan, &s.forces))
@@ -256,7 +255,11 @@ fn accepted_steps(s: &Scenario) -> Result<usize, PropagationError> {
     let orbit = s.plan.world.state().spacecraft[0].orbit;
     let c = &s.plan.world.config()[0];
     let dt = (s.plan.end - orbit.epoch).to_seconds();
-    let mut p = Propagator::new(&orbit, c.dry_mass, None, &s.forces[0], &c.integrator, dt)?;
+    let (epoch, frame, mass) = (orbit.epoch, orbit.frame, c.dry_mass);
+    let segment =
+        Segment { epoch, frame, mass, thrust: None, drag: c.drag, radiation: c.radiation };
+    let at = Checkpoint { t: 0.0, y: orbit.to_vector(), h: 0.0 };
+    let mut p = Propagator::restore(segment, &s.forces[0], &c.integrator, dt, at)?;
     let mut accepted = 1;
     while !p.step()? {
         accepted += 1;

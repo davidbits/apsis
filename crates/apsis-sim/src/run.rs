@@ -8,13 +8,14 @@
 //! current steps whenever one of them steps (ADR 0033).
 
 use crate::schedule::{Event, Schedule};
-use crate::world::{SpacecraftId, World, WorldState};
+use crate::world::{SpacecraftConfig, SpacecraftId, World, WorldState};
 use apsis_core::force::{ForceModel, Segment};
 use apsis_core::maneuver::{ManeuverError, Thrust};
 use apsis_core::propagator::{Checkpoint, EventFunction, PropagationError, Propagator, roots};
 use apsis_core::state::CartesianState;
 use hifitime::{Duration, Epoch};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Everything that fixes a run's trajectories; the same plan is given to `Run::new` and `Run::resume`.
 #[derive(Clone, Debug, Serialize)]
@@ -178,7 +179,7 @@ fn segment_at(
     events: &[Event],
     end: Epoch,
     s: &CartesianState,
-    dry_mass: f64,
+    craft: &SpacecraftConfig,
     propellant: f64,
     burn: Option<(Thrust, Epoch)>,
     next_event: usize,
@@ -188,8 +189,10 @@ fn segment_at(
         segment: Segment {
             epoch: s.epoch,
             frame: s.frame,
-            mass: dry_mass + propellant,
+            mass: craft.dry_mass + propellant,
             thrust: burn.map(|b| b.0),
+            drag: craft.drag,
+            radiation: craft.radiation,
         },
         segment_end: events.get(next_event).map_or(end, Event::epoch).min(burn_stop.unwrap_or(end)),
         step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 },
@@ -222,17 +225,22 @@ impl Track<'_> {
         &mut self,
         plan: &Plan,
         epoch: Epoch,
-        dry_mass: f64,
+        craft: &SpacecraftConfig,
         propellant: &mut f64,
     ) -> Result<CartesianState, RunError> {
-        while self.step_before(plan, epoch, dry_mass)? {}
+        while self.step_before(plan, epoch, craft)? {}
         *propellant = self.propellant_at(epoch);
         self.in_segment(epoch)
     }
 
     /// Takes the step [`Track::state_at`] at `epoch` takes next, after crossing the boundaries before it;
     /// `false` if it takes none, the boundaries at `epoch` crossed.
-    fn step_before(&mut self, plan: &Plan, epoch: Epoch, dry_mass: f64) -> Result<bool, RunError> {
+    fn step_before(
+        &mut self,
+        plan: &Plan,
+        epoch: Epoch,
+        craft: &SpacecraftConfig,
+    ) -> Result<bool, RunError> {
         loop {
             let t = (epoch.min(self.at.segment_end) - self.at.segment.epoch).to_seconds();
             if self.propagator.checkpoint().t < t {
@@ -261,8 +269,7 @@ impl Track<'_> {
                 }
                 self.at.next_event += 1;
             }
-            self.at =
-                segment_at(&self.events, plan.end, &s, dry_mass, left, burn, self.at.next_event);
+            self.at = segment_at(&self.events, plan.end, &s, craft, left, burn, self.at.next_event);
             self.propagator = restore((plan, self.id), self.forces, &self.at)?;
         }
     }
@@ -399,8 +406,8 @@ impl<'a> Run<'a> {
                 }
                 let at = tracked.as_ref().map_or_else(
                     || {
-                        let (dry, p) = (config[i].dry_mass, orbits[i].propellant_mass);
-                        segment_at(&events, plan.end, &orbits[i].orbit, dry, p, None, 0)
+                        let p = orbits[i].propellant_mass;
+                        segment_at(&events, plan.end, &orbits[i].orbit, &config[i], p, None, 0)
                     },
                     |t| t[i],
                 );
@@ -482,10 +489,11 @@ impl<'a> Run<'a> {
         if !self.pairs.is_empty() {
             self.interleave(epoch)?;
         }
+        let config = Arc::clone(self.world.config());
         for (id, track) in (0..).map(SpacecraftId).zip(&mut self.tracks) {
-            let dry_mass = self.world.config()[id.0 as usize].dry_mass;
             if let Some(s) = self.world.spacecraft_mut(id) {
-                s.orbit = track.state_at(&self.plan, epoch, dry_mass, &mut s.propellant_mass)?;
+                let craft = &config[id.0 as usize];
+                s.orbit = track.state_at(&self.plan, epoch, craft, &mut s.propellant_mass)?;
             }
         }
         Ok(())
@@ -501,7 +509,7 @@ impl<'a> Run<'a> {
                     .then(|| (i, (seg - self.start).to_seconds() + end))
             });
             let Some((i, _)) = due.min_by(|a, b| a.1.total_cmp(&b.1)) else { return Ok(()) };
-            self.tracks[i].step_before(&self.plan, epoch, self.world.config()[i].dry_mass)?;
+            self.tracks[i].step_before(&self.plan, epoch, &self.world.config()[i])?;
             let id = self.tracks[i].id;
             for (k, pair) in self.pairs.iter().enumerate().filter(|p| p.1.pair.contains(&id)) {
                 self.paired.extend(search(&mut self.tracks, pair)?.into_iter().map(|e| (k, e)));
