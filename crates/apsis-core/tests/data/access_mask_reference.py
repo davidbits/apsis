@@ -8,6 +8,8 @@ topocentric frame with X north, Y west, Z up), but from 2025-06-01T12:00:00 UTC,
 35 deg point (four crossings). The mask is linear in azimuth and wraps at 360 deg: numpy.interp(period=360). The
 azimuth is atan2(-y, x) of the position in that frame. g = elevation - mask(azimuth) > 0 by gfuds, gfstol 1e-9 s, 5 s
 step, over 24 h; a 1 s scan of the sign changes must count the same crossings.
+ADR 0043: the orbit is Earth-centred, so it advances in TT: the SPK's states are the two-body motion over the TT seconds
+elapsed (tt_elapsed, as access_reference.py), at each ET.
 """
 import glob, hashlib, math, os, sys
 import numpy as np
@@ -29,6 +31,17 @@ INIT = [5896957.499957076, 3404609.9999999995, 0.0, -2388.063276978523, 4136.246
 NID = 399901
 
 
+def tt_elapsed(dt):
+    """TT seconds in `dt` ET seconds after et0: ET - TT = K sin(M + EB sin M) of the LSK, as SPICE's two-term model."""
+    k, eb, (m0, m1) = sp.gdpool("DELTET/K", 0, 1)[0], sp.gdpool("DELTET/EB", 0, 1)[0], sp.gdpool("DELTET/M", 0, 2)
+
+    def et_minus_tt(et):
+        m = m0 + m1 * et
+        return k * math.sin(m + eb * math.sin(m))
+
+    return dt - (et_minus_tt(et0 + dt) - et_minus_tt(et0))
+
+
 def sha(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
 
@@ -45,7 +58,7 @@ if os.path.exists(spk):
     os.remove(spk)
 h = sp.spkopn(spk, "T-0132", 0)
 sp.spkw05(h, -999, 399, "J2000", epochs[0], epochs[-1], "leo", mu, len(epochs),
-          [sp.prop2b(mu, init, e - et0) for e in epochs], epochs)
+          [sp.prop2b(mu, init, tt_elapsed(e - et0)) for e in epochs], epochs)
 stn = sp.georec(math.radians(LON), math.radians(LAT), H / 1e3, A / 1e3, F)
 sp.spkw08(h, NID, 399, "ITRF93", epochs[0], epochs[-1], "stn", 1, 2, [list(stn) + [0, 0, 0]] * 2,
           epochs[0], epochs[-1] - epochs[0])

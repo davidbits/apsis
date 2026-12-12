@@ -9,6 +9,8 @@ m and m/s, GM of gm_de440) as an SPK type 5 of exact prop2b states 10 s apart, s
 SPK are one orbit. Each station is a point on ITRF93 (SPK type 8) with a topocentric frame on it (-lon, -(90 - lat),
 180 degrees about 3, 2, 3: z is the ellipsoid normal). Elevation: asin(z / |rho|) of spkpos, no aberration.
 Passes: gfposc LATITUDE > mask in that frame, no aberration, gfstol 1e-9 s, over 24 h from ET0 (ADR 0026).
+ADR 0043: the orbit is Earth-centred, so it advances in TT: the SPK's states are the two-body motion over the TT seconds
+elapsed (tt_elapsed), at each ET.
 """
 import glob, hashlib, math, os, sys
 import numpy as np
@@ -44,6 +46,17 @@ def write(name, what, columns, rows):
         f.writelines(",".join(repr(float(x)) for x in r) + "\n" for r in rows)
 
 
+def tt_elapsed(dt):
+    """TT seconds in `dt` ET seconds after ET0: ET - TT = K sin(M + EB sin M) of the LSK, as SPICE's two-term model."""
+    k, eb, (m0, m1) = sp.gdpool("DELTET/K", 0, 1)[0], sp.gdpool("DELTET/EB", 0, 1)[0], sp.gdpool("DELTET/M", 0, 2)
+
+    def et_minus_tt(et):
+        m = m0 + m1 * et
+        return k * math.sin(m + eb * math.sin(m))
+
+    return dt - (et_minus_tt(ET0 + dt) - et_minus_tt(ET0))
+
+
 def geodetic_rows():
     pole, geo = math.pi / 2, 3.5786e7
     points = [(pole, 0.3, 0.0), (-pole, -2.5, 4e5), (pole, 3.0, geo), (-pole, 0.0, -400.0)]
@@ -65,7 +78,7 @@ def build_kernels():
               if l.split("=")[0].strip() == "BODY399_GM")  # km^3/s^2
     init = np.array(INIT) / 1e3
     epochs = [ET0 - 600 + STEP * k for k in range(int((SPAN + 1200) / STEP) + 1)]
-    states = [sp.prop2b(mu, init, e - ET0) for e in epochs]
+    states = [sp.prop2b(mu, init, tt_elapsed(e - ET0)) for e in epochs]
     spk = os.path.join(WORK, "access.bsp")
     if os.path.exists(spk):
         os.remove(spk)
@@ -97,7 +110,7 @@ NAIF_BODY_CODE += {nid}
     sp.furnsh(fk)
     sp.gfstol(1e-9)
     # The SPK against the exact two-body state, in J2000: its interpolation error, m.
-    worst = max(np.linalg.norm(sp.spkpos("-999", ET0 + dt, "J2000", "NONE", "399")[0] - sp.prop2b(mu, init, dt)[:3])
+    worst = max(np.linalg.norm(sp.spkpos("-999", ET0 + dt, "J2000", "NONE", "399")[0] - sp.prop2b(mu, init, tt_elapsed(dt))[:3])
                 for dt in np.linspace(0.0, SPAN, 97) + 17.3) * 1e3
     print("SPK against prop2b, worst position difference m:", worst)
 

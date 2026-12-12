@@ -79,9 +79,11 @@ fn leo(et: f64) -> CartesianState {
     }
 }
 
-/// The reference orbit `dt` s after `ET0`, from the Earth's centre in J2000 axes.
+/// The reference orbit at `dt` ET s after `ET0`, from the Earth's centre in J2000 axes: it advances in TT (ADR 0043).
 fn orbit(e: &Ephemeris, dt: f64) -> CartesianState {
-    kepler::propagate(&leo(ET0), e.gm(399).expect("GM"), dt)
+    let (start, end) = (epoch(ET0), epoch(ET0 + dt));
+    let tt = (end.to_tt_duration() - start.to_tt_duration()).to_seconds();
+    CartesianState { epoch: end, ..kepler::propagate(&leo(ET0), e.gm(399).expect("GM"), tt) }
 }
 
 /// `(dt, elevation)` of each elevation fixture row of the station with NAIF id `id`.
