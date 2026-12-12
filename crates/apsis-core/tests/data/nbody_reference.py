@@ -3,6 +3,9 @@
 Run: python nbody_reference.py   (spiceypy 8.4.0 = CSPICE N0067, mpmath, numpy; writes nbody_force.csv,
 nbody_earth.csv, nbody_sun.csv next to this file). Kernels from the pinned dataset cache (ADR 0007).
 Bodies come from spkezr(J2000, NONE) in double precision, km times 1e3; GM from the text of gm_de440.tpc.
+ADR 0043: an Earth-centred orbit advances in TT, so nbody_earth.csv integrates the state's whole derivative times
+dTT/dET = 1 - dE/dET of ET - TT = K sin E, E = M + EB sin M, M = M0 + M1 ET (naif0012.tls DELTET/K, EB, M), in 50 digits, at
+the ET of each stage; the rows' t stay ET seconds. The Sun-centred nbody_sun.csv is unchanged, bit for bit.
 """
 import glob, hashlib, os, sys
 import mpmath as mp
@@ -13,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.expanduser("~/.cache/apsis/")
 SPK = glob.glob(CACHE + "c1c7feeab882*/de440s.bsp")[0]
 TPC = glob.glob(CACHE + "924ddf4fb9ea*/gm_de440.tpc")[0]
+LSK = glob.glob(CACHE + "678e32bdb5a7*/naif0012.tls")[0]
 sp.furnsh(SPK)
 mp.mp.dps = 50
 LD = np.longdouble
@@ -35,6 +39,25 @@ def gm(body):
         if line.split("=")[0].strip() == f"BODY{body}_GM":
             return mp.mpf(line.split("(")[1].split(")")[0].strip().replace("D", "E")) * 10**9
     raise KeyError(body)
+
+
+def deltet(key):
+    """The numbers of `DELTET/key = x` or `( x y )` in the LSK (mpf), Fortran exponents read."""
+    for line in open(LSK):
+        if line.split("=")[0].strip() == f"DELTET/{key}":
+            return [mp.mpf(x.replace("D", "e")) for x in line.split("=")[1].strip("() \n").split()]
+    raise KeyError(key)
+
+
+(K,), (EB,), (M0, M1) = deltet("K"), deltet("EB"), deltet("M")
+
+
+def tt_rate(centre, et):
+    """dTT/dET of an Earth-centred segment at ET `et` (ADR 0043), else 1, as an extended-precision float."""
+    if centre != 399:
+        return LD(1)
+    m = M0 + M1 * mp.mpf(float(et))
+    return LD(str(1 - K * M1 * mp.cos(m + EB * mp.sin(m)) * (1 + EB * mp.cos(m))))
 
 
 def pos(body, centre, et):
@@ -113,10 +136,11 @@ def propagate(y0, mu0, mub, centre, et0, h, nsteps, every):
         t = LD(n) * h
         k = np.array([y[3:]] * 4)
         kv = np.array([acc(y[:3], float(et0 + t))] * 4)
+        rate = np.array([tt_rate(centre, float(et0 + t + C[i] * h)) for i in range(4)])[:, None]
         for _ in range(60):
             rs = y[:3] + h * (A @ k)
-            k_new = y[3:] + h * (A @ kv)
-            kv_new = np.array([acc(rs[i], float(et0 + t + C[i] * h)) for i in range(4)])
+            k_new = rate * (y[3:] + h * (A @ kv))
+            kv_new = rate * np.array([acc(rs[i], float(et0 + t + C[i] * h)) for i in range(4)])
             done = max(np.abs(k_new - k).max(), np.abs(kv_new - kv).max() * h) <= 2e-19 * np.abs(y).max()
             k, kv = k_new, kv_new
             if done:
@@ -135,7 +159,7 @@ def trajectory(name, what, y0, centre, bodies, et0, span, sample, h):
     err = [float(np.abs(runs[0][:, :3] - runs[1][:, :3]).max()), float(np.abs(runs[0][:, 3:] - runs[1][:, 3:]).max())]
     print(f"{name}: step {h} s vs {h / 2} s, max difference {err[0]:.3e} m, {err[1]:.3e} m/s", file=sys.stderr)
     out = header(f"{what}. Frame centre {centre} J2000, ET {et0}; rows t (s from ET), x y z (m), vx vy vz (m/s), "
-                 f"Gauss-Legendre 4 stages order 8 in 80-bit extended precision, step {h / 2} s; step {h} s differs by "
+                 f"Gauss-Legendre 4 stages order 8 in 80-bit extended precision{', advancing in TT (ADR 0043), naif0012.tls sha256 ' + sha(LSK) if centre == 399 else ''}, step {h / 2} s; step {h} s differs by "
                  f"at most {err[0]:.1e} m and {err[1]:.1e} m/s over the rows.")
     out += "t,x,y,z,vx,vy,vz\n"
     for i, row in enumerate(runs[1]):
