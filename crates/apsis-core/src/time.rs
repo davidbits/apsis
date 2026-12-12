@@ -91,7 +91,7 @@ pub fn utc_day(epoch: Epoch) -> (i64, i32, f64) {
     (today, (today - mjd(1, 1)) as i32 + 1, seconds + f64::from(u8::from(leap)))
 }
 
-/// dTT/dET at `et` s past J2000 ET: hifitime's ET - TT derivative, within 3.5e-10 of 1 (ADR 0043).
+/// dTT/dET at `et` s past J2000 ET: 1 minus the derivative of hifitime's ET - TT, within 3.5e-10 of 1 (ADR 0043).
 #[must_use]
 pub fn tt_rate(et: f64) -> f64 {
     let m = NAIF_M0 + NAIF_M1 * et;

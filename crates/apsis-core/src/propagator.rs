@@ -14,6 +14,7 @@
 use crate::force::{ForceModel, Segment, difference};
 use crate::maneuver::{Axes, Thrust, rtn_columns};
 use crate::state::CartesianState;
+use crate::time::tt_rate;
 use PropagationError as E;
 use differential_equations::interpolate::Interpolation;
 use differential_equations::methods::{ExplicitRungeKutta as Erk, Ordinary};
@@ -133,6 +134,18 @@ struct Rhs<'a> {
     segment: Segment,
 }
 
+impl Rhs<'_> {
+    /// dTT/dET at `t` s past the segment epoch for an Earth-centred segment, which advances in TT; 1 for
+    /// any other centre, which advances in ET (ADR 0043).
+    fn rate(&self, t: f64) -> f64 {
+        if self.segment.frame.centre == 399 {
+            tt_rate(self.segment.epoch.to_et_seconds() + t)
+        } else {
+            1.0
+        }
+    }
+}
+
 /// The segment's thrust as a force, so [`difference`] takes its partials.
 struct Engine;
 
@@ -163,6 +176,7 @@ impl ODE<f64, Vector6<f64>> for Rhs<'_> {
         }
         dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
         dydt.fixed_rows_mut::<3>(3).copy_from(&a);
+        *dydt *= self.rate(t);
     }
 }
 
@@ -179,6 +193,7 @@ impl ODE<f64, Variational> for Rhs<'_> {
         }
         dxdt.phi.fixed_rows_mut::<3>(0).copy_from(&x.phi.fixed_rows::<3>(3));
         dxdt.phi.fixed_rows_mut::<3>(3).copy_from(&(jac * x.phi));
+        dxdt.phi *= self.rate(t);
     }
 }
 
@@ -751,8 +766,10 @@ mod tests {
             let mut p = Propagator::restore(segment, &[], &i, dt, at).unwrap();
             assert!(p.step().unwrap());
             assert_eq!(p.checkpoint().t, dt);
-            // Free motion is linear, so RK4 is exact up to rounding.
-            let want = at.y + Vector6::new(0.0, 7.5e3, 0.0, 0.0, 0.0, 0.0) * (dt - t0);
+            // Free motion is linear in TT elapsed, so RK4 is exact up to rounding. dTT/dET moves by under 2e-17 over
+            // the step, so TT elapsed is (dt - t0) times it; hifitime's TT, rounded to 1 ns, is good to 2e-10 here.
+            let tt = (dt - t0) * tt_rate(t0);
+            let want = at.y + Vector6::new(0.0, 7.5e3, 0.0, 0.0, 0.0, 0.0) * tt;
             assert_relative_eq!(p.interpolate(dt).unwrap(), want, max_relative = 1e-15);
             assert_relative_eq!(p.checkpoint().y, want, max_relative = 1e-15);
         }
@@ -883,8 +900,8 @@ mod tests {
         let mut p = Propagator::restore(segment, &f, &i, 0.5, at).unwrap();
         assert!(p.step().unwrap());
         let (_, c) = Propagator::restore(segment, &f, &i, 10.0, at).unwrap().carry(1.0).unwrap();
-        // Phi' at Phi = I is [[0, I], [G, 0]], G = mu / r^3 diag(2, -1, -1) for r along x.
-        let (d, mut want) = (c.t - at.t, Matrix6::identity());
+        // Phi' at Phi = I is dTT/dET [[0, I], [G, 0]], G = mu / r^3 diag(2, -1, -1) for r along x; ET is t.
+        let (d, mut want) = ((c.t - at.t) * tt_rate(at.t), Matrix6::identity());
         want.fixed_view_mut::<3, 3>(0, 3).fill_diagonal(d);
         let g = Vector3::new(2.0, -1.0, -1.0) * (mu / 7e6_f64.powi(3) * d);
         want.fixed_view_mut::<3, 3>(3, 0).set_diagonal(&g);
