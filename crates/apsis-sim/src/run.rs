@@ -7,7 +7,7 @@
 //! interleaved, the one whose step ends earliest first, and each pair is searched on the overlap of its two
 //! current steps whenever one of them steps (ADR 0033).
 
-use crate::branch::{Branch, Origin, Provenance};
+use crate::branch::{Branch, BranchError, Origin, Provenance};
 use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftConfig, SpacecraftId, World, WorldState};
 use apsis_core::force::{ForceModel, Segment};
@@ -17,7 +17,10 @@ use apsis_core::state::CartesianState;
 use hifitime::{Duration, Epoch};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
 
 /// Everything that fixes a run's trajectories; the same plan is given to `Run::new` and `Run::resume`.
 #[derive(Clone, Debug, Serialize)]
@@ -78,6 +81,12 @@ pub enum RunError {
     /// An event could not be applied.
     #[error(transparent)]
     Maneuver(#[from] ManeuverError),
+    /// The flag of [`Run::cancel_on`] was set.
+    #[error("cancelled")]
+    Cancelled,
+    /// A branch of [`crate::branch::predict`] could not be built.
+    #[error(transparent)]
+    Branch(#[from] BranchError),
 }
 
 /// A state-event detector: it observes a spacecraft's trajectory and never changes it.
@@ -132,6 +141,7 @@ pub struct Run<'a> {
     digest: [u8; 32],
     /// Located pair events not yet delivered, with their pair's place, by epoch and then that place.
     paired: Vec<(usize, StateEvent)>,
+    cancel: Option<&'a AtomicBool>,
 }
 
 /// Sample `k`'s epoch.
@@ -458,6 +468,7 @@ impl<'a> Run<'a> {
             pairs,
             digest,
             paired: vec![],
+            cancel: None,
         })
     }
 
@@ -466,6 +477,9 @@ impl<'a> Run<'a> {
     /// Each call also delivers the state events after the previous call's epoch and at or before its own
     /// (the plan's end for the first call that returns `None`), to read with [`Run::events`].
     pub fn next_sample(&mut self) -> Result<Option<&WorldState>, RunError> {
+        if self.cancel.is_some_and(|f| f.load(Relaxed)) {
+            return Err(RunError::Cancelled);
+        }
         self.events.clear();
         if self.done {
             return Ok(None);
@@ -484,6 +498,11 @@ impl<'a> Run<'a> {
         self.events.sort_by_key(|e| e.state.epoch);
         (self.next_sample, self.delivered, self.done) = (self.next_sample + 1, Some(point), past);
         Ok((!past).then(|| self.world.state()))
+    }
+
+    /// Makes [`Run::next_sample`] return [`RunError::Cancelled`] once `flag` is set; a sample in progress finishes.
+    pub fn cancel_on(&mut self, flag: &'a AtomicBool) {
+        self.cancel = Some(flag);
     }
 
     /// The state events the last [`Run::next_sample`] call delivered, by epoch; at one epoch the detectors'

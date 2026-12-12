@@ -6,6 +6,10 @@ use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World};
 use apsis_core::force::ForceModel;
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::Vector6;
+use std::num::NonZeroUsize;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::thread;
 
 /// What a run was at a fork.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -184,4 +188,47 @@ impl<'a> Branch<'a> {
     pub fn start(self) -> Result<Run<'a>, RunError> {
         Run::resume(self.plan, self.forces, self.detectors, self.pairs, self.at)
     }
+}
+
+/// Runs branches `0..n` on `min(threads, n)` scoped threads: `branch(k)` is built, started and drained by `drain`
+/// on one worker, and slot k of the result holds k's outcome, the same for any `threads` (ADR 0038). Once `cancel`
+/// is set, branches not yet taken and runs between samples are [`RunError::Cancelled`]. A panic stops the handout
+/// and is re-raised here.
+pub fn predict<'a, T: Send>(
+    threads: NonZeroUsize,
+    n: usize,
+    cancel: &'a AtomicBool,
+    branch: impl Fn(usize) -> Result<Branch<'a>, BranchError> + Sync,
+    drain: impl Fn(usize, Run<'a>) -> Result<T, RunError> + Sync,
+) -> Vec<Result<T, RunError>> {
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut done = vec![];
+        loop {
+            let k = next.fetch_add(1, Relaxed);
+            if k >= n || cancel.load(Relaxed) {
+                break done;
+            }
+            let work = || {
+                let mut run = branch(k)?.start()?;
+                run.cancel_on(cancel);
+                drain(k, run)
+            };
+            let r = catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|p| {
+                next.store(n, Relaxed);
+                resume_unwind(p)
+            });
+            done.push((k, r));
+        }
+    };
+    let mut out: Vec<_> = (0..n).map(|_| Err(RunError::Cancelled)).collect();
+    thread::scope(|s| {
+        let workers: Vec<_> = (0..threads.get().min(n)).map(|_| s.spawn(worker)).collect();
+        for (k, r) in
+            workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|p| resume_unwind(p)))
+        {
+            out[k] = r;
+        }
+    });
+    out
 }
