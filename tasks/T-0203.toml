@@ -6,7 +6,7 @@ owns = [
   "crates/apsis-io/tests/campaign.rs",
   "crates/apsis-io/Cargo.toml",
 ]
-max_lines = 240
+max_lines = 300
 goal = """
 Build `apsis_io::campaign::write_csv` of ADR 0039 (`docs/adr/0039-monte-carlo-campaigns.md`: read all
 of it; the Record entry, the `write_csv` line of the Rust block and the two column comments at the end
