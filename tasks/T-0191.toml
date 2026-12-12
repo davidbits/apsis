@@ -1,0 +1,54 @@
+title = "Prediction branches: changes"
+agent = "implementer"
+owns = [
+  "crates/apsis-sim/src/branch.rs",
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/tests/branch.rs",
+  "crates/apsis-sim/tests/branch_changes.rs",
+]
+max_lines = 400
+goal = """
+Carry out task (3) of ADR 0035 (`docs/adr/0035-prediction-branches.md`: read all of it; the Bit for bit
+and Changes entries, the `impl Branch` lines with their comments, and the Tests sentence) and task T1
+of ADR 0039 (`docs/adr/0039-monte-carlo-campaigns.md`: `Branch::displace`, "amends ADR 0035: adds at t0,
+restarts and refuses as `configure`"). The fork is merged (`crates/apsis-sim/src/branch.rs`, `Run::fork`,
+`tests/branch.rs`): read them first. Add to `Branch`, exactly as the ADRs sign them: `schedule`, `cancel`,
+`configure`, `set_end`, `set_output`, `observe`, `displace`; `BranchError` already has its four variants.
+Rules, all from the ADRs: every change acts after the fork epoch t0, so events already applied keep
+their indices; `schedule` and `cancel` refuse `Outside` for an event not in (t0, end] and `cancel`
+`NoSuchEvent` for one the plan does not hold; each lowers `Provenance::until` to the earliest changed
+epoch; `set_end` refuses an end at or before t0 or before a scheduled event; `set_output` refuses a
+step that is not positive or a t0 off the new grid (`Output`); `configure` gives the branch its own
+config `Arc` with that spacecraft's entry replaced and its propellant set, restarts that track at t0,
+and refuses (`Spacecraft`) an unknown id, a spacecraft burning at t0, or a drag or radiation area
+added or dropped (changing its values is allowed); `displace` adds a 6-vector (m, m/s) to that
+spacecraft's state at t0, restarts its track there, and refuses as `configure` does; `observe` swaps
+the detector and pair slices; `start` refuses what `resume` refuses. If `run.rs` needs a change for a
+restarted track, make the least one and keep every existing test passing unchanged.
+
+Tests in a new `crates/apsis-sim/tests/branch_changes.rs` (the world and helpers of `tests/branch.rs`;
+move shared helpers only if both files then use them), bit for bit with `assert_eq!` on samples, state
+events and the final `World` unless a refusal is tested:
+1. `schedule` of a maneuver at four epochs: on a sample, off the output grid, inside the step that
+   holds t0, and during another spacecraft's burn: each equals the uninterrupted run of the plan with
+   that maneuver written in, from the fork's sample on. This must fail if `resume` does not recompute
+   `segment_end` (the mutant T-0187 left: say in the report that it is now caught).
+2. `schedule` of a finite burn, and `cancel` of a later maneuver and of a later burn: against the plan
+   written so.
+3. `set_end` earlier and later, `set_output` finer and coarser on a grid that holds t0: against the
+   plan written so.
+4. `configure` (a changed dry mass and drag coefficient, a changed propellant) and `displace`: against
+   `Run::new` on the world as it stands at t0 with that change, the other spacecraft bit-identical to
+   the unchanged branch.
+5. `observe` with other detectors: samples unchanged, events those of the new detectors.
+6. Every refusal named above, one assertion each, and `Provenance::until` and `current` after each
+   kind of change (current while the live run's fork epoch is before `until`, stale after).
+7. Changes compose: two changes in either order give the same run.
+"""
+accept = [
+  "the seven tests of tests/branch_changes.rs pass with assert_eq on whole samples, events and worlds",
+  "every existing test passes unchanged; snapshot VERSION stays 14",
+  "the segment_end recompute in resume is caught by a test (the mutant T-0187 reported)",
+  "cargo xtask mutants: no missed mutant in the added code, or each one named with the reason",
+  "cargo xtask verify passes on task/T-0191",
+]

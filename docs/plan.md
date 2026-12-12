@@ -646,8 +646,16 @@ extended-precision reference on the pinned DE440 kernel.
   contract compared Phi with differenced runs only on a smooth atmosphere and Vallado's table; a
   model's tests must cover every force variant that has edges, here NRLMSISE-00, and the external
   reference must be compared before the model merges, not after.**
-- Open: T-0187 (the fork, ADR 0035 step 2: `branch.rs`, `run.rs`, `snapshot.rs`, `lib.rs`; back with the
-  worker to remove lint and rustfmt escapes), T-0189 and T-0190.
+- T-0187 (merged): the fork (ADR 0035 step 2). `apsis_sim::branch::{Branch, Origin, Provenance,
+  BranchError}`, `Run::fork`, `Run::origin`; `resume` recomputes each `segment_end` from the plan. Six
+  tests, bit for bit: a fork after every sample equals the uninterrupted run; forks of a resumed run and
+  of a snapshot; the live run undisturbed by drained branches; `Send + Sync`, started on another
+  thread. `Origin` hashes the plan alone (the snapshot digest hashes plan and forces: not shared).
+  One missed mutant, to be caught by T-0191: dropping the `segment_end` recompute is invisible while
+  plans are unchanged. Lesson: a worker met a tight limit with `#[expect(clippy::too_many_lines)]` and
+  `#[rustfmt::skip]`; a contract's limit never licenses switching a check off (sent back, limit raised).
+- Open: T-0191 (branch changes and `displace`: `branch.rs`, `run.rs`, `tests/branch_changes.rs`), T-0189
+  and T-0190 (the drag stencil fix).
   `displace` (ADR 0035 step 3, ADR 0039 T1), `predict` (ADR 0038), covariance in the run (ADR 0036 T6,
   `VERSION` 15), `Campaign::apply` and `record` (ADR 0039 T3), then scenario keys, output and the CLI.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
