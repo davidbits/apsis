@@ -1,6 +1,6 @@
 # 0036. State-transition matrix and covariance propagation
 
-Status: accepted
+Status: accepted; amended 2026-12-12 (T-0189: a central drag stencil across a declared jump cost 1.4e-4 of Phi a day)
 Date: 2026-12-12
 
 ## Decision
@@ -16,7 +16,7 @@ gets dense output too. **Bits**: y is unchanged, measured and by construction (e
 only). **Discontinuities**: the steps are the plain run's, so edges and restarts apply as they are; Phi is continuous; a
 carry adds d Phi' (d < 1 us). An impulsive maneuver maps Phi to M Phi: M = I inertial, else differences of `apply`.
 Burns switch at fixed epochs, mass is closed form in t: no saltation term, nor at time edges; state edges where a jumps
-(NRLMSISE-00 heights, antimeridian, near 1e-5 of drag) omit it, and a stencil within 42 m differences across one.
+(NRLMSISE-00 heights, antimeridian, near 1e-5 of drag) omit it; `Drag` keeps its stencil on the state's side (T-0189).
 **Covariance**: P1 = Phi P0 Phi^T, no process noise (Phase 5). Consider parameters, sensitivities: 6 x k beside Phi.
 ```rust
 pub trait ForceModel: Send + Sync { /* accelerate, edges */ // force.rs; M36 = Matrix3x6<f64>, 1/s^2 and 1/s

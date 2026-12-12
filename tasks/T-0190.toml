@@ -1,0 +1,44 @@
+title = "Drag partials stay on the state's side of a density jump"
+agent = "numerics-engineer"
+tests = "T-0189"
+owns = ["crates/apsis-core/src/atmosphere.rs"]
+max_lines = 90
+goal = """
+Fix the drag partials of the state-transition matrix (ADR 0036 as amended,
+`docs/adr/0036-state-transition-matrix-and-covariance.md`; `docs/plan.md`, the T-0188 and T-0189
+entries). Found by T-0189: `Drag` uses `ForceModel::partials`' default, central differences of
+`accelerate` with a 42 m position stencil. NRLMSISE-00's density jumps at seven heights and the
+antimeridian (`Atmosphere::jumps`, ADR 0034), `Drag` declares them as edges and the propagator ends a
+step on each, so the last stage before every crossing and the first after it difference across the
+jump: about jump / (2 h) added to every position column of da/dr twice a revolution with one sign. On
+the drag arc (300 km, where the density steps by 2.8e-4) Phi is wrong by 1.4e-4 after a day, growing
+as t^2; with partials differenced from the side of the state it matches Orekit to 2.3e-7. T-0189's
+measuring scaffold, with a working one-sided scheme (second order, 42 m, five points), is at
+`/home/davidyoung/claude-scratch/claude-1000/s/277763191768/scratchpad/T-0189-measure.rs` (outside
+the repository: read it, do not copy it blindly).
+
+Build: `impl ForceModel for Drag` overrides `partials`. A position column whose central stencil would
+put a point across one of the force's own state edges (an edge value of another sign than at the
+state, or zero) is differenced one-sided, second order, from the state's side; every other column,
+and the velocity columns, keep the central difference and so their present bits (an `Exponential`
+drag, which declares no jumps, must give bit-identical partials to today's: `tests/partials.rs` pins
+that with `difference`). Decide and document in one comment the case of a state exactly on an edge
+(the propagator ends a step on the near side and restarts on the far side, ADR 0034: say which side
+the stencil takes and why that is the side the step integrates), and of a stencil that would cross
+two edges at once (heights 240 and 250 km are 10 km apart, so only the antimeridian can coincide with
+a height). Time edges (midnight, three-hourly) are not state edges: the stencil does not move in
+time. `accelerate` is untouched: no trajectory bit changes. The reference tests are
+`crates/apsis-io/tests/orekit_transition.rs` on the branch you are stacked on (T-0189) and the
+existing `crates/apsis-core/tests/{partials,transition}.rs`: do not edit them; a test you believe
+wrong goes in your report with the measured figure. Add unit tests in `atmosphere.rs` for what those
+cannot see from `apsis-io` (mutants in `apsis-core` are judged by `apsis-core`'s tests only): a state
+1 m below and 1 m above a height jump gives partials within 1e-6 of each other's smooth continuation
+and not the jump / (2 h) spike; a state far from every jump equals `difference` bit for bit.
+"""
+accept = [
+  "both tests of crates/apsis-io/tests/orekit_transition.rs pass unchanged: 1e-5 against Apsis's differenced runs, 1e-6 against Orekit",
+  "every existing test passes unchanged, the Exponential partials bit for bit",
+  "the report states the measured figures of both tests and the cost per partials call",
+  "cargo xtask mutants: no missed mutant in the added code, or each one named with the reason",
+  "cargo xtask verify passes on task/T-0190",
+]

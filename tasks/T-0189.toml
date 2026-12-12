@@ -43,10 +43,22 @@ cause. Do not edit anything under `src/`: if Apsis's Phi is wrong here, the fix 
 lead. Report: the figures of each step, the cause in one paragraph, and the smallest change that would
 remove it (for example a smaller drag stencil, analytic density gradient, or state edges at the jumps),
 with what it would cost.
+
+Amendment (lead, after your report): your diagnosis is accepted and Apsis will be fixed, so the tests
+must define the correct behaviour, not pin the defect. ADR 0036 is amended on `main`: `Drag` keeps its
+difference stencil on the state's side of a declared jump. Rebase onto `main`, then change the two
+bounds to what your jump-free scaffold measured, doubled or rounded up: (a) Apsis's Phi against its own
+differenced runs at 24 h: 1e-5 (measured 4.7e-6, the differencing noise); (b) against the Orekit
+fixture at all 13 rows: 1e-6 (measured 2.3e-7), which is ADR 0036's original figure. Rewrite the
+comments: they state the reference's trust (the fixture header) and that a central stencil across the
+300 km jump gives 1.4e-4 (so the test fails on such a model), not a measured defect. The tests fail on
+`main` until task T-0190 fixes `Drag::partials`; they are compiled against the stub
+`tasks/T-0190.stub/` (a copy of `atmosphere.rs`: no API changes). Keep the scaffold file where it is:
+T-0190 will read it.
 """
 accept = [
   "the report gives the figures of steps 1 to 3 as far as they were needed and names the cause",
-  "tests/orekit_transition.rs holds tests (a) and (b), each at twice its measured figure, with the figure and cause in a comment, and passes with the datasets",
+  "tests/orekit_transition.rs holds tests (a) at 1e-5 and (b) at 1e-6, each with the reference's trust in a comment",
   "nothing under src/ changed",
   "cargo xtask verify passes on task/T-0189",
 ]
