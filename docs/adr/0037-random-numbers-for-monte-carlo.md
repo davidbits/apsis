@@ -53,8 +53,8 @@ in two runs, on 1 and 8 threads (all 1000 branches), after other draws and in th
 static SSE2, `-C target-cpu=native`). 1e7 normals 246 ms, mostly `log`, `cos`: a 6-vector 0.15 us, a branch-day 0.77 ms.
 
 ## Rejected
-- `chacha20` 0.10.2 (`rand`'s `StdRng`): 0.10.0, 0.10.1 yanked; 0.10.2 fixed an SSE4.1 intrinsic in its SSE2 RNG path.
 - `rand_pcg` 0.10.3 `Pcg64`: streams by increment are correlated for equal states; no external test vector.
 - `rand_xoshiro` 0.8.2: branch k needs k `jump`s, or a hash of (s, k) that separates streams only by chance.
-- ChaCha8 or ChaCha12 (same crate): no RFC vector, for a saving the timing shows is negligible.
+- ChaCha20 from `chacha20` 0.10.2 (`rand`'s `StdRng`) instead: 0.10.0, 0.10.1 yanked, 0.10.2 fixes its SSE2 RNG.
+- ChaCha8 or ChaCha12 (same crate): no RFC 8439 test vector.
 - `rand_distr` 0.6.0 `StandardNormal`: its f64 Ziggurat calls std `f64::exp`, `f64::ln` (`normal.rs` 64, 81), host libm.
