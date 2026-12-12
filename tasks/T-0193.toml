@@ -1,7 +1,7 @@
 title = "Tests for campaign sampling and recording"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/campaign.rs"]
-max_lines = 300
+max_lines = 350
 goal = """
 Write the tests that define correct for `Campaign::apply` and `campaign::record` of ADR 0039
 (`docs/adr/0039-monte-carlo-campaigns.md`: read all of it; the Draws, Sampled, Events and Outputs
@@ -43,6 +43,11 @@ Tests, bit for bit with `assert_eq!` unless a tolerance is named:
    are per spacecraft the 6 end-state components and the propellant, then per `(spacecraft, detector
    id)` the first event's time in s after the run's first sample, NaN if none: equal to a hand drain
    of an identical run.
+Lead decisions after the first report: an event index out of range and a Start on a maneuver are
+`BranchError::NoSuchEvent`. Test 3 compares every sample and the final `World`, not the final state
+alone. Test 7 runs `record` on a branch forked mid-run as well as on a fresh run: its event times
+count from the branch's first sample, which is the fork epoch, and the test asserts the NaN of the
+detector that never fires explicitly.
 """
 accept = [
   "tests/campaign.rs holds the seven tests and compiles against the T-0194 stub",
