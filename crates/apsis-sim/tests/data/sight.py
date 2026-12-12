@@ -5,11 +5,14 @@ writes sight.csv and sight_states.csv next to this file, the SPK it builds into 
 (ADR 0007, 0023, 0033); sha256 below.
 
 States: the three spacecraft's initial states (sight_states.csv: Earth-centred J2000, m and m/s, circular orbits from
-the elements in SC) are propagated by exact two-body motion (prop2b, GM of gm_de440) to a state every 300 s from an
+the elements in SC) are propagated by exact two-body motion (prop2b, GM of gm_de440) to a state every 10 s from an
 hour before the start to an hour after the end, and those states are written as a type 5 SPK, which CSPICE evaluates
-by two-body propagation of them: the SPK equals the two-body motion to 1e-6 m (km round trip), asserted below. Apsis starts its
+by two-body propagation of them: the SPK equals the two-body motion to 2e-6 m (km round trip; 1.3e-6 of it the TT motion against the SPK's ET), asserted below. Apsis starts its
 spacecraft from the same initial states and integrates the same two-body motion, so the comparison tests event
 finding, not propagation (Apsis's own error is ADR 0026's 8.9e-6 m over 24 h).
+ADR 0043: the Earth-centred orbits advance in TT: every prop2b of this script is over the TT seconds elapsed since ET0
+(tt_elapsed: ET - TT = K sin(M + EB sin M), naif0012 DELTET/K, EB, M), the states and event times stay ET; the Moon-centred
+cases of tests/sight.rs have no data here.
 Events: CSPICE gfoclt "ANY", front EARTH ELLIPSOID in ITRF93 (BODY399_RADII of pck00011 each grown by the 100 km margin
 through pdpool), back the second spacecraft POINT, observer the first, no aberration correction, gfstol 1e-9 s, over
 24 h from 2025-03-20 00:00 TDB. The ends of an occultation window are the loss (start) and the acquisition (end) of
@@ -41,7 +44,7 @@ SC = {
     "geo": (-1003, 42164.1696, 0.0, 0.0, 60.0),
 }
 CASES = {"leo_polar": ("leo", "polar"), "leo_geo": ("leo", "geo")}
-SPACING = 300.0  # SPK state spacing, s
+SPACING = 10.0  # SPK state spacing, s: the TT motion is not the SPK's two-body in ET; 300 s leaves 2e-5 m (ADR 0043)
 
 
 def sha(path):
@@ -72,6 +75,17 @@ def initial(name, mu):
     return np.concatenate([r * x, np.sqrt(mu / r) * y])
 
 
+def tt_elapsed(dt):
+    """TT seconds in `dt` ET seconds after ET0, from the loaded LSK."""
+    k, eb, (m0, m1) = sp.gdpool("DELTET/K", 0, 1)[0], sp.gdpool("DELTET/EB", 0, 1)[0], sp.gdpool("DELTET/M", 0, 2)
+
+    def et_minus_tt(et):
+        m = m0 + m1 * et
+        return k * np.sin(m + eb * np.sin(m))
+
+    return dt - (et_minus_tt(ET0 + dt) - et_minus_tt(ET0))
+
+
 def main():
     for k in (LSK, PCK, BPC, SPK):
         sp.furnsh(k)
@@ -87,7 +101,7 @@ def main():
     h = sp.spkopn(spk, "sight reference", 0)
     ets = ET0 + np.arange(-3600.0, DAY + 3600.0 + 1, SPACING)
     for n, (naif, *_) in SC.items():
-        states = np.array([sp.prop2b(mu, init[n], et - ET0) for et in ets])
+        states = np.array([sp.prop2b(mu, init[n], tt_elapsed(et - ET0)) for et in ets])
         sp.spkw05(h, naif, 399, "J2000", ets[0], ets[-1], n, mu, len(ets), states, ets)
     sp.spkcls(h)
     sp.furnsh(spk)
@@ -95,13 +109,13 @@ def main():
     sp.gfstol(1e-9)
 
     def exact(n, t):
-        return sp.prop2b(mu, init[n], t - ET0)
+        return sp.prop2b(mu, init[n], tt_elapsed(t - ET0))
 
     for n, (naif, *_) in SC.items():
         err = max(np.linalg.norm(sp.spkezr(str(naif), t, "J2000", "NONE", "EARTH")[0] - exact(n, t))
                   for t in ET0 + np.linspace(17.3, DAY - 17.3, 2000))
         print(f"spk {n} max error {err * 1e3:.3e} m")
-        assert err * 1e3 < 1e-6
+        assert err * 1e3 < 2e-6
 
     def blocked(a, b, t):
         """Whether the segment of the two spacecraft meets the grown ellipsoid, by hand in scaled ITRF93 axes."""
