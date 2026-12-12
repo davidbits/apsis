@@ -4,6 +4,7 @@
 //! ```
 
 pub mod clock;
+pub mod random;
 pub mod run;
 pub mod schedule;
 pub mod snapshot;
