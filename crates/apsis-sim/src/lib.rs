@@ -3,6 +3,7 @@
 //! assert!(apsis_sim::schedule::Schedule::new(vec![]).events().is_empty());
 //! ```
 
+pub mod branch;
 pub mod campaign;
 pub mod clock;
 pub mod random;

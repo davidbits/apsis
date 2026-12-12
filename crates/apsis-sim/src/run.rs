@@ -7,6 +7,7 @@
 //! interleaved, the one whose step ends earliest first, and each pair is searched on the overlap of its two
 //! current steps whenever one of them steps (ADR 0033).
 
+use crate::branch::{Branch, Origin, Provenance};
 use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftConfig, SpacecraftId, World, WorldState};
 use apsis_core::force::{ForceModel, Segment};
@@ -15,6 +16,7 @@ use apsis_core::propagator::{Checkpoint, EventFunction, PropagationError, Propag
 use apsis_core::state::CartesianState;
 use hifitime::{Duration, Epoch};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 /// Everything that fixes a run's trajectories; the same plan is given to `Run::new` and `Run::resume`.
@@ -124,7 +126,10 @@ pub struct Run<'a> {
     delivered: Option<Epoch>,
     /// Whether a call has already returned `None`.
     done: bool,
+    forces: &'a [Vec<Box<dyn ForceModel>>],
+    detectors: &'a [Vec<Detector>],
     pairs: &'a [PairDetector],
+    digest: [u8; 32],
     /// Located pair events not yet delivered, with their pair's place, by epoch and then that place.
     paired: Vec<(usize, StateEvent)>,
 }
@@ -367,6 +372,7 @@ impl<'a> Run<'a> {
         Self::build(plan, forces, detectors, pairs, Some(at))
     }
 
+    #[expect(clippy::too_many_lines, reason = "one pass validates, then builds each track")]
     fn build(
         plan: Plan,
         forces: &'a [Vec<Box<dyn ForceModel>>],
@@ -431,7 +437,11 @@ impl<'a> Run<'a> {
         let done = delivered.is_some_and(|e| e > plan.end);
         let delivered = delivered.map(|e| e.min(plan.end));
         let (events, paired) = (vec![], vec![]);
-        Ok(Self { plan, start, world, tracks, next_sample, events, delivered, done, pairs, paired })
+        let digest =
+            Sha256::digest(postcard::to_allocvec(&plan).map_err(|_| RunError::InvalidPlan)?).into();
+        #[rustfmt::skip]
+        let run = Self { plan, start, world, tracks, next_sample, events, delivered, done, forces, detectors, pairs, digest, paired };
+        Ok(run)
     }
 
     /// The world state at the next sample epoch, events at it applied; `None` once past the plan's end.
@@ -475,6 +485,22 @@ impl<'a> Run<'a> {
             spacecraft: self.tracks.iter().map(|t| t.at).collect(),
             next_sample: self.next_sample,
         }
+    }
+
+    /// The plan's digest and the last sample's epoch, to test a branch's [`Provenance`] against.
+    #[must_use]
+    pub fn origin(&self) -> Origin {
+        Origin { plan: self.digest, fork: self.delivered }
+    }
+
+    /// A branch from the last sample delivered; `None` before the first and once [`Run::next_sample`] has returned
+    /// `None`. It borrows the slices this run was given, not the run.
+    #[must_use]
+    pub fn fork(&self) -> Option<Branch<'a>> {
+        let provenance = Provenance { origin: self.origin(), until: None };
+        #[rustfmt::skip]
+        let branch = Branch { plan: self.plan.clone(), at: self.checkpoint(), forces: self.forces, detectors: self.detectors, pairs: self.pairs, provenance };
+        (!self.done && self.delivered.is_some()).then_some(branch)
     }
 
     /// The world at the last sample, or the plan's before any; at the plan's end, events there applied, once
