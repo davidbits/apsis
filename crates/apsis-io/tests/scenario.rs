@@ -151,7 +151,7 @@ fn leo_fixture_fields_equal_the_adr_values() {
         integrator: dop853(),
     };
     assert_eq!(s.plan.world.config().to_vec(), [config]);
-    let state = SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0 };
+    let state = SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0, covariance: None };
     assert_eq!(s.plan.world.state().spacecraft, [state]);
     assert_eq!(s.plan.schedule.events(), [leo_maneuver(0)]);
     let start = epoch("2025-06-01T12:00:00Z");
@@ -173,7 +173,8 @@ fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
         radiation: None,
         integrator: dop853(),
     }]);
-    let state = vec![SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0 }];
+    let state =
+        vec![SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0, covariance: None }];
     let by_hand = Plan {
         world: World::new(config, WorldState { spacecraft: state }).unwrap(),
         schedule: Schedule::new(vec![leo_maneuver(0)]),

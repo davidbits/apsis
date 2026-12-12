@@ -135,7 +135,7 @@ impl<'a> Branch<'a> {
         &mut self,
         id: SpacecraftId,
         config: SpacecraftConfig,
-        state: SpacecraftState,
+        state: &SpacecraftState,
     ) -> Result<(), BranchError> {
         let i = id.0 as usize;
         let old = self.plan.world.config().get(i).ok_or(BranchError::Spacecraft)?;
@@ -153,7 +153,7 @@ impl<'a> Branch<'a> {
         let world = World::new(configs.into(), self.plan.world.state().clone());
         self.plan.world = world.expect("one config per state");
         self.at.spacecraft[i] = track;
-        self.at.world.spacecraft[i] = state;
+        self.at.world.spacecraft[i] = *state;
         self.lower(self.t0 + Unit::Nanosecond);
         Ok(())
     }
@@ -166,7 +166,7 @@ impl<'a> Branch<'a> {
         propellant: f64,
     ) -> Result<(), BranchError> {
         let state = self.at.world.spacecraft.get(id.0 as usize).ok_or(BranchError::Spacecraft)?;
-        self.restart(id, config, SpacecraftState { propellant_mass: propellant, ..*state })
+        self.restart(id, config, &SpacecraftState { propellant_mass: propellant, ..*state })
     }
 
     /// Adds `by` (m, m/s, in the state's frame) to `id`'s state at t0.
@@ -175,7 +175,7 @@ impl<'a> Branch<'a> {
         let mut state = *self.at.world.spacecraft.get(i).ok_or(BranchError::Spacecraft)?;
         state.orbit.position += by.fixed_rows::<3>(0);
         state.orbit.velocity += by.fixed_rows::<3>(3);
-        self.restart(id, self.plan.world.config()[i].clone(), state)
+        self.restart(id, self.plan.world.config()[i].clone(), &state)
     }
 
     /// Where the branch came from; read before [`Branch::start`].

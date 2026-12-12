@@ -1,6 +1,7 @@
 //! The simulated world: immutable configuration and mutable state per spacecraft (ADR 0013).
 
 use apsis_core::atmosphere::DragArea;
+use apsis_core::estimate::Covariance;
 use apsis_core::propagator::Integrator;
 use apsis_core::radiation::RadiationArea;
 use apsis_core::state::CartesianState;
@@ -33,6 +34,8 @@ pub struct SpacecraftState {
     pub orbit: CartesianState,
     /// Propellant mass, kg.
     pub propellant_mass: f64,
+    /// Covariance of the state in the orbit's frame at its epoch; `None` when the spacecraft carries none.
+    pub covariance: Option<Covariance>,
 }
 
 /// The whole mutable world: the snapshot.
@@ -90,7 +93,7 @@ mod tests {
     fn world(n: usize) -> World {
         let (epoch, frame, v) = (Epoch::from_et_seconds(0.0), FrameId::EARTH_J2000, [0.0; 3]);
         let orbit = CartesianState { epoch, frame, position: v.into(), velocity: v.into() };
-        let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0 }; n];
+        let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0, covariance: None }; n];
         let config = (0..n).map(|_| SpacecraftConfig {
             name: "s".into(),
             dry_mass: 1.0,

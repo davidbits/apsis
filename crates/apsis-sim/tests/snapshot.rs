@@ -1,5 +1,6 @@
 //! Snapshots of a run (ADR 0019): restore is bit-identical, and nothing wrong is ever accepted.
 
+use apsis_core::estimate::Covariance;
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::maneuver::{Axes, FiniteBurn, Thrust};
 use apsis_core::propagator::{Integrator, Method};
@@ -9,7 +10,7 @@ use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{SnapshotError, VERSION, read, write};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
-use nalgebra::Vector3;
+use nalgebra::{Matrix6, Vector3};
 use sha2::{Digest, Sha256};
 use std::iter::from_fn;
 
@@ -39,7 +40,8 @@ fn plan(dry: f64, burn_start: Epoch) -> Plan {
         radiation: None,
         integrator,
     });
-    let spacecraft = orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 200.0 });
+    let spacecraft =
+        orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 200.0, covariance: None });
     let thrust = Thrust { force: [10.0, 400.0, -50.0].into(), isp: 300.0, axes: Axes::Rtn };
     let burn = FiniteBurn { start: burn_start, duration: 300 * Unit::Second, thrust };
     Plan {
@@ -81,6 +83,10 @@ fn checkpoints() -> Vec<RunCheckpoint> {
     all
 }
 
+fn covariance() -> Covariance {
+    Covariance::new(&(Matrix6::identity() * 2.5)).expect("positive definite")
+}
+
 fn snapshot(cp: &RunCheckpoint) -> Vec<u8> {
     let mut out = vec![];
     write(&mut out, &base(), &mus(), cp).expect("writes to memory");
@@ -114,6 +120,9 @@ fn restore_after_every_sample_is_bit_identical_to_the_uninterrupted_run() {
     for (k, cp) in checkpoints().into_iter().enumerate() {
         let back = read(&snapshot(&cp)[..], &base(), &mus()).expect("own snapshot reads");
         assert_eq!(back, cp, "checkpoint {k}");
+        let mut with = cp.clone();
+        with.world.spacecraft[1].covariance = Some(covariance());
+        assert_eq!(read(&snapshot(&with)[..], &base(), &mus()).expect("reads"), with, "{k}");
         let rest = drain(Run::resume(base(), &f, &[], &[], back).expect("valid checkpoint"));
         assert_eq!(rest, want[k..], "resumed from {k}");
     }
@@ -174,9 +183,9 @@ fn a_changed_plan_or_forces_is_a_plan_mismatch_and_the_right_plan_still_reads() 
 }
 
 #[test]
-fn version_14_is_written_and_versions_1_to_13_are_refused() {
-    assert_eq!(VERSION, 14);
-    for v in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
+fn version_15_is_written_and_versions_1_to_14_are_refused() {
+    assert_eq!(VERSION, 15);
+    for v in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] {
         let got = rejection(&with_version(&mid_burn(), v));
         assert!(matches!(got, SnapshotError::UnsupportedVersion(w) if w == v), "{v}: {got:?}");
     }

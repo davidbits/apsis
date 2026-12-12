@@ -72,6 +72,7 @@ fn sample(frame: FrameId, et_ns: i64, v: [f64; 7]) -> SpacecraftState {
             velocity: [v[3], v[4], v[5]].into(),
         },
         propellant_mass: v[6],
+        covariance: None,
     }
 }
 

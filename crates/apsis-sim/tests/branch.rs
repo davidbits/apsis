@@ -44,7 +44,8 @@ fn plan(burn_dv: f64) -> Plan {
     let events = [(0, [0.0, burn_dv, 0.0]), (2, [1.0, 5.0, -4.0])].map(|(id, dv)| {
         Event::Maneuver(SpacecraftId(id), Burn { epoch, delta_v: dv.into(), axes: Axes::Rtn })
     });
-    let spacecraft = orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 0.0 });
+    let spacecraft =
+        orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 0.0, covariance: None });
     let world = World::new(vec![one; 3].into(), WorldState { spacecraft: spacecraft.into() })
         .expect("lengths");
     let end = start() + 6 * Unit::Hour;

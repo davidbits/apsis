@@ -63,7 +63,11 @@ fn plan_with(orbits: &[State], end: Duration, events: Vec<Event>, method: Method
             integrator,
         })
         .collect();
-    let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: 200.0 });
+    let spacecraft = orbits.iter().map(|&orbit| SpacecraftState {
+        orbit,
+        propellant_mass: 200.0,
+        covariance: None,
+    });
     let world = World::new(config, WorldState { spacecraft: spacecraft.collect() });
     Plan {
         world: world.expect("lengths"),

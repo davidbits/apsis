@@ -672,7 +672,7 @@ fn spacecraft(
     let orbit = initial(s.initial_state, mu, start, frame, &key)?;
     let config =
         SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg, drag, radiation, integrator };
-    Ok((config, SpacecraftState { orbit, propellant_mass }, events))
+    Ok((config, SpacecraftState { orbit, propellant_mass, covariance: None }, events))
 }
 
 type Field = (ForceTerm, Arc<Harmonics>, Arc<Ephemeris>);

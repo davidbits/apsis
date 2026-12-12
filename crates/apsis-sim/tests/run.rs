@@ -58,7 +58,11 @@ fn world(orbits: &[State], method: Method) -> World {
             integrator,
         })
         .collect();
-    let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: 0.0 });
+    let spacecraft = orbits.iter().map(|&orbit| SpacecraftState {
+        orbit,
+        propellant_mass: 0.0,
+        covariance: None,
+    });
     World::new(config, WorldState { spacecraft: spacecraft.collect() }).expect("equal lengths")
 }
 

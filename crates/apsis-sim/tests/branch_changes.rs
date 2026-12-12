@@ -64,7 +64,8 @@ fn events() -> [Event; 3] {
 fn plan(add: &[Event], remove: &[Event]) -> Plan {
     let kept = events().into_iter().filter(|e| !remove.contains(e));
     let orbits = [orbit(6.878e6, 1.005, 51.6), orbit(26.56e6, 1.0, 55.0), orbit(7e6, 1.3, 63.4)];
-    let spacecraft = orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 1.0 });
+    let spacecraft =
+        orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 1.0, covariance: None });
     let drag = Some(DragArea { coefficient: 2.2, area: 10.0 });
     let configs = vec![config(drag), config(None), config(None)];
     let world =

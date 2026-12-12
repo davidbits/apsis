@@ -69,7 +69,11 @@ fn plan(orbits: &[State], dry: f64, prop: f64, end: f64, events: Vec<Event>) -> 
         radiation: None,
         integrator: integrator(),
     });
-    let spacecraft = orbits.iter().map(|&orbit| SpacecraftState { orbit, propellant_mass: prop });
+    let spacecraft = orbits.iter().map(|&orbit| SpacecraftState {
+        orbit,
+        propellant_mass: prop,
+        covariance: None,
+    });
     let state = WorldState { spacecraft: spacecraft.collect() };
     Plan {
         world: World::new(config.collect::<Vec<_>>().into(), state).expect("equal lengths"),

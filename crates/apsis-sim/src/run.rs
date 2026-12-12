@@ -623,7 +623,7 @@ mod tests {
                 max_steps: 1000,
             },
         });
-        let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0 }; 2];
+        let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0, covariance: None }; 2];
         let thrust = Thrust { force: [1.0, 0.0, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
         let burn = FiniteBurn { start: epoch, duration: Unit::Second * 1, thrust };
         let plan = |id| Plan {

@@ -53,7 +53,7 @@ fn nominal() -> Vec<Event> {
 }
 
 fn plan_of(orbits: &[State], configs: Vec<SpacecraftConfig>, minutes: i64, e: Vec<Event>) -> Plan {
-    let state = |&orbit| SpacecraftState { orbit, propellant_mass: 1.0 };
+    let state = |&orbit| SpacecraftState { orbit, propellant_mass: 1.0, covariance: None };
     let spacecraft = orbits.iter().map(state).collect();
     let world = World::new(configs.into(), WorldState { spacecraft }).expect("lengths");
     Plan { world, end: start() + minutes * MIN, output: 10 * MIN, schedule: Schedule::new(e) }

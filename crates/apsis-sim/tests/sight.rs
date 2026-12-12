@@ -64,7 +64,11 @@ fn plan(orbits: &[State], end: Duration) -> Plan {
     #[rustfmt::skip]
     let one = SpacecraftConfig { name: "s".into(), dry_mass: 800.0, drag: None, radiation: None, integrator };
     let config: Arc<[_]> = orbits.iter().map(|_| one.clone()).collect();
-    let spacecraft = (orbits.iter()).map(|&orbit| SpacecraftState { orbit, propellant_mass: 0.0 });
+    let spacecraft = (orbits.iter()).map(|&orbit| SpacecraftState {
+        orbit,
+        propellant_mass: 0.0,
+        covariance: None,
+    });
     Plan {
         #[rustfmt::skip]
         world: World::new(config, WorldState { spacecraft: spacecraft.collect() }).expect("lengths"),
