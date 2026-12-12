@@ -19,7 +19,7 @@ owns = [
   "crates/apsis-sim/tests/snapshot.rs",
   "apps/apsis-cli/tests/*.rs",
 ]
-max_lines = 200
+max_lines = 350
 goal = """
 Carry out task (1) of ADR 0035 (`docs/adr/0035-prediction-branches.md`: read all of it; the "Areas move
 into `Segment`" sentence and the `Segment`, `Drag::new` and `SolarRadiation::new` lines of its Rust
