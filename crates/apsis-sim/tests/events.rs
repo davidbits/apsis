@@ -154,10 +154,11 @@ fn assert_events(got: &[StateEvent], want: &[(u32, u32, bool, f64)]) {
     }
 }
 
-/// The event's state is the unperturbed Kepler orbit's at its epoch.
+/// The event's state is the unperturbed Kepler orbit's at its epoch, over the TT seconds elapsed (ADR 0043).
 fn on_the_coasting_orbit(e: &StateEvent) -> bool {
     let from = three()[e.spacecraft.0 as usize];
-    let want = kepler::propagate(&from, MU, (e.state.epoch - from.epoch).to_seconds());
+    let tt = e.state.epoch.to_tt_duration() - from.epoch.to_tt_duration();
+    let want = kepler::propagate(&from, MU, tt.to_seconds());
     e.state.frame == from.frame
         && (e.state.position - want.position).norm() < POSITION_TOL
         && (e.state.velocity - want.velocity).norm() < VELOCITY_TOL

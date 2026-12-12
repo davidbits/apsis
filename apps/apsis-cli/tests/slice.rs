@@ -53,10 +53,15 @@ fn initial_and_burn(s: &scenario::Scenario) -> anyhow::Result<(State, ImpulsiveM
 }
 
 /// The analytical state at `epoch`: coast from the initial state, through the scenario's burn once reached.
+/// The orbit is Earth-centred, so it advances over the TT seconds elapsed (ADR 0043).
 fn reference(s: &scenario::Scenario, epoch: Epoch) -> anyhow::Result<State> {
     let coast = |from: &State, to: Epoch| State {
         epoch: to,
-        ..kepler::propagate(from, MU, (to - from.epoch).to_seconds())
+        ..kepler::propagate(
+            from,
+            MU,
+            (to.to_tt_duration() - from.epoch.to_tt_duration()).to_seconds(),
+        )
     };
     let (initial, burn) = initial_and_burn(s)?;
     let before =
@@ -108,7 +113,8 @@ fn csv_run_matches_the_chained_kepler_reference_and_the_burn_is_in_its_sample() 
     let (before, after) = (got[359].orbit, got[360].orbit);
     assert!(before.epoch < burn && burn < after.epoch);
     assert!(after.epoch - burn < 10 * Unit::Microsecond);
-    let unburnt = kepler::propagate(&initial, MU, (after.epoch - start).to_seconds());
+    let tt = after.epoch.to_tt_duration() - start.to_tt_duration();
+    let unburnt = kepler::propagate(&initial, MU, tt.to_seconds());
     assert!(((after.velocity - unburnt.velocity).norm() - 10.0).abs() < VELOCITY_TOL);
     Ok(())
 }

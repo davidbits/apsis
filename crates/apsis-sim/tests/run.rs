@@ -163,10 +163,11 @@ fn pull(plan: Plan) -> (Vec<State>, State) {
 }
 
 /// The analytical state at `epoch` from `from`, with each burn at or before it applied to the coasting state.
+/// The orbit is Earth-centred, so it advances over the TT seconds elapsed (ADR 0043).
 fn reference(from: &State, burns: &[Burn], epoch: Epoch) -> State {
     let coast = |s: &State, to: Epoch| State {
         epoch: to,
-        ..kepler::propagate(s, MU, (to - s.epoch).to_seconds())
+        ..kepler::propagate(s, MU, (to.to_tt_duration() - s.epoch.to_tt_duration()).to_seconds())
     };
     let mut s = *from;
     for b in burns.iter().filter(|b| b.epoch <= epoch) {
