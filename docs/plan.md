@@ -731,12 +731,20 @@ extended-precision reference on the pinned DE440 kernel.
   Notes: a `VERSION` 15 snapshot written between T-0196 and this merge with a covariance has `phi:
   None` and would resume with the covariance frozen (none exists outside tests); `transition_at`
   retakes a step on `displace` and `configure` even without a covariance.
+- T-0201 (merged): the statistical campaign tests (ADR 0039 T7), `apsis-sim/tests/monte_carlo.rs`:
+  10 000 branches of one `Variation::State` over a two-body period, seed 2026. End states against
+  the nominal run's propagated covariance: worst ratio to the 5 sigma Wishart and mean bounds 0.431,
+  Mahalanobis KS sqrt(n) D 1.252 (bound 1.949); the drawn inputs against P: 0.426 and 0.714; 1 and 8
+  threads and a repeat give equal bits (the `Summary` compared bitwise: the constant propellant
+  column has a NaN correlation). The linear covariance holds at the full P. **Branch plans must
+  carry `covariance: None`** (ADR 0039): with it every branch integrated Phi and the three
+  statistical tests took about 6 s each against 0.4 s; the campaign forks from a plan without a
+  covariance and takes C from a separate nominal run. The CLI task must do the same.
 - Open: T-0200 (scenario keys, ADR 0039 T5: `[monte_carlo]`, spacecraft `covariance`, public
   `snapshot::digest`; `apsis-io` `scenario.rs`, `tests/scenario.rs`, `apsis-sim` `snapshot.rs`);
-  T-0201 (the statistical campaign tests, ADR 0039 T7: `apsis-sim/tests/monte_carlo.rs`); T-0202
-  (the cost of integrating Phi, `apsis-core` `propagator.rs`). Then: output (ADR 0039 T6:
-  `apsis_io::campaign::write_csv`), the CLI (T8: `apsis predict`, `apsis monte-carlo`), the milestone
-  test.
+  T-0202 (the cost of integrating Phi, `apsis-core` `propagator.rs`). Then: output (ADR 0039 T6:
+  `apsis_io::campaign::write_csv`, after T-0200), the CLI (T8: `apsis predict`, `apsis monte-carlo`),
+  the milestone test.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
