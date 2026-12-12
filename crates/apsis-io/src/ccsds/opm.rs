@@ -1,8 +1,7 @@
 //! The Orbit Parameter Message: a state, an optional covariance and impulsive or finite maneuvers (502.0-B-3 §3).
 
 use super::{
-    CcsdsError, Header, Line, Meta, Res, header, kv, lines, meta, meta_lines, need, numbers,
-    tai_label,
+    CcsdsError, Header, Line, Meta, header, kv, lines, meta, meta_lines, need, numbers, tai_label,
 };
 use apsis_core::estimate::Covariance;
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
@@ -47,7 +46,7 @@ const KEYS: &str = "CREATION_DATE ORIGINATOR MESSAGE_ID OBJECT_NAME OBJECT_ID CE
 fn lower() -> impl Iterator<Item = (usize, usize)> {
     (0..6).flat_map(|i| (0..=i).map(move |j| (i, j)))
 }
-fn covariance(l: &[Line], bias: Option<Matrix3<f64>>) -> Res<Covariance> {
+fn covariance(l: &[Line], bias: Option<Matrix3<f64>>) -> Result<Covariance, CcsdsError> {
     let mut p = Matrix6::zeros();
     for ((i, j), key) in lower().zip(COV.split_whitespace()) {
         p[(i, j)] = need(l, key)?.number(COV_UNITS[i / 3 + j / 3], 6)?;
@@ -56,13 +55,13 @@ fn covariance(l: &[Line], bias: Option<Matrix3<f64>>) -> Res<Covariance> {
     let cov = Covariance::new(&p)?;
     Ok(bias.map_or(cov, |b| cov.propagate(&Matrix2::identity().kronecker(&b))))
 }
-fn maneuver(m: &[Line], ref_frame: &str, meta: &Meta) -> Res<OpmManeuver> {
+fn maneuver(m: &[Line], meta: &Meta) -> Result<OpmManeuver, CcsdsError> {
     let mass = need(m, "MAN_DELTA_MASS")?;
     let delta_mass =
         mass.number("kg", 0).and_then(|x| if x > 0.0 { Err(mass.err()) } else { Ok(x) })?;
     let axes = match &need(m, "MAN_REF_FRAME")?.value {
         f if f == "RTN" => Axes::Rtn,
-        f if f == ref_frame => Axes::Inertial,
+        f if *f == meta.name => Axes::Inertial,
         f => return Err(CcsdsError::ManeuverFrame(f.clone())),
     };
     let dv = Vector3::from_column_slice(&numbers(m, &DV, &["km/s"; 3], 3)?);
@@ -73,7 +72,7 @@ fn maneuver(m: &[Line], ref_frame: &str, meta: &Meta) -> Res<OpmManeuver> {
 }
 
 /// Reads an OPM in KVN, version 2.0 or 3.0.
-pub fn read_opm(mut input: impl Read) -> Res<Opm> {
+pub fn read_opm(mut input: impl Read) -> Result<Opm, CcsdsError> {
     let mut text = String::new();
     input.read_to_string(&mut text)?;
     let l = lines(&text)?;
@@ -88,7 +87,6 @@ pub fn read_opm(mut input: impl Read) -> Res<Opm> {
     }
     let meta = meta(&l)?;
     let header = header(&l)?;
-    let ref_frame = &need(&l, "REF_FRAME")?.value;
     let v = numbers(&l, &STATE, &["km", "km", "km", "km/s", "km/s", "km/s"], 3)?;
     let state = CartesianState {
         epoch: need(&l, "EPOCH")?.epoch(meta.scale)?,
@@ -96,23 +94,23 @@ pub fn read_opm(mut input: impl Read) -> Res<Opm> {
         position: meta.rotate(Vector3::from_column_slice(&v[..3])),
         velocity: meta.rotate(Vector3::from_column_slice(&v[3..])),
     };
-    if let Some(c) = need(&l, "COV_REF_FRAME").ok().filter(|c| c.value != *ref_frame) {
+    if let Some(c) = need(&l, "COV_REF_FRAME").ok().filter(|c| c.value != meta.name) {
         return Err(CcsdsError::CovarianceFrame(c.value.clone()));
     }
     let covariance = need(&l, "CX_X").ok().map(|_| covariance(&l, meta.bias)).transpose()?;
     let maneuvers = l
         .chunk_by(|_, b| b.key != "MAN_EPOCH_IGNITION")
         .skip_while(|m| m[0].key != "MAN_EPOCH_IGNITION")
-        .map(|m| maneuver(m, ref_frame, &meta))
+        .map(|m| maneuver(m, &meta))
         .collect::<Result<_, _>>()?;
     Ok(Opm { header, state, covariance, maneuvers })
 }
 
 /// Writes `m` as an OPM 3.0 in KVN: TAI epochs, GCRF for centre 399 else ICRF, SI numbers in km.
-pub fn write_opm(mut out: impl Write, m: &Opm) -> Res<()> {
+pub fn write_opm(mut out: impl Write, m: &Opm) -> Result<(), CcsdsError> {
     let s = &m.state;
-    let (lines, reference) = meta_lines(&m.header, s.frame)?;
-    let mut t = [vec!["CCSDS_OPM_VERS = 3.0".to_string()], lines].concat();
+    let mut t = vec!["CCSDS_OPM_VERS = 3.0".to_string()];
+    let reference = meta_lines(&mut t, &m.header, s.frame)?;
     t.push(format!("EPOCH = {}", tai_label(s.epoch)));
     for (i, (key, x)) in STATE.iter().zip(s.position.iter().chain(&s.velocity)).enumerate() {
         t.push(kv(key, *x, ["km", "km/s"][i / 3], 3)?);

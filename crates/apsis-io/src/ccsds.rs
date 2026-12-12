@@ -8,7 +8,6 @@ use hifitime::{Epoch, TimeScale};
 use nalgebra::{Matrix3, Rotation3, Vector3};
 
 pub use opm::{Opm, OpmManeuver, read_opm, write_opm};
-type Res<T> = Result<T, CcsdsError>;
 
 /// Message header.
 #[derive(Clone, Debug, PartialEq)]
@@ -112,7 +111,7 @@ struct Line {
     value: String,
     unit: Option<String>,
 }
-fn lines(text: &str) -> Res<Vec<Line>> {
+fn lines(text: &str) -> Result<Vec<Line>, CcsdsError> {
     if text.trim_start().starts_with('<') {
         return Err(CcsdsError::Xml);
     }
@@ -131,12 +130,17 @@ fn lines(text: &str) -> Res<Vec<Line>> {
         })
         .collect()
 }
-fn need<'a>(l: &'a [Line], key: &'static str) -> Res<&'a Line> {
+fn need<'a>(l: &'a [Line], key: &'static str) -> Result<&'a Line, CcsdsError> {
     l.iter().find(|x| x.key == key).ok_or(CcsdsError::Missing(key))
 }
 
 /// The values of `keys`, each in its unit, in SI after moving the exponent by `shift`.
-fn numbers(l: &[Line], keys: &[&'static str], units: &[&str], shift: i32) -> Res<Vec<f64>> {
+fn numbers(
+    l: &[Line],
+    keys: &[&'static str],
+    units: &[&str],
+    shift: i32,
+) -> Result<Vec<f64>, CcsdsError> {
     keys.iter().zip(units).map(|(k, u)| need(l, k)?.number(u, shift)).collect()
 }
 impl Line {
@@ -144,7 +148,7 @@ impl Line {
         CcsdsError::Kvn { line: self.n, text: format!("{} = {}", self.key, self.value) }
     }
     /// The value in SI: its decimal exponent plus `shift` (3 for km, 6 for km^2), parsed once.
-    fn number(&self, unit: &str, shift: i32) -> Res<f64> {
+    fn number(&self, unit: &str, shift: i32) -> Result<f64, CcsdsError> {
         let (m, e) = self.value.rsplit_once(['e', 'E']).unwrap_or((&self.value, "0"));
         e.parse::<i32>()
             .ok()
@@ -153,7 +157,7 @@ impl Line {
             .ok_or_else(|| self.err())
     }
     /// The epoch as an ET epoch; a UTC label is read by `parse_utc`.
-    fn epoch(&self, scale: TimeScale) -> Res<Epoch> {
+    fn epoch(&self, scale: TimeScale) -> Result<Epoch, CcsdsError> {
         let (y, mo, d, h, mi, s, ns) = label(&self.value).ok_or_else(|| self.err())?;
         if scale == TimeScale::UTC {
             // `parse_utc` reads only `YYYY-MM-DDThh:mm:ss.fffffffffZ`; `label` has put every CCSDS form (day of
@@ -182,7 +186,10 @@ fn label(text: &str) -> Option<(i32, u8, u8, u8, u8, u8, u32)> {
     let t = hms.split(':').map(digits).collect::<Option<Vec<_>>>()?;
     let (y, mo, day) = match d[..] {
         [y, mo, day] => (y, mo, day),
-        [y, doy] => {
+        [y, doy]
+            if (1..=365 + u32::from(y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)))
+                .contains(&doy) =>
+        {
             let (_, mo, d, ..) =
                 Epoch::from_day_of_year(y.try_into().ok()?, f64::from(doy), TimeScale::TAI)
                     .to_gregorian(TimeScale::TAI);
@@ -198,6 +205,9 @@ fn label(text: &str) -> Option<(i32, u8, u8, u8, u8, u8, u32)> {
 struct Meta {
     scale: TimeScale,
     frame: FrameId,
+    /// `REF_FRAME` as written.
+    name: String,
+    /// B transposed, GCRS from mean J2000, when the file says EME2000.
     bias: Option<Matrix3<f64>>,
 }
 impl Meta {
@@ -205,21 +215,22 @@ impl Meta {
         self.bias.map_or(v, |b| b * v)
     }
 }
-fn meta(l: &[Line]) -> Res<Meta> {
+fn meta(l: &[Line]) -> Result<Meta, CcsdsError> {
     let system = need(l, "TIME_SYSTEM")?;
     let scale = SCALES.iter().find(|s| s.0 == system.value);
     let scale = scale.ok_or_else(|| CcsdsError::TimeSystem(system.value.clone()))?.1;
     let name = need(l, "CENTER_NAME")?;
     let centre = CENTRES.iter().find(|c| c.0 == name.value);
     let centre = centre.ok_or_else(|| CcsdsError::Centre(name.value.clone()))?.1;
-    let bias = match need(l, "REF_FRAME")?.value.as_str() {
+    let name = need(l, "REF_FRAME")?.value.clone();
+    let bias = match name.as_str() {
         "ICRF" | "GCRF" => None,
-        "EME2000" => Some(frame_bias()),
+        "EME2000" => Some(frame_bias().transpose()),
         other => return Err(CcsdsError::Frame(other.into())),
     };
-    Ok(Meta { scale, frame: FrameId { centre, orientation: 1 }, bias })
+    Ok(Meta { scale, frame: FrameId { centre, orientation: 1 }, bias, name })
 }
-fn header(l: &[Line]) -> Res<Header> {
+fn header(l: &[Line]) -> Result<Header, CcsdsError> {
     let text = |k: &'static str| need(l, k).map(|x| x.value.clone());
     Ok(Header {
         originator: text("ORIGINATOR")?,
@@ -229,7 +240,7 @@ fn header(l: &[Line]) -> Res<Header> {
     })
 }
 
-/// B of IERS Conventions 2010 eq. 5.21 (GCRS = B J2000) = R1(-eta0) R2(xi0) R3(dalpha0), angles in arcsec.
+/// B of IERS Conventions 2010 eq. 5.21, GCRS to mean J2000 (Orekit `EME2000Provider`) = R1(-eta0) R2(xi0) R3(dalpha0), angles in arcsec.
 fn frame_bias() -> Matrix3<f64> {
     let [da, xi, eta] = [-0.0146, -0.016617, -0.0068192].map(|a: f64| a.to_radians() / 3600.0);
     let about = |axis, a| Rotation3::from_axis_angle(&axis, a);
@@ -238,18 +249,18 @@ fn frame_bias() -> Matrix3<f64> {
 }
 
 /// `KEY = value [unit]`: the SI value's shortest digits, exponent lowered by `shift`.
-fn kv(key: &str, x: f64, unit: &str, shift: i32) -> Res<String> {
+fn kv(key: &str, x: f64, unit: &str, shift: i32) -> Result<String, CcsdsError> {
     let s = format!("{x:e}");
     let (m, e) = s.split_once('e').ok_or(CcsdsError::NonFinite)?;
     let e = e.parse::<i32>().map_err(|_| CcsdsError::NonFinite)?;
     Ok(format!("{key} = {m}e{} [{unit}]", e - shift))
 }
-/// The header and metadata lines of a message in `frame`, with TAI as the time system, and the frame's name.
-fn meta_lines(h: &Header, frame: FrameId) -> Res<(Vec<String>, &'static str)> {
+/// Pushes the header and metadata lines of a message in `frame`, TAI as the time system; returns the frame's name.
+fn meta_lines(t: &mut Vec<String>, h: &Header, frame: FrameId) -> Result<&'static str, CcsdsError> {
     let centre = CENTRES.iter().find(|c| c.1 == frame.centre && frame.orientation == 1);
     let centre = centre.ok_or(CcsdsError::Unwritable(frame))?.0;
     let reference = if frame.centre == 399 { "GCRF" } else { "ICRF" };
-    let lines = vec![
+    t.extend([
         format!("CREATION_DATE = {}", format_utc(h.created)),
         format!("ORIGINATOR = {}", h.originator),
         format!("OBJECT_NAME = {}", h.object_name),
@@ -257,8 +268,8 @@ fn meta_lines(h: &Header, frame: FrameId) -> Res<(Vec<String>, &'static str)> {
         format!("CENTER_NAME = {centre}"),
         format!("REF_FRAME = {reference}"),
         "TIME_SYSTEM = TAI".into(),
-    ];
-    Ok((lines, reference))
+    ]);
+    Ok(reference)
 }
 fn tai_label(e: Epoch) -> String {
     let (y, mo, d, h, mi, s, ns) = e.to_gregorian(TimeScale::TAI);
