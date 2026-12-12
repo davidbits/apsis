@@ -764,12 +764,20 @@ extended-precision reference on the pinned DE440 kernel.
   for `.csv` and `.bin`; every covariance row equals the library run's sample bit for bit; no
   covariance, no file; each `--hours` refusal; a repeat gives equal bytes. Stdout adds "no process
   noise (ADR 0036)".
-- Open: T-0203 (campaign output, ADR 0039 T6: `apsis_io::campaign::write_csv`; `apsis-io`
-  `campaign.rs`, `lib.rs`, `tests/campaign.rs`, and one `postcard` line in its `Cargo.toml`).
-  Then: `apsis monte-carlo` (`apsis-cli` `lib.rs`; branch plans carry `covariance: None`;
-  `--runs 0` and a missing table refused; the first failing branch ends the campaign with no file),
-  the milestone test in the gate, the performance figures (latency, throughput, memory; 100x then
-  1000x real time).
+- T-0203 (merged): campaign output (ADR 0039 T6): `apsis_io::campaign::{event_columns, write_csv}`.
+  Both files open with `# apsis-campaign 1 <centre> <orientation>`, `GENERATOR`, seed, count, the
+  plan and physics digest, the variations' postcard SHA-256, `t0_et_ns`, `end_et_ns`, forces and
+  integrators as JSON and the three notes. Columns: `<sc>.dx_m`.., `<sc>.drag_coefficient`,
+  `<sc>.maneuver<i>.magnitude`, `.pointing_a_rad`, `.pointing_b_rad`, `<sc>.burn<i>.start_s`;
+  outputs `<sc>.x_m`.., `<sc>.propellant_kg`, `<sc>.<detector>.first_s`. NaN is written `NaN` (an
+  event that never fired, r of a constant column). Both files are compared whole with hand-written
+  text (statistics of offsets 0, 10, 20 in closed form, Wilson of 3/3 and 2/3) and parsed back to
+  the bits. `apsis-io` gained `postcard` (workspace pin, one manifest line). Lesson: before a
+  contract names a digest or an encoding, check the crate lists what computes it.
+- Open: T-0205 (`apsis monte-carlo`: `apsis-cli` `lib.rs`, `tests/monte_carlo.rs`). Then: the
+  milestone test in the gate (hundreds of futures compared faster than real time, reproducibly),
+  the performance figures (latency, throughput, memory; 100x then 1000x real time), ticking the
+  Phase 4 roadmap.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`

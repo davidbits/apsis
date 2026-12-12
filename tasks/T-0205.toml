@@ -1,0 +1,47 @@
+title = "apsis monte-carlo: run a campaign and write its two files"
+agent = "implementer"
+owns = ["apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/monte_carlo.rs"]
+max_lines = 270
+goal = """
+Build the `apsis monte-carlo` command of ADR 0039 (`docs/adr/0039-monte-carlo-campaigns.md`: read all
+of it; the Draws, Failure and Record entries and the comment line `# apsis monte-carlo <scenario>
+--runs <n> --out runs/leo.csv [--threads <t>]   # and runs/leo.summary.csv`; ADR 0038 for `predict`
+and the thread count). Every piece is merged; the command only joins them: `Scenario.campaign`
+(`apsis-io` `scenario.rs`), `Run::fork`, `branch::predict`, `Campaign::apply`, `campaign::record`,
+`summarize` (`apsis-sim`; `crates/apsis-sim/tests/monte_carlo.rs` shows the whole chain in a test:
+follow it), `apsis_io::campaign::{event_columns, write_csv}`. Read `apps/apsis-cli/src/lib.rs` and
+its `predict` and `run` commands first and share their loading code. What it does: load the
+scenario; start the nominal run on a plan in which every spacecraft's `covariance` is `None` (a
+branch must not integrate the transition matrix: it costs 4.3 times the run and ADR 0039 says branch
+plans carry none); fork at the plan start; for k in 0..n on `--threads` threads (default: ADR 0038's
+rule; if it gives none, `std::thread::available_parallelism`), branch k is the fork with
+`campaign.apply(k, ..)` and its outcome is `record(run, &event_columns(&scenario))` with the inputs
+`apply` returned; an output that is not finite is `CampaignError::NotFinite(k)` (the NaN of an event
+that never fired is allowed: only the end states and propellant must be finite); the first failing
+k in index order ends the campaign with its `CampaignError` printed, exit code 1 and no file
+written or left behind; otherwise `summarize` and `write_csv` to `--out` and `<stem>.summary.csv`
+(`runs/leo.csv` gives `runs/leo.summary.csv`). Stdout: the `#` header lines of the files, then per
+spacecraft the mean end state and its 6 x 6 sample covariance from the `Summary`, then the paths
+written. Refused with the existing error style, before any run: `--runs` missing, 0 or not a
+number; `--threads` 0; a scenario without `[monte_carlo]`; `--out` not ending in `.csv`. Tests in
+`apps/apsis-cli/tests/monte_carlo.rs` on a dataset-free scenario in the style of
+`apps/apsis-cli/tests/predict.rs` (two-body, one spacecraft with a covariance and a maneuver, `state`
+and `magnitude` varied, n = 200): (1) the branches file's row k, parsed back, equals bit for bit the
+inputs and outputs the test builds through the library for k = 0 and k = 199 (its own fork, `apply`,
+`record`), and the row count is n; (2) the summary file equals byte for byte `write_csv` called by
+the test on `summarize` of the parsed rows; (3) `--threads 1`, `--threads 8` and a repeat give equal
+bytes in both files and equal stdout; (4) a scenario with a covariance and the same scenario's
+campaign run give the same end states as branches forked from a plan without the covariance (the
+command drops it); (5) each refusal, with no file created; (6) a failing branch: a burn `start`
+variation with a sigma so large that some k below n moves the start to the fork epoch or before:
+exit code 1, the error names the first such k (found by the test through the library), and neither
+file exists afterwards.
+"""
+accept = [
+  "rows 0 and 199 equal the library's inputs and outputs bit for bit; the summary file equals write_csv of summarize byte for byte",
+  "1 thread, 8 threads and a repeat give equal bytes and stdout; branches run on plans without a covariance",
+  "each refusal and the failing branch leave no file; the failing branch's k is the first in index order",
+  "the existing commands' tests pass unchanged",
+  "cargo xtask mutants: no missed mutant in the added code, or each one named with the reason",
+  "cargo xtask verify passes on task/T-0205",
+]
