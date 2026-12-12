@@ -195,7 +195,7 @@ fn segment_at(
             radiation: craft.radiation,
         },
         segment_end: events.get(next_event).map_or(end, Event::epoch).min(burn_stop.unwrap_or(end)),
-        step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 },
+        step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None },
         propellant,
         next_event,
         burn_stop,
