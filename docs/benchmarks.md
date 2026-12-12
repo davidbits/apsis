@@ -35,6 +35,10 @@ Two runs of the same code differed by up to 34 % in a row's median (`dop853_1e-1
 The numbers are from one machine and are not checked by the gate. Median is the Criterion `median` estimate
 of `estimates.json`; the times are not accuracy-equivalent across methods.
 
+The dTT/dET rate of ADR 0043 (2026-12-12, T-0220, user-mode instructions per 24 h run, the method of T-0195), before / after:
+`dop853_1e-12` point mass 4.795M / 9.152M (+91 %), `rk4_10s` 5.843M / 17.50M (+200 %); of the increase, `tt_rate`'s
+sine and two cosines 3.74M and 9.75M, `Epoch::to_et_seconds` of the segment epoch 0.67M and 2.05M, at every evaluation.
+
 ## Prediction
 
 Command (2026-12-12, background slice, the datasets set as above; load average 77.8 at the start, 41.6 at the end):
