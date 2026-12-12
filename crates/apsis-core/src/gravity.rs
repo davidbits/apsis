@@ -4,7 +4,10 @@
 //! from V00 = R/r, one order column at a time, up the degrees. Each step reads 8 numbers premultiplied at
 //! load, so a call allocates nothing; unlike the spherical form it is finite on the pole axis.
 
-use crate::{ephemeris::Ephemeris, force::ForceModel, force::Segment};
+use crate::{
+    ephemeris::Ephemeris,
+    force::{ForceModel, Segment, difference},
+};
 use hifitime::Duration;
 use nalgebra::{Matrix3, Matrix3x6, Vector3, Vector6};
 use std::{io, io::BufRead, str::FromStr, sync::Arc};
@@ -166,14 +169,21 @@ impl GravityField {
     pub fn new(harmonics: Arc<Harmonics>, ephemeris: Arc<Ephemeris>, orientation: i32) -> Self {
         Self { harmonics, ephemeris, orientation }
     }
-}
 
-impl GravityField {
     /// J2000 to Earth-fixed rotation at `s.epoch + t`; `None` if it fails or `t` is not finite, which an
     /// adaptive step reaches after a NaN and `Duration::from_seconds` panics on.
     fn rotation(&self, s: &Segment, t: f64) -> Option<Matrix3<f64>> {
         let epoch = t.is_finite().then(|| s.epoch + Duration::from_seconds(t))?;
         self.ephemeris.rotation(self.orientation, epoch).ok().map(|(r, _)| r)
+    }
+}
+
+/// `Harmonics::acceleration` as a force on the Earth-fixed position, so `difference` can step it.
+struct Fixed<'a>(&'a Harmonics);
+
+impl ForceModel for Fixed<'_> {
+    fn accelerate(&self, _: &Segment, _: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
+        *a += self.0.acceleration(&y.fixed_rows::<3>(0).into_owned());
     }
 }
 
@@ -189,16 +199,11 @@ impl ForceModel for GravityField {
             jac.fixed_view_mut::<3, 3>(0, 0).add_scalar_mut(f64::NAN);
             return;
         };
-        let (fixed, mut j) = (r * y.fixed_rows::<3>(0), Matrix3::zeros());
-        let h = f64::EPSILON.cbrt() * fixed.norm().max(1.0);
-        for k in 0..3 {
-            let at = |sign: f64| {
-                let mut p = fixed;
-                p[k] += sign * h;
-                self.harmonics.acceleration(&p)
-            };
-            j.set_column(k, &((at(1.0) - at(-1.0)) / (2.0 * h)));
-        }
+        let mut j = Matrix3x6::zeros();
+        let p = r * y.fixed_rows::<3>(0);
+        let fixed = Vector6::new(p.x, p.y, p.z, 0.0, 0.0, 0.0);
+        difference(&Fixed(&self.harmonics), s, t, &fixed, false, &mut j);
+        let j = j.fixed_columns::<3>(0);
         let mut block = jac.fixed_view_mut::<3, 3>(0, 0);
         block += r.transpose() * j * r;
     }

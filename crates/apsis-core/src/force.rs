@@ -4,6 +4,7 @@ use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::frame::FrameId;
 use crate::maneuver::Thrust;
 use crate::propagator::EventFunction;
+use crate::state::CartesianState;
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Matrix3x6, Vector3, Vector6};
 use serde::{Deserialize, Serialize};
@@ -109,16 +110,18 @@ impl ThirdBody {
         let mu = ephemeris.gm(body)?;
         Ok(Self { ephemeris, body, mu })
     }
+
+    /// The body's state in `s.frame`; `None` if the lookup fails or `t` is not finite, which an adaptive step
+    /// reaches after a NaN and `Duration::from_seconds` panics on.
+    fn state(&self, s: &Segment, t: f64) -> Option<CartesianState> {
+        let epoch = t.is_finite().then(|| s.epoch + Duration::from_seconds(t))?;
+        self.ephemeris.state(self.body, s.frame, epoch).ok()
+    }
 }
 
 impl ForceModel for ThirdBody {
     fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
-        // `Duration::from_seconds` panics on a non-finite `t`, which an adaptive step reaches after a NaN.
-        let state = t
-            .is_finite()
-            .then(|| self.ephemeris.state(self.body, s.frame, s.epoch + Duration::from_seconds(t)))
-            .and_then(Result::ok);
-        let Some(state) = state else {
+        let Some(state) = self.state(s, t) else {
             *a += Vector3::repeat(f64::NAN);
             return;
         };
@@ -131,11 +134,7 @@ impl ForceModel for ThirdBody {
     }
 
     fn partials(&self, s: &Segment, t: f64, y: &Vector6<f64>, jac: &mut Matrix3x6<f64>) {
-        let state = t
-            .is_finite()
-            .then(|| self.ephemeris.state(self.body, s.frame, s.epoch + Duration::from_seconds(t)))
-            .and_then(Result::ok);
-        match state {
+        match self.state(s, t) {
             Some(b) => add_tidal(self.mu, &(y.fixed_rows::<3>(0) - b.position), jac),
             None => jac.fixed_view_mut::<3, 3>(0, 0).add_scalar_mut(f64::NAN),
         }
