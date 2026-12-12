@@ -34,3 +34,84 @@ Two runs of the same code differed by up to 34 % in a row's median (`dop853_1e-1
 
 The numbers are from one machine and are not checked by the gate. Median is the Criterion `median` estimate
 of `estimates.json`; the times are not accuracy-equivalent across methods.
+
+## Prediction
+
+Command (2026-12-12, background slice, the datasets set as above; load average 77.8 at the start, 41.6 at the end):
+
+```text
+systemd-run --user --scope --quiet --slice=background.slice -- env APSIS_DATASET_DE440S=<path> APSIS_DATASET_EARTH_BPC=<path> APSIS_DATASET_GM_DE440=<path> APSIS_DATASET_PCK00011=<path> APSIS_DATASET_EGM2008=<path> cargo bench -p apsis-sim --bench prediction
+```
+
+Hardware: AMD Ryzen 9 5900XT, 16 cores, 32 threads. Compiler: `rustc 1.100.1 (20ddd0171 2026-11-25)`, release.
+
+Scenario: `scenarios/leo-campaign.toml` (24 h LEO, 8 x 8 field, Sun and Moon, exponential drag, radiation
+pressure, a 2 m/s maneuver, a 5 N 300 s burn, an umbra detector, 60 s output, DOP853 at 1e-12). The bench
+builds this world by hand (`apsis-io` is a higher layer than `apsis-sim`); a scratch driver that also loads
+the file found the plan digest and the campaign equal and the 24 h end state equal bit for bit. Branches carry
+no covariance (ADR 0039).
+
+Instructions: a release driver outside the repository on this commit's crates, pinned to one core,
+`perf stat -e instructions:u` of n runs minus 1 run, over n - 1 (n = 11; a fork n = 100001), three repeats;
+load average 48 to 62. The wall column of the same differences is noisy at that load; the Criterion median
+is the other wall figure.
+
+| Quantity | User-mode instructions | Wall, `perf stat` differences | Wall, Criterion median |
+|---|---|---|---|
+| `fork`: one `Run::fork` at a sample | 807 | below resolution | 111 ns |
+| `branch_24h`: one unchanged 24 h future | 2.3719e9 (2.3749e9 in one repeat) | 0.392 to 0.453 s | 324 ms |
+| `branch_24h_changed`: `Campaign::apply`, then the future | 2.3764e9 | 0.370 to 0.413 s | 327 ms |
+| Nominal run, no covariance | 2.3719e9 | 0.405 to 0.479 s | |
+| `covariance_24h`: nominal run with the covariance | 9.2309e9, 3.89x | 1.64 to 1.76 s | 1.08 s, 3.33x |
+| `campaign_64`: `predict` of 64 changed branches, 1 thread | | | 22.0 s, 2.91 futures/s |
+| `campaign_64`: the same on 32 threads | | | 1.81 s, 35.3 futures/s, 12.1x |
+
+One future: about 835 steps (DOP853 steps of the same day coasting, counted with `Propagator::step`),
+2.84M instructions a step, 2575 steps per wall second (Criterion). Real-time factor of one future on one
+core: 86400 s / 0.324 s = 2.7e5 (1.9e5 at the slowest `perf stat` wall); **the 100x and 1000x targets are
+met**, the second by a factor of 266 (190 at the slowest wall).
+
+Campaign throughput: `apsis monte-carlo scenarios/leo-campaign.toml --runs 300 --threads t` under
+`/usr/bin/time -v`; wall includes loading the scenario and writing the files, and the file is identical for
+every t. Speed-up over the mean of the two 1-thread runs (97.8 s and 88.6 s):
+
+| Threads | Wall | User | Futures per s | Speed-up | Load average before |
+|---|---|---|---|---|---|
+| 1 | 97.8 s, 88.6 s | 89.4 s, 85.7 s | 3.07, 3.38 | 1 | 37.3, 43.4 |
+| 2 | 42.3 s | 82.1 s | 7.09 | 2.20 | 39.6 |
+| 4 | 26.5 s | 98.0 s | 11.3 | 3.52 | 33.2 |
+| 8 | 15.1 s | 108 s | 19.9 | 6.19 | 38.6 |
+| 16 | 10.3 s | 134 s | 29.0 | 9.02 | 37.4 |
+| 32 | 7.37 s | 139 s | 40.7 | 12.6 | 40.1 |
+
+A first pass at load 55 to 77 gave 128 s, 79.4 s, 33.1 s, 23.6 s, 14.9 s and 11.7 s. Above 16 threads the
+two threads of a core share it: user time a future goes from 0.29 s to 0.46 s.
+
+Memory per branch: `size_of::<Branch>()` is 312 bytes; an unchanged branch's heap is 1256 bytes (the plan's
+and the checkpoint's world state, 264 each; two events, 88 each; one track checkpoint, 552), the forces,
+detectors and configuration being shared; a branch that `configure` changed also owns its configuration
+(128 bytes and the name). Peak resident set of `apsis monte-carlo --threads 32` (`/usr/bin/time -v`): 99.4 to
+102.1 MB at 300 runs (five runs, mean 100.4 MB), 101.3 to 102.3 MB at 3000 (four runs, mean 101.8 MB). The
+slope is about 0.54 kB a branch (1.4 MB over 2700 branches; single runs spread 2.7 MB), the outcome and its
+output row each branch keeps to the end; the other 99 MB does not grow with the number of runs.
+
+Error against reference, held by tests and not measured here: the 3-day LEO arc against Orekit 13.1.9
+within 0.1 m and 1.2e-4 m/s (`apsis-io/tests/orekit_arc.rs`), the transition matrix against Orekit's
+`MatricesHarvester` at 6.9e-8 (bound 1e-6, `apsis-io/tests/orekit_transition.rs`), and 10 000 campaign
+branches within the 5 sigma Wishart and mean bounds of the propagated covariance
+(`apsis-sim/tests/monte_carlo.rs`).
+
+Profile of one 24 h future (`valgrind --tool=callgrind`, collection on `Run::next_sample` only: 2.371e9
+instructions, as `perf stat` counts), inclusive shares, which overlap:
+
+- 75.4 % `Ephemeris::state`: anise `Almanac::translate`, 324 007 SPK evaluations; Chebyshev evaluation 42.8 %.
+- 30.1 % `hifitime::Epoch::from_et_seconds`, nearly all its own cost; 29.2 % from inside anise's
+  `chebyshev_eval`, 13.9M calls, about 43 an SPK evaluation.
+- 59.2 % `event::shadow`, the Sun and Earth discs: 33.8 % from the radiation-pressure shadow edges
+  (`radiation::Edge::value`: 21.8 % in `Propagator::roots`, 11.9 % in `carry`), 20.3 % from
+  `SolarRadiation::accelerate`, 5.3 % from the umbra detector.
+- 17.7 % `ThirdBody::accelerate`; 11.6 % `GravityField::accelerate`, 10.0 % of it the Earth rotation from
+  the BPC (the 8 x 8 sum about 1 %); 10.5 % `Drag::accelerate`.
+
+One entry dominates: the ephemeris, three quarters of the cost, and within it an `Epoch` built about 43 times
+an evaluation, inside the dependency. Not the field, the output step or the tolerance.
