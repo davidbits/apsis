@@ -56,7 +56,7 @@ fn epoch(et: f64) -> Epoch {
 }
 
 fn segment(et: f64, frame: FrameId) -> Segment {
-    Segment { epoch: epoch(et), frame, mass: 1.0, thrust: None }
+    Segment { epoch: epoch(et), frame, mass: 1.0, thrust: None, drag: None, radiation: None }
 }
 
 fn station((_, lat, lon, height): (f64, f64, f64, f64), mask_deg: f64) -> Station {

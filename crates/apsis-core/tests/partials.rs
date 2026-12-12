@@ -36,10 +36,17 @@ fn rows(csv: &str) -> Vec<Vec<f64>> {
     csv.lines().filter(|l| !l.starts_with('#')).skip(1).map(line).collect()
 }
 
-/// 2025-06-01T12:00:00 TDB, inside the Earth BPC, 500 kg.
+/// 2025-06-01T12:00:00 TDB, inside the Earth BPC, 500 kg, with the areas of `DRAG` and `AREA`.
 fn earth() -> Segment {
     let epoch = Epoch::from_et_seconds(802051200.0);
-    Segment { epoch, frame: FrameId::EARTH_J2000, mass: 500.0, thrust: None }
+    Segment {
+        epoch,
+        frame: FrameId::EARTH_J2000,
+        mass: 500.0,
+        thrust: None,
+        drag: Some(DRAG),
+        radiation: Some(AREA),
+    }
 }
 
 fn jacobian(f: &dyn ForceModel, s: &Segment, t: f64, y: &Vector6<f64>) -> Matrix3x6<f64> {
@@ -163,13 +170,13 @@ fn radiation_in_full_light_differences_position_only_and_drag_keeps_the_default(
     let e = ephemeris();
     let sun = Segment { frame: FrameId { centre: 10, orientation: 1 }, ..earth() };
     let y = Vector6::new(1.5e11, 2.0e10, -3.0e10, 1e3, 2e3, 3e3);
-    let srp = SolarRadiation::new(e.clone(), AREA).expect("radii known");
+    let srp = SolarRadiation::new(e.clone()).expect("radii known");
     let got = jacobian(&srp, &sun, 0.0, &y);
     assert_eq!(got, differenced(&srp, &sun, &y, false));
     assert!(block(&got, 0).amax() > 0.0);
     assert_eq!(block(&got, 3), Matrix3::zeros());
 
-    let (drag, y) = (Drag::new(Arc::new(Exponential), e, DRAG), LEO.into());
+    let (drag, y) = (Drag::new(Arc::new(Exponential), e), LEO.into());
     let got = jacobian(&drag, &earth(), 0.0, &y);
     assert_eq!(got, differenced(&drag, &earth(), &y, true));
     // Drag opposes the velocity: da/dv has trace -k (3 |v| + |v|) < 0.
@@ -184,8 +191,8 @@ fn partials_add_to_the_jacobian_they_are_given() {
         Box::new(PointMass { mu: MU }),
         Box::new(ThirdBody::new(e.clone(), 301).expect("GM known")),
         Box::new(GravityField::new(Arc::new(egm2008(4)), e.clone(), 3000)),
-        Box::new(SolarRadiation::new(e.clone(), AREA).expect("radii known")),
-        Box::new(Drag::new(Arc::new(Exponential), e, DRAG)),
+        Box::new(SolarRadiation::new(e.clone()).expect("radii known")),
+        Box::new(Drag::new(Arc::new(Exponential), e)),
     ];
     for f in &forces {
         let from_zeros = jacobian(f.as_ref(), &earth(), 0.0, &LEO.into());

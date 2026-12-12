@@ -103,19 +103,17 @@ pub struct DragArea {
 pub struct Drag {
     atmosphere: Arc<dyn Atmosphere>,
     ephemeris: Arc<Ephemeris>,
-    /// Cd A, m^2.
-    cd_area: f64,
     edges: Vec<Box<dyn EventFunction>>,
 }
 
 impl Drag {
-    /// Drag on a spacecraft presenting `area` to `atmosphere`, with the Earth's orientation from `ephemeris`.
+    /// Drag on a spacecraft presenting [`Segment::drag`] to `atmosphere`, with the Earth's orientation from `ephemeris`.
     #[must_use]
-    pub fn new(atmosphere: Arc<dyn Atmosphere>, ephemeris: Arc<Ephemeris>, area: DragArea) -> Self {
+    pub fn new(atmosphere: Arc<dyn Atmosphere>, ephemeris: Arc<Ephemeris>) -> Self {
         let edges = (atmosphere.jumps().into_iter())
             .map(|jump| Box::new(Edge { ephemeris: ephemeris.clone(), jump }) as _)
             .collect();
-        Self { atmosphere, ephemeris, cd_area: area.coefficient * area.area, edges }
+        Self { atmosphere, ephemeris, edges }
     }
 }
 
@@ -128,12 +126,13 @@ fn epoch(s: &Segment, t: f64) -> Option<Epoch> {
 impl ForceModel for Drag {
     fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
         let itrf93 = FrameId::EARTH_ITRF93.orientation;
+        let cd_area = s.drag.map_or(f64::NAN, |d| d.coefficient * d.area);
         let earth = epoch(s, t).and_then(|e| Some((e, self.ephemeris.rotation(itrf93, e).ok()?)));
         *a += earth.map_or(Vector3::repeat(f64::NAN), |(epoch, (rotation, w))| {
             let (r, v) = (y.fixed_rows::<3>(0), y.fixed_rows::<3>(3));
             let v_rel = v - w.cross(&r);
             let rho = self.atmosphere.density(&(rotation * r), epoch);
-            v_rel * (-0.5 * rho * self.cd_area / s.mass_at(t) * v_rel.norm())
+            v_rel * (-0.5 * rho * cd_area / s.mass_at(t) * v_rel.norm())
         });
     }
 

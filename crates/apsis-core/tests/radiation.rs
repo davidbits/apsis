@@ -4,7 +4,9 @@ use apsis_core::ephemeris::{Ephemeris, EphemerisError};
 use apsis_core::event::{Eclipse, Shadow};
 use apsis_core::force::{ForceModel, PointMass, Segment, ThirdBody};
 use apsis_core::maneuver::{Axes, Thrust};
-use apsis_core::propagator::{EventFunction, Integrator, Method, Propagator, propagate};
+use apsis_core::propagator::{
+    Checkpoint, EventFunction, Integrator, Method, PropagationError, Propagator, propagate,
+};
 use apsis_core::radiation::{RadiationArea, SOLAR_LUMINOSITY, SolarRadiation};
 use apsis_core::{frame::FrameId, state::CartesianState};
 use hifitime::Epoch;
@@ -32,8 +34,8 @@ fn ephemeris() -> Arc<Ephemeris> {
     Arc::new(kernels.expect("kernels load"))
 }
 
-fn force(area: RadiationArea) -> SolarRadiation {
-    SolarRadiation::new(ephemeris(), area).expect("radii known")
+fn force() -> SolarRadiation {
+    SolarRadiation::new(ephemeris()).expect("radii known")
 }
 
 fn et(seconds: f64) -> Epoch {
@@ -41,7 +43,7 @@ fn et(seconds: f64) -> Epoch {
 }
 
 fn segment(epoch: f64, frame: FrameId, mass: f64) -> Segment {
-    Segment { epoch: et(epoch), frame, mass, thrust: None }
+    Segment { epoch: et(epoch), frame, mass, thrust: None, drag: None, radiation: Some(AREA) }
 }
 
 /// The acceleration `f` adds to `start` at `y` (position and a velocity of no effect), at `t` s after `s.epoch`.
@@ -83,13 +85,11 @@ fn the_nominal_solar_luminosity_is_the_iau_2015_b3_value() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn pressure_at_one_au_is_4_5404_micropascals() {
-    let a = accelerate(
-        &force(RadiationArea { coefficient: 1.0, area: 1.0 }),
-        &segment(J2000, SUN, 1.0),
-        0.0,
-        [AU, 0.0, 0.0],
-        Vector3::zeros(),
-    );
+    let unit = Segment {
+        radiation: Some(RadiationArea { coefficient: 1.0, area: 1.0 }),
+        ..segment(J2000, SUN, 1.0)
+    };
+    let a = accelerate(&force(), &unit, 0.0, [AU, 0.0, 0.0], Vector3::zeros());
     // ADR 0028 quotes five digits: half a unit of the last one, 5e-11 of 4.5404e-6, is 1.1e-5 relative.
     assert!((a.x / 4.5404e-6 - 1.0).abs() < 1.1e-5, "{a:?}");
 }
@@ -97,7 +97,7 @@ fn pressure_at_one_au_is_4_5404_micropascals() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn in_full_light_the_acceleration_is_pressure_cr_a_over_m_directed_from_the_sun() {
-    let f = force(AREA);
+    let f = force();
     let s = segment(J2000, SUN, MASS);
     let unit = |v: [f64; 3]| Vector3::from(v).normalize();
     for direction in [[0.36, 0.48, 0.8], [-0.3, 0.8, 0.5], [0.0, -1.0, 1.0]].map(unit) {
@@ -120,9 +120,11 @@ fn in_full_light_the_acceleration_is_pressure_cr_a_over_m_directed_from_the_sun(
 #[ignore = "dataset: de440s"]
 fn the_acceleration_scales_exactly_as_cr_a_over_m() {
     let r = [AU, 2e10, -3e10];
-    let base = accelerate(&force(AREA), &segment(J2000, SUN, MASS), 0.0, r, Vector3::zeros());
-    let double = |f: RadiationArea, mass| {
-        accelerate(&force(f), &segment(J2000, SUN, mass), 0.0, r, Vector3::zeros())
+    let (f, base) = (force(), segment(J2000, SUN, MASS));
+    let base = accelerate(&f, &base, 0.0, r, Vector3::zeros());
+    let double = |area, mass| {
+        let s = Segment { radiation: Some(area), ..segment(J2000, SUN, mass) };
+        accelerate(&f, &s, 0.0, r, Vector3::zeros())
     };
     // Powers of two scale a product of roundings exactly: any other dependence on Cr, A or m is off by far more.
     let cases = [
@@ -143,7 +145,7 @@ fn the_mass_is_the_segments_mass_at_the_time_of_the_burn() {
     let t = 100.0;
     // `mass_at` is 1000 kg less 400 / (300 g0) kg/s for 100 s; the coasting segment of that mass has no other difference.
     let coasting = segment(J2000, SUN, burning.mass_at(t));
-    let (f, r) = (force(AREA), [AU, 2e10, -3e10]);
+    let (f, r) = (force(), [AU, 2e10, -3e10]);
     assert_eq!(
         accelerate(&f, &burning, t, r, Vector3::zeros()),
         accelerate(&f, &coasting, 0.0, r, Vector3::zeros())
@@ -158,7 +160,7 @@ fn the_mass_is_the_segments_mass_at_the_time_of_the_burn() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn the_acceleration_is_added_in_light_and_nothing_is_added_in_the_umbra() {
-    let f = force(AREA);
+    let f = force();
     let s = segment(795700869.185603, EARTH, MASS);
     let start = Vector3::new(1.0, 2.0, 3.0);
     // Two LEO states of the fixture: `leo_light_a` in light and `leo_umbra` in the Earth's umbra.
@@ -180,7 +182,7 @@ fn the_acceleration_is_added_in_light_and_nothing_is_added_in_the_umbra() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn outside_the_ephemeris_or_at_a_non_finite_time_the_acceleration_is_nan() {
-    let f = force(AREA);
+    let f = force();
     // 1e10 s after J2000 is the year 2317; de440s ends in 2150.
     for (epoch, t) in [(1e10, 0.0), (J2000, f64::NAN), (J2000, f64::INFINITY)] {
         let a = accelerate(
@@ -206,7 +208,7 @@ fn an_ephemeris_without_the_suns_radius_is_no_radius_10() {
     .unwrap();
     let (spk, gm) = (var("DE440S"), var("GM_DE440"));
     let e = Ephemeris::load(&[Path::new(&spk)], Path::new(&gm), &pck).expect("kernels load");
-    assert!(matches!(SolarRadiation::new(Arc::new(e), AREA), Err(EphemerisError::NoRadius(10))));
+    assert!(matches!(SolarRadiation::new(Arc::new(e)), Err(EphemerisError::NoRadius(10))));
 }
 
 #[test]
@@ -232,7 +234,7 @@ fn radiation_area_reads_its_two_field_names_and_serialises() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn accelerations_match_orekit_in_light_penumbra_and_umbra_about_the_earth_the_moon_and_the_sun() {
-    let f = force(AREA);
+    let f = force();
     let (mut lit, mut partly, mut dark, mut moon, mut sun) = (0, 0, 0, 0, 0);
     for row in rows(include_str!("data/radiation_accel.csv")) {
         let centre: i32 = row[1].parse().expect("NAIF id");
@@ -274,7 +276,7 @@ const ECLIPSE_EPOCH: f64 = 795700800.0;
 #[ignore = "dataset: de440s"]
 fn the_lit_fraction_leaves_one_and_reaches_zero_at_the_eclipse_events() {
     let e = ephemeris();
-    let f = force(AREA);
+    let f = force();
     let forces: Vec<Box<dyn ForceModel>> = vec![Box::new(PointMass { mu: e.gm(399).expect("GM") })];
     let integrator =
         Integrator { method: Method::Dop853 { rtol: 1e-13, atol: 1e-13 }, max_steps: 100_000 };
@@ -351,12 +353,14 @@ fn arc(csv: &str, bodies: &[i32], rtol: f64) -> (f64, f64, f64) {
             .map(|&b| Box::new(ThirdBody::new(e.clone(), b).expect("GM")) as Box<dyn ForceModel>),
     );
     let plain = forces.len();
-    forces.push(Box::new(SolarRadiation::new(e, AREA).expect("radii")));
+    forces.push(Box::new(SolarRadiation::new(e).expect("radii")));
     let integrator =
         Integrator { method: Method::Dop853 { rtol, atol: rtol }, max_steps: 1_000_000 };
     let (start, last) = (state(&reference[0]), reference.last().expect("rows"));
     let end = last[0] - reference[0][0];
-    let mut p = Propagator::new(&start, MASS, None, &forces, &integrator, end).expect("valid");
+    let segment = Segment { epoch: start.epoch, ..segment(0.0, start.frame, MASS) };
+    let at = Checkpoint { t: 0.0, y: start.to_vector(), h: 0.0 };
+    let mut p = Propagator::restore(segment, &forces, &integrator, end, at).expect("valid");
     let (mut next, mut worst) = (0, (0.0_f64, 0.0_f64));
     while next < reference.len() {
         let done = p.step().expect("valid");
@@ -399,7 +403,7 @@ fn a_day_of_leo_with_about_fifteen_eclipses_matches_orekit() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn the_edges_are_eclipses_penumbra_and_umbra_values_and_nan_about_the_sun() {
-    let (e, f) = (ephemeris(), force(AREA));
+    let (e, f) = (ephemeris(), force());
     assert_eq!(f.edges().len(), 2);
     // ADR 0028: 60 s, so every shadow pass of at least that long is seen inside a step.
     assert!(f.edges().iter().all(|g| g.max_check().to_bits() == 60.0_f64.to_bits()));
@@ -419,4 +423,20 @@ fn the_edges_are_eclipses_penumbra_and_umbra_values_and_nan_about_the_sun() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_segment_without_a_radiation_area_fails_the_propagation_instead_of_panicking() {
+    let forces: Vec<Box<dyn ForceModel>> = vec![Box::new(force())];
+    let start = CartesianState {
+        epoch: et(J2000),
+        frame: SUN,
+        position: Vector3::new(AU, 0.0, 0.0),
+        velocity: Vector3::new(0.0, 3e4, 0.0),
+    };
+    let integrator =
+        Integrator { method: Method::Dop853 { rtol: 1e-9, atol: 1e-9 }, max_steps: 1000 };
+    let got = propagate(&start, MASS, None, &forces, &integrator, 60.0);
+    assert_eq!(got, Err(PropagationError::StepSizeUnderflow));
 }

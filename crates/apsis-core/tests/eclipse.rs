@@ -31,7 +31,14 @@ fn eclipse(e: &Arc<Ephemeris>, shadow: Shadow) -> Eclipse {
 }
 
 fn segment(epoch: f64, frame: FrameId) -> Segment {
-    Segment { epoch: Epoch::from_et_seconds(epoch), frame, mass: 1.0, thrust: None }
+    Segment {
+        epoch: Epoch::from_et_seconds(epoch),
+        frame,
+        mass: 1.0,
+        thrust: None,
+        drag: None,
+        radiation: None,
+    }
 }
 
 /// Data rows of a reference CSV: comment and column-header lines dropped.

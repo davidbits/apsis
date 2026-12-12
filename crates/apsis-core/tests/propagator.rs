@@ -157,7 +157,14 @@ fn restore_from_a_checkpoint_is_bit_identical() {
         for _ in 0..5 {
             assert!(!p.step().unwrap());
         }
-        let seg = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
+        let seg = Segment {
+            epoch: s.epoch,
+            frame: s.frame,
+            mass: 1.0,
+            thrust: None,
+            drag: None,
+            radiation: None,
+        };
         let restored = Propagator::restore(seg, &f, &i, dt, p.checkpoint()).unwrap();
         let whole = propagate(&s, 1.0, None, &f, &i, dt).unwrap();
         assert_eq!(finish(p), whole);

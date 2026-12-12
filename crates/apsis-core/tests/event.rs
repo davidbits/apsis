@@ -74,7 +74,14 @@ fn restored<'a>(
     for _ in 0..n {
         p.step().expect("valid");
     }
-    let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
+    let segment = Segment {
+        epoch: s.epoch,
+        frame: s.frame,
+        mass: 1.0,
+        thrust: None,
+        drag: None,
+        radiation: None,
+    };
     Propagator::restore(segment, f, i, dt, p.checkpoint()).expect("valid")
 }
 

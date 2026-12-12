@@ -75,7 +75,8 @@ fn mass_flow_and_mass_at_follow_the_mass_law() {
     let t = adr_thrust();
     assert_relative_eq!(t.mass_flow(), 400.0 / (300.0 * 9.80665), max_relative = 1e-15);
     let (epoch, frame) = (epoch(), FrameId::EARTH_J2000);
-    let firing = Segment { epoch, frame, mass: 1000.0, thrust: Some(t) };
+    let firing =
+        Segment { epoch, frame, mass: 1000.0, thrust: Some(t), drag: None, radiation: None };
     let coasting = Segment { thrust: None, ..firing };
     for time in [0.0, 100.0, 1000.0] {
         assert_relative_eq!(
@@ -195,6 +196,8 @@ fn burn_restored_from_a_checkpoint_is_bit_identical() {
         frame: start.frame,
         mass: 1000.0,
         thrust: Some(leo_thrust()),
+        drag: None,
+        radiation: None,
     };
     let mut restored = Propagator::restore(segment, &forces, &i, 1200.0, p.checkpoint()).unwrap();
     while !p.step().unwrap() {}

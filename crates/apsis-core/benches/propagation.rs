@@ -3,10 +3,12 @@
 use apsis_core::access::{Access, Station};
 use apsis_core::atmosphere::{Drag, DragArea, Nrlmsise00, Weather};
 use apsis_core::ephemeris::Ephemeris;
-use apsis_core::force::{ForceModel, PointMass, ThirdBody};
+use apsis_core::force::{ForceModel, PointMass, Segment, ThirdBody};
 use apsis_core::frame::Geodetic;
 use apsis_core::gravity::{GravityField, Harmonics};
-use apsis_core::propagator::{Integrator, Method, Propagator, propagate};
+use apsis_core::propagator::{
+    Checkpoint, Integrator, Method, PropagationError, Propagator, propagate,
+};
 use apsis_core::radiation::{RadiationArea, SolarRadiation};
 use apsis_core::space_weather::SpaceWeather;
 use apsis_core::{frame::FrameId, kepler, state::CartesianState};
@@ -157,17 +159,15 @@ fn spacecraft(
         Box::new(PointMass { mu: ephemeris.gm(399).expect("Earth GM") })
     };
     let radiation = || -> Box<dyn ForceModel> {
-        let area = RadiationArea { coefficient: 1.3, area: 10.0 };
-        Box::new(SolarRadiation::new(ephemeris.clone(), area).expect("Sun radius known"))
+        Box::new(SolarRadiation::new(ephemeris.clone()).expect("Sun radius known"))
     };
     let mut cases = vec![("dop853_1e-12_srp", vec![earth(), radiation()])];
     if let Ok(record) = env::var("APSIS_DATASET_SPACE_WEATHER") {
         let record = BufReader::new(File::open(record).expect("opens"));
         let weather = Weather::Record(Arc::new(SpaceWeather::read_cssi(record).expect("reads")));
         let drag = || -> Box<dyn ForceModel> {
-            let area = DragArea { coefficient: 2.2, area: 10.0 };
             let air = Arc::new(Nrlmsise00::new(weather.clone()));
-            Box::new(Drag::new(air, ephemeris.clone(), area))
+            Box::new(Drag::new(air, ephemeris.clone()))
         };
         let mut full = vec![earth(), Box::new(field()), radiation(), drag()];
         for body in [10, 301] {
@@ -180,10 +180,19 @@ fn spacecraft(
             "skipping the _drag_nrlmsise00 and _full cases: APSIS_DATASET_SPACE_WEATHER must be set"
         );
     }
+    let (drag, radiation) = (
+        Some(DragArea { coefficient: 2.2, area: 10.0 }),
+        Some(RadiationArea { coefficient: 1.3, area: 10.0 }),
+    );
+    let (epoch, frame) = (start.epoch, start.frame);
+    let segment = Segment { epoch, frame, mass: 1000.0, thrust: None, drag, radiation };
     for (name, forces) in &cases {
         group.bench_function(*name, |b| {
             b.iter(|| {
-                propagate(black_box(start), 1000.0, None, forces, black_box(integrator), DAY)
+                let at = Checkpoint { t: 0.0, y: black_box(start).to_vector(), h: 0.0 };
+                let mut p = Propagator::restore(segment, forces, black_box(integrator), DAY, at)?;
+                while !p.step()? {}
+                Ok::<_, PropagationError>(p.state())
             });
         });
     }

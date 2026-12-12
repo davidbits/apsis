@@ -219,7 +219,14 @@ impl<'a> Propagator<'a> {
         integrator: &Integrator,
         dt: f64,
     ) -> Res<Self> {
-        let segment = Segment { epoch: state.epoch, frame: state.frame, mass, thrust };
+        let segment = Segment {
+            epoch: state.epoch,
+            frame: state.frame,
+            mass,
+            thrust,
+            drag: None,
+            radiation: None,
+        };
         let at = Checkpoint { t: 0.0, y: state.to_vector(), h: 0.0 };
         Self::restore(segment, forces, integrator, dt, at)
     }
@@ -548,7 +555,14 @@ mod tests {
             let (t0, dt) = (sign * 1.356820360829086, sign * 7.078345356144619);
             assert_ne!(t0 + (dt - t0), dt);
             let at = Checkpoint { t: t0, y: s.to_vector(), h: 0.0 };
-            let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
+            let segment = Segment {
+                epoch: s.epoch,
+                frame: s.frame,
+                mass: 1.0,
+                thrust: None,
+                drag: None,
+                radiation: None,
+            };
             let mut p = Propagator::restore(segment, &[], &i, dt, at).unwrap();
             assert!(p.step().unwrap());
             assert_eq!(p.checkpoint().t, dt);
@@ -563,7 +577,14 @@ mod tests {
     fn a_cut_step_ends_on_the_near_side_restarts_on_the_far_side_and_restores_bit_for_bit() {
         type Edge = fn(f64) -> f64;
         let (s, i) = (leo(), Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 2 });
-        let segment = Segment { epoch: s.epoch, frame: s.frame, mass: 1.0, thrust: None };
+        let segment = Segment {
+            epoch: s.epoch,
+            frame: s.frame,
+            mass: 1.0,
+            thrust: None,
+            drag: None,
+            radiation: None,
+        };
         // (edge, its far side, where the cut step ends) from t0 = 1.356820360829086: the times of the test above,
         // whose t0 + (edge - t0) is an ulp past the edge; an edge an ulp later, whose t0 + (near - t0) rounds onto
         // it; one on the uncut step's end, t0 + 10, where the edge is zero.
@@ -635,7 +656,14 @@ mod tests {
         let s = leo();
         let cases = [(0.0, None), (-1.0, None), (f64::NAN, None), (f64::INFINITY, None)];
         for (mass, thrust) in cases {
-            let segment = Segment { epoch: s.epoch, frame: s.frame, mass, thrust };
+            let segment = Segment {
+                epoch: s.epoch,
+                frame: s.frame,
+                mass,
+                thrust,
+                drag: None,
+                radiation: None,
+            };
             let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0 };
             let new = Propagator::new(&s, mass, thrust, &[], &i, 10.0);
             assert_eq!(new.map(drop), Err(E::InvalidConfig), "new, mass = {mass}");

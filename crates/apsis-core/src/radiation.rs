@@ -29,29 +29,29 @@ pub struct RadiationArea {
 /// ends on each shadow edge.
 pub struct SolarRadiation {
     ephemeris: Arc<Ephemeris>,
-    cr_area: f64,
     sun_radius: f64,
     edges: [Box<dyn EventFunction>; 2],
 }
 
 impl SolarRadiation {
-    /// Radiation pressure on a spacecraft presenting `area`, with the Sun and the radii from `ephemeris`.
+    /// Radiation pressure on a spacecraft presenting [`Segment::radiation`], with the Sun and the radii from `ephemeris`.
     ///
     /// # Errors
     /// `NoRadius(10)` when the ephemeris has no radius for the Sun.
-    pub fn new(ephemeris: Arc<Ephemeris>, area: RadiationArea) -> Result<Self, EphemerisError> {
+    pub fn new(ephemeris: Arc<Ephemeris>) -> Result<Self, EphemerisError> {
         let sun_radius = ephemeris.radius(SUN)?;
         let edges = [Shadow::Penumbra, Shadow::Umbra].map(|shadow| {
             Box::new(Edge { ephemeris: ephemeris.clone(), sun_radius, shadow })
                 as Box<dyn EventFunction>
         });
-        Ok(Self { ephemeris, cr_area: area.coefficient * area.area, sun_radius, edges })
+        Ok(Self { ephemeris, sun_radius, edges })
     }
 }
 
 impl ForceModel for SolarRadiation {
     fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
         let r = y.fixed_rows::<3>(0).into_owned();
+        let cr_area = s.radiation.map_or(f64::NAN, |c| c.coefficient * c.area);
         let (nu, d) = if s.frame.centre == SUN {
             (1.0, r)
         } else {
@@ -59,9 +59,7 @@ impl ForceModel for SolarRadiation {
                 .map_or((f64::NAN, r), |(sun, discs)| (1.0 - discs.shadow_fraction(), r - sun))
         };
         *a += d
-            * (nu * SOLAR_LUMINOSITY / (4.0 * PI * C) * self.cr_area
-                / s.mass_at(t)
-                / d.norm().powi(3));
+            * (nu * SOLAR_LUMINOSITY / (4.0 * PI * C) * cr_area / s.mass_at(t) / d.norm().powi(3));
     }
 
     fn edges(&self) -> &[Box<dyn EventFunction>] {

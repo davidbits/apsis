@@ -238,6 +238,8 @@ fn segment(epoch: f64) -> Segment {
         frame: FrameId::EARTH_J2000,
         mass: 1.0,
         thrust: None,
+        drag: None,
+        radiation: None,
     }
 }
 

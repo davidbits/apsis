@@ -7,9 +7,7 @@ use apsis_core::atmosphere::{
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass, Segment};
 use apsis_core::frame::{FrameId, Geodetic};
-use apsis_core::propagator::{
-    Checkpoint, EventFunction, Integrator, Method, Propagator, propagate,
-};
+use apsis_core::propagator::{Checkpoint, EventFunction, Integrator, Method, Propagator};
 use apsis_core::space_weather::SpaceWeather;
 use apsis_core::state::CartesianState;
 use apsis_core::time::{parse_utc, utc_day};
@@ -57,11 +55,22 @@ fn record() -> Arc<dyn Atmosphere> {
 }
 
 fn drag(atmosphere: Arc<dyn Atmosphere>) -> Drag {
-    Drag::new(atmosphere, EPHEMERIS.clone(), DragArea { coefficient: 2.2, area: 4.0 })
+    Drag::new(atmosphere, EPHEMERIS.clone())
 }
 
 fn segment(epoch: Epoch) -> Segment {
-    Segment { epoch, frame: FrameId::EARTH_J2000, mass: MASS, thrust: None }
+    let drag = Some(DragArea { coefficient: 2.2, area: 4.0 });
+    Segment { epoch, frame: FrameId::EARTH_J2000, mass: MASS, thrust: None, drag, radiation: None }
+}
+
+fn propagator<'a>(
+    state: &CartesianState,
+    forces: &'a [Box<dyn ForceModel>],
+    tolerance: f64,
+) -> Propagator<'a> {
+    let at = Checkpoint { t: 0.0, y: state.to_vector(), h: 0.0 };
+    Propagator::restore(segment(state.epoch), forces, &integrator(tolerance), SPAN, at)
+        .expect("valid")
 }
 
 #[test]
@@ -209,7 +218,7 @@ fn steps_end_on_each_edge_the_orbit_meets_hold_none_and_every_checkpoint_resumes
         let (state, forces) = setup(start, atmosphere.clone());
         let (jumps, s) = (atmosphere.jumps(), segment(state.epoch));
         let edges: Vec<_> = forces.iter().flat_map(|f| f.edges()).collect();
-        let mut p = Propagator::new(&state, MASS, None, &forces, &integrator(1e-12), SPAN).unwrap();
+        let mut p = propagator(&state, &forces, 1e-12);
         let (mut steps, mut ended, mut cut) = (Vec::new(), vec![0; jumps.len()], Vec::new());
         let mut done = false;
         while !done {
@@ -247,7 +256,9 @@ fn the_end_position_is_within_a_centimetre_of_the_reference_at_every_tolerance()
     for (start, atmosphere, _) in runs() {
         let (state, forces) = setup(start, atmosphere);
         let end = |tolerance| {
-            propagate(&state, MASS, None, &forces, &integrator(tolerance), SPAN).unwrap().position
+            let mut p = propagator(&state, &forces, tolerance);
+            while !p.step().unwrap() {}
+            p.state().position
         };
         let reference = end(1e-15);
         // The 1e-15 reference is itself good to about 1 mm: 1e-14 against it differs by 9.3e-4 m (record) and 3.7e-4 m

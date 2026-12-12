@@ -1,9 +1,11 @@
 //! Force models summed into one acceleration accumulator.
 
+use crate::atmosphere::DragArea;
 use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::frame::FrameId;
 use crate::maneuver::Thrust;
 use crate::propagator::EventFunction;
+use crate::radiation::RadiationArea;
 use crate::state::CartesianState;
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Matrix3x6, Vector3, Vector6};
@@ -21,6 +23,10 @@ pub struct Segment {
     pub mass: f64,
     /// Thrust firing over the whole segment.
     pub thrust: Option<Thrust>,
+    /// Drag area; `None` makes [`crate::atmosphere::Drag`] add NaN.
+    pub drag: Option<DragArea>,
+    /// Radiation area; `None` makes [`crate::radiation::SolarRadiation`] add NaN.
+    pub radiation: Option<RadiationArea>,
 }
 
 impl Segment {
@@ -153,6 +159,8 @@ mod tests {
             frame: FrameId::EARTH_J2000,
             mass: 1.0,
             thrust: None,
+            drag: None,
+            radiation: None,
         };
         let f: Vec<Box<dyn ForceModel>> =
             (0..n).map(|_| Box::new(PointMass { mu: MU }) as _).collect();

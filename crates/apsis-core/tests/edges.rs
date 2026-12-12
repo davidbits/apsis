@@ -446,7 +446,14 @@ fn an_edge_within_rounding_of_a_steps_natural_end_ends_one_step_on_it() {
 /// Restoring from each accepted step's checkpoint finishes with the rest of `whole` and with `state`.
 fn assert_restores_bit_for_bit(forces: &Forces, method: Method, dt: f64, case: &str) {
     let (whole, state) = run(forces, method, dt);
-    let segment = Segment { epoch: start().epoch, frame: start().frame, mass: 1.0, thrust: None };
+    let segment = Segment {
+        epoch: start().epoch,
+        frame: start().frame,
+        mass: 1.0,
+        thrust: None,
+        drag: None,
+        radiation: None,
+    };
     let mut p = propagator(forces, method, dt);
     for taken in 1..whole.len() {
         assert!(!p.step().expect(case), "{case}");

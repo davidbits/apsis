@@ -58,6 +58,8 @@ fn assert_force_cases(start: Vector3<f64>) {
             frame: FrameId { centre, orientation: 1 },
             mass: 1.0,
             thrust: None,
+            drag: None,
+            radiation: None,
         };
         let y = Vector6::new(rx, ry, rz, 1.0e3, -2.0e3, 3.0e3);
         let mut a = start;
@@ -175,8 +177,14 @@ fn year_1700() -> Epoch {
 #[ignore = "dataset: de440s"]
 fn third_body_outside_the_kernel_makes_the_acceleration_nan() {
     let third = ThirdBody::new(ephemeris(), 301).expect("GM known");
-    let segment =
-        Segment { epoch: year_1700(), frame: FrameId::EARTH_J2000, mass: 1.0, thrust: None };
+    let segment = Segment {
+        epoch: year_1700(),
+        frame: FrameId::EARTH_J2000,
+        mass: 1.0,
+        thrust: None,
+        drag: None,
+        radiation: None,
+    };
     let mut a = Vector3::new(1.0, 2.0, 3.0);
     third.accelerate(&segment, 0.0, &Vector6::new(7e6, 0.0, 0.0, 0.0, 7.5e3, 0.0), &mut a);
     assert!(a.iter().all(|x| x.is_nan()), "{a:?}");
@@ -220,8 +228,14 @@ fn adaptive_propagation_outside_the_kernel_is_step_size_underflow() {
 #[ignore = "dataset: de440s"]
 fn third_body_at_a_non_finite_offset_makes_the_acceleration_nan() {
     let third = ThirdBody::new(ephemeris(), 301).expect("GM known");
-    let segment =
-        Segment { epoch: et(EPOCH), frame: FrameId::EARTH_J2000, mass: 1.0, thrust: None };
+    let segment = Segment {
+        epoch: et(EPOCH),
+        frame: FrameId::EARTH_J2000,
+        mass: 1.0,
+        thrust: None,
+        drag: None,
+        radiation: None,
+    };
     for t in [f64::NAN, f64::INFINITY] {
         let mut a = Vector3::new(1.0, 2.0, 3.0);
         third.accelerate(&segment, t, &Vector6::new(7e6, 0.0, 0.0, 0.0, 7.5e3, 0.0), &mut a);
