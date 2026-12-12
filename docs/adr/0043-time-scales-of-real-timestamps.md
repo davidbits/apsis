@@ -58,3 +58,15 @@ Tasks, in order, each green on `main`:
 - TT epochs in `Segment`: every epoch subtraction (samples, events, burn stops) mixes scales, hifitime's TT to ET is
   a Newton solve rounded to 1 ns against ADR 0011's bit-exact landing, and the epoch text bumps the snapshot.
 - A TT rate for Moon-centred segments: TT is not lunar time (IAU 2024 lunar coordinate time); not decided here.
+
+## Amendment: transition reference
+T-0225, rate on, at 72000, 79200, 86400 s: Orekit's harvester is wrong, not Apsis. Runs differenced fourth order at
+300 m and 0.3 m/s, DOP853 1e-14 (noise floor 1e-7). Apsis Phi vs Apsis runs: 3.2e-6, 3.4e-6, 3.7e-6, smooth (ADR 0036's
+omitted jump term). Apsis runs vs Orekit runs (100 m): 4.3e-7, 4.9e-7, 5.4e-7. Apsis runs vs Orekit harvester: 3.2e-6,
+1.8e-6, 6.1e-6. Old against new Orekit harvester Phi, mapped to equal instants: 2.2e-10, 4.9e-6, 9.8e-6. Why: Orekit's
+default finite-difference density gradient spans a NRLMSISE-00 height step once after 72000 s; steps up to 30 s bring
+it to Apsis's Phi (7.4e-8), steps ending at 75600 and 86400 s change it by 2e-10 or less. Rule:
+1. In `crates/apsis-io/tests/data/orekit_arc.py`, `force_models`, build drag as `DragForce(atmosphere(weather),
+   IsotropicDrag(DRAG_AREA_M2, CD), False)` (automatic differentiation), then regenerate `orekit_transition_drag.csv`.
+2. Check: the five `orekit_arc_*.csv` come out byte-identical, and the transition rows' states unchanged.
+3. `orekit_transition.rs` keeps 1e-6 at all 13 rows; expected largest difference 5.2e-9 (measured).
