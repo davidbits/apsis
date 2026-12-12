@@ -10,13 +10,17 @@
 use anyhow::{Context, bail};
 use apsis_core::{frame::FrameId, state::CartesianState};
 use apsis_io::scenario::{self, Scenario};
-use apsis_io::trajectory;
+use apsis_io::{campaign::event_columns, campaign::write_csv, trajectory};
+use apsis_sim::branch::predict;
+use apsis_sim::campaign::{CampaignError, Outcome, record, summarize};
 use apsis_sim::clock::ClockMode;
-use apsis_sim::run::{Run, StateEvent};
+use apsis_sim::run::{Run, RunError, StateEvent};
 use apsis_sim::snapshot;
-use apsis_sim::world::SpacecraftState as State;
+use apsis_sim::world::{SpacecraftId, SpacecraftState as State};
 use clap::{Parser, Subcommand};
-use std::{ffi::OsString, fs, fs::File, io::Write, path::Path, path::PathBuf, time::Instant};
+use std::sync::{OnceLock, atomic::AtomicBool};
+use std::{ffi::OsString, fs, fs::File, io::Write, num::NonZeroUsize, path::Path, path::PathBuf};
+use std::{thread::available_parallelism, time::Instant};
 
 #[derive(Parser)]
 #[command(name = "apsis", version)]
@@ -55,6 +59,19 @@ enum Command {
         #[arg(long, value_parser = output_format)]
         out: Output,
     },
+    /// Run the scenario's `[monte_carlo]` campaign; write `--out` (a row a branch) and `<stem>.summary.csv`.
+    MonteCarlo {
+        scenario: PathBuf,
+        /// Number of branches.
+        #[arg(long)]
+        runs: NonZeroUsize,
+        /// Output file, `.csv`.
+        #[arg(long, value_parser = csv_path)]
+        out: PathBuf,
+        /// Worker threads; default the available parallelism.
+        #[arg(long)]
+        threads: Option<NonZeroUsize>,
+    },
     /// Propagate again and compare with a recorded run, from the start or a snapshot.
     Replay {
         scenario: PathBuf,
@@ -82,6 +99,13 @@ fn output_format(path: &str) -> Result<Output, String> {
     Ok(Output { path: path.into(), binary })
 }
 
+fn csv_path(path: &str) -> Result<PathBuf, String> {
+    match path.rsplit_once('.') {
+        Some((_, "csv")) => Ok(path.into()),
+        _ => Err("the output extension must be .csv".into()),
+    }
+}
+
 fn positive(text: &str) -> Result<f64, String> {
     match text.parse::<f64>() {
         Ok(s) if s.is_finite() && s > 0.0 => Ok(s),
@@ -106,6 +130,9 @@ pub fn execute(
         }
         Command::Predict { scenario, hours, out } => {
             run(&scenario, &out, (None, None, None), Some(hours), stdout)?;
+        }
+        Command::MonteCarlo { scenario, runs, out, threads } => {
+            monte_carlo(&scenario, runs, threads, &out, stdout)?;
         }
         Command::Replay { scenario, record, from } => {
             replay(&scenario, &record, from.as_deref(), stdout)?;
@@ -282,6 +309,71 @@ fn run(
     writeln!(stdout)?;
     if hours.is_some() {
         writeln!(stdout, "no process noise (ADR 0036)")?;
+    }
+    Ok(())
+}
+
+/// Runs the scenario's campaign of `n` branches (ADR 0039); no file is written unless every branch succeeds.
+fn monte_carlo(
+    path: &Path,
+    n: NonZeroUsize,
+    threads: Option<NonZeroUsize>,
+    out: &Path,
+    stdout: &mut impl Write,
+) -> anyhow::Result<()> {
+    let s = scenario::load(path)?;
+    let c = s.campaign.as_ref().context("the scenario has no [monte_carlo] table")?;
+    // A branch must not integrate the transition matrix (ADR 0039).
+    let mut plan = s.plan.clone();
+    let spacecraft = names(&s).len();
+    for id in (0..).map(SpacecraftId).take(spacecraft) {
+        if let Some(k) = plan.world.spacecraft_mut(id) {
+            k.covariance = None;
+        }
+    }
+    let fork = || -> anyhow::Result<_> {
+        let mut run = Run::new(plan.clone(), &s.forces, &s.detectors, &s.pairs)?;
+        run.next_sample()?;
+        run.fork().context("no sample to fork at")
+    };
+    fork()?;
+    let (events, inputs) = (event_columns(&s), vec![OnceLock::new(); n.get()]);
+    let branch = |k: usize| {
+        let mut b = fork().expect("the plan forked above");
+        let drawn = c.apply(k as u64, &plan.schedule, &plan.world, &mut b)?;
+        inputs[k].set(drawn).expect("each k is built once");
+        Ok(b)
+    };
+    let drain = |k: usize, r| {
+        let outputs = record(r, &events)?;
+        Ok(Outcome { inputs: inputs[k].get().expect("applied first").clone(), outputs })
+    };
+    let threads = threads.or_else(|| available_parallelism().ok()).unwrap_or(NonZeroUsize::MIN);
+    let results = predict(threads, n.get(), &AtomicBool::new(false), branch, drain);
+    let outcomes = results.into_iter().zip(0..).map(|(r, k)| match r {
+        Err(RunError::Branch(e)) => Err(CampaignError::Branch(k, e)),
+        Err(e) => Err(CampaignError::Run(k, e)),
+        Ok(o) if o.outputs[..7 * spacecraft].iter().all(|x| x.is_finite()) => Ok(o),
+        Ok(_) => Err(CampaignError::NotFinite(k)),
+    });
+    let outcomes = outcomes.collect::<Result<Vec<_>, _>>()?;
+    let summary = summarize(&outcomes, spacecraft);
+    let (mut branches, mut table) = (vec![], vec![]);
+    write_csv(&mut branches, &mut table, &s, c, &outcomes, &summary)?;
+    for line in String::from_utf8(branches.clone())?.lines().take_while(|l| l.starts_with('#')) {
+        writeln!(stdout, "{line}")?;
+    }
+    for (i, name) in names(&s).iter().enumerate() {
+        let mean: Vec<f64> = summary.columns[7 * i..7 * i + 6].iter().map(|x| x.mean).collect();
+        writeln!(stdout, "{name} mean {mean:?}")?;
+        for row in summary.covariance[i].row_iter() {
+            writeln!(stdout, "{name} covariance {:?}", row.iter().collect::<Vec<_>>())?;
+        }
+    }
+    let summary_path = out.with_extension("summary.csv");
+    for (file, bytes) in [(out, branches), (summary_path.as_path(), table)] {
+        fs::write(file, bytes).with_context(|| file.display().to_string())?;
+        writeln!(stdout, "wrote {}", file.display())?;
     }
     Ok(())
 }
