@@ -1,0 +1,30 @@
+title = "Force partials: ForceModel::partials and difference"
+agent = "implementer"
+tests = "T-0175"
+owns = [
+  "crates/apsis-core/src/force.rs",
+  "crates/apsis-core/src/gravity.rs",
+  "crates/apsis-core/src/radiation.rs",
+]
+max_lines = 100
+goal = """
+Implement the force partials of ADR 0036 (`docs/adr/0036-state-transition-matrix-and-covariance.md`: read
+all of it; the Partials sentence of its Decision and the first lines of its Rust block). The exact API is
+the stub `tasks/T-0176.stub/crates/apsis-core/src/force.rs`: the provided method `ForceModel::partials`,
+which adds [da/dr | da/dv] into `jac` and by default calls `difference(self, s, t, y, true, jac)`, and the
+free function `difference`: central differences of `accelerate`, steps cbrt(f64::EPSILON) * max(|r|, 1) m
+and cbrt(f64::EPSILON) * max(|v|, 1) m/s, the velocity columns only if `velocity`, 6 or 12 calls.
+Overrides: `PointMass` and `ThirdBody` analytic, (mu / d^3)(3 u u^T - I) from the attracting body to the
+spacecraft (a failed lookup adds NaN, as `accelerate` does); `GravityField` (`gravity.rs`): one
+`Ephemeris::rotation`, then `Harmonics::acceleration` differenced in position in Earth-fixed axes and
+rotated back, da/dv untouched; `SolarRadiation` (`radiation.rs`): `difference(.., false, ..)`. `Drag` and
+thrust are not touched. The reference tests are `crates/apsis-core/tests/partials.rs` on the branch you
+are stacked on (T-0175): do not edit them; a test you believe wrong goes in your report. `accelerate`
+and every existing trajectory stay bit-identical: nothing calls `partials` yet.
+"""
+accept = [
+  "every test of crates/apsis-core/tests/partials.rs passes unchanged, data tests included",
+  "every existing test passes unchanged",
+  "cargo xtask mutants: no missed mutant in the added code, or each one named with the reason",
+  "cargo xtask verify passes on task/T-0176",
+]

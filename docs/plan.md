@@ -546,7 +546,20 @@ extended-precision reference on the pinned DE440 kernel.
   branch count. Prototype: RFC vectors byte for byte, the same bits on 1 and 8 threads and three x86_64
   builds, 1e7 normals 246 ms. Not run on another architecture: that rests on `libm` and IEEE 754. To
   build: one task, `apsis_sim::random` (about 130 lines; owns the root `Cargo.toml`, `apsis-sim`'s
-  manifest and `lib.rs`; the ADR has the dependency lines, the four tests and the pinned bits).
+  manifest and `lib.rs`; the ADR has the dependency lines, the four tests and the pinned bits): T-0174, open.
+- T-0172 (merged): ADR 0036 state-transition matrix and covariance. `ForceModel::partials` (analytic for
+  point mass and third body, the field and radiation pressure differenced in position, drag by the default
+  central differences); Phi integrated beside the state through a private 42-component type whose `len()`
+  is 6, so the step control and the state's bits are unchanged (rests on `differential-equations` =0.7.1's
+  internals: the bit-identity test must stay); `Checkpoint.phi`; `Covariance` as 21 values, P1 = Phi P0
+  Phi^T, no process noise; `EstimatedState`. Prototype, 24 h LEO with the 8 x 8 field: 2.95e-8 from 13
+  differenced runs, 47.6 ms against 18.1 ms plain. Six build steps (the ADR lists them). Open: T-0175 and
+  T-0176 (partials: `force.rs`, `gravity.rs`, `radiation.rs`), T-0177 and T-0178 (`estimate.rs`,
+  `maneuver.rs`, `lib.rs`; lead decisions: non-finite is `NotSymmetric`, serde writes the full matrix,
+  `predict` keeps the first `Given` epoch). Then: the transition tests and `propagator.rs` (snapshot
+  `VERSION` bump), the Orekit `MatricesHarvester` arc, covariance in the run (another bump). ADR 0035 also
+  bumps `VERSION` (areas into `Segment`) and edits `force.rs`: its first task goes after T-0176 merges,
+  and the version numbers in both ADRs are taken in merge order, not as written.
 - **Phase 3 is complete (2026-12-11).** Every roadmap item is ticked and the milestone runs in the gate
   (`crates/apsis-io/tests/orekit_arc.rs`: five multi-day arcs against Orekit within 0.1 m and 1.2e-4 m/s).
   No task is open and no later phase is started: the user's scope ended with Phase 3. Wait for the user
