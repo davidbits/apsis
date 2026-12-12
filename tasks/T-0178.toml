@@ -6,7 +6,7 @@ owns = [
   "crates/apsis-core/src/maneuver.rs",
   "crates/apsis-core/src/lib.rs",
 ]
-max_lines = 130
+max_lines = 150
 goal = """
 Implement `apsis_core::estimate` and `ImpulsiveManeuver::jacobian` of ADR 0036
 (`docs/adr/0036-state-transition-matrix-and-covariance.md`: read all of it). The exact API is the stub
