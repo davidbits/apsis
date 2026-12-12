@@ -124,12 +124,20 @@ fn text(states: &[WorldState]) -> Vec<String> {
     states.iter().map(|s| format!("{s:?}")).collect()
 }
 
+/// Every sample, without the final state.
+fn samples(run: Run) -> Vec<WorldState> {
+    let mut states = drain(run);
+    states.pop();
+    states
+}
+
 /// Spacecraft 0's covariance at every sample of `plan`.
 fn covariances(plan: Plan, j2: bool) -> Vec<Covariance> {
     let f = forces(1, j2);
-    let mut states = drain(Run::new(plan, &f, &[], &[]).expect("valid plan"));
-    states.pop();
-    states.iter().map(|w| w.spacecraft[0].covariance.expect("a covariance")).collect()
+    samples(Run::new(plan, &f, &[], &[]).expect("valid plan"))
+        .iter()
+        .map(|w| w.spacecraft[0].covariance.expect("a covariance"))
+        .collect()
 }
 
 /// The largest difference in each 3 x 3 block is at most `tol` of the block's largest entry in `want`.
@@ -142,17 +150,17 @@ fn assert_close(got: &Covariance, want: &Matrix6<f64>, tol: f64, what: &str) {
     }
 }
 
-/// Phi from `down` and `up`, the sample states of runs whose start moved by -`d` and +`d` in component `j`:
-/// central differences, columns j = 0..6 of 1 m and 1e-3 m/s.
-fn differenced(runs: &[[Vec<Vector6<f64>>; 2]; 6], start: &Vector6<f64>) -> Vec<Matrix6<f64>> {
-    (0..runs[0][0].len())
-        .map(|k| {
-            Matrix6::from_columns(&std::array::from_fn::<_, 6, _>(|j| {
-                let d = if j < 3 { 1.0 } else { 1e-3 };
-                (runs[j][1][k] - runs[j][0][k]) / ((start[j] + d) - (start[j] - d))
-            }))
-        })
-        .collect()
+/// The step in component `j` of the differenced runs: 1 m, or 1e-3 m/s.
+fn step(j: usize) -> f64 {
+    if j < 3 { 1.0 } else { 1e-3 }
+}
+
+/// Phi by central differences: `ends[j]` is the end state of the runs started from `from` less and plus
+/// `step(j)` in component `j`.
+fn phi(from: &Vector6<f64>, ends: &[[Vector6<f64>; 2]; 6]) -> Matrix6<f64> {
+    Matrix6::from_columns(&std::array::from_fn::<_, 6, _>(|j| {
+        (ends[j][1] - ends[j][0]) / ((from[j] + step(j)) - (from[j] - step(j)))
+    }))
 }
 
 fn moved(s: &State, by: &Vector6<f64>) -> State {
@@ -168,16 +176,18 @@ fn moved(s: &State, by: &Vector6<f64>) -> State {
 fn reference(events: &[Event], end: f64, output: f64, j2: bool) -> Vec<Matrix6<f64>> {
     let orbits = |by: Vector6<f64>| -> Vec<Vector6<f64>> {
         let p = plan(&[(moved(&leo(), &by), None)], events, end, output);
-        let mut states = drain(Run::new(p, &forces(1, j2), &[], &[]).expect("valid plan"));
-        states.pop();
-        states.iter().map(|w| w.spacecraft[0].orbit.to_vector()).collect()
+        let f = forces(1, j2);
+        samples(Run::new(p, &f, &[], &[]).expect("valid plan"))
+            .iter()
+            .map(|w| w.spacecraft[0].orbit.to_vector())
+            .collect()
     };
-    let runs = std::array::from_fn(|j| {
-        let d = if j < 3 { 1.0 } else { 1e-3 };
-        [-d, d].map(|d| orbits(Vector6::ith(j, d)))
-    });
-    let phi = differenced(&runs, &leo().to_vector());
-    phi.iter().map(|phi| phi * p0() * phi.transpose()).collect()
+    let runs: [[Vec<_>; 2]; 6] =
+        std::array::from_fn(|j| [-step(j), step(j)].map(|d| orbits(Vector6::ith(j, d))));
+    (0..runs[0][0].len())
+        .map(|k| phi(&leo().to_vector(), &std::array::from_fn(|j| [0, 1].map(|i| runs[j][i][k]))))
+        .map(|phi| phi * p0() * phi.transpose())
+        .collect()
 }
 
 /// Spacecraft 0's covariance at samples `ks`, against the reference.
@@ -209,7 +219,7 @@ fn impulsive_maneuvers_in_the_rtn_frame_carry_their_jacobian() {
 
 #[test]
 fn a_finite_burn_carries_the_matrix_through_its_start_and_end() {
-    // The burn is 600.5 s to 900.5 s: samples 5 (750 s) to 6 (900 s) are during it, the rest after it.
+    // The burn is 600.5 s to 900.5 s: samples 0 to 4 are before it, 5 and 6 (750 s, 900 s) during it, 7 to 20 after it.
     check(&[burn(0, 600.5, 300.0)], (3_000.0, 150.0), BURN_TOL, &(0..21).collect::<Vec<_>>());
 }
 
@@ -293,8 +303,7 @@ fn an_unchanged_branch_forked_after_any_sample_gives_the_uninterrupted_samples()
 fn displaced(f: &[Vec<Box<dyn ForceModel>>], k: usize, by: &Vector6<f64>) -> WorldState {
     let mut branch = run_to(f, k).fork().expect("after a sample");
     branch.displace(SpacecraftId(0), by).expect("spacecraft 0");
-    let mut states = drain(branch.start().expect("valid branch"));
-    states.remove(states.len() - 2)
+    samples(branch.start().expect("valid branch")).pop().expect("a sample")
 }
 
 #[test]
@@ -310,16 +319,11 @@ fn displacing_a_branch_keeps_the_covariance_at_the_fork_and_the_end_follows_the_
     assert_eq!(run.world().state().spacecraft[0].covariance, live.covariance);
     assert_ne!(run.world().state().spacecraft[0].orbit, live.orbit);
 
-    let mut states = drain(run);
-    let last = states.remove(states.len() - 2);
+    let last = samples(run).pop().expect("a sample");
     // Phi from the fork to the last sample, of the displaced trajectory: 12 branches displaced further.
     let end = |extra: Vector6<f64>| displaced(&f, K, &(by + extra)).spacecraft[0].orbit.to_vector();
-    let phi = Matrix6::from_columns(&std::array::from_fn::<_, 6, _>(|j| {
-        let d = if j < 3 { 1.0 } else { 1e-3 };
-        let (up, down) =
-            ((by[j] + d, end(Vector6::ith(j, d))), (by[j] - d, end(Vector6::ith(j, -d))));
-        (up.1 - down.1) / (up.0 - down.0)
-    }));
+    let phi =
+        phi(&by, &std::array::from_fn(|j| [-step(j), step(j)].map(|d| end(Vector6::ith(j, d)))));
     let p_fork = reference(&[impulse(0, 1500.5, [50.0, 200.0, 100.0])], 9_000.0, 1_800.0, true)[K];
     assert_close(
         &last.spacecraft[0].covariance.expect("a covariance"),
