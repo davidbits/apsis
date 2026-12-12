@@ -6,10 +6,11 @@ owns = [
   "crates/apsis-core/src/frame.rs",
   "crates/apsis-core/src/lib.rs",
   "crates/apsis-core/Cargo.toml",
+  "crates/apsis-io/src/dataset.rs",
   "Cargo.toml",
   "Cargo.lock",
 ]
-max_lines = 110
+max_lines = 125
 goal = """
 Implement `apsis_core::catalogue` (ADR 0042: read all of `docs/adr/0042-sgp4-and-teme.md`) so that
 T-0212's tests in `crates/apsis-core/tests/catalogue.rs` pass. The exact API and the manifest lines
@@ -24,7 +25,9 @@ sgp4::WGS72, sgp4::iau_epoch_to_sidereal_time, ..)` and `Orbit::from_kozai_eleme
 the two epochs; output m and m/s in `FrameId::EARTH_TEME` at the asked epoch; `Decayed` when |r| is
 below 6378.135 km (the crate does not check); `Stale` when |epoch - element epoch| exceeds `max_age`
 (equal is allowed), checked before propagating; `Sgp4::epoch` is the elements' UTC `datetime` as an
-ET epoch (use `crate::time`, ADR 0003: no arithmetic on UTC-scale epochs). If a reference test looks
+ET epoch (use `crate::time`, ADR 0003: no arithmetic on UTC-scale epochs). T-0212 pinned two datasets (`sgp4_ver_tle`, `sgp4_tcppver`), so the unit test in
+`crates/apsis-io/src/dataset.rs` that counts and names the pinned datasets must list ten: update that
+test only, as its own commit. If a reference test looks
 wrong, report it; do not edit tests.
 """
 accept = [
