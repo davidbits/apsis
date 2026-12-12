@@ -57,6 +57,7 @@ pub enum BranchError {
 }
 
 /// A prediction forked from a [`Run`] at its last sample; `Send + Sync`, unlike the run.
+#[derive(Clone)]
 pub struct Branch<'a> {
     pub(crate) plan: Plan,
     pub(crate) at: RunCheckpoint,
