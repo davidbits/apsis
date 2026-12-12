@@ -183,7 +183,7 @@ impl ODE<f64, Variational> for Rhs<'_> {
 }
 
 /// [r; v] with Phi beside it. `len()` is 6 and the crate's norms loop to it, so they read y alone; its
-/// arithmetic maps over all 42 components, y first, through `map_components_mut` and `get_component`.
+/// arithmetic covers all 42 components, y first.
 #[derive(Clone, Debug)]
 struct Variational {
     y: Vector6<f64>,
@@ -214,6 +214,18 @@ impl State<f64> for Variational {
     }
     fn scale_mut(&mut self, alpha: f64) {
         self.scale_by(alpha);
+    }
+    // The crate's defaults, through `map_components_mut` and `get_component`, cost 84 % of a run with Phi;
+    // these do the same operation per component, so give the same bits, on fixed-size arrays.
+    fn add_scaled(&mut self, alpha: f64, other: &Self) -> &mut Self {
+        self.y += other.y * alpha;
+        self.phi += other.phi * alpha;
+        self
+    }
+    fn scale_by(&mut self, alpha: f64) -> &mut Self {
+        self.y *= alpha;
+        self.phi *= alpha;
+        self
     }
 }
 
