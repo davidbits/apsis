@@ -14,7 +14,7 @@ use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
-use nalgebra::Vector3;
+use nalgebra::{Matrix6, Vector3};
 use std::{fs, path::Path, sync::Arc};
 
 const TEXT: &str = include_str!("../../../scenarios/leo-24h.toml");
@@ -576,5 +576,62 @@ fn physics_changes_when_forces_are_reordered_or_a_third_body_is_removed() {
         r#"forces = ["point_mass", { third_body = 10 }]"#,
     ] {
         assert_ne!(physics(&ok(&GEO_TOML.replace(forces, new))), geo, "{new}");
+    }
+}
+
+// ADR 0039: `[[spacecraft]] covariance` and `[monte_carlo]`.
+
+/// Entry (i, j) of the covariance the fixtures give: diagonal with one symmetric coupling, positive definite.
+fn entry(i: usize, j: usize) -> f64 {
+    match (i, j) {
+        (0, 3) | (3, 0) => 5.0,
+        (i, j) if i == j => [1e4, 1e4, 1e4, 1e-2, 1e-2, 1e-2][i],
+        _ => 0.0,
+    }
+}
+
+/// `covariance = [[..], ..]`, entry (i, j) written as `text(i, j)`.
+fn rows(text: impl Fn(usize, usize) -> String) -> String {
+    let row = |i| format!("[{}]", (0..6).map(|j| text(i, j)).collect::<Vec<_>>().join(", "));
+    format!("covariance = [{}]", (0..6).map(row).collect::<Vec<_>>().join(", "))
+}
+
+fn covariance_text() -> String {
+    rows(|i, j| format!("{:?}", entry(i, j)))
+}
+
+fn message(text: &str) -> String {
+    parse(text, Format::Toml).err().unwrap_or_else(|| panic!("accepted\n{text}")).to_string()
+}
+
+#[test]
+fn a_covariance_is_read_back_equal_to_its_rows_and_absent_gives_none() {
+    let s = ok(&edited(&[(PROPELLANT, &format!("{PROPELLANT}\n{}", covariance_text()))]));
+    let read = s.plan.world.state().spacecraft[0].covariance;
+    assert_eq!(read.map(|c| c.matrix()), Some(Matrix6::from_fn(entry)));
+    let plain = ok(TEXT);
+    assert!(plain.plan.world.state().spacecraft[0].covariance.is_none());
+}
+
+#[test]
+fn bad_covariances_are_refused_naming_the_spacecraft() {
+    let cells = |cells: &[(usize, usize)], x: &str| {
+        rows(|a, b| if cells.contains(&(a, b)) { x.into() } else { format!("{:?}", entry(a, b)) })
+    };
+    let (shape, finite) = ("must be 6 rows of 6", "must be finite");
+    let (symmetric, definite) = ("must be symmetric bit for bit", "must be positive definite");
+    let cases = [
+        ("covariance = []".to_owned(), shape),
+        (covariance_text().replacen(", 0.0]", "]", 1), shape),
+        (covariance_text().replacen("]]", "], [0.0]]", 1), shape),
+        (cells(&[(2, 2)], "nan"), finite),
+        (cells(&[(1, 1)], "inf"), finite),
+        (cells(&[(0, 1)], "0.5"), symmetric),
+        (cells(&[(2, 2)], "-1.0"), definite),
+        (cells(&[(0, 3), (3, 0)], "1e6"), definite),
+    ];
+    for (covariance, reason) in cases {
+        let text = edited(&[(PROPELLANT, &format!("{PROPELLANT}\n{covariance}"))]);
+        assert_eq!(message(&text), format!("spacecraft[0].covariance: {reason}"), "{covariance}");
     }
 }

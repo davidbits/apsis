@@ -8,6 +8,7 @@ use apsis_core::atmosphere::{
 };
 use apsis_core::elements::{KeplerianElements, to_cartesian};
 use apsis_core::ephemeris::{Body, Ephemeris, EphemerisError};
+use apsis_core::estimate::{Covariance, CovarianceError};
 use apsis_core::event::{Eclipse, Shadow};
 use apsis_core::force::{ForceModel, PointMass, ThirdBody};
 use apsis_core::frame::{FrameId, Geodetic};
@@ -23,7 +24,7 @@ use apsis_sim::run::{Detector, PairDetector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
-use nalgebra::Vector3;
+use nalgebra::{Matrix6, Vector3};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::ops::Range;
 use std::{fs, io, io::BufReader, path::Path, path::PathBuf, sync::Arc};
@@ -422,6 +423,7 @@ struct Spacecraft {
     drag_area_m2: Option<f64>,
     radiation_coefficient: Option<f64>,
     radiation_area_m2: Option<f64>,
+    covariance: Option<Vec<Vec<f64>>>,
 }
 
 #[derive(Deserialize)]
@@ -595,6 +597,17 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
     Ok(events)
 }
 
+/// A spacecraft's `covariance` rows: 6 x 6, finite, then as `Covariance::new` checks.
+fn covariance(rows: &[Vec<f64>], key: &str) -> Res<Covariance> {
+    check(rows.len() == 6 && rows.iter().all(|r| r.len() == 6), key, "must be 6 rows of 6")?;
+    check(rows.iter().flatten().all(|x| x.is_finite()), key, "must be finite")?;
+    let p = Matrix6::from_row_iterator(rows.iter().flatten().copied());
+    Covariance::new(&p).map_err(|e| match e {
+        CovarianceError::NotSymmetric => invalid(key, "must be symmetric bit for bit"),
+        CovarianceError::NotPositiveDefinite => invalid(key, "must be positive definite"),
+    })
+}
+
 /// The bodies of `ephemeris.bodies`, each checked against the loaded kernels (one source per value).
 fn bodies(e: &Ephemeris, specs: &[BodySpec]) -> Res<Vec<Body>> {
     let mut bodies: Vec<Body> = vec![];
@@ -669,10 +682,13 @@ fn spacecraft(
     let usable = propellant_mass.is_finite() && propellant_mass >= 0.0;
     check(usable, format!("{key}.propellant_mass_kg"), "must be finite, >= 0")?;
     let events = events(&s, n, (start, end))?;
+    let covariance = (s.covariance.as_deref())
+        .map(|rows| covariance(rows, &format!("{key}.covariance")))
+        .transpose()?;
     let orbit = initial(s.initial_state, mu, start, frame, &key)?;
     let config =
         SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg, drag, radiation, integrator };
-    Ok((config, SpacecraftState { orbit, propellant_mass, covariance: None }, events))
+    Ok((config, SpacecraftState { orbit, propellant_mass, covariance }, events))
 }
 
 type Field = (ForceTerm, Arc<Harmonics>, Arc<Ephemeris>);
