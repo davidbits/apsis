@@ -221,6 +221,7 @@ fn pointing_turns_the_vector_by_the_adr_construction_keeping_its_length() {
         let d = Vector3::new(x, y, z);
         let (ab, got) = pointed(d, n as u64);
         let angle = d.cross(&got).norm().atan2(d.dot(&got));
+        assert!((got.norm() - d.norm()).abs() <= 1e-15 * d.norm(), "length of case {n}");
         assert!((angle - ab[0].hypot(ab[1])).abs() <= 1e-12, "angle of case {n}");
         assert!((got - turned(d, ab)).norm() <= 1e-15 * d.norm(), "direction of case {n}");
     }
