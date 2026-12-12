@@ -99,7 +99,6 @@ fn rest(b: Branch<'_>) -> WorldState {
     b.start().expect("valid branch").finish().expect("propagates").state().clone()
 }
 
-/// ADR 0039's draws: variations in declared order, each its fixed count.
 fn drawn(c: &Campaign, k: u64) -> Vec<f64> {
     let mut d = Draws::branch(c.seed, k);
     let l = |p: &Covariance| Cholesky::new(p.matrix()).expect("positive definite");
