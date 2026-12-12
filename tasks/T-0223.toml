@@ -1,0 +1,52 @@
+title = "ADR 0047: public catalogue download"
+agent = "architect"
+owns = ["docs/adr/0047-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how Apsis gets general perturbations elements of public objects from CelesTrak or
+Space-Track (`BRIEF.md` lines 298 to 303 and 556 to 585; `docs/plan.md`, Phase 5: "Public catalogue
+ingestion from Space-Track or CelesTrak (GP/OMM); never treated as precise ephemerides"). What
+exists: ADR 0042 and `apsis_core::catalogue` (`Sgp4::new(&sgp4::Elements, max_age)`, `Catalogue`,
+TEME; merged), ADR 0041 (`apsis_io::ccsds` reads OMM in KVN only, `MeanElements` in file units; OMM
+task not built yet; XML refused), ADR 0040 and 0044 (`crates/apsis-net` is the only network crate,
+`tokio` =1.54.2 with six features, no HTTP client chosen; `xtask` already downloads datasets with
+`ureq` and `rustls`: see `xtask/Cargo.toml`, `xtask/src/fetch.rs`), ADR 0007 (datasets are pinned by
+hash; a catalogue changes daily, so it is not a dataset). Read those, the `library-first` skill and
+`deny.toml`.
+
+Decide, with exact Rust for every new public type and function:
+1. The source for the first build: CelesTrak (no account) or Space-Track (account, rate limits), one
+   of them; the exact query URLs used (by catalogue number, by group), the format requested (OMM KVN,
+   so ADR 0041's reader serves; or JSON or TLE: say what reads it), and the provider's usage terms
+   and rate limits as published, with the URL where they are stated.
+2. The client: the crate and exact version with licence and TLS backend, in `apsis-net` (blocking
+   `ureq` as `xtask` has, or an async client on `tokio`); at most two candidates; it must pass
+   `cargo deny`.
+3. The cache and rule 2 of `CLAUDE.md`: a downloaded file is stored with its SHA-256, source URL and
+   retrieval time; a run names the stored file by hash (as ADR 0032 does for user kernels), never
+   "latest"; the physics never touches the network. Where the cache lives and what the scenario or
+   the command line names.
+4. From file to state: `MeanElements` to `sgp4::Elements` (the field mapping, exactly), `Sgp4::new`
+   with which `max_age` default, and how the result is marked as catalogue accuracy where it enters a
+   twin (`Input::Estimate` needs a covariance: an assumed one, stated and sourced, or refuse).
+5. The command: `apsis catalogue fetch ...` or another shape, its output, and offline behaviour.
+6. Errors: no network, HTTP status, a throttled reply, an empty result, a malformed record.
+7. The tasks that follow with owned files and Rust lines (near 200 each), the test references (a
+   local HTTP server on loopback serving a recorded reply; no test touches the internet), and the
+   `[workspace.dependencies]` line.
+Prototype (not merged, under `<scratch>/`): one real request for one object (catalogue number 25544)
+in the chosen format, parsed and propagated to its epoch with the merged `Sgp4`; state the bytes
+received and the state. One request only: respect the provider's limits. Use at most 35 tool calls
+before writing. Write the ADR from the `library-first` template, at most 60 lines. Out of scope:
+conjunction screening, orbit determination from catalogue states, authentication storage beyond
+naming where a credential would be read from.
+"""
+accept = [
+  "docs/adr/0047-*.md exists, follows the template and is at most 60 lines",
+  "the ADR names the provider, the exact URLs and format, and its usage terms and rate limits with their source",
+  "the ADR names the client crate with exact version, licence and TLS backend, passing cargo deny",
+  "the ADR states how a run names a stored catalogue file by hash so that rule 2 holds, and gives exact Rust for the mapping to sgp4::Elements and the command",
+  "the prototype's result is stated: bytes received for 25544 and the propagated state at its epoch",
+  "the ADR lists the tasks with owned files, sizes, the dependency line and the loopback test reference",
+  "cargo xtask verify passes on task/T-0223",
+]

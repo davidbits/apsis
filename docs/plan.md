@@ -582,6 +582,18 @@ extended-precision reference on the pinned DE440 kernel.
   differenced runs and `orekit_transition.rs`); measure the cost of the rate in instructions on the
   point-mass benchmark (a sine and two cosines per evaluation); callers of `kepler::propagate`
   comparing with a run pass TT elapsed seconds.
+- T-0221 (merged): ADR 0044 telemetry ingestion. Wire: JSON Lines (64 KiB a line), fields through ADR
+  0041's epoch, frame and centre readers; transports: a TCP client and a file read once; **no
+  reorder buffer** (arrival order; the twin judges epochs); per source a 128-number window
+  (`u128`) that drops duplicates and counts `missing`, `late`, `expired`; staleness and cuts end the
+  connection, redial from 100 ms doubling to 30 s; the twin is told nothing (`Health` on a `watch`);
+  the wall clock is read only in `apsis_net::ingest`; replay folds the session record, never the
+  network. `tokio` =1.54.2, six features, no other crate. Prototype: 10 000 records with swaps,
+  repeats, a cut and a redial: 9990 delivered, 10 lost, 43 duplicates, 163 to 170 ms. Known: the
+  session record keeps only `Input`, not its source. Tasks: T1, T2 `apsis_io::telemetry` (after
+  T-0216: needs `ccsds.rs` readers `pub(crate)`); T3 = ADR 0040's task 4, scaffolds
+  `crates/apsis-net` with the `tokio` line (after ADR 0040's `session.rs`); T4, T5
+  `apsis_net::ingest`. All wait for T-0216. Open: T-0223 (ADR 0047, catalogue download).
 - T-0212, T-0213 (merged): **SGP4** (ADR 0042): `apsis_core::catalogue::{Sgp4, Catalogue, CatalogueError}`,
   `FrameId::EARTH_TEME`, `sgp4` =2.4.0 pinned; datasets `sgp4_ver_tle` and `sgp4_tcppver` (ten
   datasets). 666 rows of `tcppver.out` within 1 cm and 1e-5 m/s; the decays and divergences one step
