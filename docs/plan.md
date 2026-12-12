@@ -606,6 +606,23 @@ extended-precision reference on the pinned DE440 kernel.
   of year not range-checked; `#[allow(missing_docs)]` and `#[rustfmt::skip]` used to meet the limit
   (removed); the `Res` alias hid mutants. Lesson: a rotation in a contract names its direction and
   comes with one literal from an independent tool; "applied to the state" is not a direction.
+- **PAUSED by the user. Both workers stopped mid-round; nothing is running. To resume:**
+  - T-0219 + T-0220 (TT switch): T-0219 approved. T-0220 validator VALID, reviewer CHANGES, three
+    fixes sent and in progress when stopped: worktree `.claude/worktrees/agent-ac343cf1841c27a07`,
+    tip 7190d37, **uncommitted edits in `propagator.rs` and `docs/benchmarks.md`** (unverified).
+    Fixes: (1) compute the rate once on the `Variational` path (it ran `tt_rate` twice), say whether
+    a bit moved; (2) cut the benchmark number from the comment at `propagator.rs:136`; (3)
+    `docs/benchmarks.md:41` per-evaluation figures do not add up (57 in total, 57 + 2 credited).
+    Then mutants, verify, reviewer again, `cargo xtask merge T-0220`. Cost accepted by the lead (not
+    yet confirmed by the user): +78 % `dop853_1e-12` point mass, +166 % `rk4_10s`, 280 instructions
+    an evaluation; the alternative is the rate once per step (an approximation). Validator note
+    left as is: `tests/burn.rs:103-106` expected rate comes from hifitime's TT rounded to 1 ns; at
+    its fixed epoch that uses a quarter of the tolerance, worst case ten times it.
+  - T-0215 + T-0216 (CCSDS OPM): tests fixed (tip 299a0cb). Model worktree
+    `.claude/worktrees/agent-a1e897c1688177ef9`, tip a08e9e2, clean tree; bias transposed, day of
+    year checked, alias gone, per the worker. **No final report: its whole-branch mutants run and
+    verify were stopped.** Next: mutants and verify, then reviewer and numerics-validator again,
+    `cargo xtask merge T-0216`.
 - T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
   code on `nalgebra` static matrices (`apsis_core::filter`): a position fix and a two-way station
   range **with light time** (geometric range is up to 45.4 m off); Joseph update, stored
