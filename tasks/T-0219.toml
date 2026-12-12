@@ -44,14 +44,12 @@ a committed file (placeholders, as the existing generators do).
 To run your tests before T-0220 exists, copy the repo to a scratch directory, apply the ADR's code
 block to `propagator.rs` there and run the gate in the copy; never commit that. Decisions already
 made: test tolerances stay as they are (the ADR expects `POSITION_M` 0.1 and `EPOCH_S` 3e-7 to hold);
-if one must move, report the measured value instead of changing it. Decided after your report
-(lead): `orekit_transition.rs` against Orekit keeps 1e-6 for the rows whose reference is trusted to
-it and takes 1e-5 for rows where the generator's own check of Orekit's harvester against Orekit's
-differenced runs exceeds 1e-6 (the last two, 79200 and 86400 s: 6.75e-6 after regeneration). The
-generator writes that self-check per epoch into the CSV (a column or header lines) and the test
-reads the bound from it, never from a hand-picked row list; the test's comment states the measured
-4.8e-6 and 9.8e-6 and that the cause is unconfirmed (suspected: Orekit's step alignment at the
-300 km density jump). The `sight.py` SPK bound of 2e-6 m is accepted. Work one generator at a time and
+if one must move, report the measured value instead of changing it. Decided (ADR 0043,
+"Amendment: transition reference", T-0225): Orekit's harvester was wrong in the last two rows (its
+default finite-difference density gradient spans an NRLMSISE-00 height step); apply the amendment's
+three numbered steps: `DragForce(..., False)` in `orekit_arc.py`'s `force_models`, regenerate
+`orekit_transition_drag.csv`, check the five arc CSVs come out byte-identical, keep 1e-6 on all 13
+rows (expected largest difference 5.2e-9). No self-check column. The `sight.py` SPK bound of 2e-6 m is accepted. Work one generator at a time and
 commit after each (generator, its data, its test edits). If you near your turn limit, stop and
 report which generators are done.
 """
