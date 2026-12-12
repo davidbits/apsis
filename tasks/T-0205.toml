@@ -1,6 +1,10 @@
 title = "apsis monte-carlo: run a campaign and write its two files"
 agent = "implementer"
-owns = ["apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/monte_carlo.rs"]
+owns = [
+  "apps/apsis-cli/src/lib.rs",
+  "apps/apsis-cli/tests/monte_carlo.rs",
+  "crates/apsis-sim/src/branch.rs",
+]
 max_lines = 310
 goal = """
 Build the `apsis monte-carlo` command of ADR 0039 (`docs/adr/0039-monte-carlo-campaigns.md`: read all
@@ -36,6 +40,12 @@ command drops it); (5) each refusal, with no file created; (6) a failing branch:
 variation with a sigma so large that some k below n moves the start to the fork epoch or before:
 exit code 1, the error names the first such k (found by the test through the library), and neither
 file exists afterwards.
+Lead decisions after review: the nominal run is built and forked once; each k gets a clone of that
+one `Branch` (`crates/apsis-sim/src/branch.rs` gains exactly `#[derive(Clone)]` on `Branch`, nothing
+else in that file changes). If the second file cannot be written the first is removed. Dropping
+the covariance cannot be seen in the outputs (a covariance never changes an orbit), so no test is
+asked for it beyond the rows equalling branches of a plan without one. The scenario of test (1) has
+two spacecraft.
 """
 accept = [
   "rows 0 and 199 equal the library's inputs and outputs bit for bit; the summary file equals write_csv of summarize byte for byte",
