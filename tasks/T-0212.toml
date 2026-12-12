@@ -1,7 +1,7 @@
 title = "Reference tests for SGP4 against Vallado's verification vectors"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/catalogue.rs", "crates/apsis-io/datasets.toml"]
-max_lines = 220
+max_lines = 240
 goal = """
 Write the reference tests for `apsis_core::catalogue` (ADR 0042: read all of
 `docs/adr/0042-sgp4-and-teme.md`, then ADR 0007 on datasets and the `numerics-validation` and `testing`
@@ -17,8 +17,10 @@ implements the model against your tests.
 2. `crates/apsis-core/tests/catalogue.rs`, following ADR 0042's "T1 tests" exactly: pair the blocks of
    `tcppver.out` with the TLEs by order (20413 appears twice); repair in the test, with a comment, the
    TLE of 11801 (column 63 blank) and of 33333 to 33335 (checksums); `Sgp4::new` with a `max_age` large
-   enough for every row. Times in `tcppver.out` are minutes since the element epoch; build each epoch
-   as `sgp4.epoch()` plus that duration. Values are km and km/s in TEME; ours are m and m/s.
+   enough for every row. Times in `tcppver.out` are minutes since the element epoch, counted in TAI
+   (ADR 0042), not ET: build each epoch from `sgp4.epoch().to_tai_duration()` plus the minutes, never
+   by adding a `Duration` to the ET-scale epoch (hifitime adds in the epoch's own scale, and ET - TAI
+   has a periodic term of 1.657 ms). The `max_age` edges likewise. Values are km and km/s in TEME; ours are m and m/s.
 Decisions already made: the tolerance is 1 cm and 1e-5 m/s on each of the 666 states (measured 4.2 mm
 and 2e-6 m/s); the frame of every returned state is `FrameId::EARTH_TEME` and `Catalogue::elements`
 equals `Sgp4::epoch()`; the TEME example is AIAA 2006-6753 Rev 3 Appendix C (state its numbers and
@@ -31,6 +33,8 @@ accept = [
   "datasets.toml pins sgp4_ver_tle and sgp4_tcppver with ADR 0042's hashes and sizes, and cargo xtask fetch verifies both",
   "666 rows of tcppver.out within 1 cm and 1e-5 m/s, each state in FrameId::EARTH_TEME",
   "33334 gives CatalogueError::Diverged at 0 min; one output step past the last row 22312, 28350 and 33333 give Diverged and 28872, 29141 and 20413 give Decayed",
+  "Sgp4::epoch() of 00005 (day 00179.78495062) equals time::parse_utc of 2000-06-27T18:50:19.733568Z within 1 us, so a constant offset (UTC read as TAI or ET, a wrong day) fails",
+  "a model that subtracts the two epochs in ET instead of TAI fails: state in the test which rows separate the two (about 5 cm at 360 min against the 1 cm bound)",
   "an epoch further than max_age from the elements gives CatalogueError::Stale, on both sides, and exactly max_age does not",
   "the Appendix C example through Ephemeris::transform to EARTH_J2000 within 1 m and 1e-3 m/s",
   "cargo xtask verify passes on task/T-0212 against the stub",
