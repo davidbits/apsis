@@ -2,7 +2,7 @@
 
 use crate::state::CartesianState;
 use hifitime::{Duration, Epoch, Unit};
-use nalgebra::{Matrix3, Vector3};
+use nalgebra::{Matrix3, Matrix6, Vector3};
 use serde::{Deserialize, Serialize};
 
 /// The axes a delta-v is expressed in.
@@ -113,6 +113,29 @@ impl ImpulsiveManeuver {
             Axes::Rtn => rtn_to_inertial(state)? * self.delta_v,
         };
         Ok(CartesianState { velocity: state.velocity + delta_v, ..*state })
+    }
+
+    /// d(state after) / d(state before), [r; v] order (ADR 0036): the identity for inertial axes.
+    pub fn jacobian(&self, state: &CartesianState) -> Result<Matrix6<f64>, ManeuverError> {
+        self.apply(state)?;
+        let mut m = Matrix6::identity();
+        if self.axes == Axes::Inertial {
+            return Ok(m);
+        }
+        let step = f64::EPSILON.cbrt();
+        for j in 0..6 {
+            let scale = if j < 3 { state.position.norm() } else { state.velocity.norm() };
+            let h = step * scale.max(1.0);
+            let shifted = |sign: f64| {
+                let mut s = *state;
+                let x = if j < 3 { &mut s.position[j] } else { &mut s.velocity[j - 3] };
+                *x += sign * h;
+                self.apply(&s).map(|a| a.velocity)
+            };
+            m.fixed_view_mut::<3, 1>(3, j)
+                .copy_from(&((shifted(1.0)? - shifted(-1.0)?) / (2.0 * h)));
+        }
+        Ok(m)
     }
 }
 
