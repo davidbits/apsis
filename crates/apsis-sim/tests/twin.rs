@@ -115,7 +115,6 @@ fn an_estimate_equals_run_new_on_the_replaced_world_and_keeps_the_others() {
         let mut twin = Twin::new(base(), &f, &[], &[]);
         twin.apply(&Input::Estimate(SpacecraftId(0), e)).expect("inside the plan");
         assert_eq!(id(twin.plan()), id(&hand), "plan at {t}");
-        assert_eq!(twin.plan().world.state().spacecraft[1], hand.world.state().spacecraft[1]);
         assert_eq!(samples(twin.plan().clone(), &f), samples(hand, &f), "run at {t}");
     }
 }
@@ -141,7 +140,7 @@ fn an_estimate_leaves_the_others_propagated_with_their_covariance_and_propellant
 }
 
 #[test]
-fn schedule_and_cancel_give_the_plan_written_so_and_each_refusal_changes_nothing() {
+fn schedule_and_cancel_give_the_plan_written_so() {
     let f = forces();
     let mut twin = Twin::new(base(), &f, &[], &[]);
     let (added, last) = (maneuver(1400.0), maneuver(SPAN));
@@ -155,21 +154,35 @@ fn schedule_and_cancel_give_the_plan_written_so_and_each_refusal_changes_nothing
     twin.apply(&Input::Cancel(added)).expect("scheduled");
     twin.apply(&Input::Cancel(last)).expect("scheduled");
     assert_eq!(id(twin.plan()), id(&plan(vec![burn(600.0, 300.0), maneuver(1300.0)])));
+}
 
+#[test]
+fn an_event_outside_the_span_or_not_scheduled_is_refused_and_changes_nothing() {
+    let f = forces();
+    let mut twin = Twin::new(base(), &f, &[], &[]);
     let before = id(twin.plan());
     let past_end = maneuver_at(at(SPAN) + Unit::Nanosecond);
-    let Event::Maneuver(_, m) = maneuver(1400.0) else { unreachable!() };
     let refusals = [
         (Input::Schedule(maneuver(0.0)), Outside),
         (Input::Schedule(past_end), Outside),
         (Input::Cancel(maneuver(0.0)), Outside),
         (Input::Cancel(maneuver(1000.0)), NoSuchEvent),
-        (Input::Schedule(Event::Maneuver(SpacecraftId(2), m)), Spacecraft),
     ];
     for (input, error) in refusals {
         assert_eq!(twin.apply(&input), Err(RunError::Branch(error)));
         assert_eq!(id(twin.plan()), before);
     }
+}
+
+#[test]
+fn an_event_for_an_unknown_spacecraft_is_refused_and_the_plan_still_forks() {
+    let f = forces();
+    let mut twin = Twin::new(base(), &f, &[], &[]);
+    let before = id(twin.plan());
+    let Event::Maneuver(_, m) = maneuver(1400.0) else { unreachable!() };
+    let unknown = Input::Schedule(Event::Maneuver(SpacecraftId(2), m));
+    assert_eq!(twin.apply(&unknown), Err(RunError::Branch(Spacecraft)));
+    assert_eq!(id(twin.plan()), before);
     twin.fork().expect("the plan still runs");
 }
 
@@ -193,27 +206,32 @@ fn an_estimate_outside_the_plan_or_of_another_spacecraft_or_frame_is_refused_and
     }
 }
 
-#[test]
-fn equal_inputs_give_equal_plans_and_an_estimate_outdates_a_fork_of_the_old_plan() {
-    let f = forces();
+/// A twin fed three inputs with an estimate among them, and the fork it made before them.
+fn fold(f: &[Vec<Box<dyn ForceModel>>]) -> (Twin<'_>, apsis_sim::branch::Provenance) {
     let state = State { epoch: at(300.0), ..base().world.state().spacecraft[0].orbit };
     let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
+    let estimate = EstimatedState { state, covariance, provenance: Provenance::Given };
     let inputs = [
         Input::Schedule(maneuver(1400.0)),
-        Input::Estimate(
-            SpacecraftId(0),
-            EstimatedState { state, covariance, provenance: Provenance::Given },
-        ),
+        Input::Estimate(SpacecraftId(0), estimate),
         Input::Cancel(maneuver(1300.0)),
     ];
-    let fold = || {
-        let mut twin = Twin::new(base(), &f, &[], &[]);
-        let fork = twin.fork().expect("plan runs");
-        inputs.iter().try_for_each(|i| twin.apply(i)).expect("accepted");
-        (id(twin.plan()), fork.provenance(), twin)
-    };
-    let ((a, fork, twin), (b, ..)) = (fold(), fold());
-    assert_eq!(a, b);
+    let mut twin = Twin::new(base(), f, &[], &[]);
+    let fork = twin.fork().expect("plan runs").provenance();
+    inputs.iter().try_for_each(|i| twin.apply(i)).expect("accepted");
+    (twin, fork)
+}
+
+#[test]
+fn equal_inputs_give_equal_plans() {
+    let f = forces();
+    assert_eq!(id(fold(&f).0.plan()), id(fold(&f).0.plan()));
+}
+
+#[test]
+fn an_estimate_outdates_a_fork_of_the_old_plan() {
+    let f = forces();
+    let (twin, fork) = fold(&f);
     let origin = |plan: Plan| {
         let mut run = Run::new(plan, &f, &[], &[]).expect("valid");
         run.next_sample().expect("propagates");
