@@ -740,11 +740,23 @@ extended-precision reference on the pinned DE440 kernel.
   carry `covariance: None`** (ADR 0039): with it every branch integrated Phi and the three
   statistical tests took about 6 s each against 0.4 s; the campaign forks from a plan without a
   covariance and takes C from a separate nominal run. The CLI task must do the same.
+- T-0202 (merged): **carrying Phi costs 4.30x a plain run, was 40.5x**, every bit of y, Phi, t, h
+  and the samples' covariances unchanged (byte-identical dumps of 750 steps, 1440 interpolated
+  points, 1441 samples). Instructions per 24 h point-mass run: without Phi 10.258M on both; with
+  Phi 415.1M to 44.06M. Cause: the stepper crate's default `add_scaled` over the 42 components
+  through a chained iterator (83.6 % of the profile). Fix: `Variational` overrides `add_scaled` and
+  `scale_by` with the same operation per component on `Vector6` and `Matrix6` (no reordering, no
+  fused multiply-add). Above the ADR 0036 prototype's 2.6x: the rest is in the stepper crate (one
+  pass over memory per `add_scaled`, stage clones), out of reach of `propagator.rs`; going lower
+  means changing the stepper, a decision not taken. `rk4_10s` 5.8426M and `dop853_1e-12` 4.7949M
+  without Phi, as after T-0195.
 - Open: T-0200 (scenario keys, ADR 0039 T5: `[monte_carlo]`, spacecraft `covariance`, public
-  `snapshot::digest`; `apsis-io` `scenario.rs`, `tests/scenario.rs`, `apsis-sim` `snapshot.rs`);
-  T-0202 (the cost of integrating Phi, `apsis-core` `propagator.rs`). Then: output (ADR 0039 T6:
-  `apsis_io::campaign::write_csv`, after T-0200), the CLI (T8: `apsis predict`, `apsis monte-carlo`),
-  the milestone test.
+  `snapshot::digest`; `apsis-io` `scenario.rs`, `tests/scenario.rs`, `apsis-sim` `snapshot.rs`; with
+  its worker for four review points, limit 400). Then: output (ADR 0039 T6:
+  `apsis_io::campaign::write_csv`), the CLI (T8: `apsis predict`, `apsis monte-carlo`; branch plans
+  carry `covariance: None`), the milestone test. Lesson (T-0191, T-0193, T-0200): a contract near
+  350 lines meets the turn limit and needs its limit raised twice; split the output and the CLI
+  into tasks of about 200.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
