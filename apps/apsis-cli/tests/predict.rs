@@ -86,6 +86,8 @@ fn no_covariance_writes_no_second_file_and_a_repeat_gives_equal_bytes() -> anyho
     assert!(!d.join("p.covariance.csv").exists());
     apsis(&words)?;
     assert_eq!(fs::read(d.join("p.s.bin"))?, first);
+    let whole = ["predict", &path, "--hours", "1", "--out", out.to_str().unwrap_or_default()];
+    assert!(apsis(&whole)?.starts_with("7 samples"), "the scenario's own end is allowed");
     Ok(())
 }
 
