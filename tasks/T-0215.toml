@@ -1,7 +1,7 @@
 title = "Reference tests for CCSDS OPM read and write"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_opm.rs", "crates/apsis-io/tests/data/ccsds/opm_*.kvn"]
-max_lines = 360
+max_lines = 375
 goal = """
 Write the reference tests for the OPM half of `apsis_io::ccsds` (ADR 0041: read all of
 `docs/adr/0041-*.md`, then the `testing` and `numerics-validation` skills). The exact API is the stub
@@ -32,5 +32,6 @@ accept = [
   "write_opm then read_opm returns an Opm equal to the first (assert_eq!), for every readable figure and for a state with f64 values that do not survive a km round trip",
   "write_opm output is the same bytes on a repeat, states TIME_SYSTEM = TAI and CCSDS_OPM_VERS = 3.0, and writes GCRF for centre 399 and ICRF for another centre",
   "refusals by variant: Xml, Version, Kvn with its line number (unknown key, bad number, bad unit), Missing, LeapSecond, TimeSystem(UT1), Frame(TEME), Frame(ITRF2000), CovarianceFrame(RTN), ManeuverFrame, Centre, Unwritable, NonFinite",
+  "a maneuver with MAN_DELTA_MASS = 0 is read (delta_mass 0.0), the boundary of the positive refusal",
   "cargo xtask verify passes on task/T-0215 against the stub",
 ]

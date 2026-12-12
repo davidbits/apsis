@@ -2,7 +2,7 @@ title = "CCSDS KVN reader and writer, OPM"
 agent = "implementer"
 tests = "T-0215"
 owns = ["crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/**", "crates/apsis-io/src/lib.rs"]
-max_lines = 340
+max_lines = 430
 goal = """
 Implement the common KVN layer and the OPM of `apsis_io::ccsds` (ADR 0041: read all of
 `docs/adr/0041-*.md`; this is its task T2 without the OEM) so that T-0215's tests in
@@ -21,7 +21,9 @@ labels with 9 digits; UTC input goes through `apsis_core::time::parse_utc` rules
 is read as UTC; a positive `MAN_DELTA_MASS` is `Kvn` with its line; `MESSAGE_ID` is ignored; `Missing`
 carries the key name (`EPOCH`); the frame bias is B = R1(-eta0) R2(xi0) R3(dalpha0), applied to the state,
 an inertial delta-v and the covariance. If a reference test looks
-wrong, report it; do not edit tests. If the count nears the limit, report the count.
+wrong, report it; do not edit tests. If the count nears the limit, report the count; never switch a
+check off to fit (no `#[allow(missing_docs)]`, no `#[rustfmt::skip]`, no lint `allow` or `expect`): every
+public item and field is documented.
 """
 accept = [
   "every test of crates/apsis-io/tests/ccsds_opm.rs passes",
