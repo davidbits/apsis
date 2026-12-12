@@ -2,7 +2,7 @@ title = "CCSDS KVN reader and writer, OPM"
 agent = "implementer"
 tests = "T-0215"
 owns = ["crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/**", "crates/apsis-io/src/lib.rs"]
-max_lines = 430
+max_lines = 445
 goal = """
 Implement the common KVN layer and the OPM of `apsis_io::ccsds` (ADR 0041: read all of
 `docs/adr/0041-*.md`; this is its task T2 without the OEM) so that T-0215's tests in
@@ -19,8 +19,11 @@ digits with the exponent lowered), so an Apsis file re-reads to every bit; epoch
 labels with 9 digits; UTC input goes through `apsis_core::time::parse_utc` rules (second 60 is
 `LeapSecond`); the writer is pure. TEME stays refused in OPM (`Frame`). The tests also fix: `CREATION_DATE`
 is read as UTC; a positive `MAN_DELTA_MASS` is `Kvn` with its line; `MESSAGE_ID` is ignored; `Missing`
-carries the key name (`EPOCH`); the frame bias is B = R1(-eta0) R2(xi0) R3(dalpha0), applied to the state,
-an inertial delta-v and the covariance. If a reference test looks
+carries the key name (`EPOCH`); the frame bias B = R1(-eta0) R2(xi0) R3(dalpha0) takes GCRS to mean J2000 (Orekit's
+`EME2000Provider`, SOFA `iauBp00`), so reading EME2000 applies B^T to the state and an inertial
+delta-v and blockdiag(B^T, B^T) P blockdiag(B, B) to the covariance (the first version applied B:
+5.7 m off on G-2); a day of year outside the year (000, 366 of a common year, 400) is `Kvn`. Write
+`Result<T, CcsdsError>` in signatures, no `Res` alias (cargo-mutants cannot build its mutants). If a reference test looks
 wrong, report it; do not edit tests. If the count nears the limit, report the count; never switch a
 check off to fit (no `#[allow(missing_docs)]`, no `#[rustfmt::skip]`, no lint `allow` or `expect`): every
 public item and field is documented.

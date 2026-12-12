@@ -1,7 +1,7 @@
 title = "Reference tests for CCSDS OPM read and write"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_opm.rs", "crates/apsis-io/tests/data/ccsds/opm_*.kvn"]
-max_lines = 375
+max_lines = 410
 goal = """
 Write the reference tests for the OPM half of `apsis_io::ccsds` (ADR 0041: read all of
 `docs/adr/0041-*.md`, then the `testing` and `numerics-validation` skills). The exact API is the stub
@@ -33,5 +33,7 @@ accept = [
   "write_opm output is the same bytes on a repeat, states TIME_SYSTEM = TAI and CCSDS_OPM_VERS = 3.0, and writes GCRF for centre 399 and ICRF for another centre",
   "refusals by variant: Xml, Version, Kvn with its line number (unknown key, bad number, bad unit), Missing, LeapSecond, TimeSystem(UT1), Frame(TEME), Frame(ITRF2000), CovarianceFrame(RTN), ManeuverFrame, Centre, Unwritable, NonFinite",
   "a maneuver with MAN_DELTA_MASS = 0 is read (delta_mass 0.0), the boundary of the positive refusal",
+  "frame bias direction (validator, T-0216): B = R1(-eta0) R2(xi0) R3(dalpha0) takes GCRS to mean J2000, so an EME2000 file is read as x_GCRF = B^T x_EME2000 (state, inertial delta-v) and P_GCRF = blockdiag(B^T, B^T) P blockdiag(B, B); the doc comment says so, and one test pins the G-2 position against Orekit 13.1.9 `eme2000.getTransformTo(gcrf)`: (6655991.3599, -40218575.5684, -82918.4934) m within 1e-3 m (B instead of B^T is 5.7 m off)",
+  "day-of-year epochs: a valid `YYYY-DDDThh:mm:ss` reads equal to its calendar form (also day 366 of a leap year); day 000, day 366 of a common year and day 400 are refused as Kvn with the line",
   "cargo xtask verify passes on task/T-0215 against the stub",
 ]
