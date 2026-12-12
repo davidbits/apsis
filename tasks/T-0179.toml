@@ -1,0 +1,50 @@
+title = "ADR 0038: running branches in parallel"
+agent = "architect"
+owns = ["docs/adr/0038-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how many prediction branches run at once (`BRIEF.md` section 9, lines 320 to 364;
+`docs/plan.md`, Phase 4: "Parallel branch execution with `rayon`: bounded pools, cancellation, resource
+limits"). ADR 0035 (`docs/adr/0035-prediction-branches.md`: read all of it) gives the unit of work: a
+`Branch<'a>` is `Send + Sync`, borrows the run's forces, detectors and pairs, and its `start` builds a
+`Run` (not `Send`) on the worker; it left cancelling to this ADR. ADR 0037 gives each branch k its own
+random stream, independent of threads. Read ADR 0013, 0015, 0035, 0037, `crates/apsis-sim/src/{run,
+world}.rs` (what a `Run` yields per sample, what `finish` returns) and `crates/apsis-core/src/ephemeris.rs`
+(the `Arc<Ephemeris>`: is every lookup `&self` and free of locks and interior caches? `anise` allocates
+per `rotation` call, plan.md T-0116).
+
+Decide, with exact Rust for every new public type and function, in `apsis-sim`:
+1. The crate: `rayon` (exact version, licence) against `std::thread::scope` with a shared index
+   counter; at most these two. `rayon` only if it earns it (work stealing, nested use): say what Apsis
+   would hand-write otherwise, in lines.
+2. The entry point: a function that takes the branches (or a `Fn(k) -> Branch` so a million branches
+   are never all alive) and a `Fn(k, Run) -> T + Sync` that drains one run to its result, and returns
+   the `T`s in index order whatever the thread count. Rule 2: the result vector is the same bits for 1
+   and N threads; say what makes it so (no shared mutable state, no reduction order).
+3. The pool: its own bounded pool, never rayon's global one (a viewer or server shares the process);
+   the thread count's default and its limit; whether the pool is created per call or kept.
+4. Cancellation: a flag checked between samples (a branch cannot be stopped inside a step: say the
+   longest wait), what a cancelled call returns (the finished prefix, or nothing), and how ADR 0035's
+   staleness (`Provenance::current`) uses it.
+5. Resource limits: the most branches alive at once, the memory per branch from ADR 0035's figures,
+   what happens on a branch's `RunError` (the others continue; the error is returned in its place)
+   and on a panic in one branch.
+6. The reference for the tests (results equal bit for bit on 1, 2 and 8 threads and to a serial loop;
+   a cancel returns within one sample; an error in branch k leaves the others' results unchanged) and
+   the task with the files it owns, sized by lines, and the exact `[workspace.dependencies]` line.
+Prototype (not merged, under `<scratch>/`): only the chosen design on one case: 256 unchanged forks of
+`scenarios/leo-gravity.toml` run for 6 h on 1, 2, 4 and 8 threads: wall time each, speed-up, results
+bit-identical to serial. No other measured case; the machine is a desktop in use, so state the spread
+of two runs. Use at most 45 tool calls before writing. `Branch` does not exist yet: the prototype
+forks by `Run::resume` from a `RunCheckpoint`, which ADR 0035 says is the same thing. Write the ADR
+from the `library-first` template, at most 60 lines. Out of scope: what a Monte Carlo campaign samples
+and how results are aggregated (ADR 0039), async and `tokio` (Phase 5), GPU.
+"""
+accept = [
+  "docs/adr/0038-*.md exists, follows the template and is at most 60 lines",
+  "the ADR chooses the crate with exact version and licence or none, and gives exact Rust for the entry point, the pool and cancellation",
+  "the ADR states why results are the same bits for any thread count, and what a RunError and a panic in one branch do",
+  "the prototype's numbers are stated: wall time on 1, 2, 4 and 8 threads with the spread, and bit-identity with serial",
+  "the ADR names the test references and the task with owned files and the dependency line",
+  "cargo xtask verify passes on task/T-0179",
+]
