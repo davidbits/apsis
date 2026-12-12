@@ -220,15 +220,19 @@ impl State<f64> for Variational {
 /// What the crate integrates: [r; v] alone, or with Phi.
 trait Point: State<f64> + 'static {
     fn of(c: &Checkpoint) -> Self;
-    fn at(&self, t: f64, h: f64) -> Checkpoint;
+    fn y(&self) -> Vector6<f64>;
+    fn phi(&self) -> Option<Matrix6<f64>>;
 }
 
 impl Point for Vector6<f64> {
     fn of(c: &Checkpoint) -> Self {
         c.y
     }
-    fn at(&self, t: f64, h: f64) -> Checkpoint {
-        Checkpoint { t, y: *self, h, phi: None }
+    fn y(&self) -> Vector6<f64> {
+        *self
+    }
+    fn phi(&self) -> Option<Matrix6<f64>> {
+        None
     }
 }
 
@@ -237,8 +241,11 @@ impl Point for Variational {
     fn of(c: &Checkpoint) -> Self {
         Self { y: c.y, phi: c.phi.unwrap_or_default() }
     }
-    fn at(&self, t: f64, h: f64) -> Checkpoint {
-        Checkpoint { t, y: self.y, h, phi: Some(self.phi) }
+    fn y(&self) -> Vector6<f64> {
+        self.y
+    }
+    fn phi(&self) -> Option<Matrix6<f64>> {
+        Some(self.phi)
     }
 }
 
@@ -248,8 +255,10 @@ trait Stepper {
     /// Starts at (`at.t`, `at.y`, `at.phi`) towards `tf` with a first step `|h|`, cut to `|tf - at.t|`, or one
     /// the crate chooses for 0; the first step size.
     fn init(&mut self, rhs: &Rhs, at: &Checkpoint, tf: f64, h: f64) -> Res<f64>;
-    /// One attempt with step `h`; (t, y, next h, Phi) after it, `t` unchanged if rejected.
-    fn step(&mut self, rhs: &Rhs, h: f64) -> Res<Checkpoint>;
+    /// One attempt with step `h`; (t, next h) after it, `t` unchanged if rejected. An accepted step writes
+    /// y and Phi into `to`, in place as a checkpoint with room for Phi is large, or is an underflow if y is
+    /// not finite.
+    fn step(&mut self, rhs: &Rhs, h: f64, to: &mut Checkpoint) -> Res<[f64; 2]>;
     /// Dense output of y and Phi, with h NaN, over the last step, which the caller says spans `[t0, t1]`.
     fn interpolate(&mut self, t: f64, span: [f64; 2]) -> Res<Checkpoint>;
 }
@@ -267,10 +276,18 @@ where
         Ode::init(self, rhs, at.t, tf, &Y::of(at)).map_err(|_| E::StepSizeUnderflow)?;
         Ok(self.h())
     }
-    fn step(&mut self, rhs: &Rhs, h: f64) -> Res<Checkpoint> {
+    #[expect(clippy::float_cmp, reason = "an accepted step moves t")]
+    fn step(&mut self, rhs: &Rhs, h: f64, to: &mut Checkpoint) -> Res<[f64; 2]> {
+        let t = self.t();
         self.set_h(h);
         Ode::step(self, rhs).map_err(|_| E::StepSizeUnderflow)?;
-        Ok(self.y().at(self.t(), self.h()))
+        if self.t() != t {
+            if !self.y().y().iter().all(|x| x.is_finite()) {
+                return Err(E::StepSizeUnderflow);
+            }
+            (to.y, to.phi) = (self.y().y(), self.y().phi());
+        }
+        Ok([self.t(), self.h()])
     }
     fn interpolate(&mut self, t: f64, [t0, t1]: [f64; 2]) -> Res<Checkpoint> {
         // The crate's step spans [lo, hi], empty before the first; it may end an ulp off `t1` (module doc) and
@@ -281,7 +298,7 @@ where
             return Err(E::OutsideStep);
         }
         let x = Interpolation::interpolate(self, t.clamp(lo, hi)).map_err(|_| E::OutsideStep)?;
-        Ok(x.at(t, f64::NAN))
+        Ok(Checkpoint { t, y: x.y(), h: f64::NAN, phi: x.phi() })
     }
 }
 
@@ -310,13 +327,15 @@ pub struct Propagator<'a> {
     method: Box<dyn Stepper>,
     end: f64,
     /// The crate's state, except that `t` is exactly `end` after the last step and `h` after an edge is
-    /// the discarded step's proposal.
-    at: Checkpoint,
-    /// `at` before the last accepted step; `None` before the first.
-    start: Option<Checkpoint>,
+    /// the discarded step's proposal. Boxed, as is `start`, so a step swaps the two rather than copy Phi's room.
+    at: Box<Checkpoint>,
+    /// `at` before the last accepted step, iff `started`.
+    start: Box<Checkpoint>,
+    started: bool,
     steps_left: usize,
-    /// Where `at` carried across an edge is: the next step starts the method afresh there (`carry`).
-    restart: Option<Checkpoint>,
+    /// Where `at` carried across an edge is: the next step starts the method afresh there (`carry`);
+    /// boxed, as every step takes it.
+    restart: Option<Box<Checkpoint>>,
     /// Whether a force has edges; without, a step searches for none.
     edged: bool,
 }
@@ -385,9 +404,9 @@ impl<'a> Propagator<'a> {
         }
         let (steps_left, edged) =
             (integrator.max_steps, forces.iter().any(|f| !f.edges().is_empty()));
-        let mut p =
-            Self { rhs, method, end: dt, at, start: None, steps_left, restart: None, edged };
-        p.restart = p.carry(CARRY).map(|(_, c)| c);
+        let (at, start, started, restart) = (Box::new(at), Box::new(at), false, None);
+        let mut p = Self { rhs, method, end: dt, at, start, started, steps_left, restart, edged };
+        p.restart = p.carry(CARRY).map(|(_, c)| Box::new(c));
         Ok(p)
     }
 
@@ -404,18 +423,18 @@ impl<'a> Propagator<'a> {
     /// the method rejected (ADR 0028, 0034).
     #[expect(clippy::float_cmp, reason = "landing on dt and advancing t are bit-exact conditions")]
     pub fn step(&mut self) -> Res<bool> {
-        let (from, mut stop, mut next, mut aimed) = (self.at, self.end, None, false);
-        if from.t == self.end {
+        let (mut stop, mut next, mut aimed) = (self.end, None, false);
+        if self.at.t == self.end {
             return Ok(true);
         }
         if self.steps_left == 0 {
             return Err(E::MaxSteps);
         }
-        let (start, mut h) = match self.restart.take() {
-            Some(c) => (c, self.method.init(&self.rhs, &c, self.end, c.h)?),
-            None => (from, from.h),
+        let restart = self.restart.take();
+        let (t, mut h) = match &restart {
+            Some(c) => (c.t, self.method.init(&self.rhs, c, self.end, c.h)?),
+            None => (self.at.t, self.at.h),
         };
-        let t = start.t;
         // Ends: a retaken step ends before the root it was cut to, so one found again is strictly earlier (a zero
         // over an interval is cut at its start, `bisect`); `short` once (`aimed`); rejections end in underflow.
         loop {
@@ -429,16 +448,19 @@ impl<'a> Propagator<'a> {
             if t + try_h == t {
                 return Err(E::StepSizeUnderflow);
             }
-            let at = self.method.step(&self.rhs, try_h)?;
-            if at.t != t {
-                if !at.y.iter().all(|x| x.is_finite()) {
-                    return Err(E::StepSizeUnderflow);
+            // The first accepted attempt goes to `start`'s room, then swapped with `at`; one after a retake
+            // replaces `at`, `start` staying the step's.
+            let to = if next.is_none() { &mut self.start } else { &mut self.at };
+            let [t1, h1] = self.method.step(&self.rhs, try_h, to)?;
+            if t1 != t {
+                if next.is_none() {
+                    std::mem::swap(&mut self.start, &mut self.at);
+                    self.started = true;
                 }
-                self.start = Some(from);
-                self.at = match (last, next) {
-                    (false, _) => at,
-                    (true, None) => Checkpoint { t: self.end, ..at },
-                    (true, Some(h)) => Checkpoint { h, ..at },
+                (self.at.t, self.at.h) = match (last, next) {
+                    (false, _) => (t1, h1),
+                    (true, None) => (self.end, h1),
+                    (true, Some(h)) => (t1, h),
                 };
                 if self.edged {
                     let carried = self.carry(CARRY);
@@ -449,17 +471,18 @@ impl<'a> Propagator<'a> {
                     let short =
                         aim.then(|| self.carry(EDGE_MARGIN)).flatten().map(|(near, _)| near);
                     if let Some(near) = self.edge(t)?.or(short) {
-                        self.method.init(&self.rhs, &start, self.end, near - t)?;
-                        next.get_or_insert(at.h);
+                        let start = restart.as_deref().unwrap_or(&self.start);
+                        self.method.init(&self.rhs, start, self.end, near - t)?;
+                        next.get_or_insert(h1);
                         (stop, h, aimed) = (near, near - t, aimed || short.is_some());
                         continue;
                     }
-                    self.restart = carried.map(|(_, c)| c);
+                    self.restart = carried.map(|(_, c)| Box::new(c));
                 }
                 self.steps_left -= 1;
                 return Ok(self.at.t == self.end);
             }
-            h = at.h;
+            h = h1;
         }
     }
 
@@ -485,7 +508,7 @@ impl<'a> Propagator<'a> {
     /// A function of `at` alone, so a restore carries as the run did.
     #[expect(clippy::float_cmp, reason = "adjacent f64 end the bisection")]
     fn carry(&self, window: f64) -> Option<(f64, Checkpoint)> {
-        let (s, at, dydt) = (self.rhs.segment, self.at, OnceCell::new());
+        let (s, at, dydt) = (&self.rhs.segment, &*self.at, OnceCell::new());
         let w = window.copysign(self.end - at.t);
         if (self.end - at.t).abs() <= window {
             return None;
@@ -503,9 +526,9 @@ impl<'a> Propagator<'a> {
             y
         };
         let first_far = |g: &dyn EventFunction| {
-            let near = g.value(&s, at.t, &at.y);
+            let near = g.value(s, at.t, &at.y);
             let far = |t, y: &Vector6<f64>| {
-                let v = g.value(&s, t, y);
+                let v = g.value(s, t, y);
                 v == 0.0 || v.signum() == -near.signum()
             };
             let (mut lo, mut hi) = (at.t, at.t + w);
@@ -536,19 +559,19 @@ impl<'a> Propagator<'a> {
 
     /// `[r; v]` at `t` seconds since the segment epoch, within the last accepted step.
     pub fn interpolate(&mut self, t: f64) -> Res<Vector6<f64>> {
-        let start = self.start.ok_or(E::OutsideStep)?;
-        Ok(self.method.interpolate(t, [start.t, self.at.t])?.y)
+        let t0 = self.started.then_some(self.start.t).ok_or(E::OutsideStep)?;
+        Ok(self.method.interpolate(t, [t0, self.at.t])?.y)
     }
 
     /// dy(t)/dy(segment origin) at `t` within the last accepted step, as `interpolate`, and the checkpoint's
     /// at its end; `None` when the propagator was restored without a matrix (ADR 0036).
     #[expect(clippy::float_cmp, reason = "the step's end takes its matrix as accepted")]
     pub fn transition(&mut self, t: f64) -> Res<Option<Matrix6<f64>>> {
-        let start = self.start.ok_or(E::OutsideStep)?;
+        let t0 = self.started.then_some(self.start.t).ok_or(E::OutsideStep)?;
         if t == self.at.t {
             return Ok(self.at.phi);
         }
-        Ok(self.method.interpolate(t, [start.t, self.at.t])?.phi)
+        Ok(self.method.interpolate(t, [t0, self.at.t])?.phi)
     }
 
     /// Every sign change of `g` within the last accepted step, in the direction of propagation: the time, s
@@ -566,10 +589,11 @@ impl<'a> Propagator<'a> {
     /// [`Propagator::locate`], each root with the last time before it on the near side.
     #[expect(clippy::float_cmp, reason = "the step's ends take their states as accepted")]
     fn roots(&mut self, g: &dyn EventFunction) -> Res<Vec<(f64, f64, bool)>> {
-        let (start, at, s) = (self.start.ok_or(E::OutsideStep)?, self.at, self.rhs.segment);
-        Self::brackets(start.t, at.t, g.max_check(), |t| {
-            let end = [start, at].into_iter().find(|c| c.t == t);
-            Ok(g.value(&s, t, &end.map_or_else(|| self.interpolate(t), |c| Ok(c.y))?))
+        let start = self.started.then_some((self.start.t, self.start.y)).ok_or(E::OutsideStep)?;
+        let (at, s) = ((self.at.t, self.at.y), self.rhs.segment);
+        Self::brackets(start.0, at.0, g.max_check(), |t| {
+            let end = [start, at].into_iter().find(|c| c.0 == t);
+            Ok(g.value(&s, t, &end.map_or_else(|| self.interpolate(t), |c| Ok(c.1))?))
         })
     }
 
@@ -630,7 +654,7 @@ impl<'a> Propagator<'a> {
     /// The (t, y, h, Phi) to [`Propagator::restore`] from.
     #[must_use]
     pub fn checkpoint(&self) -> Checkpoint {
-        self.at
+        *self.at
     }
 
     /// State at the segment epoch plus the time reached, in the segment frame.
