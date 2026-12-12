@@ -1,7 +1,7 @@
 title = "Tests for the estimated state and the maneuver Jacobian"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/estimate.rs"]
-max_lines = 170
+max_lines = 185
 goal = """
 Write the tests that define correct for `apsis_core::estimate` and `ImpulsiveManeuver::jacobian` of
 ADR 0036 (`docs/adr/0036-state-transition-matrix-and-covariance.md`: read all of it; the Covariance
@@ -31,8 +31,9 @@ test and compared with `assert_eq!`. Tests:
 6. `predict`: state replaced by `to`, covariance propagated, provenance as decided above (from `Given`
    and from `Predicted`).
 7. `jacobian`: inertial axes give the identity exactly; RTN axes match central differences of `apply`
-   (Richardson-extrapolated from two step sizes, in the test) within 1e-7 of the largest entry on a LEO
-   state and a GEO state, the position block is [I | 0] exactly, and a state where `apply` fails (zero
+   (Richardson-extrapolated from two step sizes, in the test) within 1e-7 of the largest entry of each
+   3 x 3 block (dv/dr is 1/s and about 1e-6 of dv/dv: a whole-matrix bound checks it to percent only)
+   on a LEO state and a GEO state, the position block is [I | 0] exactly, and a state where `apply` fails (zero
    position, or position parallel to velocity) returns that error.
 """
 accept = [
