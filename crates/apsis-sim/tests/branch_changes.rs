@@ -115,7 +115,6 @@ fn rest(b: Branch<'_>) -> (Vec<Call>, WorldState) {
     drain(b.start().expect("valid branch"))
 }
 
-/// The rest of `b` against the uninterrupted run of `plan` from its call `skip` on.
 fn assert_same(b: Branch<'_>, plan: Plan, skip: usize) {
     let (f, p) = env();
     let (calls, end) = drain(Run::new(plan, f, &[], p).expect("valid plan"));
@@ -124,6 +123,12 @@ fn assert_same(b: Branch<'_>, plan: Plan, skip: usize) {
 
 fn only(calls: &[Call], i: usize) -> Vec<Option<SpacecraftState>> {
     calls.iter().map(|c| c.0.as_ref().map(|w| w.spacecraft[i])).collect()
+}
+
+/// Spacecraft `i`'s samples and its detectors' events; the others' tracks restart in `Run::new`.
+fn of(calls: &[Call], i: usize) -> Vec<(Option<SpacecraftState>, Vec<StateEvent>)> {
+    let own = |c: &Call| c.1.iter().filter(|e| e.spacecraft.0 as usize == i).copied().collect();
+    only(calls, i).into_iter().zip(calls).map(|(s, c)| (s, own(c))).collect()
 }
 
 #[test]
@@ -178,7 +183,9 @@ fn a_new_end_or_output_equals_the_plan_written_so() {
 #[ignore = "dataset: de440s, earth_bpc"]
 fn a_configured_or_displaced_spacecraft_equals_a_run_from_t0_and_the_others_are_unchanged() {
     let by = Vector6::new(100.0, -50.0, 20.0, 0.1, -0.05, 0.02);
-    let (unchanged, _) = rest(fork());
+    let mut u = fork();
+    u.observe(&NODES, &[]);
+    let (unchanged, _) = rest(u);
     let cases = [(0, Some((heavy(3.0), 0.5)), None), (1, None, Some(by))];
     for (i, configured, displaced) in cases {
         let (mut b, id) = (fork(), SpacecraftId(u32::try_from(i).expect("small")));
@@ -193,21 +200,23 @@ fn a_configured_or_displaced_spacecraft_equals_a_run_from_t0_and_the_others_are_
             state.spacecraft[i].orbit.position += by.fixed_rows::<3>(0);
             state.spacecraft[i].orbit.velocity += by.fixed_rows::<3>(3);
         }
+        b.observe(&NODES, &[]);
         let (calls, end) = rest(b);
         let world = World::new(configs.into(), state).expect("lengths");
-        let run =
-            Run::new(Plan { world, ..plan(&[], &[]) }, &env().0, &[], &[]).expect("valid plan");
-        let (new, new_end) = drain(run);
-        assert_eq!(only(&calls, i), only(&new[1..], i), "samples of {i}");
+        let run = Run::new(Plan { world, ..plan(&[], &[]) }, &env().0, &NODES, &[]);
+        let (new, new_end) = drain(run.expect("valid plan"));
+        assert_eq!(of(&calls, i), of(&new[1..], i), "samples and events of {i}");
         assert_eq!(end.spacecraft[i], new_end.spacecraft[i], "final state of {i}");
-        assert_ne!(only(&calls, i), only(&unchanged, i), "{i} changed");
+        assert_ne!(of(&calls, i), of(&unchanged, i), "{i} changed");
         for j in (0..3).filter(|&j| j != i) {
-            assert_eq!(only(&calls, j), only(&unchanged, j), "{j} unchanged by {i}");
+            assert_eq!(of(&calls, j), of(&unchanged, j), "{j} unchanged by {i}");
         }
     }
 }
 
 struct Node;
+static NODES: LazyLock<Vec<Vec<Detector>>> =
+    LazyLock::new(|| (1..=3).map(|id| vec![Detector { id, function: Box::new(Node) }]).collect());
 
 impl EventFunction for Node {
     fn value(&self, _: &Segment, _: f64, y: &Vector6<f64>) -> f64 {
@@ -218,13 +227,10 @@ impl EventFunction for Node {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn observing_other_detectors_changes_the_events_only() {
-    let detectors: Vec<Vec<Detector>> =
-        (1..=3).map(|id| vec![Detector { id, function: Box::new(Node) }]).collect();
     let mut b = fork();
-    b.observe(&detectors, &[]);
+    b.observe(&NODES, &[]);
     let (calls, end) = rest(b);
-    let (want, want_end) =
-        drain(Run::new(plan(&[], &[]), &env().0, &detectors, &[]).expect("valid"));
+    let (want, want_end) = drain(Run::new(plan(&[], &[]), &env().0, &NODES, &[]).expect("valid"));
     assert_eq!((&calls[..], end), (&want[FORK + 1..], want_end));
     let (unchanged, _) = rest(fork());
     assert!((0..3).all(|i| only(&calls, i) == only(&unchanged, i)));
@@ -276,6 +282,8 @@ fn a_spacecraft_that_cannot_be_reconfigured_or_displaced_is_refused() {
     assert_eq!(burning.configure(SpacecraftId(2), config(None), 1.0), Err(Spacecraft));
     assert_eq!(burning.displace(SpacecraftId(2), &Vector6::zeros()), Err(Spacecraft));
     assert_eq!((b.provenance().until, burning.provenance().until), (None, None));
+    assert_eq!(rest(b), rest(fork()));
+    assert_eq!(rest(burning), rest(live(15).fork().expect("after a sample")));
 }
 
 #[test]
