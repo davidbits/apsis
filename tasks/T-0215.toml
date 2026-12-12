@@ -1,7 +1,7 @@
 title = "Reference tests for CCSDS OPM read and write"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_opm.rs", "crates/apsis-io/tests/data/ccsds/opm_*.kvn"]
-max_lines = 230
+max_lines = 300
 goal = """
 Write the reference tests for the OPM half of `apsis_io::ccsds` (ADR 0041: read all of
 `docs/adr/0041-*.md`, then the `testing` and `numerics-validation` skills). The exact API is the stub
@@ -24,7 +24,8 @@ refuses is a refusal test with that error variant; a maneuver's `MAN_REF_FRAME` 
 `delta_mass` is kg, at most 0; Keplerian elements, spacecraft and user-defined parameters are skipped
 without error. Refusals not in the figures are made by editing one line of a fixture in the test
 (`str::replace`), not by new files. If the stub does not compile, report `BLOCKED` with the message.
-If the count nears the limit, report the count; do not trim assertions.
+If the count nears the limit, report the count; do not trim assertions and do not switch a check off
+(no `#[rustfmt::skip]`, no lint `allow` or `expect`).
 """
 accept = [
   "each of G-1 to G-4 is read: state, epoch, frame, centre, covariance (G-4 or whichever carries one), maneuvers, each equal to literals typed from the figure, or refused with the variant ADR 0041 names",
