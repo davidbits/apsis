@@ -10,7 +10,7 @@ use apsis_core::propagator::{Checkpoint, Integrator, Method, PropagationError, P
 use apsis_core::radiation::{RadiationArea, SolarRadiation};
 use apsis_core::{space_weather::SpaceWeather, time::parse_utc};
 use hifitime::Epoch;
-use nalgebra::{Matrix6, Vector6};
+use nalgebra::{Matrix6, Vector3, Vector6};
 use std::{env, fs::File, io::BufReader, path::Path, sync::Arc};
 
 type Forces = Vec<Box<dyn ForceModel>>;
@@ -127,12 +127,31 @@ fn two_body_matches_the_closed_form_matrix() {
     }
 }
 
+/// One exponential band, smooth: 6.967e-13 kg/m^3 at 500 km above a sphere of 6378137 m, scale height 63.822 km
+/// (Vallado 4th ed. Table 8-4, the 500 km band, continued over all heights).
+struct Smooth;
+
+impl Atmosphere for Smooth {
+    fn density(&self, itrf93: &Vector3<f64>, _: Epoch) -> f64 {
+        6.967e-13 * (-(itrf93.norm() - 6_878_137.0) / 63_822.0).exp()
+    }
+}
+
 #[test]
 #[ignore = "datasets: egm2008, de440s, gm_de440, pck00011, earth_bpc"]
 fn a_leo_day_with_field_drag_and_radiation_matches_differenced_runs() {
-    let run = Run::new(earth(Some(Arc::new(Exponential))));
+    let run = Run::new(earth(Some(Arc::new(Smooth))));
     // ADR 0036 measured 2.95e-8 against 13 runs; 1e-6 is its bound, with the step noise of the differences.
-    assert_close(&run.transition(DAY, leo()), &run.differenced(DAY, leo()), 1e-6, "full");
+    assert_close(&run.transition(DAY, leo()), &run.differenced(DAY, leo()), 1e-6, "smooth");
+}
+
+#[test]
+#[ignore = "datasets: egm2008, de440s, gm_de440, pck00011, earth_bpc"]
+fn vallados_table_matches_differenced_runs_to_the_omitted_jump_term() {
+    let run = Run::new(earth(Some(Arc::new(Exponential))));
+    // `Exponential` jumps in density at each band base and declares no edges; ADR 0036 (Discontinuities) leaves
+    // that jump term out of Phi at state edges, so the differences disagree with Phi by 1.0e-6 to 1.6e-6.
+    assert_close(&run.transition(DAY, leo()), &run.differenced(DAY, leo()), 3e-6, "table");
 }
 
 #[test]
