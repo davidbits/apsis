@@ -74,14 +74,14 @@ fn propagate_equals_phi_p_phi_transpose_worked_by_hand() {
 
 #[test]
 fn propagate_with_irrational_phi_is_symmetric_and_matches_nalgebra() {
-    // Positive entries, so no cancellation: the summation order differs by a few ulp at most.
+    // Positive entries, so no cancellation: the summation order of six-term products differs by a few ulp, under 1e-14.
     let phi = Matrix6::from_fn(|i, j| 1.0 + (2.0_f64).sqrt() * (i + 2 * j + 1) as f64 / 7.0);
     let p = tridiagonal() * std::f64::consts::PI;
     let covariance = Covariance::new(&p).unwrap();
     assert_eq!(covariance.matrix(), p, "new then matrix");
     let propagated = covariance.propagate(&phi).matrix();
     assert_bitwise_symmetric(&propagated);
-    assert_relative_eq!(propagated, phi * p * phi.transpose(), max_relative = 1e-15);
+    assert_relative_eq!(propagated, phi * p * phi.transpose(), max_relative = 1e-14);
 }
 
 #[test]
