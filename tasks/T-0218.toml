@@ -1,0 +1,18 @@
+title = "Step-edge tests in a barycentric frame"
+agent = "mechanic"
+owns = ["crates/apsis-core/tests/edges.rs"]
+max_lines = 15
+goal = """
+Task 2 of ADR 0043 (`docs/adr/0043-time-scales-of-real-timestamps.md`, lines 48 and 51): the tests in
+`crates/apsis-core/tests/edges.rs` use synthetic step edges and have nothing to do with the Earth, but
+their segments are Earth-centred (`FrameId::EARTH_J2000`), so the coming TT rate for centre 399 would
+move all 11. Change the frame they propagate in to a frame centred on the Solar System barycentre,
+`FrameId { centre: 0, orientation: 1 }`, as one constant used by every test in the file. Change
+nothing else: no tolerance, no expected value, no test added or removed. If any test then fails,
+stop and report which, with its output; do not adjust it.
+"""
+accept = [
+  "no segment or state in tests/edges.rs is Earth-centred; one constant names the frame",
+  "every test in tests/edges.rs passes with its assertions unchanged (git diff shows only the frame)",
+  "cargo xtask verify passes on task/T-0218",
+]

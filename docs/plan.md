@@ -563,6 +563,25 @@ extended-precision reference on the pinned DE440 kernel.
   fixtures**, or fetched as a pinned dataset; T1 waits for it. To settle in the contracts: TEME in
   OPM and OEM now has an id (`FrameId::EARTH_TEME`, ADR 0042) but stays refused unless decided
   otherwise; ADR 0043 may change what "TT" input means for the run, not for the reader.
+- CCSDS fixtures (user, 2026-12-12): commit the annex examples, the easiest route; revisit if a licence
+  turns up. Open: T-0215 (OPM tests), T-0216 (common KVN layer and OPM, stub committed). ADR 0041's
+  T2 is split: OEM is its own pair after T-0216 (it owns `src/ccsds/oem.rs` and `ccsds.rs`), then
+  the OMM pair, then the Orekit second reader (it needs Apsis-written files, so it follows the
+  writers) with the Orekit-written EME2000 OEM that checks the frame bias.
+- T-0211 (merged): ADR 0043 time scales. **An Earth-centred segment advances in TT**: the integrator
+  variable stays ET seconds, and the whole derivative (state and Phi) of a segment with centre 399 is
+  multiplied by `time::tt_rate` = dTT/dET (hifitime's `NAIF_*` constants; within 3.5e-10 of 1). Epochs,
+  samples, events, burn stops, mass flow (3.4e-10 relative) and snapshots stay ET; no version bump.
+  Other centres stay TDB; Moon-centred lunar time not decided. Prototype: the field arc against
+  Orekit at equal physical instants 0.5552 m before, 0.0350 m after (ET everywhere leaves 0.66 m LEO,
+  0.27 m GEO, 0.089 m lunar distance over 3 days). 39 tests in 13 files move. The input boundary is
+  ADR 0041's reader, nothing added. Tasks: (1) `tt_rate` (T-0217, open); (2) `tests/edges.rs` to an
+  SSB-centred frame (T-0218, open); (3) the switch in one commit: `propagator.rs`, 12 test files, 8
+  generators, 15 data files (90 Rust lines, 45 Python), after 1 and 2 and when no other open task
+  owns those tests. For task 3's contract: the prototype did not scale Phi (test it against
+  differenced runs and `orekit_transition.rs`); measure the cost of the rate in instructions on the
+  point-mass benchmark (a sine and two cosines per evaluation); callers of `kepler::propagate`
+  comparing with a run pass TT elapsed seconds.
 - T-0210 (merged): ADR 0042 SGP4 and TEME. `sgp4` =2.4.0 (MIT; adds `chrono`), Vallado's improved mode,
   WGS 72 fixed (`Constants::new`; never `from_elements`, which is WGS 84, nor AFSPC mode: 964 m off on
   23599); `apsis_core::catalogue::{Sgp4, Catalogue, CatalogueError}`, a free evaluator, not a run
