@@ -152,7 +152,13 @@ fn jacobian_matches_richardson_central_differences_of_apply() {
     for (name, s) in [("leo", leo), ("geo", geo)] {
         let jacobian = rtn_burn().jacobian(&s).unwrap();
         let numerical = numerical_jacobian(&rtn_burn(), &s);
-        assert!((jacobian - numerical).amax() < 1e-7 * numerical.amax(), "{name}");
+        for col in [0, 3] {
+            let block = |m: &Matrix6<f64>| m.fixed_view::<3, 3>(3, col).into_owned();
+            assert!(
+                (block(&jacobian) - block(&numerical)).amax() < 1e-7 * block(&numerical).amax(),
+                "{name} {col}"
+            );
+        }
         let inertial = ImpulsiveManeuver { axes: Axes::Inertial, ..rtn_burn() };
         assert_eq!(inertial.jacobian(&s).unwrap(), Matrix6::identity(), "{name} inertial");
         let position_rows = SMatrix::<f64, 3, 6>::from_fn(|i, j| f64::from(u8::from(i == j)));
