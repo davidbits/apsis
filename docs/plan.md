@@ -681,14 +681,24 @@ extended-precision reference on the pinned DE440 kernel.
   dependency. Weak spots: the two mutants that disable cancelling are caught only by timing out (the
   cancel tests then run all 64 branches); the test world has no drag and no pair detector (the line
   limit), so `predict` is not exercised with datasets.
-- Open: T-0193 and T-0194 (`Campaign::apply` and `record`, ADR 0039: `campaign.rs`,
-  `tests/campaign.rs`); T-0195 (the propagator's per-step cost, measured in instructions). Next,
-  after T-0194 (it holds a test file with a `SpacecraftState` literal): covariance in the run (ADR
-  0036 T6: `SpacecraftState.covariance`, 21 literals in 16 files, snapshot `VERSION` 15: size it by
-  the literals, 8 lines each, and split the literal edits from the logic). Then the statistical
-  campaign tests (ADR 0039 T7), scenario keys, output, the CLI.
-  `displace` (ADR 0035 step 3, ADR 0039 T1), `predict` (ADR 0038), covariance in the run (ADR 0036 T6,
-  `VERSION` 15), `Campaign::apply` and `record` (ADR 0039 T3), then scenario keys, output and the CLI.
+- T-0193, T-0194 (merged): `apsis_sim::campaign::{Scale, Variation, Campaign, CampaignError}`,
+  `Campaign::apply`, `record` (ADR 0039 T2, T3). `apply` draws every value first, in declared order,
+  then applies to a copy of the branch and replaces it only on success (a refusal leaves it
+  untouched). Decisions written into the contracts: an event index out of range and a Start on a
+  maneuver are `NoSuchEvent`; `record`'s event times count from the epoch the run starts at (the fork
+  epoch of a branch, not the first drained sample, one output step later). Tests: draw order and
+  counts, effect equal to a hand-made branch sample for sample, pointing geometry, global event
+  index, refusals on and before the fork epoch and past the end, `record` on a fresh run and on a
+  branch. Mutants 65 tested, 0 missed. Lesson: the test worker met its first limit (300) by trimming
+  assertions and stopped once at the turn limit; seven tests need 350 lines, and a worker at the
+  limit must report the count, not cut.
+- Open: T-0195 (the propagator's per-step cost; with its worker for two review points; first report:
+  `rk4_10s` 15.40M to 5.84M instructions a day, 6.13M at b92c04b; bits unchanged); T-0196
+  (`SpacecraftState.covariance`, the field and its literals only, `VERSION` 15). Then: the run
+  propagating the covariance (ADR 0036 T6: Phi = I at the plan start, M at maneuvers, P by
+  `transition` at each sample; `run.rs`), the statistical campaign tests (ADR 0039 T7), scenario
+  keys, output, the CLI. Test gap to close: five mutants of the retake-once rule in `propagator.rs`
+  (`near - t`, `&&`, `||` around main's lines 439 to 444) are missed on `main`.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
