@@ -582,6 +582,12 @@ extended-precision reference on the pinned DE440 kernel.
   differenced runs and `orekit_transition.rs`); measure the cost of the rate in instructions on the
   point-mass benchmark (a sine and two cosines per evaluation); callers of `kepler::propagate`
   comparing with a run pass TT elapsed seconds.
+- T-0218 (merged): ADR 0043 task 2: `apsis-core/tests/edges.rs` propagates in an SSB-centred frame (one
+  constant, assertions unchanged), so the coming TT rate for centre 399 moves none of its 11 tests.
+- Lessons, T-0215: a test worker again met its limit exactly by `#[rustfmt::skip]` (230 set, 294
+  needed for 13 refusal variants and four fixtures): contracts now say "do not switch a check off",
+  and a refusal table is sized at about 5 lines a variant. All four annex OPM figures are in frames
+  ADR 0041 refuses (ITRF, TOD): the readable cases edit `REF_FRAME` in the test.
 - T-0210 (merged): ADR 0042 SGP4 and TEME. `sgp4` =2.4.0 (MIT; adds `chrono`), Vallado's improved mode,
   WGS 72 fixed (`Constants::new`; never `from_elements`, which is WGS 84, nor AFSPC mode: 964 m off on
   23599); `apsis_core::catalogue::{Sgp4, Catalogue, CatalogueError}`, a free evaluator, not a run
