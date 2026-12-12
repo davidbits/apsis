@@ -81,7 +81,7 @@ def main():
     cases = [("leo", leo(), mp.mpf(86400)), ("e07", y_e, mp.mpf(float(2 * period)))]
     cols = [f"p{i}{j}" for i in range(6) for j in range(6)]
     with open(f"{HERE}/transition_two_body.csv", "w") as f:
-        f.write(f"# Phi = dy(t)/dy(0) of the two-body flow, mu = 398600441800000.0 m^3/s^2, row-major (p<row><col>); y0 in m and m/s\n")
+        f.write("# Phi = dy(t)/dy(0) of the two-body flow, mu = 398600441800000.0 m^3/s^2, row-major (p<row><col>); y0 in m and m/s\n")
         f.write(f"# tool: mpmath {mp.__version__}, 60 digits, Jacobian of the closed-form Kepler flow (Battin 1999, ch. 4 and 9); command: python transition_reference.py\n")
         f.write("case,t," + ",".join(["x", "y", "z", "vx", "vy", "vz"] + cols) + "\n")
         for name, y0, t in cases:

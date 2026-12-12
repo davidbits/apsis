@@ -123,7 +123,7 @@ fn two_body_matches_the_closed_form_matrix() {
         let n: Vec<f64> = line.split(',').skip(1).map(|v| v.parse().expect("number")).collect();
         let got = run.transition(n[0], Vector6::from_row_slice(&n[1..7]));
         let want = Matrix6::from_row_slice(&n[7..]);
-        assert_close(&got, &want, 1e-8, line); // ADR 0036's bound; the reference has 40 digits
+        assert_close(&got, &want, 1e-8, line); // ADR 0036's bound; the reference is good to 1e-28
     }
 }
 
