@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-io/tests/scenario.rs",
   "crates/apsis-sim/src/snapshot.rs",
 ]
-max_lines = 320
+max_lines = 350
 goal = """
 Build ADR 0039's scenario keys (`docs/adr/0039-monte-carlo-campaigns.md`: read all of it; the `toml`
 block and the Sampled, Events entries are the specification; ADR 0024 for the schema rules and how
