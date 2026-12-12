@@ -256,8 +256,9 @@ trait Stepper {
     /// the crate chooses for 0; the first step size.
     fn init(&mut self, rhs: &Rhs, at: &Checkpoint, tf: f64, h: f64) -> Res<f64>;
     /// One attempt with step `h`; (t, next h) after it, `t` unchanged if rejected. An accepted step writes
-    /// y and Phi into `to`, in place as a checkpoint with room for Phi is large, or is an underflow if y is
-    /// not finite.
+    /// its y and Phi into `to`; a rejected one leaves `to` untouched. `StepSizeUnderflow` when the crate
+    /// fails or an accepted y is not finite, `to` untouched then too. Writing in place spares copying a
+    /// checkpoint, which has room for Phi.
     fn step(&mut self, rhs: &Rhs, h: f64, to: &mut Checkpoint) -> Res<[f64; 2]>;
     /// Dense output of y and Phi, with h NaN, over the last step, which the caller says spans `[t0, t1]`.
     fn interpolate(&mut self, t: f64, span: [f64; 2]) -> Res<Checkpoint>;
@@ -329,7 +330,8 @@ pub struct Propagator<'a> {
     /// The crate's state, except that `t` is exactly `end` after the last step and `h` after an edge is
     /// the discarded step's proposal. Boxed, as is `start`, so a step swaps the two rather than copy Phi's room.
     at: Box<Checkpoint>,
-    /// `at` before the last accepted step, iff `started`.
+    /// `at` before the last accepted step, iff `started`, which only the swap that fills it sets: an
+    /// `Option<Box<_>>` in its place takes 6 more instructions a step.
     start: Box<Checkpoint>,
     started: bool,
     steps_left: usize,
@@ -557,9 +559,14 @@ impl<'a> Propagator<'a> {
         Some((near, Checkpoint { t, y: taylor(t), h: at.h, phi }))
     }
 
+    /// (t, y) at the last accepted step's start; `OutsideStep` before the first.
+    fn step_start(&self) -> Res<(f64, Vector6<f64>)> {
+        self.started.then_some((self.start.t, self.start.y)).ok_or(E::OutsideStep)
+    }
+
     /// `[r; v]` at `t` seconds since the segment epoch, within the last accepted step.
     pub fn interpolate(&mut self, t: f64) -> Res<Vector6<f64>> {
-        let t0 = self.started.then_some(self.start.t).ok_or(E::OutsideStep)?;
+        let (t0, _) = self.step_start()?;
         Ok(self.method.interpolate(t, [t0, self.at.t])?.y)
     }
 
@@ -567,7 +574,7 @@ impl<'a> Propagator<'a> {
     /// at its end; `None` when the propagator was restored without a matrix (ADR 0036).
     #[expect(clippy::float_cmp, reason = "the step's end takes its matrix as accepted")]
     pub fn transition(&mut self, t: f64) -> Res<Option<Matrix6<f64>>> {
-        let t0 = self.started.then_some(self.start.t).ok_or(E::OutsideStep)?;
+        let (t0, _) = self.step_start()?;
         if t == self.at.t {
             return Ok(self.at.phi);
         }
@@ -589,7 +596,7 @@ impl<'a> Propagator<'a> {
     /// [`Propagator::locate`], each root with the last time before it on the near side.
     #[expect(clippy::float_cmp, reason = "the step's ends take their states as accepted")]
     fn roots(&mut self, g: &dyn EventFunction) -> Res<Vec<(f64, f64, bool)>> {
-        let start = self.started.then_some((self.start.t, self.start.y)).ok_or(E::OutsideStep)?;
+        let start = self.step_start()?;
         let (at, s) = ((self.at.t, self.at.y), self.rhs.segment);
         Self::brackets(start.0, at.0, g.max_check(), |t| {
             let end = [start, at].into_iter().find(|c| c.0 == t);
