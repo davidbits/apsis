@@ -66,15 +66,11 @@ fn statistics(x: &[f64], inputs: &[Vec<f64>], n: usize) -> Statistics {
         .map(|i| {
             let u = valid(i);
             let (sxx, syy) = (cross(&u, &u), cross(&y, &y));
-            if v < 2.0 || sxx == 0.0 || syy == 0.0 {
-                f64::NAN
-            } else {
-                cross(&u, &y) / (sxx * syy).sqrt()
-            }
+            if sxx == 0.0 || syy == 0.0 { f64::NAN } else { cross(&u, &y) / (sxx * syy).sqrt() }
         })
         .collect();
     let mean = mean(&y);
-    let sd = if v < 2.0 { f64::NAN } else { (cross(&y, &y) / (v - 1.0)).sqrt() };
+    let sd = if y.is_empty() { f64::NAN } else { (cross(&y, &y) / (v - 1.0)).sqrt() };
     y.sort_by(f64::total_cmp);
     let quantiles = QUANTILES.map(|p| {
         let h = (v - 1.0) * p;
