@@ -100,10 +100,17 @@ fn field_free_burn_matches_the_rocket_equation() {
     let dv = ve * (m0 / mf).ln();
     let displacement = ve * (span - mf / mdot * (m0 / mf).ln());
     let unit = direction / 3.0;
+    // ADR 0043: the state advances in TT while the mass law runs in ET, so over the burn the constant TT per ET second
+    // `rate` multiplies the velocity once and the displacement twice.
+    let rate = (end.epoch.to_tt_duration() - start.epoch.to_tt_duration()).to_seconds() / span;
     // ADR 0016 measured 4.2e-12 m/s and 2.7e-8 m with this tolerance; the limits are ten times those.
-    assert!((end.velocity - unit * dv).norm() < 4.2e-11, "dv {}", end.velocity.norm());
+    assert!((end.velocity - unit * dv * rate).norm() < 4.2e-11, "dv {}", end.velocity.norm());
     let moved = end.position - start.position;
-    assert!((moved - unit * displacement).norm() < 2.7e-7, "displacement {}", moved.norm());
+    assert!(
+        (moved - unit * displacement * rate * rate).norm() < 2.7e-7,
+        "displacement {}",
+        moved.norm()
+    );
 }
 
 #[test]

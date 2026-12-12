@@ -5,6 +5,9 @@ Point-mass Earth, thrust F = (10, 400, -50) N in RTN axes (R = r/|r|, N = r x v/
 evaluation), isp 300 s, g0 = 9.80665 m/s^2, mass 1000 - mdot t kg with mdot = |F|/(isp g0). Classical RK4 in 40
 digits at n = 3000, 6000 and 12000 steps over 1200 s; Richardson extrapolation (16 y(h/2) - y(h)) / 15 cancels the
 h^4 term. The extrapolations from (3000, 6000) and (6000, 12000) agree to the figure in the output header.
+ADR 0043: the orbit is Earth-centred, so it advances in TT: the whole derivative is multiplied by dTT/dET at the epoch of
+tests/burn.rs (EPOCH_ET) plus t, 1 - dE/dET of ET - TT = K sin E, E = M + EB sin M, M = MA0 + MA1 ET (naif0012.tls DELTET/K,
+EB, M). The mass law and the rows' t stay in ET seconds.
 """
 import os
 import mpmath as mp
@@ -14,6 +17,8 @@ mp.mp.dps = 40
 MU = mp.mpf(3.986004418e14)  # the double the test uses, taken as exact
 F_RTN = [mp.mpf(c) for c in (10, 400, -50)]
 ISP, G0, M0, SPAN, SAMPLE = mp.mpf(300), mp.mpf("9.80665"), mp.mpf(1000), 1200, 300
+EPOCH_ET = mp.mpf(10) ** 8  # the epoch of tests/burn.rs, ET s past J2000
+K, EB, MA0, MA1 = mp.mpf("1.657e-3"), mp.mpf("1.671e-2"), mp.mpf("6.239996"), mp.mpf("1.99096871e-7")  # naif0012.tls DELTET
 MDOT = mp.sqrt(sum(c * c for c in F_RTN)) / (ISP * G0)
 
 
@@ -28,6 +33,11 @@ def cross(a, b):
     return mp.matrix([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])
 
 
+def tt_rate(t):
+    m = MA0 + MA1 * (EPOCH_ET + t)
+    return 1 - K * MA1 * mp.cos(m + EB * mp.sin(m)) * (1 + EB * mp.cos(m))
+
+
 def rhs(t, y):
     r, v = mp.matrix(y[:3]), mp.matrix(y[3:])
     h = cross(r, v)
@@ -35,7 +45,7 @@ def rhs(t, y):
     th = cross(nh, rh)
     thrust = (F_RTN[0] * rh + F_RTN[1] * th + F_RTN[2] * nh) / (M0 - MDOT * t)
     a = -MU * r / mp.norm(r) ** 3 + thrust
-    return list(v) + list(a)
+    return [tt_rate(t) * c for c in list(v) + list(a)]
 
 
 def rk4(y0, n):
