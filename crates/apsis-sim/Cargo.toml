@@ -22,3 +22,8 @@ thiserror.workspace = true
 
 [dev-dependencies]
 approx.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "prediction"
+harness = false
