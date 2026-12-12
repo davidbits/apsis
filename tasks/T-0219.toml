@@ -17,7 +17,7 @@ owns = [
   "crates/apsis-io/tests/data/*",
   "apps/apsis-cli/tests/slice.rs",
 ]
-max_lines = 120
+max_lines = 150
 goal = """
 Move the reference tests to ADR 0043 (read all of `docs/adr/0043-time-scales-of-real-timestamps.md`,
 then the `numerics-validation` skill): an Earth-centred segment advances in TT, so its whole derivative
@@ -44,7 +44,14 @@ a committed file (placeholders, as the existing generators do).
 To run your tests before T-0220 exists, copy the repo to a scratch directory, apply the ADR's code
 block to `propagator.rs` there and run the gate in the copy; never commit that. Decisions already
 made: test tolerances stay as they are (the ADR expects `POSITION_M` 0.1 and `EPOCH_S` 3e-7 to hold);
-if one must move, report the measured value instead of changing it. Work one generator at a time and
+if one must move, report the measured value instead of changing it. Decided after your report
+(lead): `orekit_transition.rs` against Orekit keeps 1e-6 for the rows whose reference is trusted to
+it and takes 1e-5 for rows where the generator's own check of Orekit's harvester against Orekit's
+differenced runs exceeds 1e-6 (the last two, 79200 and 86400 s: 6.75e-6 after regeneration). The
+generator writes that self-check per epoch into the CSV (a column or header lines) and the test
+reads the bound from it, never from a hand-picked row list; the test's comment states the measured
+4.8e-6 and 9.8e-6 and that the cause is unconfirmed (suspected: Orekit's step alignment at the
+300 km density jump). The `sight.py` SPK bound of 2e-6 m is accepted. Work one generator at a time and
 commit after each (generator, its data, its test edits). If you near your turn limit, stop and
 report which generators are done.
 """
@@ -53,5 +60,7 @@ accept = [
   "on main without the rate the regenerated orekit_arc field arc differs by about 0.54 m: the tests can fail",
   "the heliocentric and other non-Earth-centred data files are byte-identical to main (git diff --stat lists only Earth-centred references)",
   "each changed generator reruns to byte-identical output twice, and no committed file holds a host path",
+  "transition, burn and access generators also rerun to byte-identical output",
+  "the Rust lines added by the branch are stated",
   "cargo xtask verify passes on task/T-0219",
 ]

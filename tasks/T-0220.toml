@@ -2,14 +2,18 @@ title = "Earth-centred segments advance in TT"
 agent = "numerics-engineer"
 tests = "T-0219"
 owns = ["crates/apsis-core/src/propagator.rs", "crates/apsis-core/src/time.rs", "docs/benchmarks.md"]
-max_lines = 40
+max_lines = 50
 goal = """
 Make the switch of ADR 0043 (read all of `docs/adr/0043-time-scales-of-real-timestamps.md`; its code
 block is the change): in `crates/apsis-core/src/propagator.rs`, `Rhs::rate(t)` is
 `time::tt_rate(segment epoch in ET seconds + t)` for a segment with `frame.centre == 399` and 1.0
 otherwise, and both `diff` implementations multiply the whole derivative by it: the 6-vector, and for
-`Variational` the state and Phi. T-0219's tests and regenerated references define the result. Move
-the one unit test in `propagator.rs` that compares with Kepler at ET elapsed seconds to TT elapsed.
+`Variational` the state and Phi. T-0219's tests and regenerated references define the result. Two unit
+tests in `propagator.rs` fail once the rate is applied (T-0219's finding; the ADR names one):
+`last_step_lands_on_dt_where_the_crate_misses_by_an_ulp` and
+`a_restore_past_dt_steps_back_to_it_and_a_carry_moves_phi_by_its_derivative`. Move each to the new
+behaviour without weakening it (TT elapsed for a Kepler comparison; the derivative times the rate for
+the carry), and say in the report what each needed.
 In `time.rs` fix only the doc comment of `tt_rate` (it returns dTT/dET, 1 minus the derivative of
 hifitime's ET - TT).
 Decisions already made: epochs, samples, event roots, burn stops and mass flow stay in ET; no
@@ -24,6 +28,7 @@ per evaluation) and stop for a decision instead of optimising.
 accept = [
   "every test of the workspace passes, including the data tests and T-0219's regenerated references",
   "a Sun-centred and a Moon-centred run are bit-identical to main (state which existing tests pin this)",
+  "Phi with the rate against differenced runs with the rate on the drag arc: the measured difference at 72000, 79200 and 86400 s is stated (Orekit's reference degrades after 72000 s: this is the independent check that ours does not)",
   "Phi with the rate matches differenced runs and Orekit within the existing bounds of tests/transition.rs and orekit_transition.rs",
   "instructions per 24 h for dop853_1e-12 point mass and rk4_10s, before and after, are stated and recorded in docs/benchmarks.md",
   "cargo xtask mutants reports no missed mutant in the changed lines, or each is listed with its reason",

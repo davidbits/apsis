@@ -1,0 +1,929 @@
+//! Numerical propagation behind one interface (ADR 0006) on `differential-equations` (ADR 0002), with
+//! state-event location (ADR 0011, 0021) and steps that end on a force's edges (ADR 0028).
+//!
+//! The crate's `step` never stops at the end time, so [`Propagator::step`] cuts the last step as Hairer's DOP853
+//! does: a step that would end within 1 % of `dt` goes to `dt` instead. The crate then sets its time to
+//! `t + (dt - t)`, which can miss `dt` by an ulp, so the propagator keeps its own time.
+//!
+//! A checkpoint with a matrix integrates the state-transition matrix Phi = dy(t)/dy(origin) beside the state
+//! (ADR 0036): dPhi/dt = [[0, I], [da/dr, da/dv]] Phi, the partials summed from [`ForceModel::partials`] and,
+//! for thrust in RTN axes, central differences of its acceleration as [`difference`] takes them. The crate
+//! sees a state of `len()` 6, so its error norm, first step and stiffness test read y alone, while its
+//! element-wise arithmetic covers Phi: the steps, and every bit of t, y and h, are those of the run without.
+
+use crate::force::{ForceModel, Segment, difference};
+use crate::maneuver::{Axes, Thrust, rtn_columns};
+use crate::state::CartesianState;
+use PropagationError as E;
+use differential_equations::interpolate::Interpolation;
+use differential_equations::methods::{ExplicitRungeKutta as Erk, Ordinary};
+use differential_equations::ode::{ODE, OrdinaryNumericalMethod as Ode};
+use differential_equations::traits::State;
+use hifitime::Unit;
+use nalgebra::{Matrix3x6, Matrix6, Vector3, Vector6};
+use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
+
+/// Integration method; tolerances apply to every component of `[r; v]` in SI.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Method {
+    /// Classical fixed-step Runge-Kutta 4.
+    Rk4 {
+        /// Step magnitude, s, whatever the direction.
+        step: f64,
+    },
+    /// Dormand-Prince 5(4).
+    Dopri5 {
+        /// Relative tolerance.
+        rtol: f64,
+        /// Absolute tolerance, m and m/s.
+        atol: f64,
+    },
+    /// Dormand-Prince 8(5,3).
+    Dop853 {
+        /// Relative tolerance.
+        rtol: f64,
+        /// Absolute tolerance, m and m/s.
+        atol: f64,
+    },
+}
+
+/// Integrator configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Integrator {
+    /// Method and its step control.
+    pub method: Method,
+    /// Most accepted steps a propagation may take.
+    pub max_steps: usize,
+}
+
+/// Resumable integrator state.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    /// Seconds since the segment epoch.
+    pub t: f64,
+    /// `[r; v]` in the segment frame, m and m/s.
+    pub y: Vector6<f64>,
+    /// Next step size, s.
+    pub h: f64,
+    /// dy(t)/dy(segment origin), integrated beside the state iff `Some` (ADR 0036).
+    pub phi: Option<Matrix6<f64>>,
+}
+
+/// Why a propagation failed.
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub enum PropagationError {
+    /// A step or tolerance not finite and positive, `max_steps == 0`, a non-finite `dt`, a mass not finite and
+    /// positive, or a thrust whose mass flow is not finite and positive or that drains the mass within `dt`.
+    #[error("invalid integrator configuration")]
+    InvalidConfig,
+    /// More than `max_steps` accepted steps would be needed.
+    #[error("step budget exhausted")]
+    MaxSteps,
+    /// The step shrank below what f64 can advance, or the state became non-finite.
+    #[error("step size underflow")]
+    StepSizeUnderflow,
+    /// Dense output or an event asked outside the last accepted step, or before any.
+    #[error("time outside the last accepted step")]
+    OutsideStep,
+}
+
+type Res<T> = Result<T, PropagationError>;
+
+/// The sign changes of `g` on [`t0`, `t1`], found as [`Propagator::locate`] finds them (parts of at most
+/// `max_check`, then bisection to adjacent `f64`): each root with whether `g` rises there (ADR 0033).
+pub fn roots(
+    t0: f64,
+    t1: f64,
+    max_check: f64,
+    g: impl FnMut(f64) -> Result<f64, PropagationError>,
+) -> Result<Vec<(f64, bool)>, PropagationError> {
+    let found = Propagator::brackets(t0, t1, max_check, g)?;
+    Ok(found.into_iter().map(|(_, far, rises)| (far, rises)).collect())
+}
+
+/// A scalar function of time and state whose sign change is an event.
+pub trait EventFunction: Send + Sync {
+    /// Value at `s.epoch + t` s for y = [r; v] in `s.frame`.
+    fn value(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> f64;
+
+    /// Longest interval, s, over which one sign change of the value can be trusted; [`Propagator::locate`]
+    /// samples the dense output at most this far apart. Infinite by default: the step ends only.
+    fn max_check(&self) -> f64 {
+        f64::INFINITY
+    }
+}
+
+/// State `dt` seconds after `state` (negative goes backwards), in its frame, under the summed `forces`.
+pub fn propagate(
+    state: &CartesianState,
+    mass: f64,
+    thrust: Option<Thrust>,
+    forces: &[Box<dyn ForceModel>],
+    integrator: &Integrator,
+    dt: f64,
+) -> Res<CartesianState> {
+    let mut p = Propagator::new(state, mass, thrust, forces, integrator, dt)?;
+    while !p.step()? {}
+    Ok(p.state())
+}
+
+struct Rhs<'a> {
+    forces: &'a [Box<dyn ForceModel>],
+    segment: Segment,
+}
+
+/// The segment's thrust as a force, so [`difference`] takes its partials.
+struct Engine;
+
+impl ForceModel for Engine {
+    fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
+        if let Some(th) = s.thrust {
+            let force = match th.axes {
+                Axes::Inertial => th.force,
+                Axes::Rtn => {
+                    rtn_columns(&y.fixed_rows::<3>(0).into(), &y.fixed_rows::<3>(3).into())
+                        .map_or(Vector3::repeat(f64::NAN), |m| m * th.force)
+                }
+            };
+            *a += force / s.mass_at(t);
+        }
+    }
+}
+
+impl ODE<f64, Vector6<f64>> for Rhs<'_> {
+    fn diff(&self, t: f64, y: &Vector6<f64>, dydt: &mut Vector6<f64>) {
+        let mut a = Vector3::zeros();
+        for f in self.forces {
+            f.accelerate(&self.segment, t, y, &mut a);
+        }
+        // Tested here as well, so a coast makes no call at every stage.
+        if self.segment.thrust.is_some() {
+            Engine.accelerate(&self.segment, t, y, &mut a);
+        }
+        dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
+        dydt.fixed_rows_mut::<3>(3).copy_from(&a);
+    }
+}
+
+impl ODE<f64, Variational> for Rhs<'_> {
+    fn diff(&self, t: f64, x: &Variational, dxdt: &mut Variational) {
+        self.diff(t, &x.y, &mut dxdt.y);
+        let (s, mut jac) = (&self.segment, Matrix3x6::zeros());
+        for f in self.forces {
+            f.partials(s, t, &x.y, &mut jac);
+        }
+        // Inertial thrust does not depend on the state; mass is closed form in t.
+        if s.thrust.is_some_and(|th| th.axes == Axes::Rtn) {
+            difference(&Engine, s, t, &x.y, true, &mut jac);
+        }
+        dxdt.phi.fixed_rows_mut::<3>(0).copy_from(&x.phi.fixed_rows::<3>(3));
+        dxdt.phi.fixed_rows_mut::<3>(3).copy_from(&(jac * x.phi));
+    }
+}
+
+/// [r; v] with Phi beside it. `len()` is 6 and the crate's norms loop to it, so they read y alone; its
+/// arithmetic covers all 42 components, y first.
+#[derive(Clone, Debug)]
+struct Variational {
+    y: Vector6<f64>,
+    phi: Matrix6<f64>,
+}
+
+impl State<f64> for Variational {
+    fn len(&self) -> usize {
+        6
+    }
+    fn get_component(&self, i: usize) -> f64 {
+        if i < 6 { self.y[i] } else { self.phi[i - 6] }
+    }
+    fn set_component(&mut self, i: usize, value: f64) {
+        *(if i < 6 { &mut self.y[i] } else { &mut self.phi[i - 6] }) = value;
+    }
+    fn map_components_mut<F: FnMut(usize, &mut f64)>(&mut self, mut f: F) {
+        self.y.iter_mut().chain(self.phi.iter_mut()).enumerate().for_each(|(i, x)| f(i, x));
+    }
+    fn zeros_like(&self) -> Self {
+        Self::zeros()
+    }
+    fn zeros() -> Self {
+        Self { y: Vector6::zeros(), phi: Matrix6::zeros() }
+    }
+    fn mul_add_assign(&mut self, alpha: f64, other: &Self) {
+        self.add_scaled(alpha, other);
+    }
+    fn scale_mut(&mut self, alpha: f64) {
+        self.scale_by(alpha);
+    }
+    // The crate's defaults, through `map_components_mut` and `get_component`, cost 84 % of a run with Phi;
+    // these do the same operation per component, so give the same bits, on fixed-size arrays.
+    fn add_scaled(&mut self, alpha: f64, other: &Self) -> &mut Self {
+        self.y += other.y * alpha;
+        self.phi += other.phi * alpha;
+        self
+    }
+    fn scale_by(&mut self, alpha: f64) -> &mut Self {
+        self.y *= alpha;
+        self.phi *= alpha;
+        self
+    }
+}
+
+/// What the crate integrates: [r; v] alone, or with Phi.
+trait Point: State<f64> + 'static {
+    fn of(c: &Checkpoint) -> Self;
+    fn y(&self) -> Vector6<f64>;
+    fn phi(&self) -> Option<Matrix6<f64>>;
+}
+
+impl Point for Vector6<f64> {
+    fn of(c: &Checkpoint) -> Self {
+        c.y
+    }
+    fn y(&self) -> Vector6<f64> {
+        *self
+    }
+    fn phi(&self) -> Option<Matrix6<f64>> {
+        None
+    }
+}
+
+impl Point for Variational {
+    /// `restore` integrates a [`Variational`] only for a checkpoint with a matrix.
+    fn of(c: &Checkpoint) -> Self {
+        Self { y: c.y, phi: c.phi.unwrap_or_default() }
+    }
+    fn y(&self) -> Vector6<f64> {
+        self.y
+    }
+    fn phi(&self) -> Option<Matrix6<f64>> {
+        Some(self.phi)
+    }
+}
+
+/// The crate's step API with the ODE fixed, so the three methods share one `dyn` type. Configuration is
+/// validated before `init`, so every crate error is numerical.
+trait Stepper {
+    /// Starts at (`at.t`, `at.y`, `at.phi`) towards `tf` with a first step `|h|`, cut to `|tf - at.t|`, or one
+    /// the crate chooses for 0; the first step size.
+    fn init(&mut self, rhs: &Rhs, at: &Checkpoint, tf: f64, h: f64) -> Res<f64>;
+    /// One attempt with step `h`; (t, next h) after it, `t` unchanged if rejected. An accepted step writes
+    /// its y and Phi into `to`; a rejected one leaves `to` untouched. `StepSizeUnderflow` when the crate
+    /// fails or an accepted y is not finite, `to` untouched then too. Writing in place spares copying a
+    /// checkpoint, which has room for Phi.
+    fn step(&mut self, rhs: &Rhs, h: f64, to: &mut Checkpoint) -> Res<[f64; 2]>;
+    /// Dense output of y and Phi, with h NaN, over the last step, which the caller says spans `[t0, t1]`.
+    fn interpolate(&mut self, t: f64, span: [f64; 2]) -> Res<Checkpoint>;
+}
+
+impl<F, Y: Point, const O: usize, const S: usize, const I: usize> Stepper
+    for Erk<Ordinary, F, f64, Y, O, S, I>
+where
+    Self: Ode<f64, Y> + Interpolation<f64, Y>,
+    for<'r> Rhs<'r>: ODE<f64, Y>,
+{
+    fn init(&mut self, rhs: &Rhs, at: &Checkpoint, tf: f64, h: f64) -> Res<f64> {
+        // The crate starts with its stored `h0` and rejects one longer than the interval, so a restart
+        // late in a segment sets it from the checkpoint, never from an earlier start.
+        self.h0 = h.abs().min((tf - at.t).abs()).copysign(tf - at.t);
+        Ode::init(self, rhs, at.t, tf, &Y::of(at)).map_err(|_| E::StepSizeUnderflow)?;
+        Ok(self.h())
+    }
+    #[expect(clippy::float_cmp, reason = "an accepted step moves t")]
+    fn step(&mut self, rhs: &Rhs, h: f64, to: &mut Checkpoint) -> Res<[f64; 2]> {
+        let t = self.t();
+        self.set_h(h);
+        Ode::step(self, rhs).map_err(|_| E::StepSizeUnderflow)?;
+        if self.t() != t {
+            if !self.y().y().iter().all(|x| x.is_finite()) {
+                return Err(E::StepSizeUnderflow);
+            }
+            (to.y, to.phi) = (self.y().y(), self.y().phi());
+        }
+        Ok([self.t(), self.h()])
+    }
+    fn interpolate(&mut self, t: f64, [t0, t1]: [f64; 2]) -> Res<Checkpoint> {
+        // The crate's step spans [lo, hi], empty before the first; it may end an ulp off `t1` (module doc) and
+        // start after `t0`, where a step carried across an edge restarts.
+        let (start, end) = (self.t_prev(), self.t());
+        let (lo, hi) = (start.min(end), start.max(end));
+        if lo >= hi || !(t0.min(t1)..=t0.max(t1)).contains(&t) {
+            return Err(E::OutsideStep);
+        }
+        let x = Interpolation::interpolate(self, t.clamp(lo, hi)).map_err(|_| E::OutsideStep)?;
+        Ok(Checkpoint { t, y: x.y(), h: f64::NAN, phi: x.phi() })
+    }
+}
+
+/// The crate's `method` on [`Point`] `Y`, without its own step budget.
+fn stepper<Y: Point>(method: Method) -> Box<dyn Stepper>
+where
+    for<'r> Rhs<'r>: ODE<f64, Y>,
+{
+    let n = usize::MAX;
+    match method {
+        Method::Rk4 { step } => {
+            Box::new(Erk::<Ordinary, _, f64, Y, _, _, _>::rk4(step).max_steps(n))
+        }
+        Method::Dopri5 { rtol, atol } => Box::new(
+            Erk::<Ordinary, _, f64, Y, _, _, _>::dopri5().rtol(rtol).atol(atol).max_steps(n),
+        ),
+        Method::Dop853 { rtol, atol } => Box::new(
+            Erk::<Ordinary, _, f64, Y, _, _, _>::dop853().rtol(rtol).atol(atol).max_steps(n),
+        ),
+    }
+}
+
+/// Step-by-step propagation of one segment, with dense output over the last accepted step.
+pub struct Propagator<'a> {
+    rhs: Rhs<'a>,
+    method: Box<dyn Stepper>,
+    end: f64,
+    /// The crate's state, except that `t` is exactly `end` after the last step and `h` after an edge is
+    /// the discarded step's proposal. Boxed, as is `start`, so a step swaps the two rather than copy Phi's room.
+    at: Box<Checkpoint>,
+    /// `at` before the last accepted step, iff `started`, which only the swap that fills it sets: an
+    /// `Option<Box<_>>` in its place takes 6 more instructions a step.
+    start: Box<Checkpoint>,
+    started: bool,
+    steps_left: usize,
+    /// Where `at` carried across an edge is: the next step starts the method afresh there (`carry`);
+    /// boxed, as every step takes it.
+    restart: Option<Box<Checkpoint>>,
+    /// Whether a force has edges; without, a step searches for none.
+    edged: bool,
+}
+
+/// An edge this close after a step's start, s, is not cut, nor one this close before the segment's end, whose
+/// last step would fall under the crate's `1e-14` of the step before it (ADR 0028).
+const EDGE_MARGIN: f64 = 1e-3;
+
+/// A step whose start is this close, s, before an edge starts on its far side instead (`carry`): wide enough for
+/// a step retaken to an edge, which ends within ulps of it, and narrow enough that the gap costs nothing.
+const CARRY: f64 = 1e-6;
+
+impl<'a> Propagator<'a> {
+    /// Starts a segment at `state` that ends `dt` seconds later (negative goes backwards).
+    pub fn new(
+        state: &CartesianState,
+        mass: f64,
+        thrust: Option<Thrust>,
+        forces: &'a [Box<dyn ForceModel>],
+        integrator: &Integrator,
+        dt: f64,
+    ) -> Res<Self> {
+        let segment = Segment {
+            epoch: state.epoch,
+            frame: state.frame,
+            mass,
+            thrust,
+            drag: None,
+            radiation: None,
+        };
+        let at = Checkpoint { t: 0.0, y: state.to_vector(), h: 0.0, phi: None };
+        Self::restore(segment, forces, integrator, dt, at)
+    }
+
+    /// Resumes, from a [`Propagator::checkpoint`], the segment from `segment` to `dt` seconds after it,
+    /// integrating Phi iff `at.phi` is `Some`. The step budget counts afresh.
+    pub fn restore(
+        segment: Segment,
+        forces: &'a [Box<dyn ForceModel>],
+        integrator: &Integrator,
+        dt: f64,
+        mut at: Checkpoint,
+    ) -> Res<Self> {
+        let (control, h) = match integrator.method {
+            Method::Rk4 { step } => ([step; 2], step),
+            Method::Dopri5 { rtol, atol } | Method::Dop853 { rtol, atol } => ([rtol, atol], at.h),
+        };
+        let valid = control.iter().all(|x| x.is_finite() && *x > 0.0)
+            && dt.is_finite()
+            && segment.mass.is_finite()
+            && segment.mass > 0.0
+            && segment.thrust.is_none_or(|th| {
+                let (flow, end) = (th.mass_flow(), segment.mass_at(dt));
+                flow.is_finite() && flow > 0.0 && end.is_finite() && end > 0.0
+            });
+        if !valid || integrator.max_steps == 0 {
+            return Err(E::InvalidConfig);
+        }
+        let rhs = Rhs { forces, segment };
+        let mut method = match at.phi {
+            None => stepper::<Vector6<f64>>(integrator.method),
+            Some(_) => stepper::<Variational>(integrator.method),
+        };
+        if dt - at.t != 0.0 {
+            at.h = method.init(&rhs, &at, dt, h)?;
+        }
+        let (steps_left, edged) =
+            (integrator.max_steps, forces.iter().any(|f| !f.edges().is_empty()));
+        let (at, start, started, restart) = (Box::new(at), Box::new(at), false, None);
+        let mut p = Self { rhs, method, end: dt, at, start, started, steps_left, restart, edged };
+        p.restart = p.carry(CARRY).map(|(_, c)| Box::new(c));
+        Ok(p)
+    }
+
+    /// Takes one accepted step; `true` once the segment has reached `dt`, exactly. A step in which an edge
+    /// of a force ([`ForceModel::edges`]) has a sign change, as [`Propagator::locate`] finds it, 1 ms or
+    /// more after the step's start, by its end and 1 ms or more before `dt` is retaken from its start to end
+    /// on the near side of the first such edge, at or before the last time [`Propagator::locate`] bisects to
+    /// there, and counts once against `max_steps`; the next step takes the size the discarded one proposed.
+    /// A step ending 1 us to 1 ms before an edge is retaken once to it, and a step whose start has one within
+    /// 1 us ahead starts the method afresh on its far side, so no stage samples the far side of a time edge
+    /// beyond 1 ms of the segment's start and end. A state edge is cut in time only: a stage's predicted
+    /// state can still cross it. What remains costs one step's b12 h |da|, up to 2e-8 m/s at 300 km: a state
+    /// edge in any step, an edge within 1 ms of the segment's start or end, and an edge after an aimed step
+    /// the method rejected (ADR 0028, 0034).
+    #[expect(clippy::float_cmp, reason = "landing on dt and advancing t are bit-exact conditions")]
+    pub fn step(&mut self) -> Res<bool> {
+        let (mut stop, mut next, mut aimed) = (self.end, None, false);
+        if self.at.t == self.end {
+            return Ok(true);
+        }
+        if self.steps_left == 0 {
+            return Err(E::MaxSteps);
+        }
+        let restart = self.restart.take();
+        let (t, mut h) = match &restart {
+            Some(c) => (c.t, self.method.init(&self.rhs, c, self.end, c.h)?),
+            None => (self.at.t, self.at.h),
+        };
+        // Ends: a retaken step ends before the root it was cut to, so one found again is strictly earlier (a zero
+        // over an interval is cut at its start, `bisect`); `short` once (`aimed`); rejections end in underflow.
+        loop {
+            let last = (t + 1.01 * h - stop) * h.signum() > 0.0;
+            let mut try_h = if last { stop - t } else { h };
+            // The crate ends at t + h, which may round past the near side it is cut to: a few ulps of `stop`
+            // (none when |t| >= |stop| / 2, where stop - t is exact).
+            while next.is_some() && last && (t + try_h - stop) * try_h > 0.0 {
+                try_h = if try_h > 0.0 { try_h.next_down() } else { try_h.next_up() };
+            }
+            if t + try_h == t {
+                return Err(E::StepSizeUnderflow);
+            }
+            // The first accepted attempt goes to `start`'s room, then swapped with `at`; one after a retake
+            // replaces `at`, `start` staying the step's.
+            let to = if next.is_none() { &mut self.start } else { &mut self.at };
+            let [t1, h1] = self.method.step(&self.rhs, try_h, to)?;
+            if t1 != t {
+                if next.is_none() {
+                    std::mem::swap(&mut self.start, &mut self.at);
+                    self.started = true;
+                }
+                (self.at.t, self.at.h) = match (last, next) {
+                    (false, _) => (t1, h1),
+                    (true, None) => (self.end, h1),
+                    (true, Some(h)) => (t1, h),
+                };
+                if self.edged {
+                    let carried = self.carry(CARRY);
+                    // A step that ends within the margin before an edge, which the next would then step through
+                    // (a retaken step whose own path meets its edge later, or the crate's own), is retaken once
+                    // to it.
+                    let aim = !aimed && carried.is_none();
+                    let short =
+                        aim.then(|| self.carry(EDGE_MARGIN)).flatten().map(|(near, _)| near);
+                    if let Some(near) = self.edge(t)?.or(short) {
+                        let start = restart.as_deref().unwrap_or(&self.start);
+                        self.method.init(&self.rhs, start, self.end, near - t)?;
+                        next.get_or_insert(h1);
+                        (stop, h, aimed) = (near, near - t, aimed || short.is_some());
+                        continue;
+                    }
+                    self.restart = carried.map(|(_, c)| Box::new(c));
+                }
+                self.steps_left -= 1;
+                return Ok(self.at.t == self.end);
+            }
+            h = h1;
+        }
+    }
+
+    /// The last near-side time of the first sign change of a force's edge in the last step from `t0`,
+    /// `EDGE_MARGIN` or more on, by the step's end and `EDGE_MARGIN` or more before the segment's end.
+    fn edge(&mut self, t0: f64) -> Res<Option<f64>> {
+        let (forces, end, mut roots) = (self.rhs.forces, self.end, Vec::new());
+        let span = EDGE_MARGIN..=(self.at.t - t0).abs();
+        for g in forces.iter().flat_map(|f| f.edges()) {
+            let cuts = |r: &(f64, f64, bool)| {
+                span.contains(&(r.1 - t0).abs()) && (end - r.1).abs() >= EDGE_MARGIN
+            };
+            roots.extend(self.roots(g.as_ref())?.into_iter().find(cuts));
+        }
+        let first = roots.into_iter().min_by(|a, b| (a.1 - t0).abs().total_cmp(&(b.1 - t0).abs()));
+        Ok(first.map(|(near, ..)| near))
+    }
+
+    /// The last near-side time and the first far-side time and state of the first edge that changes sign
+    /// within `window` s after `at`, short of the segment's end, along y + v d (found) and then
+    /// y + d dy/dt + [a; 0] d^2 / 2 (bisected to f64 resolution): the near side's a, so a gap d errs by about
+    /// |da/dt| d^2 / 2 in velocity, 4.4e-15 m/s in LEO at `CARRY` (|da/dt| = mu v / r^3 = 8.7e-3 m/s^3).
+    /// A function of `at` alone, so a restore carries as the run did.
+    #[expect(clippy::float_cmp, reason = "adjacent f64 end the bisection")]
+    fn carry(&self, window: f64) -> Option<(f64, Checkpoint)> {
+        let (s, at, dydt) = (&self.rhs.segment, &*self.at, OnceCell::new());
+        let w = window.copysign(self.end - at.t);
+        if (self.end - at.t).abs() <= window {
+            return None;
+        }
+        let mut probe = at.y;
+        probe.fixed_rows_mut::<3>(0).axpy(w, &at.y.fixed_rows::<3>(3), 1.0);
+        let taylor = |t: f64| {
+            let dydt: &Vector6<f64> = dydt.get_or_init(|| {
+                let mut dydt = Vector6::zeros();
+                self.rhs.diff(at.t, &at.y, &mut dydt);
+                dydt
+            });
+            let (d, mut y) = (t - at.t, at.y + dydt * (t - at.t));
+            y.fixed_rows_mut::<3>(0).axpy(0.5 * d * d, &dydt.fixed_rows::<3>(3), 1.0);
+            y
+        };
+        let first_far = |g: &dyn EventFunction| {
+            let near = g.value(s, at.t, &at.y);
+            let far = |t, y: &Vector6<f64>| {
+                let v = g.value(s, t, y);
+                v == 0.0 || v.signum() == -near.signum()
+            };
+            let (mut lo, mut hi) = (at.t, at.t + w);
+            // Found along y + v d first, so the derivative is taken only when an edge crosses.
+            if near == 0.0 || near.is_nan() || !far(hi, &probe) || !far(hi, &taylor(hi)) {
+                return None;
+            }
+            // Ends on adjacent f64.
+            loop {
+                let mid = f64::midpoint(lo, hi);
+                if mid == lo || mid == hi {
+                    return Some((lo, hi));
+                }
+                if far(mid, &taylor(mid)) { hi = mid } else { lo = mid }
+            }
+        };
+        let (near, t) = (self.rhs.forces.iter().flat_map(|f| f.edges()))
+            .filter_map(|g| first_far(g.as_ref()))
+            .min_by(|a, b| (a.1 - at.t).abs().total_cmp(&(b.1 - at.t).abs()))?;
+        // Phi + d Phi'(at): continuous, with an error of order d^2 like y's.
+        let phi = at.phi.map(|phi| {
+            let (x, mut dxdt) = (Variational { y: at.y, phi }, Variational::zeros());
+            self.rhs.diff(at.t, &x, &mut dxdt);
+            phi + dxdt.phi * (t - at.t)
+        });
+        Some((near, Checkpoint { t, y: taylor(t), h: at.h, phi }))
+    }
+
+    /// (t, y) at the last accepted step's start; `OutsideStep` before the first.
+    fn step_start(&self) -> Res<(f64, Vector6<f64>)> {
+        self.started.then_some((self.start.t, self.start.y)).ok_or(E::OutsideStep)
+    }
+
+    /// `[r; v]` at `t` seconds since the segment epoch, within the last accepted step.
+    pub fn interpolate(&mut self, t: f64) -> Res<Vector6<f64>> {
+        let (t0, _) = self.step_start()?;
+        Ok(self.method.interpolate(t, [t0, self.at.t])?.y)
+    }
+
+    /// dy(t)/dy(segment origin) at `t` within the last accepted step, as `interpolate`, and the checkpoint's
+    /// at its end; `None` when the propagator was restored without a matrix (ADR 0036).
+    #[expect(clippy::float_cmp, reason = "the step's end takes its matrix as accepted")]
+    pub fn transition(&mut self, t: f64) -> Res<Option<Matrix6<f64>>> {
+        let (t0, _) = self.step_start()?;
+        if t == self.at.t {
+            return Ok(self.at.phi);
+        }
+        Ok(self.method.interpolate(t, [t0, self.at.t])?.phi)
+    }
+
+    /// Every sign change of `g` within the last accepted step, in the direction of propagation: the time, s
+    /// since the segment epoch, and whether `g` rises (from negative; `false` from positive). The step is
+    /// cut into equal parts no longer than `g.max_check()`, `g` is read at their ends (the step ends as
+    /// accepted, the others from the dense output), and each part with a sign change is bisected to f64
+    /// resolution: its time is the first at which `g` is zero or has the sign it has at that part's end.
+    /// A part has none when `g` is zero at its start, crosses an even number of times inside it, or is NaN
+    /// at either end. Empty without a sign change. Observing does not disturb the integrator; a crossing
+    /// that changes the dynamics restarts the segment at the root (ADR 0011, 0021).
+    pub fn locate(&mut self, g: &dyn EventFunction) -> Res<Vec<(f64, bool)>> {
+        Ok(self.roots(g)?.into_iter().map(|(_, far, rises)| (far, rises)).collect())
+    }
+
+    /// [`Propagator::locate`], each root with the last time before it on the near side.
+    #[expect(clippy::float_cmp, reason = "the step's ends take their states as accepted")]
+    fn roots(&mut self, g: &dyn EventFunction) -> Res<Vec<(f64, f64, bool)>> {
+        let start = self.step_start()?;
+        let (at, s) = ((self.at.t, self.at.y), self.rhs.segment);
+        Self::brackets(start.0, at.0, g.max_check(), |t| {
+            let end = [start, at].into_iter().find(|c| c.0 == t);
+            Ok(g.value(&s, t, &end.map_or_else(|| self.interpolate(t), |c| Ok(c.1))?))
+        })
+    }
+
+    /// [`roots`], each root with the last time before it on the near side.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
+    fn brackets(
+        t0: f64,
+        t1: f64,
+        c: f64,
+        mut g: impl FnMut(f64) -> Res<f64>,
+    ) -> Res<Vec<(f64, f64, bool)>> {
+        let n = if c > 0.0 { ((t1 - t0).abs() / c).ceil() as usize } else { 1 }.max(1);
+        let (mut near, mut roots) = ((t0, g(t0)?), Vec::new());
+        for k in 1..=n {
+            let t = if k == n { t1 } else { t0 + k as f64 * (t1 - t0) / n as f64 };
+            let far = (t, g(t)?);
+            if let Some((before, root)) = Self::bisect(&mut g, [near, far])? {
+                roots.push((before, root, near.1 < 0.0));
+            }
+            near = far;
+        }
+        Ok(roots)
+    }
+
+    /// [`Propagator::brackets`] on one part from (t, g) at its start to (t, g) at its end: the adjacent times
+    /// either side of the root.
+    #[expect(clippy::float_cmp, reason = "zero values and adjacent f64 are bit-exact conditions")]
+    fn bisect(
+        g: &mut impl FnMut(f64) -> Res<f64>,
+        ends: [(f64, f64); 2],
+    ) -> Res<Option<(f64, f64)>> {
+        let [(mut near_t, g0), (mut far_t, g1)] = ends;
+        // NaN is never on the far side, so a NaN inside the bracket counts as the near side.
+        let far = |v: f64| v == 0.0 || v.signum() == -g0.signum();
+        if g0 == 0.0 || g0.is_nan() || !far(g1) {
+            return Ok(None);
+        }
+        // A zero at the end is the root unless the zero began earlier: then its first zero is, so a step cut to
+        // it does not end on a zero again.
+        let before = if far_t > near_t { far_t.next_down() } else { far_t.next_up() };
+        if g1 == 0.0 && g(before)? != 0.0 {
+            return Ok(Some((before, far_t)));
+        }
+        // Ends on adjacent f64.
+        loop {
+            let mid = f64::midpoint(near_t, far_t);
+            if mid == near_t || mid == far_t {
+                return Ok(Some((near_t, far_t)));
+            }
+            if far(g(mid)?) {
+                far_t = mid;
+            } else {
+                near_t = mid;
+            }
+        }
+    }
+
+    /// The (t, y, h, Phi) to [`Propagator::restore`] from.
+    #[must_use]
+    pub fn checkpoint(&self) -> Checkpoint {
+        *self.at
+    }
+
+    /// State at the segment epoch plus the time reached, in the segment frame.
+    #[must_use]
+    pub fn state(&self) -> CartesianState {
+        CartesianState {
+            epoch: self.rhs.segment.epoch + self.at.t * Unit::Second,
+            frame: self.rhs.segment.frame,
+            position: self.at.y.fixed_rows::<3>(0).into(),
+            velocity: self.at.y.fixed_rows::<3>(3).into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::FrameId;
+    use approx::assert_relative_eq;
+    use hifitime::Epoch;
+
+    /// Adds `k |r|^2 r`: non-finite for a non-finite `k`, blowing up in finite time for `k > 0`.
+    struct Wild(f64);
+    impl ForceModel for Wild {
+        fn accelerate(&self, _: &Segment, _: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
+            let r = y.fixed_rows::<3>(0);
+            *a += r * (self.0 * r.norm_squared());
+        }
+    }
+
+    /// `g(t)` from a plain function of time.
+    struct OfT(fn(f64) -> f64);
+    impl EventFunction for OfT {
+        fn value(&self, _: &Segment, t: f64, _: &Vector6<f64>) -> f64 {
+            self.0(t)
+        }
+    }
+
+    /// Adds `sin(1e15 t)` m/s^2 along x, which an ulp of `t` changes by order one; its edges are the field.
+    struct Jitter(Vec<Box<dyn EventFunction>>);
+    impl ForceModel for Jitter {
+        fn accelerate(&self, _: &Segment, t: f64, _: &Vector6<f64>, a: &mut Vector3<f64>) {
+            a[0] += (1e15 * t).sin();
+        }
+        fn edges(&self) -> &[Box<dyn EventFunction>] {
+            &self.0
+        }
+    }
+
+    fn leo() -> CartesianState {
+        let (position, velocity) = (Vector3::new(7e6, 0.0, 0.0), Vector3::new(0.0, 7.5e3, 0.0));
+        CartesianState {
+            epoch: Epoch::from_et_seconds(0.0),
+            frame: FrameId::EARTH_J2000,
+            position,
+            velocity,
+        }
+    }
+
+    #[test]
+    fn last_step_lands_on_dt_where_the_crate_misses_by_an_ulp() {
+        let (s, i) = (leo(), Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 });
+        for sign in [1.0, -1.0] {
+            let (t0, dt) = (sign * 1.356820360829086, sign * 7.078345356144619);
+            assert_ne!(t0 + (dt - t0), dt);
+            let at = Checkpoint { t: t0, y: s.to_vector(), h: 0.0, phi: None };
+            let segment = Segment {
+                epoch: s.epoch,
+                frame: s.frame,
+                mass: 1.0,
+                thrust: None,
+                drag: None,
+                radiation: None,
+            };
+            let mut p = Propagator::restore(segment, &[], &i, dt, at).unwrap();
+            assert!(p.step().unwrap());
+            assert_eq!(p.checkpoint().t, dt);
+            // Free motion is linear, so RK4 is exact up to rounding.
+            let want = at.y + Vector6::new(0.0, 7.5e3, 0.0, 0.0, 0.0, 0.0) * (dt - t0);
+            assert_relative_eq!(p.interpolate(dt).unwrap(), want, max_relative = 1e-15);
+            assert_relative_eq!(p.checkpoint().y, want, max_relative = 1e-15);
+        }
+    }
+
+    #[test]
+    fn a_cut_step_ends_on_the_near_side_restarts_on_the_far_side_and_restores_bit_for_bit() {
+        type Edge = fn(f64) -> f64;
+        let (s, i) = (leo(), Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 2 });
+        let segment = Segment {
+            epoch: s.epoch,
+            frame: s.frame,
+            mass: 1.0,
+            thrust: None,
+            drag: None,
+            radiation: None,
+        };
+        // (edge, its far side, where the cut step ends) from t0 = 1.356820360829086: the times of the test above,
+        // whose t0 + (edge - t0) is an ulp past the edge; an edge an ulp later, whose t0 + (near - t0) rounds onto
+        // it; one on the uncut step's end, t0 + 10, where the edge is zero.
+        let edges: [(Edge, f64, f64); 3] = [
+            (|t| t.abs() - 7.078345356144619, 7.078345356144619, 7.078345356144618),
+            (|t| t.abs() - 7.07834535614462, 7.07834535614462, 7.078345356144618),
+            (|t| t.abs() - 11.356820360829087, 11.356820360829087, 11.356820360829085),
+        ];
+        for ((edge, far, end), sign) in edges.into_iter().flat_map(|e| [(e, 1.0), (e, -1.0)]) {
+            let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Jitter(vec![Box::new(OfT(edge))]))];
+            let at =
+                Checkpoint { t: sign * 1.356820360829086, y: s.to_vector(), h: 0.0, phi: None };
+            let mut p = Propagator::restore(segment, &f, &i, sign * 20.0, at).unwrap();
+            assert!(!p.step().unwrap());
+            let c = p.checkpoint();
+            assert_eq!(c.t, sign * end, "sign {sign}");
+            let mut q = Propagator::restore(segment, &f, &i, sign * 20.0, c).unwrap();
+            assert_eq!((p.step(), p.checkpoint()), (q.step(), q.checkpoint()), "sign {sign}");
+            // Started by hand on the far side: an ulp of t moves the jitter by order one m/s^2, the state by
+            // v dt, 1e-11 m.
+            let split = Checkpoint { t: sign * far, ..c };
+            let mut r = Propagator::restore(segment, &f, &i, sign * 20.0, split).unwrap();
+            r.step().unwrap();
+            assert!((r.checkpoint().y - p.checkpoint().y).norm() < 1e-9, "sign {sign}");
+        }
+    }
+
+    #[test]
+    fn a_step_ending_half_a_millisecond_before_an_edge_is_retaken_to_its_near_side() {
+        let f: Vec<Box<dyn ForceModel>> =
+            vec![Box::new(Jitter(vec![Box::new(OfT(|t| t.abs() - 10.0005))]))];
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
+        for sign in [1.0, -1.0] {
+            // RK4's first step ends at 10 s; the next would start inside the margin and step through the edge.
+            let mut p = Propagator::new(&leo(), 1.0, None, &f, &i, sign * 30.0).unwrap();
+            assert!(!p.step().unwrap());
+            assert_eq!(p.checkpoint().t, sign * 10.0005_f64.next_down(), "sign {sign}");
+        }
+    }
+
+    #[test]
+    fn only_a_step_ending_strictly_within_one_percent_of_dt_goes_to_dt() {
+        let i = Integrator { method: Method::Rk4 { step: 100.0 }, max_steps: 1 };
+        // A budget of one step succeeds only if the first step goes to dt. At 1.01 h exactly it does not.
+        for (dt, want) in
+            [(100.5, Ok(())), (1.01 * 100.0, Err(E::MaxSteps)), (-1.01 * 100.0, Err(E::MaxSteps))]
+        {
+            assert_eq!(propagate(&leo(), 1.0, None, &[], &i, dt).map(drop), want, "dt = {dt}");
+        }
+    }
+
+    #[test]
+    fn zero_at_the_step_end_is_the_step_end_unless_g0_is_nan() {
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
+        // On the one step [0, 10]: a crossing at 5 before the zero at 10 must not be returned.
+        let cases = [
+            (OfT(|t| (t - 5.0) * (t - 10.0)), vec![(10.0, false)]),
+            (OfT(|t| if t < 5.0 { f64::NAN } else { t - 10.0 }), vec![]),
+        ];
+        for (g, want) in cases {
+            let mut p = Propagator::new(&leo(), 1.0, None, &[], &i, 10.0).unwrap();
+            assert!(p.step().unwrap());
+            assert_eq!(p.locate(&g), Ok(want));
+        }
+    }
+
+    #[test]
+    fn invalid_mass_is_invalid_config() {
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 10 };
+        let s = leo();
+        let cases = [(0.0, None), (-1.0, None), (f64::NAN, None), (f64::INFINITY, None)];
+        for (mass, thrust) in cases {
+            let segment = Segment {
+                epoch: s.epoch,
+                frame: s.frame,
+                mass,
+                thrust,
+                drag: None,
+                radiation: None,
+            };
+            let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None };
+            let new = Propagator::new(&s, mass, thrust, &[], &i, 10.0);
+            assert_eq!(new.map(drop), Err(E::InvalidConfig), "new, mass = {mass}");
+            let restored = Propagator::restore(segment, &[], &i, 10.0, at);
+            assert_eq!(restored.map(drop), Err(E::InvalidConfig), "restore, mass = {mass}");
+        }
+    }
+
+    #[test]
+    fn variational_components_are_y_then_phi_by_columns_and_its_norms_read_y_only() {
+        let y = Vector6::from_iterator((0..6_u8).map(f64::from));
+        let x = Variational { y, phi: Matrix6::from_iterator((6..42_u8).map(f64::from)) };
+        let mut z = Variational::zeros();
+        (0..42).for_each(|i| z.set_component(i, x.get_component(i) + 1.0));
+        z.mul_add_assign(1.0, &x);
+        z.scale_mut(0.5);
+        assert_eq!((z.y, z.phi), (x.y.add_scalar(0.5), x.phi.add_scalar(0.5)));
+        assert_eq!(x.max_norm(), 5.0);
+    }
+
+    #[test]
+    fn a_restore_past_dt_steps_back_to_it_and_a_carry_moves_phi_by_its_derivative() {
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
+        let (mu, s) = (3.986004418e14, leo());
+        let f: Vec<Box<dyn ForceModel>> = vec![
+            Box::new(crate::force::PointMass { mu }),
+            Box::new(Jitter(vec![Box::new(OfT(|t| t - 1.5))])),
+        ];
+        let segment = Propagator::new(&s, 1.0, None, &f, &i, 1.0).unwrap().rhs.segment;
+        let at = Checkpoint { t: 1.0, y: s.to_vector(), h: 0.0, phi: Some(Matrix6::identity()) };
+        let mut p = Propagator::restore(segment, &f, &i, 0.5, at).unwrap();
+        assert!(p.step().unwrap());
+        let (_, c) = Propagator::restore(segment, &f, &i, 10.0, at).unwrap().carry(1.0).unwrap();
+        // Phi' at Phi = I is [[0, I], [G, 0]], G = mu / r^3 diag(2, -1, -1) for r along x.
+        let (d, mut want) = (c.t - at.t, Matrix6::identity());
+        want.fixed_view_mut::<3, 3>(0, 3).fill_diagonal(d);
+        let g = Vector3::new(2.0, -1.0, -1.0) * (mu / 7e6_f64.powi(3) * d);
+        want.fixed_view_mut::<3, 3>(3, 0).set_diagonal(&g);
+        assert_relative_eq!(c.phi.unwrap(), want, max_relative = 1e-12);
+    }
+
+    #[test]
+    fn mass_does_not_change_a_point_mass_orbit() {
+        let f: Vec<Box<dyn ForceModel>> =
+            vec![Box::new(crate::force::PointMass { mu: 3.986004418e14 })];
+        let i =
+            Integrator { method: Method::Dop853 { rtol: 1e-12, atol: 1e-12 }, max_steps: 100_000 };
+        let period = 2.0 * std::f64::consts::PI * (7e6_f64.powi(3) / 3.986004418e14).sqrt();
+        let run = |m| propagate(&leo(), m, None, &f, &i, period).unwrap();
+        assert_eq!(run(1.0), run(1000.0));
+    }
+
+    #[test]
+    fn collapsing_step_is_an_underflow_error() {
+        let (rtol, atol) = (1e-9, 1e-9);
+        let methods = [
+            Method::Rk4 { step: 1.0 },
+            Method::Dopri5 { rtol, atol },
+            Method::Dop853 { rtol, atol },
+        ];
+        // k = 1e-12 m^-2 s^-2 gives r'' = 49 r at r0 = 7e6 m: the solution blows up within 10 s.
+        for k in [f64::NAN, f64::INFINITY, 1e-12] {
+            let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Wild(k))];
+            for method in methods {
+                let got = propagate(
+                    &leo(),
+                    1.0,
+                    None,
+                    &f,
+                    &Integrator { method, max_steps: 1_000_000 },
+                    10.0,
+                );
+                assert_eq!(got, Err(E::StepSizeUnderflow), "{method:?}, k = {k}");
+            }
+        }
+    }
+}
