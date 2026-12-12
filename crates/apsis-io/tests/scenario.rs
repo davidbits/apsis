@@ -778,9 +778,26 @@ fn bad_campaigns_are_refused_naming_the_variation_and_the_key() {
         assert_eq!(message(&text), format!("monte_carlo.variations[0].{refusal}"), "{text}");
     }
     let twice = |v| message(&campaign_text(&[v, v]));
-    for v in ["a/dry_mass/sigma=0.1", "a/magnitude/maneuver=0/sigma=0.1"] {
+    for v in [
+        "a/dry_mass/sigma=0.1",
+        "a/magnitude/maneuver=0/sigma=0.1",
+        "a/state",
+        "a/start/burn=0/sigma_s=1.0",
+    ] {
         assert_eq!(twice(v), "monte_carlo.variations[1].vary: is repeated on its target");
     }
     rejected(&campaign_text(&["a/state/bogus=1"]), "toml", "bogus");
     rejected(&campaign_text(&["a/state"]).replace("seed = 2026\n", ""), "toml", "seed");
+}
+
+#[test]
+fn events_at_one_epoch_keep_their_declared_order_in_the_global_index() {
+    // b's maneuver, declared after a's burn, moves to a's 18:00 maneuver's epoch: sorted a.m0, a.b0, b.b0, a.m1, b.m0.
+    let text =
+        campaign_text(&["a/magnitude/maneuver=1/sigma=0.05", "b/magnitude/maneuver=0/sigma=0.07"]);
+    let s = ok(&text.replace("T14:00:00Z", "T18:00:00Z"));
+    let variations = vec![Variation::Magnitude(3, 0.05), Variation::Magnitude(4, 0.07)];
+    assert_eq!(s.campaign, Some(Campaign { seed: 2026, variations }));
+    let owners: Vec<_> = s.plan.schedule.events().iter().map(Event::spacecraft).collect();
+    assert_eq!(owners, [0, 0, 1, 0, 1].map(SpacecraftId));
 }

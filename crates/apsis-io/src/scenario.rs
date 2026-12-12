@@ -1201,15 +1201,51 @@ fn resolve(f: &File, frame: FrameId) -> Res<(Vec<Profile>, Vec<usize>)> {
     Ok((profiles, of))
 }
 
-/// The sigma `v` gives in the key `unit` (`""` for none, then 0), refusing any other unit key.
-fn sigma(v: &VariationSpec, unit: &str, key: &dyn Fn(&str) -> String) -> Res<f64> {
+/// The sigma `v` gives in the key `unit`, refusing any other unit key; `None` takes no sigma (then 0).
+fn sigma(v: &VariationSpec, unit: Option<&str>, key: &dyn Fn(&str) -> String) -> Res<f64> {
     let given = [("sigma", v.sigma), ("sigma_deg", v.sigma_deg), ("sigma_s", v.sigma_s)];
     for (k, x) in given {
-        check(x.is_none() || k == unit, key(k), "is not the sigma unit of this vary")?;
+        check(x.is_none() || Some(k) == unit, key(k), "is not the sigma unit of this vary")?;
     }
-    let x = given.iter().find(|g| g.0 == unit).and_then(|g| g.1);
-    check(unit.is_empty() || x.is_some_and(positive), key(unit), "must be finite and positive")?;
+    let x = given.iter().find(|g| Some(g.0) == unit).and_then(|g| g.1);
+    if let Some(u) = unit {
+        check(x.is_some_and(positive), key(u), "must be finite and positive")?;
+    }
     Ok(x.unwrap_or_default())
+}
+
+/// What a variation changes.
+enum Kind {
+    State,
+    Scale(Scale),
+    Magnitude,
+    Pointing,
+    Start,
+}
+
+/// The kind of `v.vary`, its sigma key (`None` takes none) and whether the spacecraft lacks what it varies;
+/// `None` for an unknown name.
+fn kind_of(
+    v: &VariationSpec,
+    config: &SpacecraftConfig,
+    state: &SpacecraftState,
+) -> Option<(Kind, Option<&'static str>, bool)> {
+    Some(match v.vary.as_str() {
+        "state" => (Kind::State, None, false),
+        "drag_coefficient" => (Kind::Scale(Scale::Cd), Some("sigma"), config.drag.is_none()),
+        "radiation_coefficient" => {
+            (Kind::Scale(Scale::Cr), Some("sigma"), config.radiation.is_none())
+        }
+        "dry_mass" => (Kind::Scale(Scale::DryMass), Some("sigma"), false),
+        "propellant" => {
+            let none = !positive(state.propellant_mass);
+            (Kind::Scale(Scale::Propellant), Some("sigma"), none)
+        }
+        "magnitude" => (Kind::Magnitude, Some("sigma"), false),
+        "pointing" => (Kind::Pointing, Some("sigma_deg"), false),
+        "start" => (Kind::Start, Some("sigma_s"), v.maneuver.is_some()),
+        _ => return None,
+    })
 }
 
 /// An event a variation may change: after the start epoch, with a vector to scale or turn.
@@ -1240,47 +1276,38 @@ fn campaign(
         let n = (config.iter().position(|c| c.name == v.spacecraft))
             .ok_or_else(|| invalid(key("spacecraft"), "names no spacecraft"))?;
         let id = SpacecraftId(u32::try_from(n).map_err(|_| RunError::InvalidPlan)?);
-        let (name, burn, j) = match (v.maneuver, v.burn) {
-            (None, None) => ("", false, 0),
-            (Some(j), None) => ("maneuver", false, j),
-            (None, Some(j)) => ("burn", true, j),
+        let slot = match (v.maneuver, v.burn) {
+            (None, None) => None,
+            (Some(j), None) => Some(("maneuver", false, j)),
+            (None, Some(j)) => Some(("burn", true, j)),
             _ => return Err(invalid(key("burn"), "excludes maneuver")),
         };
-        let of = |&(_, e): &(usize, &Event)| {
-            e.spacecraft() == id && matches!(e, Event::Burn(..)) == burn
-        };
-        let target = (!name.is_empty()).then(|| events.iter().enumerate().filter(of).nth(j));
-        let target =
-            target.map(|t| t.map(|(p, _)| p).ok_or_else(|| invalid(key(name), "is out of range")));
+        let target = slot.map(|(name, burn, j)| {
+            let of = |&(_, e): &(usize, &Event)| {
+                e.spacecraft() == id && matches!(e, Event::Burn(..)) == burn
+            };
+            let found = events.iter().enumerate().filter(of).nth(j);
+            found.map(|(p, _)| (p, name)).ok_or_else(|| invalid(key(name), "is out of range"))
+        });
         let target = target.transpose()?;
-        let (unit, on_event, lacks, scale) = match v.vary.as_str() {
-            "state" => ("", false, false, None),
-            "drag_coefficient" => ("sigma", false, config[n].drag.is_none(), Some(Scale::Cd)),
-            "radiation_coefficient" => {
-                ("sigma", false, config[n].radiation.is_none(), Some(Scale::Cr))
-            }
-            "dry_mass" => ("sigma", false, false, Some(Scale::DryMass)),
-            "propellant" => {
-                ("sigma", false, !positive(states[n].propellant_mass), Some(Scale::Propellant))
-            }
-            "magnitude" => ("sigma", true, false, None),
-            "pointing" => ("sigma_deg", true, false, None),
-            "start" => ("sigma_s", true, v.maneuver.is_some(), None),
-            _ => return Err(invalid(key("vary"), "is unknown")),
-        };
+        let (kind, unit, lacks) =
+            kind_of(v, &config[n], &states[n]).ok_or_else(|| invalid(key("vary"), "is unknown"))?;
+        let on_event = !matches!(kind, Kind::State | Kind::Scale(_));
         check(on_event == target.is_some() && !lacks, key("vary"), "does not apply to its target")?;
-        if let Some(p) = target {
+        if let Some((p, name)) = target {
             changeable(&events[p], start, &key(name))?;
         }
-        check(!seen.contains(&(n, target, &v.vary)), key("vary"), "is repeated on its target")?;
-        seen.push((n, target, &v.vary));
+        let at = target.map(|t| t.0);
+        check(!seen.contains(&(n, at, &v.vary)), key("vary"), "is repeated on its target")?;
+        seen.push((n, at, &v.vary));
         let x = sigma(v, unit, &key)?;
-        variations.push(match (scale, target.map(|p| rank(p).count()), v.vary.as_str()) {
-            (Some(s), ..) => Variation::Scale(id, s, x),
-            (None, Some(g), "magnitude") => Variation::Magnitude(g, x),
-            (None, Some(g), "pointing") => Variation::Pointing(g, x.to_radians()),
-            (None, Some(g), _) => Variation::Start(g, x),
-            (None, None, _) => {
+        let g = at.map_or(0, |p| rank(p).count());
+        variations.push(match kind {
+            Kind::Scale(scale) => Variation::Scale(id, scale, x),
+            Kind::Magnitude => Variation::Magnitude(g, x),
+            Kind::Pointing => Variation::Pointing(g, x.to_radians()),
+            Kind::Start => Variation::Start(g, x),
+            Kind::State => {
                 let covariance = states[n].covariance;
                 Variation::State(
                     id,
