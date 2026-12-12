@@ -723,8 +723,10 @@ extended-precision reference on the pinned DE440 kernel.
   `run.rs`, `branch.rs`; lead decisions in the contracts: origin always the plan start, P0 from the
   plan, Phi in the track's checkpoint, `Branch::restart` keeps Phi). T-0198's tests are reviewed:
   differenced reference at 1e-6 (3e-6 on the burn case, step noise of the reference), integrator
-  tolerance 1e-13. Then: the statistical campaign tests (ADR 0039 T7), scenario keys, output, the
-  CLI, the milestone test.
+  tolerance 1e-13. T-0200 (scenario keys, ADR 0039 T5: `[monte_carlo]`, spacecraft `covariance`,
+  public `snapshot::digest`; `apsis-io` `scenario.rs`, `tests/scenario.rs`, `apsis-sim` `snapshot.rs`).
+  Then: the statistical campaign tests (ADR 0039 T7, after T-0199), output (T6), the CLI (T8), the
+  milestone test.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
