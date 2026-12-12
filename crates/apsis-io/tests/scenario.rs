@@ -4,12 +4,14 @@
 
 use apsis_core::elements::{KeplerianElements as Kepler, to_cartesian};
 use apsis_core::ephemeris::Ephemeris;
+use apsis_core::estimate::Covariance;
 use apsis_core::force::{ForceModel, PointMass, Segment, ThirdBody};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState, time::parse_utc};
 use apsis_io::dataset::{DatasetError, locate, manifest};
 use apsis_io::scenario::{ForceTerm, Format, Physics, Scenario, ScenarioError, load, parse};
+use apsis_sim::campaign::{Campaign, Scale, Variation};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
@@ -605,12 +607,14 @@ fn message(text: &str) -> String {
 }
 
 #[test]
-fn a_covariance_is_read_back_equal_to_its_rows_and_absent_gives_none() {
+fn a_covariance_is_read_back_equal_to_its_rows_and_absent_keys_give_none() {
     let s = ok(&edited(&[(PROPELLANT, &format!("{PROPELLANT}\n{}", covariance_text()))]));
     let read = s.plan.world.state().spacecraft[0].covariance;
     assert_eq!(read.map(|c| c.matrix()), Some(Matrix6::from_fn(entry)));
     let plain = ok(TEXT);
-    assert!(plain.plan.world.state().spacecraft[0].covariance.is_none());
+    assert!(
+        plain.campaign.is_none() && plain.plan.world.state().spacecraft[0].covariance.is_none()
+    );
 }
 
 #[test]
@@ -634,4 +638,149 @@ fn bad_covariances_are_refused_naming_the_spacecraft() {
         let text = edited(&[(PROPELLANT, &format!("{PROPELLANT}\n{covariance}"))]);
         assert_eq!(message(&text), format!("spacecraft[0].covariance: {reason}"), "{covariance}");
     }
+}
+
+/// `{ spacecraft = "a", vary = "pointing", burn = 0, sigma_deg = 1.0 }` from `a/pointing/burn=0/sigma_deg=1.0`.
+fn variation(text: &str) -> String {
+    let mut parts = text.split('/');
+    let (spacecraft, vary) = (parts.next().expect("spacecraft"), parts.next().expect("vary"));
+    let keys = parts.fold(String::new(), |all, kv| all + ", " + &kv.replace('=', " = "));
+    format!("{{ spacecraft = \"{spacecraft}\", vary = \"{vary}\"{keys} }}")
+}
+
+fn maneuver(at: &str) -> String {
+    format!("{{ epoch_utc = \"{at}\", axes = \"rtn\", delta_v_m_s = [0.0, 10.0, 0.0] }}")
+}
+
+/// Two spacecraft whose events interleave in time (a: maneuvers 13:00 and 18:00, burn 15:00, covariance; b:
+/// maneuver 14:00, burn 17:00), then `[monte_carlo]` with `variations`.
+fn campaign_text(variations: &[&str]) -> String {
+    let at = |t: &str| format!("2025-06-01T{t}:00:00Z");
+    let a = edited(&[
+        ("\"leo\"", "\"a\""),
+        (PROPELLANT, &format!("propellant_mass_kg = 100.0\n{}", covariance_text())),
+        (
+            "maneuvers = [",
+            &format!("burns = [{}]\nmaneuvers = [{}, ", burn_text(&at("15")), maneuver(&at("13"))),
+        ),
+    ]);
+    let list: Vec<_> = variations.iter().map(|v| variation(v)).collect();
+    format!(
+        "{a}\n[[spacecraft]]\nname = \"b\"\ndry_mass_kg = 400.0\npropellant_mass_kg = 50.0\n\
+         initial_state.cartesian = {{ position_m = [6878000.0, 0.0, 0.0], velocity_m_s = [0.0, 7600.0, 0.0] }}\n\
+         maneuvers = [{}]\nburns = [{}]\n[monte_carlo]\nseed = 2026\nvariations = [{}]\n",
+        maneuver(&at("14")),
+        burn_text(&at("17")),
+        list.join(",\n")
+    )
+}
+
+/// `campaign_text` with the ephemeris, drag and solar radiation, and the areas they need.
+fn with_areas(text: &str) -> String {
+    let areas = "drag_coefficient = 2.2\ndrag_area_m2 = 2.0\nradiation_coefficient = 1.3\nradiation_area_m2 = 3.0\ndry_mass_kg";
+    let forces = r#"["point_mass", { drag = { model = "exponential" } }, "solar_radiation"]"#;
+    let centre = format!("central_body = {{ naif_id = 399 }}\n{EPHEMERIS}")
+        .replace("\"de440s\"", "\"de440s\", \"earth_bpc\"");
+    text.replace("dry_mass_kg", areas).replace(CENTRE, &centre).replace(r#"["point_mass"]"#, forces)
+}
+
+#[rustfmt::skip]
+const SAMPLED: [&str; 13] = [
+    "a/state", "a/dry_mass/sigma=0.01", "a/propellant/sigma=0.02", "a/magnitude/maneuver=1/sigma=0.05",
+    "a/pointing/maneuver=1/sigma_deg=0.5", "a/magnitude/maneuver=0/sigma=0.06", "a/start/burn=0/sigma_s=2.0",
+    "a/pointing/burn=0/sigma_deg=1.0", "b/magnitude/maneuver=0/sigma=0.07", "b/start/burn=0/sigma_s=3.0",
+    "b/magnitude/burn=0/sigma=0.1", "b/propellant/sigma=0.03", "b/dry_mass/sigma=0.04",
+];
+
+/// `SAMPLED` as the campaign: the sorted schedule is a.m0 13:00 (0), b.m0 14:00 (1), a.b0 15:00 (2), b.b0 17:00
+/// (3), a.m1 18:00 (4).
+fn sampled() -> Campaign {
+    let (a, b) = (SpacecraftId(0), SpacecraftId(1));
+    let state = Covariance::new(&Matrix6::from_fn(entry)).expect("positive definite");
+    #[rustfmt::skip]
+    let variations = vec![
+        Variation::State(a, state), Variation::Scale(a, Scale::DryMass, 0.01), Variation::Scale(a, Scale::Propellant, 0.02),
+        Variation::Magnitude(4, 0.05), Variation::Pointing(4, 0.5_f64.to_radians()), Variation::Magnitude(0, 0.06),
+        Variation::Start(2, 2.0), Variation::Pointing(2, 1.0_f64.to_radians()), Variation::Magnitude(1, 0.07),
+        Variation::Start(3, 3.0), Variation::Magnitude(3, 0.1), Variation::Scale(b, Scale::Propellant, 0.03),
+        Variation::Scale(b, Scale::DryMass, 0.04),
+    ];
+    Campaign { seed: 2026, variations }
+}
+
+#[test]
+fn every_variation_kind_on_two_spacecraft_parses_to_the_hand_written_campaign_in_both_formats() {
+    let text = campaign_text(&SAMPLED);
+    assert_eq!(ok(&text).campaign, Some(sampled()));
+    let json = serde_json::to_string(&toml::from_str::<toml::Value>(&text).expect("toml"));
+    let s = parse(&json.expect("json"), Format::Json).expect("parses");
+    assert_eq!(s.campaign, Some(sampled()));
+    let states = &s.plan.world.state().spacecraft;
+    assert_eq!(states[0].covariance.map(|c| c.matrix()), Some(Matrix6::from_fn(entry)));
+    assert_eq!(states[1].covariance, None);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn drag_and_radiation_coefficients_parse_to_scales_beside_the_others() {
+    let extra = ["a/drag_coefficient/sigma=0.1", "b/radiation_coefficient/sigma=0.2"];
+    let text = with_areas(&campaign_text(&[&SAMPLED[..], &extra].concat()));
+    let mut want = sampled();
+    want.variations.extend([
+        Variation::Scale(SpacecraftId(0), Scale::Cd, 0.1),
+        Variation::Scale(SpacecraftId(1), Scale::Cr, 0.2),
+    ]);
+    assert_eq!(ok(&text).campaign, Some(want));
+}
+
+const APPLY: &str = "vary: does not apply to its target";
+const T13: (&str, &str) = ("T13:00:00Z", "T12:00:00Z");
+const T15: (&str, &str) = ("T15:00:00Z", "T12:00:00Z");
+const ZERO: (&str, &str) = ("[0.0, 10.0, 0.0]", "[0.0, 0.0, 0.0]");
+const NO_PROPELLANT: (&str, &str) = ("propellant_mass_kg = 50.0", "propellant_mass_kg = 0.0");
+const NONE: (&str, &str) = ("", "");
+
+/// (an edit of `campaign_text`, its one variation, the refusal: the key under `variations[0]` and why).
+#[rustfmt::skip]
+const REFUSED: [((&str, &str), &str, &str); 26] = [
+    (NONE, "z/state", "spacecraft: names no spacecraft"),
+    (NONE, "a/mass", "vary: is unknown"),
+    (NONE, "a/start/maneuver=0/sigma_s=1.0", APPLY),
+    (NONE, "a/drag_coefficient/sigma=0.1", APPLY),
+    (NONE, "a/radiation_coefficient/sigma=0.1", APPLY),
+    (NO_PROPELLANT, "b/propellant/sigma=0.1", APPLY),
+    (NONE, "a/dry_mass/maneuver=0/sigma=0.1", APPLY),
+    (NONE, "a/magnitude/sigma=0.1", APPLY),
+    (NONE, "b/state", "vary: needs a covariance"),
+    (NONE, "a/magnitude/maneuver=2/sigma=0.1", "maneuver: is out of range"),
+    (NONE, "a/start/burn=1/sigma_s=1.0", "burn: is out of range"),
+    (NONE, "b/magnitude/maneuver=0/burn=0/sigma=0.1", "burn: excludes maneuver"),
+    (ZERO, "a/magnitude/maneuver=0/sigma=0.1", "maneuver: has a zero vector"),
+    (ZERO, "a/pointing/maneuver=0/sigma_deg=1.0", "maneuver: has a zero vector"),
+    (T13, "a/magnitude/maneuver=0/sigma=0.1", "maneuver: is at the start epoch"),
+    (T15, "a/start/burn=0/sigma_s=1.0", "burn: is at the start epoch"),
+    (NONE, "a/dry_mass", "sigma: must be finite and positive"),
+    (NONE, "a/dry_mass/sigma=0.0", "sigma: must be finite and positive"),
+    (NONE, "a/dry_mass/sigma=inf", "sigma: must be finite and positive"),
+    (NONE, "a/pointing/maneuver=0", "sigma_deg: must be finite and positive"),
+    (NONE, "a/start/burn=0", "sigma_s: must be finite and positive"),
+    (NONE, "a/pointing/maneuver=0/sigma=1.0", "sigma: is not the sigma unit of this vary"),
+    (NONE, "a/start/burn=0/sigma=1.0", "sigma: is not the sigma unit of this vary"),
+    (NONE, "a/dry_mass/sigma_deg=1.0", "sigma_deg: is not the sigma unit of this vary"),
+    (NONE, "a/magnitude/maneuver=0/sigma_s=1.0", "sigma_s: is not the sigma unit of this vary"),
+    (NONE, "a/state/sigma=1.0", "sigma: is not the sigma unit of this vary"),
+];
+
+#[test]
+fn bad_campaigns_are_refused_naming_the_variation_and_the_key() {
+    for ((from, to), variation, refusal) in REFUSED {
+        let text = campaign_text(&[variation]).replace(from, to);
+        assert_eq!(message(&text), format!("monte_carlo.variations[0].{refusal}"), "{text}");
+    }
+    let twice = |v| message(&campaign_text(&[v, v]));
+    for v in ["a/dry_mass/sigma=0.1", "a/magnitude/maneuver=0/sigma=0.1"] {
+        assert_eq!(twice(v), "monte_carlo.variations[1].vary: is repeated on its target");
+    }
+    rejected(&campaign_text(&["a/state/bogus=1"]), "toml", "bogus");
+    rejected(&campaign_text(&["a/state"]).replace("seed = 2026\n", ""), "toml", "seed");
 }
