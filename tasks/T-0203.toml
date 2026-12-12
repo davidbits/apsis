@@ -4,6 +4,7 @@ owns = [
   "crates/apsis-io/src/campaign.rs",
   "crates/apsis-io/src/lib.rs",
   "crates/apsis-io/tests/campaign.rs",
+  "crates/apsis-io/Cargo.toml",
 ]
 max_lines = 240
 goal = """
@@ -36,6 +37,9 @@ their `summarize`: both outputs compared with whole expected strings written by 
 (header lines included, digests computed by the test from `snapshot::digest` and `sha2`); every
 number parsed back equals the `Outcome` and `Summary` bits, NaN included; an `io::Error` from either
 writer comes back as the error; two calls give equal bytes.
+Lead decision: `crates/apsis-io/Cargo.toml` gains exactly one line under `[dependencies]`,
+`postcard.workspace = true` (already a workspace dependency, used by `apsis-sim`), for the variations'
+postcard bytes; nothing else in that file changes.
 """
 accept = [
   "both files equal the hand-written expected text; every number parses back to the same bits; NaN is written as NaN",
