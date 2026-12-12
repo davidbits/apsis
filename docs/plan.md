@@ -719,14 +719,24 @@ extended-precision reference on the pinned DE440 kernel.
   the rest are stepped through after a rejected aimed step (the worker calls it the documented
   uncut case; the final state still meets 1e-6 of the travel). Check that case against ADR 0029
   before relying on edges closer together than a step.
-- Open: T-0198 and T-0199 (the run propagates the covariance, ADR 0036 T6: `tests/covariance.rs`,
-  `run.rs`, `branch.rs`; lead decisions in the contracts: origin always the plan start, P0 from the
-  plan, Phi in the track's checkpoint, `Branch::restart` keeps Phi). T-0198's tests are reviewed:
-  differenced reference at 1e-6 (3e-6 on the burn case, step noise of the reference), integrator
-  tolerance 1e-13. T-0200 (scenario keys, ADR 0039 T5: `[monte_carlo]`, spacecraft `covariance`,
-  public `snapshot::digest`; `apsis-io` `scenario.rs`, `tests/scenario.rs`, `apsis-sim` `snapshot.rs`).
-  Then: the statistical campaign tests (ADR 0039 T7, after T-0199), output (T6), the CLI (T8), the
-  milestone test.
+- T-0198, T-0199 (merged): **the run propagates each spacecraft's covariance** (ADR 0036 T6; the ADR
+  is fully built). Lead decisions: the origin is always the plan start; P0 is read from the plan,
+  Phi lives in the track's checkpoint (snapshot `VERSION` stays 15); a maneuver multiplies Phi by its
+  Jacobian at the state before it; a burn's start and end carry Phi; restore and fork carry Phi;
+  `Branch::restart` recomputes Phi at the fork (`run::transition_at`) instead of dropping it. Six
+  tests against 12 differenced runs at 1e-6 of each block (3e-6 on the burn case: step noise of the
+  reference; integrator at 1e-13); measured 3.5e-8 coast, 9.2e-8 maneuvers, 8.4e-7 burn; without
+  the Jacobians 4.8e-2. Validator VALID. A run without a covariance pays 0.13 % (10.244M to 10.258M
+  instructions a day). **With a covariance: 414.9M, 40x** (ADR 0036's prototype: 2.6x): T-0202.
+  Notes: a `VERSION` 15 snapshot written between T-0196 and this merge with a covariance has `phi:
+  None` and would resume with the covariance frozen (none exists outside tests); `transition_at`
+  retakes a step on `displace` and `configure` even without a covariance.
+- Open: T-0200 (scenario keys, ADR 0039 T5: `[monte_carlo]`, spacecraft `covariance`, public
+  `snapshot::digest`; `apsis-io` `scenario.rs`, `tests/scenario.rs`, `apsis-sim` `snapshot.rs`);
+  T-0201 (the statistical campaign tests, ADR 0039 T7: `apsis-sim/tests/monte_carlo.rs`); T-0202
+  (the cost of integrating Phi, `apsis-core` `propagator.rs`). Then: output (ADR 0039 T6:
+  `apsis_io::campaign::write_csv`), the CLI (T8: `apsis predict`, `apsis monte-carlo`), the milestone
+  test.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
