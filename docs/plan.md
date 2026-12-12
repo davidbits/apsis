@@ -664,9 +664,20 @@ extended-precision reference on the pinned DE440 kernel.
   `configure` and `displace`, unchanged by `set_end`, `set_output`, `observe`. The `segment_end`
   mutant of T-0187 is caught. 460 lines against 400 set and one stop at the turn limit: seven methods
   with seven tests is two tasks.
-- Open: T-0192 (`predict`, ADR 0038: `branch.rs`, `run.rs`, `tests/predict.rs`), T-0189 and T-0190 (the
-  drag stencil fix). Then: covariance in the run (ADR 0036 T6), `Campaign::apply` and `record`
-  (ADR 0039 T3), scenario keys, output, the CLI.
+- T-0189, T-0190 (merged): **the drag stencil defect is fixed.** `Drag::partials` differences a position
+  column one-sided (points at h/3, 2h/3, h; weights -5, 8, -3; never the state itself) when its central
+  stencil would cross one of the force's state edges; a state on an edge takes the side ahead along
+  the velocity. `orekit_transition.rs`: against Apsis's differenced runs at 24 h 4.9e-6 (was 1.38e-4;
+  bound 1e-5), against Orekit's `MatricesHarvester` at 13 epochs 6.9e-8 (was 1.42e-4; bound 1e-6).
+  Validator VALID. `Exponential` partials and every trajectory bit for bit as before. Cost: 81 us a
+  partials call against 65 us (+24 %); a day with Phi 1.61 s against 1.55 s. Known limits (validator,
+  each about 1e-9 of Phi): a backward run restarting exactly on an edge takes the side it leaves;
+  the side is chosen along a straight line (a grazing crossing can choose wrongly); a stencil across
+  the antimeridian and a height at once keeps the central difference. One equivalent mutant
+  (`atmosphere.rs`, `v * side` to `v / side`).
+- Open: T-0192 (`predict`, ADR 0038: `branch.rs`, `run.rs`, `tests/predict.rs`); T-0193 and T-0194
+  (`Campaign::apply` and `record`, ADR 0039: `campaign.rs`, `tests/campaign.rs`). Then: covariance in
+  the run (ADR 0036 T6), the statistical campaign tests (ADR 0039 T7), scenario keys, output, the CLI.
   `displace` (ADR 0035 step 3, ADR 0039 T1), `predict` (ADR 0038), covariance in the run (ADR 0036 T6,
   `VERSION` 15), `Campaign::apply` and `record` (ADR 0039 T3), then scenario keys, output and the CLI.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
