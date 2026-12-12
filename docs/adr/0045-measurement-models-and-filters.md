@@ -9,23 +9,25 @@ received at the epoch, R = sigma^2, **with light time**: downleg c tau_d = |r - 
 upleg c tau_u = |r_b - s + w (tau_d + tau_u)|, three fixed-point steps each from 0 (contraction |rho'|/c < 3e-5); h = c
 (tau_d + tau_u) / 2; H = [g^T, -tau_d g^T], g the mean of the two unit lines of sight, d tau/dx neglected (relative
 rho'/c). The station's [s; w] at reception is in the observation, from `Station::inertial` at the boundary. **Filter**:
-EKF only, on the 6 orbit components (`Covariance` stays 21 values), own code on `nalgebra` static matrices: S = H P H^T
-+ R, nu = z - h(x), NIS = nu^T S^-1 nu by `Cholesky` of S; NIS above the gate, chi-square at 0.9973 (3 sigma), 9.0 for a
-range and 14.156 for a fix, is `Outlier`. Else K = P H^T S^-1, x+ = x + K nu, **Joseph** P+ = (I - K H) P (I - K H)^T +
-K R K^T (right for any K, ours from an approximate H; a sum of two congruences), stored `Covariance::new(&((P+ + P+^T) *
-0.5))`: its mirror bits differ, and a + b = b + a. **Process noise**: white acceleration of density q per spacecraft,
-m^2/s^3, isotropic, **default none**. Over h s of free motion Q(h) = q [h^3/3 I3, h^2/2 I3; h^2/2 I3, h I3] (Bar-Shalom,
-Li, Kirubarajan 2001, 6.2.2), within 7.4e-4 of the dynamics' own at h = 30 s but 6.5e-2 at 300 s and half the position
-sigma after a 1.7 h gap (Why), so the twin **maps it by Phi**, in the prior only: pieces end at t_k = start + 30 k s and
-at t, Phi_k the cut run's Phi at t_k, P- = Phi (P0 + sum_k Phi_k^-1 Q(t_k - t_k-1) Phi_k^-T) Phi^T: 7.4e-4 at any gap; a
-singular Phi_k is `Update(Covariance(NotPositiveDefinite))`. Samples and forks stay noise-free `Predicted`. **Twin**:
-`Observe(id, z)` at t is `Estimate`'s path: the plan cut at t gives id's prior, the update replaces its orbit and
-covariance, the plan restarts there. Refused, plan unchanged, recorded with digest `None` (ADR 0040): another frame or
-no covariance, `Spacecraft`; an outlier, `Update(Outlier { nis })`; t before the plan start, `Outside`. The plan starts
-at the last accepted update of any spacecraft and ADR 0044 reorders nothing, so **an observation arriving after a later
-one, from any source, is lost**, not reordered: accepted, as the record shows each loss. **Batch** determination: a
-later ADR; first estimates come by `Estimate` (OPM, OMM). **Bits**: fixed-order f64 on static `SMatrix` (no
-`matrixmultiply`, ADR 0037), no FMA, correct `sqrt`, fixed iteration counts.
+EKF only, on the 6 orbit components (`Covariance` stays 21 values), own code on `nalgebra` =0.35.0 (Apache-2.0), already
+in the workspace (no new `[workspace.dependencies]` line), static matrices: S = H P H^T + R, nu = z - h(x), NIS = nu^T
+S^-1 nu by `Cholesky` of S; NIS above the gate, chi-square at 0.9973 (3 sigma), 9.0 for a range and 14.156 for a fix, is
+`Outlier`. Else K = P H^T S^-1, x+ = x + K nu, **Joseph** P+ = (I - K H) P (I - K H)^T + K R K^T (right for any K, ours
+from an approximate H; a sum of two congruences), stored `Covariance::new(&((P+ + P+^T) * 0.5))`: its mirror bits
+differ, and a + b = b + a. **Process noise**: white acceleration of density q per spacecraft, m^2/s^3, isotropic,
+**default none**. Over h s of free motion Q(h) = q [h^3/3 I3, h^2/2 I3; h^2/2 I3, h I3] (Bar-Shalom, Li, Kirubarajan
+2001, 6.2.2), within 7.4e-4 of the dynamics' own at h = 30 s but 6.5e-2 at 300 s and half the position sigma after a 1.7
+h gap (Why), so the twin **maps it by Phi**, in the prior only: pieces end at t_k = start + 30 k s and at t, Phi_k the
+cut run's Phi at t_k, P- = Phi (P0 + sum_k Phi_k^-1 Q(t_k - t_k-1) Phi_k^-T) Phi^T: 7.4e-4 at any gap; a singular Phi_k
+is `Update(Covariance(NotPositiveDefinite))`. Samples and forks stay noise-free `Predicted`. **Twin**: `Observe(id, z)`
+at t is `Estimate`'s path: the plan cut at t gives id's prior, the update replaces its orbit and covariance, the plan
+restarts there. Refused, plan unchanged, recorded with digest `None` (ADR 0040): another frame or no covariance,
+`Spacecraft`; an outlier, `Update(Outlier { nis })`; t before the plan start, `Outside`. The plan starts at the last
+accepted update of any spacecraft and ADR 0044 reorders nothing, so **an observation arriving after a later one, from
+any source, is lost**, not reordered: accepted, since it is refused `Outside` and recorded with digest `None`, so each
+loss shows in the session record. **Batch** determination: a later ADR; first estimates come by `Estimate` (OPM, OMM).
+**Bits**: fixed-order f64 on static `SMatrix` (no `matrixmultiply`, ADR 0037), no FMA, correct `sqrt`, fixed iteration
+counts.
 ```rust
 // apsis_core::filter, a new module the lead declares. All Clone, Copy, Debug, PartialEq; the first two serde.
 pub enum Measurement { // sigma: standard deviation, m, > 0; frame: the observation's
@@ -42,7 +44,10 @@ impl Station { pub fn inertial(&self, ephemeris: &Ephemeris, frame: FrameId, epo
 pub enum Input { Estimate(..), Schedule(Event), Cancel(Event), Observe(SpacecraftId, Observation) } // apsis_sim::twin
 impl<'a> Twin<'a> { pub fn new(plan: Plan, forces: .., detectors: .., pairs: .., process_noise: &'a [f64]) -> Self;
     pub fn prior(&self, id: SpacecraftId, t: Epoch) -> Result<(World, Matrix6<f64>), RunError>; } // world at t, P-
-// q per spacecraft, m^2/s^3, empty: none (session-digested). RunError gains Update(..); Phi_k by a crate Run method
+// process_noise: q per spacecraft, m^2/s^3, empty: none; the session digests it with the physics.
+pub enum RunError { /* ADR 0040's variants */ #[error(transparent)] Update(#[from] UpdateError) } // apsis_sim::run
+impl Run<'_> { pub(crate) fn transition(&mut self, id: SpacecraftId, epoch: Epoch) // Phi_k, from the plan start;
+    -> Result<Option<Matrix6<f64>>, RunError>; } // None without a covariance; epochs not decreasing
 ```
 **Tests**: (a) `apsis-core/tests/filter.rs`: a fix on `tests/covariance.rs`'s prior, sigma 10 m, against a 40-digit
 `mpmath` information form beside its CSV, 1e-12 of sqrt(P_ii P_jj); gates either side by an ulp; range H within 1e-4 of
