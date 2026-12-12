@@ -2,6 +2,11 @@
 # the drag arc of orekit_arc_drag.csv (same orbit, forces, DormandPrince853 settings), propagator.setupMatricesComputation("stm", None, None), OrbitType.CARTESIAN, MatricesHarvester.getStateTransitionMatrix at each row
 # axes GCRF (inertial, as the arc); units m, m/s, s; a row every 7200 s from the epoch
 # columns: elapsed seconds t_s, the state at t, then phi_ij row by row: i the component of (r, v) at t, j that at t0 (0 x, 1 y, 2 z, 3 vx, 4 vy, 5 vz), phi_ij = d(state_i at t)/d(state_j at t0)
+# checks, from this script: at the shared epochs the state differs from orekit_arc_drag.csv by at most 0.019 m or m/s (the extra equations change the steps)
+# phi at t = 0 differs from the identity by at most 0
+# at the last epoch the largest |harvester - differenced runs at 1 m and 0.001 m/s| over the largest entry of the block: rr 2.8e-05, rv 3.33e-05, vr 2.78e-05, vv 3.33e-05
+# at the last epoch the largest |harvester - differenced runs at 10 m and 0.01 m/s| over the largest entry of the block: rr 2.46e-06, rv 3.23e-06, vr 2.42e-06, vv 3.21e-06
+# |det phi - 1| at the last epoch 0.000579 (drag is dissipative), differenced runs 0.0047
 # sha256 apsis de440s: c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2
 # sha256 apsis gm_de440: 924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140
 # sha256 apsis pck00011: 3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1

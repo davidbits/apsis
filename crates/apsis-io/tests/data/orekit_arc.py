@@ -53,8 +53,8 @@ velocity in m/s, every 600 s. Model choices, each made equal to Apsis:
 - Each header of srp, drag and all gives the effect of the added forces (Orekit with and without them on the orbit) and
   the rows near a height where the density model steps (160, 200, 240, 250, 300, 320, 450 km geodetic).
 - orekit_transition_drag.csv (ADR 0036): the drag arc again with `setupMatricesComputation("stm")`, Cartesian in GCRF, the
-  matrix d(r, v at t)/d(r, v at t0) every 7200 s, and printed checks: against central differences of 12 runs (1 m, 1e-3 m/s).
-  The state differs from orekit_arc_drag.csv by up to 2 cm: the extra equations change the steps.
+  matrix d(r, v at t)/d(r, v at t0) every 7200 s, and checks in its header: against central differences of 12 runs
+  (1 m, 1e-3 m/s, and 10 times that), the state against orekit_arc_drag.csv, the determinant.
 - Integrator: DormandPrince853, steps from 1e-6 s (the record's ap and F10.7 step in time, which needs steps under the
   1e-3 s of the first fixtures; they come out byte for byte the same), with a position tolerance of 1e-9 m: 1e-6 m
   differs by 2 mm over the arc of field and full, and 1e-11 m moves the end by 3.6 mm (srp), 3.4 mm (drag), 3.0 mm (all).
@@ -98,7 +98,8 @@ Vector3D = JClass("org.hipparchus.geometry.euclidean.t" + "hreed.Vector3D")
 HERE = Path(__file__).resolve().parent
 STEP_S = 600.0
 TRANSITION_STEP_S = 7200.0
-DIFFERENCE_STEPS = (1.0, 1.0, 1.0, 1e-3, 1e-3, 1e-3)  # m and m/s, central differences
+DIFFERENCE_STEPS = (1.0, 1.0, 1.0, 1e-3, 1e-3, 1e-3)  # m and m/s, central differences; also run at DIFFERENCE_SCALE times
+DIFFERENCE_SCALE = 10.0
 C = 299792458.0
 AU = 149597870700.0
 P_AU = 3.828e26 / (4 * math.pi * AU * AU * C)  # N/m^2 at 1 au, L = 3.828e26 W (IAU 2015 B3), as ADR 0028
@@ -287,7 +288,8 @@ def pv_vector(state):
 
 def transition(name, forces):
     """Rows (elapsed s, GCRF state, the 6 x 6 matrix d(r, v)/d(r0, v0) row by row) every TRANSITION_STEP_S, from Orekit's
-    MatricesHarvester; the matrix at the last epoch by central differences of 12 runs; and the elapsed seconds."""
+    MatricesHarvester; and the matrix at the last epoch by central differences of 12 runs, at DIFFERENCE_STEPS and at
+    DIFFERENCE_SCALE times them."""
     prop, epoch, _, orbit = propagator(name, forces)
     harvester = prop.setupMatricesComputation("stm", None, None)
     rows = []
@@ -295,17 +297,19 @@ def transition(name, forces):
         state = prop.propagate(epoch.shiftedBy(TRANSITION_STEP_S * k))
         phi = np.array(harvester.getStateTransitionMatrix(state).getData())
         rows.append((TRANSITION_STEP_S * k, *pv_vector(state), *phi.ravel()))
-    last, diff = epoch.shiftedBy(TRANSITION_STEP_S * (len(rows) - 1)), np.zeros((6, 6))
-    pv0 = pv_vector(SpacecraftState(orbit))
-    for j, h in enumerate(DIFFERENCE_STEPS):
-        ends = []
-        for sign in (1, -1):
-            pv = pv0.copy()
-            pv[j] += sign * h
-            start = CartesianOrbit(TimeStampedPVCoordinates(epoch, Vector3D(*pv[:3]), Vector3D(*pv[3:])), gcrf, epoch, gm_earth)
-            ends.append(pv_vector(propagator(name, forces, start)[0].propagate(last)))
-        diff[:, j] = (ends[0] - ends[1]) / (2 * h)
-    return rows, diff
+    last, pv0, differenced = epoch.shiftedBy(TRANSITION_STEP_S * (len(rows) - 1)), pv_vector(SpacecraftState(orbit)), []
+    for scale in (1.0, DIFFERENCE_SCALE):
+        diff = np.zeros((6, 6))
+        for j, step in enumerate(DIFFERENCE_STEPS):
+            h, ends = scale * step, []
+            for sign in (1, -1):
+                pv = pv0.copy()
+                pv[j] += sign * h
+                start = CartesianOrbit(TimeStampedPVCoordinates(epoch, Vector3D(*pv[:3]), Vector3D(*pv[3:])), gcrf, epoch, gm_earth)
+                ends.append(pv_vector(propagator(name, forces, start)[0].propagate(last)))
+            diff[:, j] = (ends[0] - ends[1]) / (2 * h)
+        differenced.append(diff)
+    return rows, differenced
 
 
 def itrf93(rows, dates, weather):
@@ -401,6 +405,19 @@ for name, s in SETS.items():
     (HERE / f"orekit_arc_{name}.csv").write_text("".join(f"# {h}\n" for h in header[:-1]) + "\n".join([header[-1], *body]) + "\n")
 
 rows, differenced = transition("drag", SETS["drag"]["forces"])
+table = np.array(rows)
+arc_rows = np.array([l.split(",") for l in (HERE / "orekit_arc_drag.csv").read_text().splitlines() if l[0] != "#"][1:], float)
+phi = table[-1, 7:].reshape(6, 6)
+blocks = {f"{r}{c}": (slice(i, i + 3), slice(j, j + 3)) for r, i in (("r", 0), ("v", 3)) for c, j in (("r", 0), ("v", 3))}
+checks = [
+    "checks, from this script: at the shared epochs the state differs from orekit_arc_drag.csv by at most "
+    f"{np.abs(table[:, 1:7] - arc_rows[:: round(TRANSITION_STEP_S / STEP_S), 1:7]).max():.3g} m or m/s (the extra equations change the steps)",
+    f"phi at t = 0 differs from the identity by at most {np.abs(table[0, 7:] - np.eye(6).ravel()).max():.3g}",
+    *(f"at the last epoch the largest |harvester - differenced runs at {scale * 1:g} m and {scale * 1e-3:g} m/s| over the largest entry of "
+      f"the block: " + ", ".join(f"{k} {np.abs(phi[b] - d[b]).max() / np.abs(phi[b]).max():.3g}" for k, b in blocks.items())
+      for scale, d in zip((1.0, DIFFERENCE_SCALE), differenced)),
+    f"|det phi - 1| at the last epoch {abs(np.linalg.det(phi) - 1):.3g} (drag is dissipative), differenced runs {abs(np.linalg.det(differenced[0]) - 1):.3g}",
+]
 names = [f"phi_{i}{j}" for i in range(6) for j in range(6)]
 header = [
     f"Orekit {importlib.metadata.version('orekit_jpype')} (orekit-13.1.9.jar), state-transition matrix of set drag, generated by {command}",
@@ -409,22 +426,10 @@ header = [
     f"axes GCRF (inertial, as the arc); units m, m/s, s; a row every {TRANSITION_STEP_S:.0f} s from the epoch",
     "columns: elapsed seconds t_s, the state at t, then phi_ij row by row: i the component of (r, v) at t, j that at t0 "
     "(0 x, 1 y, 2 z, 3 vx, 4 vy, 5 vz), phi_ij = d(state_i at t)/d(state_j at t0)",
+    *checks,
     *(f"sha256 {k}: {v}" for k, v in hashes.items()),
     "t_s,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s," + ",".join(names),
 ]
 body = [",".join(repr(float(x)) for x in r) for r in rows]
 (HERE / "orekit_transition_drag.csv").write_text("".join(f"# {h}\n" for h in header[:-1]) + "\n".join([header[-1], *body]) + "\n")
-
-print("checks of orekit_transition_drag.csv")
-if True:
-    arc_rows = np.loadtxt(HERE / "orekit_arc_drag.csv", delimiter=",", comments="#", skiprows=sum(h.startswith("#") for h in (HERE / "orekit_arc_drag.csv").read_text().splitlines()) + 1)
-    table = np.array(rows)
-    step = round(TRANSITION_STEP_S / STEP_S)
-    print("state vs arc rows: max abs", np.abs(table[:, 1:7] - arc_rows[::step, 1:7]).max())
-    print("phi(0) - I: max abs", np.abs(table[0, 7:] - np.eye(6).ravel()).max())
-    phi = table[-1, 7:].reshape(6, 6)
-    for bi in (0, 3):
-        for bj in (0, 3):
-            blk, ref = phi[bi:bi + 3, bj:bj + 3], differenced[bi:bi + 3, bj:bj + 3]
-            print(f"block ({bi},{bj}): max |harvester - differenced| / max|block| =", np.abs(blk - ref).max() / np.abs(blk).max())
-    print("|det - 1| at last epoch:", abs(np.linalg.det(phi) - 1), " differenced:", abs(np.linalg.det(differenced) - 1))
+print(*checks, sep="\n")
