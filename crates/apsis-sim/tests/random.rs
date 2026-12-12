@@ -5,16 +5,23 @@ use nalgebra::{Cholesky, Matrix6, Vector6};
 use rand_chacha::ChaCha20Rng;
 use rand_core::{Rng, SeedableRng};
 
-const TWO_NEG_53: f64 = f64::EPSILON / 2.0;
-
-fn assert_keystream(rng: &mut impl Rng, bytes: &[u8]) {
-    for c in bytes.chunks(8) {
-        assert_eq!(rng.next_u64(), u64::from_le_bytes(c.try_into().expect("8 bytes")));
+/// Asserts the next `u64`s of `rng` are the little-endian words of the hex `keystream`.
+fn assert_keystream(rng: &mut impl Rng, keystream: &str) {
+    for w in keystream.as_bytes().chunks(16) {
+        let hex = std::str::from_utf8(w).expect("ascii");
+        let bytes = u64::from_str_radix(hex, 16).expect("hex").to_be_bytes();
+        assert_eq!(rng.next_u64(), u64::from_le_bytes(bytes));
     }
 }
 
 fn first_bits(mut d: Draws) -> [u64; 8] {
     std::array::from_fn(|_| d.normal().to_bits())
+}
+
+fn hex_words(h: &str) -> [u64; 8] {
+    let w: Vec<u64> =
+        h.split(' ').map(|x| u64::from_str_radix(&x.replace('_', ""), 16).expect("hex")).collect();
+    w.try_into().expect("8 words")
 }
 
 #[test]
@@ -24,54 +31,37 @@ fn keystream_matches_rfc_8439() {
     let mut rng = ChaCha20Rng::from_seed(key);
     rng.set_stream(0x4a00_0000);
     rng.set_word_pos(16 * 0x0900_0000_0000_0001);
-    let block = [
-        0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71,
-        0xc4, 0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0, 0x68, 0x03, 0x04, 0x22, 0xaa, 0x9a, 0xc3, 0xd4,
-        0x6c, 0x4e, 0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09, 0x14, 0xc2, 0xd7, 0x05, 0xd9,
-        0x8b, 0x02, 0xa2, 0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9, 0xcb, 0xd0, 0x83, 0xe8,
-        0xa2, 0x50, 0x3c, 0x4e,
-    ];
-    assert_keystream(&mut rng, &block);
+    assert_keystream(
+        &mut rng,
+        "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e\
+         d2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e",
+    );
+}
 
+#[test]
+fn branch_zero_uniforms_are_rfc_8439_a1_vector_1_keystream() {
     // RFC 8439 appendix A.1 test vector 1: zero key, zero nonce, counter 0.
-    let a1 = [
-        0x76, 0xb8, 0xe0, 0xad, 0xa0, 0xf1, 0x3d, 0x90, 0x40, 0x5d, 0x6a, 0xe5, 0x53, 0x86, 0xbd,
-        0x28, 0xbd, 0xd2, 0x19, 0xb8, 0xa0, 0x8d, 0xed, 0x1a, 0xa8, 0x36, 0xef, 0xcc, 0x8b, 0x77,
-        0x0d, 0xc7, 0xda, 0x41, 0x59, 0x7c, 0x51, 0x57, 0x48, 0x8d, 0x77, 0x24, 0xe0, 0x3f, 0xb8,
-        0xd8, 0x4a, 0x37, 0x6a, 0x43, 0xb8, 0xf4, 0x15, 0x18, 0xa1, 0x1c, 0xc3, 0x87, 0xb6, 0x69,
-        0xb2, 0xee, 0x65, 0x86,
-    ];
+    let a1 = "76b8e0ada0f13d90405d6ae55386bd28bdd219b8a08ded1aa836efcc8b770dc7\
+              da41597c5157488d7724e03fb8d84a376a43b8f41518a11cc387b669b2ee6586";
     let mut d = Draws::branch(0, 0);
-    for c in a1.chunks(8) {
-        let expected =
-            (u64::from_le_bytes(c.try_into().expect("8 bytes")) >> 11) as f64 * TWO_NEG_53;
-        assert_eq!(d.uniform().to_bits(), expected.to_bits());
+    for w in a1.as_bytes().chunks(16) {
+        let hex = std::str::from_utf8(w).expect("ascii");
+        let le = u64::from_str_radix(hex, 16).expect("hex").swap_bytes();
+        assert_eq!(d.uniform(), (le >> 11) as f64 * (f64::EPSILON / 2.0));
     }
 }
 
 // A failure here means `GENERATOR` must change together with this fixture (ADR 0037).
 #[test]
 fn first_normals_are_pinned_and_independent_of_threads_and_other_draws() {
-    let b0 = [
-        0x3fe9_bd5d_8e84_81f7,
-        0xbfd9_8cd3_ac5a_5839,
-        0x3ff6_ccaf_7241_71c5,
-        0xc002_aa35_cacc_6e79,
-        0x3fdd_0550_6bc2_e6c0,
-        0xc006_43ad_ddd0_9da4,
-        0x3fd0_01c5_df9b_e56c,
-        0xbff6_d42b_a07a_60b2,
-    ];
-    let b999 = [
-        0xbfeb_014f_1723_28b2,
-        0x3fcc_9891_b97e_d439,
-        0xbfb9_fe89_c621_17b9,
-        0x3fb6_ddf5_7155_f6ce,
-        0x3fd8_1d36_52f9_d838,
-        0x3fd8_aa84_f1b7_8786,
-        0x3fe0_bf1c_6a16_3aa7,
-        0x3fff_a9eb_117b_87c7,
-    ];
+    let b0 = hex_words(
+        "3fe9bd5d_8e8481f7 bfd98cd3_ac5a5839 3ff6ccaf_724171c5 c002aa35_cacc6e79 \
+         3fdd0550_6bc2e6c0 c00643ad_ddd09da4 3fd001c5_df9be56c bff6d42b_a07a60b2",
+    );
+    let b999 = hex_words(
+        "bfeb014f_172328b2 3fcc9891_b97ed439 bfb9fe89_c62117b9 3fb6ddf5_7155f6ce \
+         3fd81d36_52f9d838 3fd8aa84_f1b78786 3fe0bf1c_6a163aa7 3fffa9eb_117b87c7",
+    );
     assert_eq!(first_bits(Draws::branch(2026, 0)), b0);
     assert_eq!(first_bits(Draws::branch(2026, 999)), b999);
     let threaded: Vec<(u64, [u64; 8])> = std::thread::scope(|s| {
