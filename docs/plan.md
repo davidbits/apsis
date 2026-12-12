@@ -654,8 +654,19 @@ extended-precision reference on the pinned DE440 kernel.
   One missed mutant, to be caught by T-0191: dropping the `segment_end` recompute is invisible while
   plans are unchanged. Lesson: a worker met a tight limit with `#[expect(clippy::too_many_lines)]` and
   `#[rustfmt::skip]`; a contract's limit never licenses switching a check off (sent back, limit raised).
-- Open: T-0191 (branch changes and `displace`: `branch.rs`, `run.rs`, `tests/branch_changes.rs`), T-0189
-  and T-0190 (the drag stencil fix).
+- T-0191 (merged): branch changes (ADR 0035 step 3, ADR 0039 T1): `schedule`, `cancel`, `configure`,
+  `set_end`, `set_output`, `observe`, `displace`. **ADR 0035's unprototyped claim holds:** every case is
+  `assert_eq!` to the plan written so (maneuvers on a sample, off grid, in the step holding t0, during
+  another's burn; a burn; cancels; end; output) or to `Run::new` at t0 (`configure`, `displace`: the
+  restarted spacecraft only, since in `Run::new` the others restart too and differ in the last bits;
+  they are compared with the unchanged branch instead). A refused change leaves the branch untouched
+  (review finding, now tested). `until`: the changed epoch for `schedule` and `cancel`, t0 + 1 ns for
+  `configure` and `displace`, unchanged by `set_end`, `set_output`, `observe`. The `segment_end`
+  mutant of T-0187 is caught. 460 lines against 400 set and one stop at the turn limit: seven methods
+  with seven tests is two tasks.
+- Open: T-0192 (`predict`, ADR 0038: `branch.rs`, `run.rs`, `tests/predict.rs`), T-0189 and T-0190 (the
+  drag stencil fix). Then: covariance in the run (ADR 0036 T6), `Campaign::apply` and `record`
+  (ADR 0039 T3), scenario keys, output, the CLI.
   `displace` (ADR 0035 step 3, ADR 0039 T1), `predict` (ADR 0038), covariance in the run (ADR 0036 T6,
   `VERSION` 15), `Campaign::apply` and `record` (ADR 0039 T3), then scenario keys, output and the CLI.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
