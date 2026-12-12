@@ -194,7 +194,11 @@ pub fn merge(root: &Path, id: &str) -> Result<()> {
                 "FAIL rebase: {conflict}\nSend {branch} back to its worker to rebase onto {base}."
             );
         }
-        verify(&worktree)?;
+        // The worktree's own xtask, not this one: the dataset manifest is compiled in, so a task that
+        // pins a dataset has data tests this binary cannot feed (T-0213).
+        let own =
+            Command::new("cargo").args(["xtask", "verify"]).current_dir(&worktree).status()?;
+        ensure!(own.success(), "FAIL verify of {branch}");
         worktrees.push(worktree);
         base = branch;
     }
