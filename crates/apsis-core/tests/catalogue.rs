@@ -1,8 +1,8 @@
 //! SGP4 against Vallado's verification vectors and AIAA 2006-6753 Appendix C (ADR 0042).
 
 use apsis_core::catalogue::{CatalogueError, Sgp4};
-use apsis_core::{ephemeris::Ephemeris, frame::FrameId, state::CartesianState};
-use hifitime::{Duration, Epoch, Unit};
+use apsis_core::{ephemeris::Ephemeris, frame::FrameId, state::CartesianState, time};
+use hifitime::{Duration, Epoch, TimeScale, Unit};
 use nalgebra::Vector3;
 use sgp4::Elements;
 use std::{collections::BTreeMap, env, fs, path::Path};
@@ -81,8 +81,16 @@ fn cases() -> Vec<Case> {
         .collect()
 }
 
+/// The element epoch plus `after`, counted in TAI as ADR 0042 requires and returned on the ET scale.
+/// `Epoch + Duration` would add in ET, whose difference from TAI has a periodic term of up to 1.657 ms.
+/// A model subtracting epochs in ET is off by that times the speed, so about 5 cm at the 360 min rows
+/// (00005 and 11801 step 360 min) against the 1 cm bound.
+fn after(sgp4: &Sgp4, after: Duration) -> Epoch {
+    Epoch::from_tai_duration(sgp4.epoch().to_tai_duration() + after).to_time_scale(TimeScale::ET)
+}
+
 fn minutes(sgp4: &Sgp4, minutes: f64) -> Epoch {
-    sgp4.epoch() + Duration::from_seconds(minutes * 60.0)
+    after(sgp4, Duration::from_seconds(minutes * 60.0))
 }
 
 #[test]
@@ -155,13 +163,21 @@ fn sgp4_00005(max_age: Duration) -> Sgp4 {
 }
 
 #[test]
+fn element_epoch_of_00005_is_its_tle_day_in_utc_within_1_us() {
+    // Day 179.78495062 of 2000 is 2000-06-27T18:50:19.733568Z (Vallado's tcppver.out prints .733571).
+    let want = time::parse_utc("2000-06-27T18:50:19.733568Z").expect("valid");
+    let got = sgp4_00005(max_age()).epoch();
+    assert!((got - want).abs() <= Unit::Microsecond * 1.0, "{}", got - want);
+}
+
+#[test]
 fn epochs_further_than_max_age_from_the_elements_are_stale_on_both_sides() {
     let max_age = Duration::from_days(1.0);
     let sgp4 = sgp4_00005(max_age);
     for sign in [-1.0, 1.0] {
-        let edge = sgp4.epoch() + max_age * sign;
+        let edge = after(&sgp4, max_age * sign);
         assert!(sgp4.teme(edge).is_ok(), "exactly max_age, side {sign}");
-        let beyond = edge + Unit::Nanosecond * sign;
+        let beyond = after(&sgp4, max_age * sign + Unit::Nanosecond * sign);
         assert!(
             matches!(sgp4.teme(beyond), Err(CatalogueError::Stale { epoch }) if epoch == beyond),
             "one nanosecond beyond max_age, side {sign}"
