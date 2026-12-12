@@ -1,0 +1,204 @@
+//! CCSDS Orbit Data Messages in KVN (502.0-B-3, ADR 0041): SI numbers rounded once, TAI epoch labels.
+
+mod opm;
+
+use apsis_core::{estimate::CovarianceError, frame::FrameId, time::format_utc};
+use hifitime::{Epoch, TimeScale};
+use nalgebra::{Matrix3, Rotation3, Vector3};
+
+pub use opm::{Opm, OpmManeuver, read_opm, write_opm};
+type Res<T> = Result<T, CcsdsError>;
+
+/// Message header: originator, creation date (UTC), object name and id.
+#[allow(missing_docs)] // the names say it
+#[derive(Clone, Debug, PartialEq)]
+pub struct Header {
+    pub originator: String,
+    pub created: Epoch,
+    pub object_name: String,
+    pub object_id: String,
+}
+
+/// Why a message was refused or cannot be written.
+#[allow(missing_docs)] // the messages say it
+#[rustfmt::skip]
+#[derive(Debug, thiserror::Error)]
+pub enum CcsdsError {
+    #[error("io: {0}")] Io(#[from] std::io::Error),
+    #[error("xml is not read")] Xml,
+    #[error("version {0}")] Version(String),
+    #[error("line {line}: {text}")] Kvn { line: usize, text: String },
+    #[error("missing {0}")] Missing(&'static str),
+    #[error("leap second at line {line}")] LeapSecond { line: usize },
+    #[error("time system {0}")] TimeSystem(String),
+    #[error("frame {0}")] Frame(String),
+    #[error("covariance frame {0}")] CovarianceFrame(String),
+    #[error("maneuver frame {0}")] ManeuverFrame(String),
+    #[error("centre {0}")] Centre(String),
+    #[error("theory {0}")] Theory(String),
+    #[error("covariance: {0}")] Covariance(#[from] CovarianceError),
+    #[error("unwritable frame {0:?}")] Unwritable(FrameId),
+    #[error("non-finite value")] NonFinite,
+}
+#[rustfmt::skip]
+const SCALES: [(&str, TimeScale); 5] = [("UTC", TimeScale::UTC), ("TAI", TimeScale::TAI),
+    ("TT", TimeScale::TT), ("GPS", TimeScale::GPST), ("TDB", TimeScale::ET)];
+#[rustfmt::skip]
+const CENTRES: [(&str, i32); 15] = [("SOLAR SYSTEM BARYCENTER", 0), ("MERCURY BARYCENTER", 1),
+    ("VENUS BARYCENTER", 2), ("EARTH BARYCENTER", 3), ("MARS BARYCENTER", 4),
+    ("JUPITER BARYCENTER", 5), ("SATURN BARYCENTER", 6), ("URANUS BARYCENTER", 7),
+    ("NEPTUNE BARYCENTER", 8), ("PLUTO BARYCENTER", 9), ("SUN", 10), ("MERCURY", 199),
+    ("VENUS", 299), ("MOON", 301), ("EARTH", 399)];
+
+struct Line {
+    n: usize,
+    key: String,
+    value: String,
+    unit: Option<String>,
+}
+fn lines(text: &str) -> Res<Vec<Line>> {
+    if text.trim_start().starts_with('<') {
+        return Err(CcsdsError::Xml);
+    }
+    let rows = text.lines().enumerate().map(|(i, l)| (i + 1, l.trim()));
+    rows.filter(|(_, l)| !l.is_empty() && !l.starts_with("COMMENT"))
+        .map(|(n, text)| {
+            let (key, rest) = text
+                .split_once('=')
+                .ok_or_else(|| CcsdsError::Kvn { line: n, text: text.into() })?;
+            let (value, unit) = match rest.trim().strip_suffix(']').and_then(|r| r.split_once('['))
+            {
+                Some((v, u)) => (v.trim(), Some(u.trim().into())),
+                None => (rest.trim(), None),
+            };
+            Ok(Line { n, key: key.trim().into(), value: value.into(), unit })
+        })
+        .collect()
+}
+fn need<'a>(l: &'a [Line], key: &'static str) -> Res<&'a Line> {
+    l.iter().find(|x| x.key == key).ok_or(CcsdsError::Missing(key))
+}
+
+/// The values of `keys`, each in its unit, in SI after moving the exponent by `shift`.
+fn numbers(l: &[Line], keys: &[&'static str], units: &[&str], shift: i32) -> Res<Vec<f64>> {
+    keys.iter().zip(units).map(|(k, u)| need(l, k)?.number(u, shift)).collect()
+}
+impl Line {
+    fn err(&self) -> CcsdsError {
+        CcsdsError::Kvn { line: self.n, text: format!("{} = {}", self.key, self.value) }
+    }
+    /// The value in SI: its decimal exponent plus `shift` (3 for km, 6 for km^2), parsed once.
+    fn number(&self, unit: &str, shift: i32) -> Res<f64> {
+        let (m, e) = self.value.rsplit_once(['e', 'E']).unwrap_or((&self.value, "0"));
+        e.parse::<i32>()
+            .ok()
+            .and_then(|e| format!("{m}e{}", e + shift).parse::<f64>().ok())
+            .filter(|x| x.is_finite() && self.unit.as_deref().is_none_or(|u| u == unit))
+            .ok_or_else(|| self.err())
+    }
+    /// The epoch as an ET epoch; UTC second 60 is refused as `time::parse_utc` does.
+    fn epoch(&self, scale: TimeScale) -> Res<Epoch> {
+        let (y, mo, d, h, mi, s, ns) = label(&self.value).ok_or_else(|| self.err())?;
+        if scale == TimeScale::UTC && s == 60 {
+            return Err(CcsdsError::LeapSecond { line: self.n });
+        }
+        Epoch::maybe_from_gregorian(y, mo, d, h, mi, s, ns, scale)
+            .map(|e| e.to_time_scale(TimeScale::ET))
+            .map_err(|_| self.err())
+    }
+}
+
+/// `YYYY-MM-DDThh:mm:ss[.f][Z]` or `YYYY-DDDThh:mm:ss[.f][Z]`; fraction digits past 9 must be 0.
+fn label(text: &str) -> Option<(i32, u8, u8, u8, u8, u8, u32)> {
+    let digits =
+        |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse::<u32>().ok()).flatten();
+    let (date, time) = text.trim_end_matches('Z').split_once('T').filter(|_| text.is_ascii())?;
+    let (hms, frac) = time.split_once('.').unwrap_or((time, "0"));
+    let (frac, tail) = frac.split_at(frac.len().min(9));
+    let ns = digits(&format!("{frac:0<9}")).filter(|_| tail.bytes().all(|b| b == b'0'))?;
+    let d = date.split('-').map(digits).collect::<Option<Vec<_>>>()?;
+    let t = hms.split(':').map(digits).collect::<Option<Vec<_>>>()?;
+    let (y, mo, day) = match d[..] {
+        [y, mo, day] => (y, mo, day),
+        [y, doy] => {
+            let (_, mo, d, ..) =
+                Epoch::from_day_of_year(y.try_into().ok()?, f64::from(doy), TimeScale::TAI)
+                    .to_gregorian(TimeScale::TAI);
+            (y, mo.into(), d.into())
+        }
+        _ => return None,
+    };
+    let [h, mi, s] = t[..] else { return None };
+    let [mo, day, h, mi, s] = [mo, day, h, mi, s].map(|x| u8::try_from(x).ok());
+    Some((i32::try_from(y).ok()?, mo?, day?, h?, mi?, s?, ns))
+}
+
+struct Meta {
+    scale: TimeScale,
+    frame: FrameId,
+    bias: Option<Matrix3<f64>>,
+}
+impl Meta {
+    fn rotate(&self, v: Vector3<f64>) -> Vector3<f64> {
+        self.bias.map_or(v, |b| b * v)
+    }
+}
+fn meta(l: &[Line]) -> Res<Meta> {
+    let system = need(l, "TIME_SYSTEM")?;
+    let scale = SCALES.iter().find(|s| s.0 == system.value);
+    let scale = scale.ok_or_else(|| CcsdsError::TimeSystem(system.value.clone()))?.1;
+    let name = need(l, "CENTER_NAME")?;
+    let centre = CENTRES.iter().find(|c| c.0 == name.value);
+    let centre = centre.ok_or_else(|| CcsdsError::Centre(name.value.clone()))?.1;
+    let bias = match need(l, "REF_FRAME")?.value.as_str() {
+        "ICRF" | "GCRF" => None,
+        "EME2000" => Some(frame_bias()),
+        other => return Err(CcsdsError::Frame(other.into())),
+    };
+    Ok(Meta { scale, frame: FrameId { centre, orientation: 1 }, bias })
+}
+fn header(l: &[Line]) -> Res<Header> {
+    let text = |k: &'static str| need(l, k).map(|x| x.value.clone());
+    Ok(Header {
+        originator: text("ORIGINATOR")?,
+        created: need(l, "CREATION_DATE")?.epoch(TimeScale::UTC)?,
+        object_name: text("OBJECT_NAME")?,
+        object_id: text("OBJECT_ID")?,
+    })
+}
+
+/// B of IERS Conventions 2010 eq. 5.21 (GCRS = B J2000) = R1(-eta0) R2(xi0) R3(dalpha0), angles in arcsec.
+fn frame_bias() -> Matrix3<f64> {
+    let [da, xi, eta] = [-0.0146, -0.016617, -0.0068192].map(|a: f64| a.to_radians() / 3600.0);
+    let about = |axis, a| Rotation3::from_axis_angle(&axis, a);
+    (about(Vector3::x_axis(), eta) * about(Vector3::y_axis(), -xi) * about(Vector3::z_axis(), -da))
+        .into_inner()
+}
+
+/// `KEY = value [unit]`: the SI value's shortest digits, exponent lowered by `shift`.
+fn kv(key: &str, x: f64, unit: &str, shift: i32) -> Res<String> {
+    let s = format!("{x:e}");
+    let (m, e) = s.split_once('e').ok_or(CcsdsError::NonFinite)?;
+    let e = e.parse::<i32>().map_err(|_| CcsdsError::NonFinite)?;
+    Ok(format!("{key} = {m}e{} [{unit}]", e - shift))
+}
+/// The header and metadata lines of a message in `frame`, with TAI as the time system, and the frame's name.
+fn meta_lines(h: &Header, frame: FrameId) -> Res<(Vec<String>, &'static str)> {
+    let centre = CENTRES.iter().find(|c| c.1 == frame.centre && frame.orientation == 1);
+    let centre = centre.ok_or(CcsdsError::Unwritable(frame))?.0;
+    let reference = if frame.centre == 399 { "GCRF" } else { "ICRF" };
+    let lines = vec![
+        format!("CREATION_DATE = {}", format_utc(h.created)),
+        format!("ORIGINATOR = {}", h.originator),
+        format!("OBJECT_NAME = {}", h.object_name),
+        format!("OBJECT_ID = {}", h.object_id),
+        format!("CENTER_NAME = {centre}"),
+        format!("REF_FRAME = {reference}"),
+        "TIME_SYSTEM = TAI".into(),
+    ];
+    Ok((lines, reference))
+}
+fn tai_label(e: Epoch) -> String {
+    let (y, mo, d, h, mi, s, ns) = e.to_gregorian(TimeScale::TAI);
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{ns:09}")
+}
