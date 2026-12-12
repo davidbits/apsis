@@ -343,7 +343,7 @@ fn one_day_decay_from_300_km_matches_orekit() {
     let mut now = centred(&state(&arc[0]));
     for (k, row) in arc.iter().enumerate().skip(1) {
         let segment = Segment { epoch: now.epoch, ..presenting(segment(0.0, 1000.0), 2.2, 10.0) };
-        let at = Checkpoint { t: 0.0, y: now.to_vector(), h: 0.0 };
+        let at = Checkpoint { t: 0.0, y: now.to_vector(), h: 0.0, phi: None };
         let mut p = Propagator::restore(segment, &forces, &integrator, row[0] - arc[k - 1][0], at)
             .expect("valid");
         while !p.step().expect("propagates") {}

@@ -258,7 +258,7 @@ fn accepted_steps(s: &Scenario) -> Result<usize, PropagationError> {
     let (epoch, frame, mass) = (orbit.epoch, orbit.frame, c.dry_mass);
     let segment =
         Segment { epoch, frame, mass, thrust: None, drag: c.drag, radiation: c.radiation };
-    let at = Checkpoint { t: 0.0, y: orbit.to_vector(), h: 0.0 };
+    let at = Checkpoint { t: 0.0, y: orbit.to_vector(), h: 0.0, phi: None };
     let mut p = Propagator::restore(segment, &s.forces[0], &c.integrator, dt, at)?;
     let mut accepted = 1;
     while !p.step()? {

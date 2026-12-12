@@ -189,7 +189,7 @@ fn spacecraft(
     for (name, forces) in &cases {
         group.bench_function(*name, |b| {
             b.iter(|| {
-                let at = Checkpoint { t: 0.0, y: black_box(start).to_vector(), h: 0.0 };
+                let at = Checkpoint { t: 0.0, y: black_box(start).to_vector(), h: 0.0, phi: None };
                 let mut p = Propagator::restore(segment, forces, black_box(integrator), DAY, at)?;
                 while !p.step()? {}
                 Ok::<_, PropagationError>(p.state())
