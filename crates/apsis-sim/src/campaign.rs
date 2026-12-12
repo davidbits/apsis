@@ -57,12 +57,13 @@ fn cross(a: &[f64], b: &[f64]) -> f64 {
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)] // h is in [0, v - 1]
-fn statistics(x: &[f64], inputs: &[Vec<f64>], n: usize) -> Statistics {
-    let valid =
-        |i: usize| (0..n).filter(|&k| !x[k].is_nan()).map(|k| inputs[k][i]).collect::<Vec<_>>();
+fn statistics(x: &[f64], outcomes: &[Outcome]) -> Statistics {
+    let valid = |i: usize| {
+        (0..x.len()).filter(|&k| !x[k].is_nan()).map(|k| outcomes[k].inputs[i]).collect::<Vec<_>>()
+    };
     let mut y: Vec<f64> = x.iter().copied().filter(|v| !v.is_nan()).collect();
-    let (v, nf) = (y.len() as f64, n as f64);
-    let correlation = (0..inputs.first().map_or(0, Vec::len))
+    let (v, nf) = (y.len() as f64, x.len() as f64);
+    let correlation = (0..outcomes.first().map_or(0, |o| o.inputs.len()))
         .map(|i| {
             let u = valid(i);
             cross(&u, &y) / (cross(&u, &u) * cross(&y, &y)).sqrt()
@@ -73,9 +74,9 @@ fn statistics(x: &[f64], inputs: &[Vec<f64>], n: usize) -> Statistics {
     y.sort_by(f64::total_cmp);
     let quantiles = QUANTILES.map(|p| {
         let h = (v - 1.0) * p;
-        let (lo, hi) =
-            (h.floor() as usize, (h.floor() as usize + 1).min(y.len().saturating_sub(1)));
-        y.get(lo).map_or(f64::NAN, |l| l + (h - h.floor()) * (y[hi] - l))
+        let lo = h.floor();
+        y.get(lo as usize)
+            .map_or(f64::NAN, |l| l + (h - lo) * (y[(lo as usize + 1).min(y.len() - 1)] - l))
     });
     let (p, z2) = (v / nf, Z * Z);
     let half = Z * (p * (1.0 - p) / nf + z2 / (4.0 * nf * nf)).sqrt();
@@ -95,10 +96,9 @@ fn statistics(x: &[f64], inputs: &[Vec<f64>], n: usize) -> Statistics {
 #[allow(clippy::cast_precision_loss)]
 pub fn summarize(outcomes: &[Outcome], spacecraft: usize) -> Summary {
     let n = outcomes.len();
-    let inputs: Vec<Vec<f64>> = outcomes.iter().map(|o| o.inputs.clone()).collect();
     let column = |c: usize| outcomes.iter().map(|o| o.outputs[c]).collect::<Vec<_>>();
     let columns = (0..outcomes.first().map_or(0, |o| o.outputs.len()))
-        .map(|c| statistics(&column(c), &inputs, n))
+        .map(|c| statistics(&column(c), outcomes))
         .collect();
     let covariance = (0..spacecraft)
         .map(|s| {
