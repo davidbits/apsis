@@ -587,6 +587,14 @@ extended-precision reference on the pinned DE440 kernel.
   `tests/partials.rs`); (2) then, one at a time on `run.rs` and `snapshot.rs`: the fork, ADR 0036's
   `propagator.rs` step, the branch changes, covariance in the run. The fork needs `apsis-sim`'s `lib.rs`
   after T-0174.
+- T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
+  cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
+  index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
+  read atop `next_sample`, unfinished slots `Err(RunError::Cancelled)`; a `RunError` or `BranchError`
+  fills its slot; a panic is re-raised. **The roadmap's "`rayon`" is replaced by this ADR.** Prototype
+  (256 forks of `leo-gravity`, 6 h): 4.33 to 4.78 s on 1 thread, 0.63 to 0.71 s on 8 (6.5 to 6.9
+  times), bit-identical to serial; measured at load average 44 to 71 (our own workers), so rough. One
+  task, about 200 lines (`branch.rs`, `run.rs`, `tests/predict.rs`), after ADR 0035's branch tasks.
 - **Phase 3 is complete (2026-12-11).** Every roadmap item is ticked and the milestone runs in the gate
   (`crates/apsis-io/tests/orekit_arc.rs`: five multi-day arcs against Orekit within 0.1 m and 1.2e-4 m/s).
   No task is open and no later phase is started: the user's scope ended with Phase 3. Wait for the user
@@ -823,7 +831,8 @@ Met (T-0109, T-0166): `crates/apsis-io/tests/orekit_arc.rs`, five three-day arcs
 - [ ] Independent branches forked from an immutable snapshot; shared read-only environment; the live simulation
       is never mutated by a prediction.
 - [ ] Branch modifications: maneuvers, configuration, component failures, schedules, station availability.
-- [ ] Parallel branch execution with `rayon`: bounded pools, cancellation, resource limits.
+- [ ] Parallel branch execution: bounded threads, cancellation, resource limits (ADR 0038: scoped threads,
+      no `rayon`).
 - [ ] Prediction versioning and invalidation when the live state updates.
 - [ ] Estimated state type: state, covariance, epoch, frame, provenance.
 - [ ] State-transition matrix and covariance propagation. Reference: finite-difference check; Orekit.
