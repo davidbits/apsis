@@ -2,17 +2,19 @@
 //! burns, drag on the first and a pair, forked at 30 min.
 
 use apsis_core::atmosphere::{Drag, DragArea, Exponential};
-use apsis_core::force::{ForceModel, PointMass};
+use apsis_core::force::{ForceModel, PointMass, Segment};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver as Maneuver, Thrust};
-use apsis_core::propagator::{Integrator, Method};
+use apsis_core::propagator::{EventFunction, Integrator, Method};
+use apsis_core::radiation::RadiationArea;
 use apsis_core::{
     ephemeris::Ephemeris, frame::FrameId, sight::LineOfSight, state::CartesianState as State,
 };
 use apsis_sim::branch::Branch;
-use apsis_sim::run::{PairDetector, Plan, Run, StateEvent};
+use apsis_sim::branch::BranchError::{NoSuchEvent, Output, Outside, Spacecraft};
+use apsis_sim::run::{Detector, PairDetector, Plan, Run, StateEvent};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
-use hifitime::{Epoch, Unit};
+use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Vector3, Vector6};
 use std::{env, path::Path, sync::Arc, sync::LazyLock};
 
@@ -21,6 +23,7 @@ const FORK: usize = 3;
 const MIN: Unit = Unit::Minute;
 
 type Call = (Option<WorldState>, Vec<StateEvent>);
+type Change = Box<dyn Fn(&mut Branch<'_>)>;
 type Env = (Vec<Vec<Box<dyn ForceModel>>>, Vec<PairDetector>);
 
 fn start() -> Epoch {
@@ -201,5 +204,128 @@ fn a_configured_or_displaced_spacecraft_equals_a_run_from_t0_and_the_others_are_
         for j in (0..3).filter(|&j| j != i) {
             assert_eq!(only(&calls, j), only(&unchanged, j), "{j} unchanged by {i}");
         }
+    }
+}
+
+struct Node;
+
+impl EventFunction for Node {
+    fn value(&self, _: &Segment, _: f64, y: &Vector6<f64>) -> f64 {
+        y[2]
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn observing_other_detectors_changes_the_events_only() {
+    let detectors: Vec<Vec<Detector>> =
+        (1..=3).map(|id| vec![Detector { id, function: Box::new(Node) }]).collect();
+    let mut b = fork();
+    b.observe(&detectors, &[]);
+    let (calls, end) = rest(b);
+    let (want, want_end) =
+        drain(Run::new(plan(&[], &[]), &env().0, &detectors, &[]).expect("valid"));
+    assert_eq!((&calls[..], end), (&want[FORK + 1..], want_end));
+    let (unchanged, _) = rest(fork());
+    assert!((0..3).all(|i| only(&calls, i) == only(&unchanged, i)));
+    let ids: Vec<u32> = calls.iter().flat_map(|c| c.1.iter().map(|m| m.detector)).collect();
+    assert!(ids.contains(&1) && !ids.contains(&0));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn the_span_of_events_end_and_output_is_enforced_at_its_edges() {
+    let (t0, end) = (start() + 30 * MIN, start() + 6 * Unit::Hour);
+    let mut b = fork();
+    for at in [t0, end + 1 * Unit::Nanosecond] {
+        assert_eq!(b.schedule(maneuver(0, at)), Err(Outside));
+        assert_eq!(b.cancel(&maneuver(0, at)), Err(Outside));
+    }
+    assert_eq!(b.cancel(&maneuver(0, start() + 50 * MIN)), Err(NoSuchEvent));
+    assert_eq!(b.set_end(t0), Err(Outside));
+    assert_eq!(b.set_end(start() + 129 * MIN), Err(Outside));
+    for output in [Duration::ZERO, -10 * MIN, 7 * MIN] {
+        assert_eq!(b.set_output(output), Err(Output));
+    }
+    assert_eq!(b.provenance().until, None);
+    let mut b = fork();
+    assert_eq!(b.schedule(maneuver(0, t0 + 1 * Unit::Nanosecond)), Ok(()));
+    assert_eq!(b.schedule(maneuver(0, end)), Ok(()));
+    assert_eq!(b.cancel(&maneuver(0, end)), Ok(()));
+    assert_eq!(b.set_end(start() + 130 * MIN), Ok(()));
+    assert_eq!(b.set_output(30 * MIN), Ok(()));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_spacecraft_that_cannot_be_reconfigured_or_displaced_is_refused() {
+    let area = Some(DragArea { coefficient: 1.0, area: 1.0 });
+    let radiation = Some(RadiationArea { coefficient: 1.0, area: 1.0 });
+    let cases = [
+        (SpacecraftId(3), config(None)),
+        (SpacecraftId(0), config(None)),
+        (SpacecraftId(1), config(area)),
+        (SpacecraftId(1), SpacecraftConfig { radiation, ..config(None) }),
+    ];
+    let mut b = fork();
+    for (id, c) in cases {
+        assert_eq!(b.configure(id, c, 1.0), Err(Spacecraft));
+    }
+    assert_eq!(b.displace(SpacecraftId(3), &Vector6::zeros()), Err(Spacecraft));
+    let mut burning = live(15).fork().expect("after a sample");
+    assert_eq!(burning.configure(SpacecraftId(2), config(None), 1.0), Err(Spacecraft));
+    assert_eq!(burning.displace(SpacecraftId(2), &Vector6::zeros()), Err(Spacecraft));
+    assert_eq!((b.provenance().until, burning.provenance().until), (None, None));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn until_is_the_earliest_changed_epoch_and_current_holds_while_the_live_run_is_before_it() {
+    let (t0, ns, until) = (start() + 30 * MIN, Unit::Nanosecond, |b: &Branch| b.provenance().until);
+    let mut run = live(FORK + 1);
+    let (at, mut b) = (run.origin(), run.fork().expect("after a sample"));
+    assert!(until(&b).is_none() && b.provenance().current(&at));
+    let later = maneuver(0, start() + 100 * MIN);
+    b.schedule(later).expect("inside the span");
+    assert_eq!(until(&b), Some(start() + 100 * MIN));
+    b.schedule(maneuver(0, start() + 50 * MIN)).expect("inside the span");
+    b.cancel(&events()[2]).expect("scheduled");
+    assert_eq!(until(&b), Some(start() + 50 * MIN));
+    b.configure(SpacecraftId(1), config(None), 1.0).expect("same areas");
+    assert_eq!(until(&b), Some(t0 + 1 * ns));
+    let mut kept = fork();
+    kept.set_end(start() + 5 * Unit::Hour).expect("after the events");
+    kept.set_output(15 * MIN).expect("t0 on the grid");
+    kept.observe(&[], &[]);
+    let mut moved = fork();
+    moved.displace(SpacecraftId(2), &Vector6::zeros()).expect("not burning");
+    assert_eq!((until(&kept), until(&moved)), (None, Some(t0 + 1 * ns)));
+    let mut far = fork();
+    far.schedule(later).expect("inside the span");
+    run.next_sample().expect("propagates");
+    let current = [&b, &moved, &kept, &far].map(|b| b.provenance().current(&run.origin()));
+    assert_eq!(current, [false, false, true, true]);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn two_changes_give_the_same_run_in_either_order() {
+    let changes: [Change; 7] = [
+        Box::new(|b| b.schedule(maneuver(1, start() + 63 * MIN)).expect("inside the span")),
+        Box::new(|b| b.schedule(maneuver(0, start() + 50 * MIN)).expect("inside the span")),
+        Box::new(|b| b.cancel(&events()[0]).expect("scheduled")),
+        Box::new(|b| b.set_end(start() + 4 * Unit::Hour).expect("after the events")),
+        Box::new(|b| b.set_output(15 * MIN).expect("t0 on the grid")),
+        Box::new(|b| b.configure(SpacecraftId(0), heavy(2.2), 0.5).expect("same areas")),
+        Box::new(|b| b.displace(SpacecraftId(1), &Vector6::repeat(7.0)).expect("not burning")),
+    ];
+    for (n, (x, y)) in [(0, 2), (0, 3), (5, 2), (5, 1), (6, 4), (5, 6)].into_iter().enumerate() {
+        let [mut xy, mut yx] = [fork(), fork()];
+        changes[x](&mut xy);
+        changes[y](&mut xy);
+        changes[y](&mut yx);
+        changes[x](&mut yx);
+        assert_eq!(xy.provenance(), yx.provenance(), "pair {n}");
+        assert_eq!(rest(xy), rest(yx), "pair {n}");
     }
 }
