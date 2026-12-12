@@ -65,8 +65,7 @@ fn statistics(x: &[f64], inputs: &[Vec<f64>], n: usize) -> Statistics {
     let correlation = (0..inputs.first().map_or(0, Vec::len))
         .map(|i| {
             let u = valid(i);
-            let (sxx, syy) = (cross(&u, &u), cross(&y, &y));
-            if sxx == 0.0 || syy == 0.0 { f64::NAN } else { cross(&u, &y) / (sxx * syy).sqrt() }
+            cross(&u, &y) / (cross(&u, &u) * cross(&y, &y)).sqrt()
         })
         .collect();
     let mean = mean(&y);
