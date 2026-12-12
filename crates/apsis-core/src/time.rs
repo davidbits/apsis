@@ -2,7 +2,7 @@
 //!
 //! UTC exists only as text at the boundary; inside, every epoch is a [`TimeScale::ET`] epoch (ADR 0003).
 
-use hifitime::{Duration, Epoch, TimeScale, TimeUnits};
+use hifitime::{Duration, Epoch, NAIF_EB, NAIF_K, NAIF_M0, NAIF_M1, TimeScale, TimeUnits};
 
 /// Why a UTC string was refused.
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -89,4 +89,48 @@ pub fn utc_day(epoch: Epoch) -> (i64, i32, f64) {
     let seconds =
         f64::from(h) * 3600.0 + f64::from(mi) * 60.0 + f64::from(s) + f64::from(ns) * 1e-9;
     (today, (today - mjd(1, 1)) as i32 + 1, seconds + f64::from(u8::from(leap)))
+}
+
+/// dTT/dET at `et` s past J2000 ET: hifitime's ET - TT derivative, within 3.5e-10 of 1 (ADR 0043).
+#[must_use]
+pub fn tt_rate(et: f64) -> f64 {
+    let m = NAIF_M0 + NAIF_M1 * et;
+    1.0 - NAIF_K * NAIF_M1 * (m + NAIF_EB * m.sin()).cos() * (1.0 + NAIF_EB * m.cos())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn et(days: i64) -> f64 {
+        (parse_utc("2024-05-10T00:00:00Z").unwrap() + days.days()).to_et_duration().to_seconds()
+    }
+
+    #[test]
+    fn integral_is_hifitime_tt_elapsed() {
+        for t0 in [et(0), et(182)] {
+            let f = |i: u32| tt_rate(t0 + 60.0 * f64::from(i)) - 1.0;
+            let sum: f64 = (1..4320).map(|i| f(i) * if i % 2 == 1 { 4.0 } else { 2.0 }).sum();
+            let integral = 259200.0 + (f(0) + sum + f(4320)) * 20.0;
+            let a = Epoch::from_et_seconds(t0);
+            let tt = (a + 3.days()).to_tt_duration() - a.to_tt_duration();
+            approx::assert_abs_diff_eq!(integral, tt.to_seconds(), epsilon = 1e-9);
+        }
+    }
+
+    #[test]
+    fn rate_stays_within_bound_and_reaches_it() {
+        let worst = (0..=365).map(|d| (tt_rate(et(d)) - 1.0).abs()).fold(0.0, f64::max);
+        assert!(worst <= 3.5e-10 && worst > 3e-10);
+    }
+
+    #[test]
+    fn rate_matches_central_difference_of_et_minus_tt() {
+        let gap = |e: Epoch| e.to_et_duration() - e.to_tt_duration();
+        for t in (0..4).map(|q| et(q * 91)) {
+            let e = Epoch::from_et_seconds(t);
+            let slope = (gap(e + 500.seconds()) - gap(e - 500.seconds())).to_seconds() / 1000.0;
+            // hifitime rounds each ET - TT to 1 ns, so the slope is good to 2 ns / 1000 s.
+            approx::assert_abs_diff_eq!(slope, 1.0 - tt_rate(t), epsilon = 2e-12);
+        }
+    }
 }
