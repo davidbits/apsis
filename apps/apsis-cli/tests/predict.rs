@@ -36,42 +36,61 @@ fn scenario_in(d: &Path, name: &str, duration: &str, covariance: bool) -> String
     path.to_string_lossy().into_owned()
 }
 
-/// The numbers of each data row of a covariance file.
-fn rows(path: &Path) -> Vec<Vec<f64>> {
+/// Each data row of a covariance file: ET nanoseconds, spacecraft and the 21 numbers.
+fn rows(path: &Path) -> Vec<(i128, String, Vec<f64>)> {
     let text = fs::read_to_string(path).expect("covariance file");
     let data = text.lines().filter(|l| !l.starts_with('#')).skip(1);
-    data.map(|l| l.split(',').skip(2).map(|x| x.parse().expect("number")).collect()).collect()
+    let split = |l: &str| {
+        let f: Vec<_> = l.split(',').collect();
+        let numbers = f[2..].iter().map(|x| x.parse().expect("number")).collect();
+        (f[0].parse().expect("integer"), f[1].to_owned(), numbers)
+    };
+    data.map(split).collect()
 }
 
 #[test]
 fn predict_equals_run_to_the_same_end_and_the_covariance_follows_the_library() -> anyhow::Result<()>
 {
-    let d = dir("predict_equal");
-    let long = scenario_in(&d, "long", "3600.0", true);
-    let short = scenario_in(&d, "short", "1800.0", true);
-    let (p, r) = (d.join("p.csv"), d.join("r.csv"));
-    let out =
-        apsis(&["predict", &long, "--hours", "0.5", "--out", p.to_str().unwrap_or_default()])?;
-    assert!(
-        out.starts_with("4 samples\nfinal s ") && out.ends_with("\nno process noise (ADR 0036)\n")
-    );
-    let run_out = apsis(&["run", &short, "--out", r.to_str().unwrap_or_default()])?;
-    assert_eq!(out.trim_end_matches("no process noise (ADR 0036)\n"), run_out);
-    assert_eq!(fs::read(d.join("p.s.csv"))?, fs::read(d.join("r.s.csv"))?);
-    assert!(!d.join("r.covariance.csv").exists(), "run writes no covariance file");
+    let mut files = vec![];
+    for ext in ["csv", "bin"] {
+        let d = dir(&format!("predict_equal_{ext}"));
+        let long = scenario_in(&d, "long", "3600.0", true);
+        let short = scenario_in(&d, "short", "1800.0", true);
+        let (p, r) = (d.join(format!("p.{ext}")), d.join(format!("r.{ext}")));
+        let out =
+            apsis(&["predict", &long, "--hours", "0.5", "--out", p.to_str().unwrap_or_default()])?;
+        assert!(
+            out.starts_with("4 samples\nfinal s ")
+                && out.ends_with("\nno process noise (ADR 0036)\n")
+        );
+        let run_out = apsis(&["run", &short, "--out", r.to_str().unwrap_or_default()])?;
+        assert_eq!(out.trim_end_matches("no process noise (ADR 0036)\n"), run_out);
+        let track = fs::read(d.join(format!("p.s.{ext}")))?;
+        assert_eq!(track, fs::read(d.join(format!("r.s.{ext}")))?);
+        assert_eq!(track.starts_with(b"APSISTRJ"), ext == "bin");
+        assert!(!d.join("r.covariance.csv").exists(), "run writes no covariance file");
 
-    let got = rows(&d.join("p.covariance.csv"));
-    let s = scenario::load(Path::new(&short))?;
-    let mut run = Run::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs)?;
-    let first = s.plan.world.state().spacecraft[0].covariance.expect("covariance").matrix();
-    let upper = (0..6).flat_map(|i| (i..6).map(move |j| first[(i, j)]));
-    assert_eq!(got.len(), 4);
-    assert_eq!(got[0], upper.collect::<Vec<_>>());
-    while run.next_sample()?.is_some() {}
-    let last = run.finish()?.state().spacecraft[0].covariance.expect("covariance").matrix();
-    let upper = (0..6).flat_map(|i| (i..6).map(move |j| last[(i, j)].to_bits()));
-    let bits = got[3].iter().map(|x| x.to_bits());
-    assert!(bits.eq(upper));
+        let s = scenario::load(Path::new(&short))?;
+        let mut run = Run::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs)?;
+        let mut want = vec![];
+        while let Some(w) = run.next_sample()? {
+            want.push(w.spacecraft[0]);
+        }
+        if want.last().is_some_and(|l| l.orbit.epoch < s.plan.end) {
+            want.push(run.finish()?.state().spacecraft[0]);
+        }
+        let got = rows(&d.join("p.covariance.csv"));
+        assert_eq!(got.len(), want.len());
+        for ((et_ns, name, numbers), w) in got.iter().zip(&want) {
+            let p = w.covariance.expect("covariance").matrix();
+            let upper = (0..6).flat_map(|i| (i..6).map(move |j| p[(i, j)].to_bits()));
+            assert_eq!(*et_ns, w.orbit.epoch.to_et_duration().total_nanoseconds());
+            assert_eq!(name, "s");
+            assert!(numbers.iter().map(|x| x.to_bits()).eq(upper));
+        }
+        files.push(fs::read(d.join("p.covariance.csv"))?);
+    }
+    assert_eq!(files[0], files[1]);
     Ok(())
 }
 
