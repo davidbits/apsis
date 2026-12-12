@@ -34,7 +34,7 @@ Find, with numbers at 72000, 79200 and 86400 s:
    Phi changes when its step is forced smaller or made to end on the 75600 s and 86400 s jumps.
 From these say which is wrong after 72000 s: Apsis's Phi, Apsis's flow, or Orekit's harvester (and
 why only there), or that the comparison instants differ (a row not at the instant the test assumes).
-Then amend ADR 0043 with at most 8 lines under a heading "Amendment: transition reference": the
+Then amend ADR 0043 with at most 12 lines under a heading "Amendment: transition reference": the
 finding with its numbers and the rule for `orekit_transition.rs` (which rows hold 1e-6, what bound
 the others take and from which measured quantity, or a generator change that restores 1e-6
 everywhere). If Apsis is wrong, say what must change in `propagator.rs` and stop: do not fix code.
@@ -44,5 +44,5 @@ accept = [
   "the three comparisons are stated with numbers at 72000, 79200 and 86400 s and the stencil's noise floor",
   "the amendment names which side is wrong after 72000 s and why, or says plainly that it is not determined and what was ruled out",
   "the amendment gives one rule for orekit_transition.rs that a test worker can apply without a further decision",
-  "docs/adr/0043-*.md is at most 68 lines and cargo xtask verify passes on task/T-0225",
+  "docs/adr/0043-*.md is at most 72 lines and cargo xtask verify passes on task/T-0225",
 ]
