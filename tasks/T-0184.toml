@@ -1,0 +1,62 @@
+title = "Tests for the state-transition matrix in the propagator"
+agent = "test-author"
+owns = [
+  "crates/apsis-core/tests/transition.rs",
+  "crates/apsis-core/tests/data/transition_*",
+  "crates/apsis-core/tests/drag.rs",
+  "crates/apsis-core/tests/drag_edges.rs",
+  "crates/apsis-core/tests/radiation.rs",
+  "crates/apsis-core/benches/propagation.rs",
+  "crates/apsis-io/tests/nrlmsise00.rs",
+]
+max_lines = 240
+goal = """
+Write the tests that define correct for the state-transition matrix of ADR 0036
+(`docs/adr/0036-state-transition-matrix-and-covariance.md`: read all of it; the Integration, Bits and
+Discontinuities sentences, the `Checkpoint` and `transition` lines and the Tests sentence of its Why are
+the specification), which task T-0185 will implement in `crates/apsis-core/src/propagator.rs`. The exact
+API is the stub `tasks/T-0185.stub/crates/apsis-core/src/propagator.rs`: `Checkpoint` gains
+`phi: Option<Matrix6<f64>>`, dy(t)/dy(segment origin); `Propagator::restore` integrates it beside the
+state iff it is `Some` (a caller starts it with `Some(Matrix6::identity())` at t = 0); `checkpoint()`
+returns it at the step's end; `transition(t)` gives it within the last accepted step, as `interpolate`
+gives the state, and `None` when there is none; `Propagator::new` and `propagate` pass `None`. The
+partials come from `ForceModel::partials` (merged, `tests/partials.rs`); finite thrust in RTN axes is
+differenced inside the right-hand side.
+
+First, the one mechanical edit: the five existing `Checkpoint { .. }` literals in the owned test and
+bench files (`tests/{drag,drag_edges,radiation}.rs`, `benches/propagation.rs`, `apsis-io`
+`tests/nrlmsise00.rs`) gain `phi: None`. Change nothing else in those files.
+
+Then `tests/transition.rs`. Tolerances are relative to the largest entry of each 3 x 3 block (the four
+blocks differ by factors of 1e3 to 1e6 in size):
+1. Two-body, the benchmark LEO (6878 km, 51.6 deg, see `benches/propagation.rs`), 24 h, DOP853 1e-12:
+   against the closed-form matrix (Battin 1999 chapter 9, or Montenbruck and Gill 7.2.2: name the
+   source in the script) evaluated by a 40-digit `mpmath` script `tests/data/transition_reference.py`
+   beside its CSV (header states the command; venv under `<scratch>/`; no host paths), 1e-8. Add an
+   e = 0.7 orbit over two periods at the same bound if the script supports it.
+2. A LEO day with point mass, the 8 x 8 field, exponential drag and radiation pressure (areas in the
+   `Segment`), DOP853 1e-12: against the matrix differenced from 12 runs of the same propagator
+   (central, 1 m and 1e-3 m/s, built in the test from `Propagator::restore` without a matrix), 1e-6.
+3. A finite burn in RTN axes across a 600 s segment (see `tests/burn.rs`): against the differenced runs,
+   1e-6.
+4. Point mass and the 8 x 8 field, 24 h: the symplectic residual max|Phi^T J Phi - J| under 1e-4 and
+   |det Phi - 1| under 1e-9 (the ADR's measured 5.2e-7 and its bounds).
+5. Bits: on a day with radiation pressure and NRLMSISE-00 drag (edges and restarts), stepping two
+   propagators, one with `phi: Some(I)` and one with `None`, the `y`, `t` and `h` of `checkpoint()` are
+   bit-identical after every step, for DOP853 and for DOPRI5; RK4 on the two-body case as well.
+6. Restore: stop at a checkpoint mid-run, `restore` from it, and the final `phi` and `y` are
+   bit-identical to the uninterrupted run (DOP853, the case of test 2 or a lighter one with an edge).
+7. Dense output: `transition(t)` at three times inside a step equals, within 1e-9 of each block, the
+   `phi` of a run that ends at t; at the step's end it equals `checkpoint().phi` bit for bit; without a
+   matrix it is `Ok(None)`; outside the step it is the error `interpolate` gives.
+8. Composition: Phi(0 -> t2) from one run equals Phi(t1 -> t2) Phi(0 -> t1) from two runs (the second
+   restarted at t1 with the identity), 1e-9, on the two-body case.
+Data tests are `#[ignore = "dataset: <name>"]`. If a bound cannot hold for a reason you can show from
+the reference (not from the model), report the measured figure instead of loosening it silently.
+"""
+accept = [
+  "the five Checkpoint literals gain phi: None and nothing else changes in those files",
+  "tests/transition.rs holds the eight tests with the stated bounds and compiles against the T-0185 stub",
+  "transition_reference.py regenerates its fixture byte for byte and names its source for the closed form",
+  "cargo xtask verify passes on task/T-0184",
+]

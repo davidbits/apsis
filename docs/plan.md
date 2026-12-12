@@ -593,6 +593,17 @@ extended-precision reference on the pinned DE440 kernel.
   `tests/partials.rs`); (2) then, one at a time on `run.rs` and `snapshot.rs`: the fork, ADR 0036's
   `propagator.rs` step, the branch changes, covariance in the run. The fork needs `apsis-sim`'s `lib.rs`
   after T-0174.
+- T-0183 (merged): drag and radiation areas are fields of `Segment`; `Drag::new` and `SolarRadiation::new`
+  take none; a force without its area adds NaN; snapshot `VERSION` 13; no trajectory or `Physics` pin
+  changed. Lead decision: `propagate` and `Propagator::new` keep their signatures (no areas); a caller
+  with drag or radiation pressure builds the `Segment` and calls `Propagator::restore`. Consequence: the
+  scenario tests' hand-built references take areas from the plan's config, so the proof that each
+  spacecraft gets its own area is the config assertions plus the physical ones (the larger decays more).
+  344 lines against 200 set (rustfmt expands each `Segment` literal to 7 to 9 lines) and one stop at the
+  60-turn limit: a field added to a widely built struct is sized by its literals, 8 lines each.
+- Open: T-0184, T-0185 (the transition matrix in `propagator.rs`, ADR 0036; snapshot `VERSION` 14) and
+  T-0181, T-0182 (`campaign::summarize`, ADR 0039). Next on `run.rs`, after T-0185: the fork (ADR 0035
+  step 2; needs `apsis-sim`'s `lib.rs` after T-0182).
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
