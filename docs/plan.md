@@ -601,9 +601,14 @@ extended-precision reference on the pinned DE440 kernel.
   spacecraft gets its own area is the config assertions plus the physical ones (the larger decays more).
   344 lines against 200 set (rustfmt expands each `Segment` literal to 7 to 9 lines) and one stop at the
   60-turn limit: a field added to a widely built struct is sized by its literals, 8 lines each.
-- Open: T-0184, T-0185 (the transition matrix in `propagator.rs`, ADR 0036; snapshot `VERSION` 14) and
-  T-0181, T-0182 (`campaign::summarize`, ADR 0039). Next on `run.rs`, after T-0185: the fork (ADR 0035
-  step 2; needs `apsis-sim`'s `lib.rs` after T-0182).
+- T-0181, T-0182 (merged): `apsis_sim::campaign::{Outcome, Statistics, Summary, QUANTILES, summarize}`
+  (ADR 0039's statistics only; `Campaign`, `Variation`, `apply`, `record` come with the branch). Against a
+  1000-row fixture by 40-digit `mpmath` (checked against `numpy` longdouble) to 1e-13. Lead decisions:
+  NaN for a mean or quantile of no values, sd of fewer than two, r with a constant column; `columns` is
+  one entry per output. No missed mutant after the last change (the whole branch was not re-run).
+- Open: T-0184 (tests, done and reviewed) and T-0185 (the transition matrix in `propagator.rs`, ADR 0036;
+  snapshot `VERSION` 14; numerics-engineer); T-0186 (the Orekit `MatricesHarvester` fixture for the drag
+  arc; its Rust test is written after T-0185). Next on `run.rs`, after T-0185: the fork (ADR 0035 step 2).
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
