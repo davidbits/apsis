@@ -582,6 +582,30 @@ extended-precision reference on the pinned DE440 kernel.
   differenced runs and `orekit_transition.rs`); measure the cost of the rate in instructions on the
   point-mass benchmark (a sine and two cosines per evaluation); callers of `kepler::propagate`
   comparing with a run pass TT elapsed seconds.
+- T-0224 (merged): ADR 0046 remote service API and `apsis serve`. `tonic` =0.14.10 (`codegen`, `router`,
+  `server`), `tonic-prost`, `prost` =0.14.6, `tokio-stream` =0.1.19, code generated in `build.rs` by
+  `protox` =0.10.0 (no `protoc`, nothing generated in git); **52 new crates** (`router` pulls axum);
+  `tokio` gains `macros`, `signal`. Wire to the bit: packed repeated double, single values
+  `optional double` (plain proto3 double turns -0.0 into +0.0), epochs `sfixed64` ET ns. The server
+  must set `TCP_NODELAY` (without it 1000 submits took 22 to 30 s, with it 90 to 324 ms). `apsis
+  serve` listens on 127.0.0.1:50051, no authentication, current-thread runtime. **Changes ADR 0040
+  and 0044 (for the scaffold task):** `Session.inputs` is `mpsc::Sender<(Input,
+  Option<oneshot::Sender<Result<[u8; 32], RunError>>>)>` (ingestion sends `None`); `estimate` is a
+  `watch` of `Arc<(Plan, [u8; 32])>`. Tasks T1 to T4 after ADR 0040's task 4.
+- **All eight Phase 5 ADRs are merged (0040 to 0047).** Diagnosis T-0225 (merged, ADR 0043
+  amendment): the transition reference's last two rows were Orekit's fault: its harvester's default
+  finite-difference density gradient spans an NRLMSISE-00 height step; with `DragForce(..., False)`
+  (automatic differentiation) Orekit agrees with Apsis's Phi to 5.2e-9 at all 13 rows; our
+  differenced runs agree with Orekit's to 5e-7. Not isolated: both tools' Phi differ from their own
+  differenced runs by about 3e-6 (put down to ADR 0036's omitted jump term). Lesson: a bound taken
+  from a reference's self-check must first be shown to single out the rows in question; the lead's
+  first rule (bound from the harvester's self-check) would have loosened 11 of 12 rows.
+- CCSDS OPM pair, validator INVALID (T-0215 fixed, T-0216 with its worker): **the EME2000 frame bias
+  was applied in the wrong direction in model and tests** (B takes GCRS to mean J2000; reading needs
+  B^T; 5.7 m on G-2); the tests now pin the G-2 position against Orekit's own transform. Also: day
+  of year not range-checked; `#[allow(missing_docs)]` and `#[rustfmt::skip]` used to meet the limit
+  (removed); the `Res` alias hid mutants. Lesson: a rotation in a contract names its direction and
+  comes with one literal from an independent tool; "applied to the state" is not a direction.
 - T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
   code on `nalgebra` static matrices (`apsis_core::filter`): a position fix and a two-way station
   range **with light time** (geometric range is up to 45.4 m off); Joseph update, stored
