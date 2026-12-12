@@ -708,11 +708,23 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0196 (merged): `SpacecraftState.covariance: Option<Covariance>`, the field only; snapshot
   `VERSION` 15 (pinned bytes 294 to 296). The struct is now 264 bytes and `Copy`: T-0199 measures
   what a run without a covariance pays.
+- T-0197 (merged): three tests in `apsis-core/tests/edges.rs` for the retake-once rule. Of the five
+  mutants missed on `main`, two are caught (`&&` to `||` in `aim`; `||` to `&&` in `aimed ||
+  short.is_some()`: both made a rejected retake loop without end, so the test caps force evaluations
+  a step with a counting force) and three are equivalent: the step length passed to `method.init`
+  in the retake is never read (`step` calls `set_h` first), and `h = near - t` is overwritten or
+  unused because a retaken step always has `last` true. Follow-ups, small: drop the dead `near - t`
+  argument path; retakes do not count against `max_steps`, so only the retake-once logic bounds
+  them. Seen in the rejected-retake scenario (29 edges 1 ms apart, Dopri5): only 7 edges end a step;
+  the rest are stepped through after a rejected aimed step (the worker calls it the documented
+  uncut case; the final state still meets 1e-6 of the travel). Check that case against ADR 0029
+  before relying on edges closer together than a step.
 - Open: T-0198 and T-0199 (the run propagates the covariance, ADR 0036 T6: `tests/covariance.rs`,
   `run.rs`, `branch.rs`; lead decisions in the contracts: origin always the plan start, P0 from the
-  plan, Phi in the track's checkpoint, `Branch::restart` keeps Phi); T-0197 (tests for five missed
-  mutants of the retake-once rule, `apsis-core/tests/edges.rs`). Then: the statistical campaign
-  tests (ADR 0039 T7), scenario keys, output, the CLI, the milestone test.
+  plan, Phi in the track's checkpoint, `Branch::restart` keeps Phi). T-0198's tests are reviewed:
+  differenced reference at 1e-6 (3e-6 on the burn case, step noise of the reference), integrator
+  tolerance 1e-13. Then: the statistical campaign tests (ADR 0039 T7), scenario keys, output, the
+  CLI, the milestone test.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
   cancel, branch: Fn(k), drain: Fn(k, Run))` on `std::thread::scope` with a shared counter, results in
   index order, the same bits for any thread count; no kept or global pool; `Run::cancel_on(&AtomicBool)`
