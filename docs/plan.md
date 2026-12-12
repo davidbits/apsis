@@ -595,6 +595,19 @@ extended-precision reference on the pinned DE440 kernel.
   (256 forks of `leo-gravity`, 6 h): 4.33 to 4.78 s on 1 thread, 0.63 to 0.71 s on 8 (6.5 to 6.9
   times), bit-identical to serial; measured at load average 44 to 71 (our own workers), so rough. One
   task, about 200 lines (`branch.rs`, `run.rs`, `tests/predict.rs`), after ADR 0035's branch tasks.
+- T-0180 (merged): ADR 0039 Monte Carlo campaigns (80 lines by exception: five decisions). `apsis_sim::
+  campaign`: branches fork at sample 0; variations drawn in declared order with fixed counts (`State` by
+  `multivariate`, log-normal `Scale` of Cd, Cr, dry mass or propellant and `Magnitude` of a delta-v or
+  thrust, `Pointing`, burn `Start`); new `Branch::displace` (amends ADR 0035) and a public
+  `snapshot::digest`; per-branch `Outcome` (inputs; end state, propellant, first event per detector);
+  `summarize`: shifted mean, sd, type 7 quantiles, Wilson interval, Pearson r of every input with every
+  output as the sensitivity (blind to non-monotone and interaction effects), 6 x 6 covariance; the first
+  failing branch ends the campaign with no file; `[monte_carlo]` in the scenario, a spacecraft
+  `covariance`; `apsis predict` writes `<stem>.covariance.csv`, `apsis monte-carlo` a branches and a
+  summary CSV, each headed by generator, seed, count, digests, forces, "no process noise". No statistics
+  crate. Reference: sample covariance against Phi P Phi^T (Wishart 5 sigma), Mahalanobis against
+  chi-square, `summarize` against `numpy` to 1e-13. Eight build steps T1 to T8 in the ADR, after ADR
+  0035's, 0036's and 0038's tasks. **All five Phase 4 ADRs are merged; what remains is building.**
 - **Phase 3 is complete (2026-12-11).** Every roadmap item is ticked and the milestone runs in the gate
   (`crates/apsis-io/tests/orekit_arc.rs`: five multi-day arcs against Orekit within 0.1 m and 1.2e-4 m/s).
   No task is open and no later phase is started: the user's scope ended with Phase 3. Wait for the user
