@@ -629,8 +629,13 @@ extended-precision reference on the pinned DE440 kernel.
   `init` step size, judged by the validator; 4 on `carry`'s `min_by`, unchanged from `main`).
   **Performance:** `phi: None` costs 4.7 % more instructions on the point-mass benchmark (5.85M to
   6.14M per 24 h), from copying the larger `Checkpoint`: for Phase 4's performance item, with `rk4_10s`.
-- Open: T-0187 (the fork, ADR 0035 step 2: `branch.rs`, `run.rs`, `snapshot.rs`, `lib.rs`) and T-0188
-  (`orekit_transition.rs` at 1e-5 per block). Then on `run.rs`, one at a time: branch changes with
+- **Open finding (T-0188, closed without a merge):** Apsis's Phi against Orekit's on the drag arc
+  (NRLMSISE-00, 300 km): 1.5e-6 at 2 h, 1.1e-5 at 6 h, 1.4e-4 at 24 h, the same in every block, growing
+  about as t^2; positions agree to 3.5 cm. Orekit's matrix agrees with its own differenced runs to
+  3e-6, so the suspect is Apsis's drag partials on NRLMSISE-00 (42 m stencil, height jumps crossed each
+  revolution): never compared with differenced Apsis runs. T-0189 (numerics-engineer) diagnoses and
+  pins what is true in `orekit_transition.rs`; any fix under `src/` is a lead decision after it.
+- Open: T-0187 (the fork, ADR 0035 step 2: `branch.rs`, `run.rs`, `snapshot.rs`, `lib.rs`) and T-0189. Then on `run.rs`, one at a time: branch changes with
   `displace` (ADR 0035 step 3, ADR 0039 T1), `predict` (ADR 0038), covariance in the run (ADR 0036 T6,
   `VERSION` 15), `Campaign::apply` and `record` (ADR 0039 T3), then scenario keys, output and the CLI.
 - T-0179 (merged): ADR 0038 running branches in parallel. No crate: `apsis_sim::branch::predict(threads, n,
