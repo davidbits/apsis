@@ -124,8 +124,9 @@ fn lines(text: &str) -> Result<Vec<Line>, CcsdsError> {
         .map(|(n, text)| {
             // A line without `=` (a data line or keyword of an OEM) has an empty key and the whole line as value.
             let (key, rest) = text.split_once('=').unwrap_or(("", text));
-            let (value, unit) = match rest.trim().strip_suffix(']').and_then(|r| r.split_once('['))
-            {
+            // Only a keyed line has a unit field: a data line or covariance row ending in `[m]` fails to parse.
+            let unit = rest.trim().strip_suffix(']').and_then(|r| r.split_once('['));
+            let (value, unit) = match unit.filter(|_| !key.is_empty()) {
                 Some((v, u)) => (v.trim(), Some(u.trim().into())),
                 None => (rest.trim(), None),
             };
@@ -148,12 +149,8 @@ fn numbers(
 }
 impl Line {
     fn err(&self) -> CcsdsError {
-        let text = if self.key.is_empty() {
-            self.value.clone()
-        } else {
-            format!("{} = {}", self.key, self.value)
-        };
-        CcsdsError::Kvn { line: self.n, text }
+        let eq = if self.key.is_empty() { "" } else { " = " };
+        CcsdsError::Kvn { line: self.n, text: format!("{}{eq}{}", self.key, self.value) }
     }
     /// This line with `value` in place of its own: one word of a data line.
     fn word(&self, value: &str) -> Line {

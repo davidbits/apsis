@@ -37,10 +37,12 @@ const META: &str = "OBJECT_NAME OBJECT_ID CENTER_NAME REF_FRAME TIME_SYSTEM STAR
 fn is(l: &Line, word: &str) -> bool {
     l.key.is_empty() && l.value == word
 }
-/// Refuses the first line whose key is not in `keys`; a keyless line never is.
+/// Refuses the first line whose key is not in `keys` or repeats an earlier one; a keyless line never is in `keys`.
 fn only(l: &[Line], keys: &str) -> Result<(), CcsdsError> {
-    let stray = l.iter().find(|x| !keys.split_whitespace().any(|k| k == x.key));
-    stray.map_or(Ok(()), |x| Err(x.err()))
+    let stray = l.iter().enumerate().find(|(i, x)| {
+        !keys.split_whitespace().any(|k| k == x.key) || l[..*i].iter().any(|y| y.key == x.key)
+    });
+    stray.map_or(Ok(()), |(_, x)| Err(x.err()))
 }
 /// The numbers of the words of one data or covariance line (`Line::numbers` reads one value per key).
 fn words(l: &Line, shift: i32) -> Result<Vec<f64>, CcsdsError> {
