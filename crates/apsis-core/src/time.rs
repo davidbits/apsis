@@ -2,6 +2,7 @@
 //!
 //! UTC exists only as text at the boundary; inside, every epoch is a [`TimeScale::ET`] epoch (ADR 0003).
 
+use hifitime::leap_seconds::LatestLeapSeconds;
 use hifitime::{Duration, Epoch, NAIF_EB, NAIF_K, NAIF_M0, NAIF_M1, TimeScale, TimeUnits};
 
 /// Why a UTC string was refused.
@@ -38,25 +39,33 @@ pub fn parse_utc(text: &str) -> Result<Epoch, TimeError> {
     }
     let year = fields[0].parse().map_err(|_| invalid())?;
     let nanos = format!("{fraction:0<9}").parse().map_err(|_| invalid())?;
-    Epoch::maybe_from_gregorian_utc(year, n[0], n[1], n[2], n[3], n[4], nanos)
-        .map(|e| e.to_time_scale(TimeScale::ET))
+    // The label read as a TAI calendar is UTC since J1900; before 1972 TAI - UTC is taken as 0, as hifitime does.
+    Epoch::maybe_from_gregorian_tai(year, n[0], n[1], n[2], n[3], n[4], nanos)
+        .map(|utc| utc + leap_offset(utc.to_tai_duration()).unwrap_or(Duration::ZERO))
+        .map(|tai| tai.to_time_scale(TimeScale::ET))
         .map_err(|_| invalid())
+}
+
+/// TAI - UTC from hifitime's IERS leap second table at `t` since J1900, compared with the table's UTC
+/// keys in exact nanoseconds. Not `Epoch::leap_seconds`: hifitime 4.3.2 compares f64 seconds there, which
+/// round onto a key in the last 238 ns before it.
+fn leap_offset(t: Duration) -> Option<Duration> {
+    LatestLeapSeconds::default()
+        .rev()
+        .find(|l| l.announced_by_iers && t >= l.timestamp_tai_s.seconds())
+        .map(|l| l.delta_at.seconds())
 }
 
 /// The UTC label of an epoch as a UTC-scale epoch, and whether the epoch is an inserted leap second
 /// (the label is then that of the second before it).
 fn utc_label(epoch: Epoch) -> (Epoch, bool) {
-    let offset = |t: Duration| {
-        Epoch::from_duration(t, TimeScale::TAI).leap_seconds(true).map(Duration::from_seconds)
-    };
-    // hifitime 4.3.2 looks its UTC-keyed leap table up with the TAI value, so TAI to UTC
-    // switches early; look up again at `tai - offset`.
+    // The table is keyed by UTC, so a lookup with the TAI value switches early; look up again at `tai - offset`.
     let tai = epoch.to_duration_in_time_scale(TimeScale::TAI);
-    let (utc, leap) = match offset(tai).and_then(|o| offset(tai - o)) {
+    let (utc, leap) = match leap_offset(tai).and_then(|o| leap_offset(tai - o)) {
         // A UTC label that already crosses into an offset one second larger is the inserted second.
         Some(true_offset) => {
             let utc = tai - true_offset;
-            (utc, offset(utc) == Some(true_offset + 1.seconds()))
+            (utc, leap_offset(utc) == Some(true_offset + 1.seconds()))
         }
         None => (epoch.to_duration_in_time_scale(TimeScale::UTC), false),
     };
