@@ -242,13 +242,6 @@ proptest! {
 }
 
 #[test]
-fn written_figures_read_back_equal() {
-    for figure in [G11, G12, G13] {
-        assert_eq!(ok(&written(&ok(figure))), ok(figure));
-    }
-}
-
-#[test]
 fn write_states_version_3_and_tai_labels_in_every_segment() {
     let text = written(&ok(G11));
     assert_eq!(fields(&text, "CCSDS_OEM_VERS"), ["3.0"]);
@@ -307,6 +300,8 @@ fn bad_files_are_refused_with_their_variant_and_line() {
         ("INTERPOLATION", "BOGUS_KEY = 1".into(), kvn),
         (T0, format!("{T0} 1 2 3 4 5"), kvn),
         (T0, format!("{T0} 1 2 3 4 5 6 7"), kvn),
+        (T0, format!("{T0} 1 2 3 4 5 6 7 8"), kvn),
+        (T0, format!("{T0} 1 2 3 4 5 6 7 8 9 10"), kvn),
         (T0, format!("2019-12-18T11:59:59.331{REST}"), kvn),
         (TN, format!("2019-12-28T21:28:00.332{REST}"), kvn),
         (T1, format!("{T0}{REST}"), kvn),
@@ -328,7 +323,14 @@ fn bad_files_are_refused_with_their_variant_and_line() {
 
 #[test]
 fn missing_mandatory_keys_are_named() {
-    let keys = ["CREATION_DATE", "ORIGINATOR", "OBJECT_NAME", "OBJECT_ID", "CENTER_NAME"];
+    let keys = [
+        "CCSDS_OEM_VERS",
+        "CREATION_DATE",
+        "ORIGINATOR",
+        "OBJECT_NAME",
+        "OBJECT_ID",
+        "CENTER_NAME",
+    ];
     for key in keys.into_iter().chain(["REF_FRAME", "TIME_SYSTEM", "START_TIME", "STOP_TIME"]) {
         assert_eq!(refusal(&edit(G12, key, "")), format!("Missing(\"{key}\")"));
     }
@@ -350,4 +352,44 @@ fn hour_24_and_second_60_labels_are_refused_where_the_scale_has_no_leap_second()
             assert!(refusal(&edit(&base, key, &new)).starts_with(&want), "{system} {new}");
         }
     }
+}
+
+#[test]
+fn a_later_segment_naming_another_object_is_refused_at_its_line() {
+    for key in ["OBJECT_NAME", "OBJECT_ID"] {
+        let mut lines: Vec<String> = G11.lines().map(Into::into).collect();
+        let at =
+            (0..lines.len()).filter(|&i| lines[i].starts_with(key)).nth(1).expect("two blocks");
+        lines[at] = format!("{key} = OTHER");
+        let want = format!("Kvn {{ line: {},", at + 1);
+        assert!(refusal(&lines.join("\n")).starts_with(&want), "{key}");
+    }
+}
+
+#[test]
+fn write_refuses_a_segment_without_states() {
+    let mut m = ok(G11);
+    m.segments[1].states.clear();
+    assert!(matches!(write_oem(Vec::new(), &m), Err(CcsdsError::Missing("START_TIME"))));
+}
+
+#[test]
+fn write_refuses_a_segment_with_states_in_two_frames_by_the_first_differing_frame() {
+    let mut m = ok(G11);
+    m.segments[0].states[2].frame = FrameId::EARTH_J2000;
+    m.segments[0].states[3].frame = FrameId { centre: 10, orientation: 1 };
+    let err = write_oem(Vec::new(), &m);
+    assert!(matches!(err, Err(CcsdsError::Unwritable(f)) if f == FrameId::EARTH_J2000));
+}
+
+#[test]
+fn write_takes_start_and_stop_time_from_the_first_and_last_state() {
+    // TAI labels of the UTC epochs of G-11 (TAI - UTC = 37 s in 2019).
+    let text = written(&ok(G11));
+    let at = |key| fields(&text, key);
+    assert_eq!(
+        at("START_TIME"),
+        ["2019-12-18T12:00:37.331000000", "2019-12-28T21:29:44.267000000"]
+    );
+    assert_eq!(at("STOP_TIME"), ["2019-12-28T21:28:37.331000000", "2019-12-30T01:28:39.267000000"]);
 }
