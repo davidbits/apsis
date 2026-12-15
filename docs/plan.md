@@ -751,8 +751,10 @@ extended-precision reference on the pinned DE440 kernel.
   days, POEORB as unseen truth; prototype posterior max 0.117 m, prediction max 1.5, 2.2, 3.8,
   12.3 m at 1, 3, 6, 12 h. Known weak: q = 1e-10 is about tenfold too high (sigma 158 m at 12 h), so
   the covariance checks pass easily; RESORB is a smoothed product from the same tracking as the
-  truth; bounds are 2x the prototype's values. T-0262 (its T1, fixture and scenario, running),
-  then its T2 (the test) after T-0258 and T-0260. T-0263 (running): the refused-dial
+  truth; bounds are 2x the prototype's values. T-0262 (its T1, merged): the
+  fixture `apps/apsis-cli/tests/data/s1c/` (275 kB, equal to the prototype's data) and
+  `scenarios/s1c-twin.toml`. T-0264 (its T2, the test; contract written, dispatch after T-0258).
+  T-0263 (running): the refused-dial
   test of `apsis-net/tests/ingest.rs` failed once and passed on a rerun (log lost; suspected: it
   frees a port and binds it again); it now holds the port with a bound, not listening socket.
 - T-0260 + T-0259 (merged, VALID): **observations on the telemetry wire** (position, range) and an
