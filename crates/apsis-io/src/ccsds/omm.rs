@@ -51,10 +51,8 @@ fn element_table() -> (Vec<&'static str>, Vec<&'static str>) {
     ELEMENTS.split_whitespace().filter_map(|p| p.split_once(':')).unzip()
 }
 /// Reads an OMM in KVN, version 2.0 or 3.0.
-pub fn read_omm(mut input: impl Read) -> Result<Omm, CcsdsError> {
-    let mut text = String::new();
-    input.read_to_string(&mut text)?;
-    let l = lines(&text)?;
+pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
+    let l = lines(&std::io::read_to_string(input)?)?;
     let (keys, units) = element_table();
     let known = |k: &str| {
         ["USER_DEFINED_", "CX_", "CY_", "CZ_"].iter().any(|p| k.starts_with(p))
