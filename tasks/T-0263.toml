@@ -1,0 +1,24 @@
+title = "Make the refused-dial test of ingestion hold its port"
+agent = "test-author"
+owns = ["crates/apsis-net/tests/ingest.rs"]
+max_lines = 30
+goal = """
+`a_refused_dial_is_retried_until_a_listener_appears` in `crates/apsis-net/tests/ingest.rs` failed
+once in a full gate and passed on a rerun; the failing log is gone, so the cause is not
+confirmed. Suspected: it binds a port, frees it, sleeps and binds it again, and in between another
+test process, or the dial itself (a loopback self-connect), can take the port.
+
+Hold the port for the whole test: `tokio::net::TcpSocket::new_v4()`, bind to `127.0.0.1:0`, read
+`local_addr`; a bound socket that does not listen refuses connections on Linux. Start `ingest`,
+keep the sleep of `2 * BACKOFF_MIN` with its reason, then call `listen` on that same socket and
+accept. Update the comment to what is now true. First check that a dial to the bound, not
+listening socket is refused (assert it in the test with one direct `TcpStream::connect` before
+`ingest` starts: the test then shows its own premise). Check the other tests of the file for a
+freed port bound again, and report any other source of flakiness you see in them without changing
+it. Run the gate on `apsis-net` at least five times in a row and report the results.
+"""
+accept = [
+  "no test of ingest.rs frees a port and binds it again",
+  "five consecutive `cargo xtask check -p apsis-net` pass",
+  "cargo xtask verify passes on task/T-0263",
+]

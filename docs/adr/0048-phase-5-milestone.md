@@ -25,7 +25,7 @@ files only 61 are, 2026-06-27T00:24:22 to 00:34:22, 3 h before the first fix; th
 properties for GPS POD" GMV-GMESPOD-TN-0025 v1.4 table 5-1), Cd 2.2 (CPOD estimates one per arc, publishes none);
 radiation 41.25 m^2 = solar array 34.456 + side 6.79, Cr 1.2 (1 + rho_s + 2/3 rho_d of table 5-3, area-weighted).
 Process noise absorbs what this cannonball misses (box-wing, HWM14, tides, relativity, albedo: handbook 3.2).
-**Observations**: `tests/data/s1c/s1c.py` (Python, Orekit 13.1.9, orekit-data zip SHA-256 192d2981...0b1ec78 with
+**Observations**: `tests/data/s1c/s1c.py` (Python, Orekit 13.1.9, orekit-data zip SHA-256 192d2981...1b0ec78 with
 finals2000A observed to 2026-11-26) reads RESORB files in creation order, from each the OSVs past the last delivered one
 every 300 s (516 fixes), converts ITRF2020 to GCRF (`getITRF(ITRF_2020, IERS_2010, false)`) and writes ADR 0044 lines
 (`"observe"` position, `"time_system":"UTC"`, `"ref_frame":"GCRF"`, `sigma_m` 0.1, source `s1c`, sequence from 0);
@@ -37,7 +37,7 @@ test's comparisons, never by the scenario or the lines. **Scenario** `scenarios/
 P0 1 m, 1 mm/s per axis (above the 1.4 cm the first fix is off, measured); q = 1e-10 m^2/s^3.
 **Assertions**, each bound the prototype's value times about 2 (margin in brackets): (1) synchronised: no fix refused;
 from fix 4 on every posterior within 0.25 m of truth (max 0.117 m, 2.1x) and e^T P^-1 e under 14.16 (3 dof, 0.9973;
-max 2.18, 6.5x). (2) gaps (98.7, 101.2, 395.5 min at this cadence): the first fix after each accepted, NIS under 14.156
+max 2.18, 6.5x). (2) gaps (99.2, 101.2, 395.5 min at this cadence): the first fix after each accepted, NIS under 14.156
 (0.92, 0.60, 3.95), its posterior under 0.25 m (0.025, 0.007, 0.024 m). (3) predictions by `Twin::prior` (noise
 mapped) from every 24th fix and the last before each gap (42), to the first truth epoch >= h on: position error and e^T
 P^-1 e (3 dof) under the table's bounds. (4) the lines through `apsis serve --telemetry file:` give a record that

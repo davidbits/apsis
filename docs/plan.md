@@ -752,9 +752,11 @@ extended-precision reference on the pinned DE440 kernel.
   12.3 m at 1, 3, 6, 12 h. Known weak: q = 1e-10 is about tenfold too high (sigma 158 m at 12 h), so
   the covariance checks pass easily; RESORB is a smoothed product from the same tracking as the
   truth; bounds are 2x the prototype's values. T-0262 (its T1, fixture and scenario, running),
-  then its T2 (the test) after T-0258 and T-0260. T-0259 (tests,
-  running) + T-0260 (model, stub committed): observations on the telemetry wire and an exact
-  `missing` (lead decision, ADR 0044 amendment).
+  then its T2 (the test) after T-0258 and T-0260. T-0263 (running): the refused-dial
+  test of `apsis-net/tests/ingest.rs` failed once and passed on a rerun (log lost; suspected: it
+  frees a port and binds it again); it now holds the port with a bound, not listening socket.
+- T-0260 + T-0259 (merged, VALID): **observations on the telemetry wire** (position, range) and an
+  exact `missing` per source (ADR 0044 amendment). **ADR 0044 is complete.**
 - T-0240 (merged): **`crates/apsis-net`**, `session::spawn` (ADR 0040 task 4, ADR 0044 T3), `tokio`
   1.54.2 in this crate only; ADR 0040 amended (mailbox is a channel of `(Branch, flag)`, a failed
   fork still cancels, the starting plan is predicted, a record error cancels the running fork);
