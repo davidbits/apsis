@@ -88,6 +88,9 @@ pub enum RunError {
     /// A branch of [`crate::branch::predict`] could not be built.
     #[error(transparent)]
     Branch(#[from] BranchError),
+    /// An observation could not be taken (ADR 0045).
+    #[error(transparent)]
+    Update(#[from] apsis_core::filter::UpdateError),
 }
 
 /// A state-event detector: it observes a spacecraft's trajectory and never changes it.
@@ -535,6 +538,19 @@ impl<'a> Run<'a> {
         self.events.sort_by_key(|e| e.state.epoch);
         (self.next_sample, self.delivered, self.done) = (self.next_sample + 1, Some(point), past);
         Ok((!past).then(|| self.world.state()))
+    }
+
+    /// `id`'s Phi at `epoch` from the plan start, `epoch` not before an earlier call's; `None` without a
+    /// covariance. Its track steps alone: the world is written at the next sample.
+    pub(crate) fn transition(
+        &mut self,
+        id: SpacecraftId,
+        epoch: Epoch,
+    ) -> Result<Option<Matrix6<f64>>, RunError> {
+        let i = id.0 as usize;
+        let track = self.tracks.get_mut(i).ok_or(BranchError::Spacecraft)?;
+        while track.step_before(&self.plan, epoch, &self.world.config()[i])? {}
+        track.transition(epoch)
     }
 
     /// Makes [`Run::next_sample`] return [`RunError::Cancelled`] once `flag` is set; a sample in progress finishes.
