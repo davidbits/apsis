@@ -410,9 +410,9 @@ fn element_set_no_and_rev_at_epoch_round_trip_when_some_and_when_none() {
 
 #[test]
 fn element_set_no_and_rev_at_epoch_refuse_what_is_not_an_unsigned_integer_as_norad_cat_id() {
-    // Table 4-3 gives no unit; a sign, a fraction, text, an empty value and 2^32 are `Kvn` at the line, as for NORAD_CAT_ID.
+    // Table 4-3 gives no unit; a minus sign, a fraction, text, an empty value and 2^32 are `Kvn` at the line, as for NORAD_CAT_ID.
     for key in ["ELEMENT_SET_NO", "REV_AT_EPOCH"] {
-        for value in ["-5", "+5", "12.5", "abc", "", "4294967296", "925 [km]", "925 [rev]"] {
+        for value in ["-5", "12.5", "abc", "", "4294967296", "925 [km]", "925 [rev]"] {
             let err = refusal(&edit(G7, key, &format!("{key} = {value}")));
             assert!(
                 err.starts_with(&format!("Kvn {{ line: {},", line_of(G7, key))),
@@ -472,4 +472,17 @@ fn elements_of_vallado_00005_read_as_the_tle_fields() {
         ..elements(epoch, 5, v)
     };
     assert_eq!(ok(text).elements, want);
+}
+
+#[test]
+fn a_leading_plus_on_element_set_no_and_rev_at_epoch_reads_as_the_unsigned_value() {
+    // 502.0-B-3 7.5.4: "Integer values shall consist of a sequence of decimal digits with an optional leading sign
+    // ('+' or '-'). If the sign is omitted, '+' shall be assumed. Leading zeroes may be used."
+    let text = edit(
+        &edit(G7, "ELEMENT_SET_NO", "ELEMENT_SET_NO = +5"),
+        "REV_AT_EPOCH",
+        "REV_AT_EPOCH = +007",
+    );
+    let e = ok(&text).elements;
+    assert_eq!((e.element_set_no, e.rev_at_epoch), (Some(5), Some(7)));
 }
