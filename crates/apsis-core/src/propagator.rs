@@ -890,6 +890,25 @@ mod tests {
     }
 
     #[test]
+    fn only_an_earth_centred_derivative_moves_off_the_unscaled_one() {
+        let f: Vec<Box<dyn ForceModel>> = vec![Box::new(crate::force::PointMass { mu: 4e14 })];
+        let (i, x) = (Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 }, leo());
+        let derivatives = |centre, unscaled: bool| {
+            let s = CartesianState { frame: FrameId { centre, orientation: 1 }, ..x };
+            let mut rhs = Propagator::new(&s, 1.0, None, &f, &i, 10.0).unwrap().rhs;
+            rhs.tt_epoch = rhs.tt_epoch.filter(|_| !unscaled);
+            let (mut y, mut v) = (Vector6::zeros(), Variational::zeros());
+            rhs.diff(3.0, &s.to_vector(), &mut y);
+            rhs.diff(3.0, &Variational { y: s.to_vector(), phi: Matrix6::identity() }, &mut v);
+            (y, v.y, v.phi)
+        };
+        assert_eq!(derivatives(10, false), derivatives(10, true));
+        let earth = FrameId::EARTH_J2000.centre;
+        let (scaled, unscaled) = (derivatives(earth, false), derivatives(earth, true));
+        assert!(scaled.0 != unscaled.0 && scaled.1 != unscaled.1 && scaled.2 != unscaled.2);
+    }
+
+    #[test]
     fn a_restore_past_dt_steps_back_to_it_and_a_carry_moves_phi_by_its_derivative() {
         let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
         let (mu, s) = (3.986004418e14, leo());
