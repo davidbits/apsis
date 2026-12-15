@@ -77,11 +77,8 @@ fn epoch(x: &Line, scale: TimeScale) -> Result<Epoch, CcsdsError> {
     let at = parse_utc(&format!("{minute}:59.{ns:09}Z")).map_err(|_| x.err())?;
     // One SI second of TAI, not of the ET that `parse_utc` returns.
     let at = at.to_time_scale(TimeScale::TAI) + Unit::Second;
-    if format_utc(at).starts_with(&format!("{minute}:60")) {
-        Ok(at.to_time_scale(TimeScale::ET))
-    } else {
-        Err(leap)
-    }
+    let inside = format_utc(at).starts_with(&format!("{minute}:60"));
+    inside.then(|| at.to_time_scale(TimeScale::ET)).ok_or(leap)
 }
 /// Reads an OMM in KVN, version 2.0 or 3.0.
 pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
