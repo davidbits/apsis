@@ -183,7 +183,6 @@ fn bad_lines_are_refused_with_their_variant_and_line() {
         ("GM", "BOGUS_KEY = 1", kvn),
         ("GM", "STRAY WORDS", kvn),
         ("GM", "ECCENTRICITY = 0.1", kvn),
-        ("GM", "NORAD_CAT_ID = 5", kvn),
         ("MEAN_MOTION", "MEAN_MOTION = 1.00273272 [deg]", kvn),
         ("INCLINATION", "INCLINATION = 3.0539 [rad]", kvn),
         ("RA_OF_ASC_NODE", "RA_OF_ASC_NODE = 81.7939 [rev/day]", kvn),
@@ -202,6 +201,15 @@ fn bad_lines_are_refused_with_their_variant_and_line() {
         let err = refusal(&edit(G7, key, new));
         assert!(err.starts_with(&want.replace('@', &line_of(G7, key).to_string())), "{new}: {err}");
     }
+    // A repeated key is refused at its second occurrence: here the original NORAD_CAT_ID line, not the edited one.
+    let err = refusal(&edit(G7, "ECCENTRICITY", "NORAD_CAT_ID = 5"));
+    assert!(err.starts_with(&format!("Kvn {{ line: {},", line_of(G7, "NORAD_CAT_ID"))), "{err}");
+}
+
+#[test]
+fn a_covariance_key_outside_the_standards_21_names_is_refused_at_its_line() {
+    let text = edit(G8, "CX_X", "CX_X = 3.331349476038534e-04\nCX_BOGUS = 1.0");
+    assert!(refusal(&text).starts_with(&format!("Kvn {{ line: {},", line_of(G8, "CX_X") + 1)));
 }
 
 #[test]
