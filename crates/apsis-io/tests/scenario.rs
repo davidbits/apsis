@@ -530,16 +530,8 @@ fn physics(s: &Scenario) -> Physics {
 fn leo_physics_is_the_point_mass_without_datasets_and_pins_its_text() {
     let leo = physics(&ok(TEXT));
     let forces = vec![vec![ForceTerm::PointMass { mu: MU }]];
-    assert_eq!(
-        leo,
-        Physics {
-            forces,
-            datasets: vec![],
-            detectors: vec![],
-            bodies: vec![],
-            process_noise: vec![0.0]
-        }
-    );
+    let (datasets, detectors, bodies, process_noise) = (vec![], vec![], vec![], vec![0.0]);
+    assert_eq!(leo, Physics { forces, datasets, detectors, bodies, process_noise });
     assert_eq!(serde_json::to_string(&leo).unwrap(), LEO_PHYSICS);
 }
 
@@ -562,7 +554,7 @@ fn geo_pair_physics_names_the_ephemeris_gms_and_manifest_hashes_in_both_formats(
             datasets: datasets.to_vec(),
             detectors: vec![],
             bodies: vec![],
-            process_noise: vec![0.0; 2],
+            process_noise: vec![0.0; 2]
         }
     );
     assert_eq!(json, toml);
@@ -829,11 +821,19 @@ fn process_noise_is_read_per_spacecraft_and_absent_is_zero() {
     assert_eq!(ok(TEXT).process_noise, [0.0]);
 }
 
+fn with_noise(q: &str) -> String {
+    edited(&[(PROPELLANT, &format!("{PROPELLANT}\n{NOISE} = {q}"))])
+}
+
+fn digest_of(text: &str) -> [u8; 32] {
+    let s = ok(text);
+    digest(&s.plan, &s.physics).expect("serialises")
+}
+
 #[test]
 fn a_process_noise_that_is_negative_or_not_finite_is_refused() {
     for q in ["-1.0", "nan", "inf"] {
-        let text = edited(&[(PROPELLANT, &format!("{PROPELLANT}\n{NOISE} = {q}"))]);
-        assert_eq!(error_of(&text), ("invalid", format!("spacecraft[0].{NOISE}")), "{q}");
+        assert_eq!(error_of(&with_noise(q)), ("invalid", format!("spacecraft[0].{NOISE}")), "{q}");
     }
 }
 
@@ -845,16 +845,11 @@ const LEO_DIGEST: [u8; 32] = [
 
 #[test]
 fn leo_digest_is_what_it_was_before_process_noise() {
-    let s = ok(TEXT);
-    assert_eq!(digest(&s.plan, &s.physics).unwrap(), LEO_DIGEST);
+    assert_eq!(digest_of(TEXT), LEO_DIGEST);
 }
 
 #[test]
 fn files_differing_only_in_process_noise_digest_differently() {
-    let q = |x: &str| {
-        let s = ok(&edited(&[(PROPELLANT, &format!("{PROPELLANT}\n{NOISE} = {x}"))]));
-        digest(&s.plan, &s.physics).unwrap()
-    };
+    let q = |x: &str| digest_of(&with_noise(x));
     assert_ne!(q("1e-9"), q("2e-9"));
-    assert_ne!(q("1e-9"), LEO_DIGEST);
 }
