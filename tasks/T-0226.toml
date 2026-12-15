@@ -1,7 +1,7 @@
 title = "Reference tests for the EKF update, the range model and the station's inertial state"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/filter.rs", "crates/apsis-core/tests/data/filter_*"]
-max_lines = 255
+max_lines = 270
 goal = """
 Write the reference tests of `apsis_core::filter` and `Station::inertial` before the model exists
 (ADR 0045, test set (a): read all of `docs/adr/0045-measurement-models-and-filters.md`). The exact
@@ -40,6 +40,8 @@ non-finite sigma, a prior that is not positive definite in the measured directio
 returns `Covariance(NotPositiveDefinite)`, checked before the gate, never `Outlier` with a NaN; a
 prior that fails only at the posterior is whatever `Covariance::new` returns. A sigma that is zero
 or negative, and a `p` that is not symmetric, are preconditions: untested, and said so in a comment.
+A measurement that is not finite (a NaN or infinite z, finite S) is `Outlier { nis }` with the NIS
+as computed (NaN or inf): the gate is written so that only a NIS at or under it passes.
 The range gate: 9 + 1 ulp cannot be reached by a scalar innovation alone; reach it by varying sigma
 or P so that S moves the NIS by single ulps, or, if that is shown impossible, say so in the report.
 A rotation or sign names its direction and carries one literal from the independent tool.

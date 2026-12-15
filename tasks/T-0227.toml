@@ -20,6 +20,8 @@ non-finite sigma, a prior that is not positive definite in the measured directio
 returns `Covariance(NotPositiveDefinite)`, checked before the gate, never `Outlier` with a NaN; a
 prior that fails only at the posterior is whatever `Covariance::new` returns. A sigma that is zero
 or negative, and a `p` that is not symmetric, are preconditions: untested, and said so in a comment.
+A measurement that is not finite (a NaN or infinite z, finite S) is `Outlier { nis }` with the NIS
+as computed (NaN or inf): the gate is written so that only a NIS at or under it passes.
 Document every public item (`docs` skill); no
 `#[allow]`, no `#[rustfmt::skip]`, no type alias for `Result` (cargo-mutants cannot build its
 mutants through one). If the limit binds, report it: do not trade clarity or checks for lines.
