@@ -705,7 +705,12 @@ extended-precision reference on the pinned DE440 kernel.
   table. Residue: the 238 ns before 1972-01-01 still read 10 s off (pre-1972 is documented as
   not true UTC). Follow-up not done: OPM, OEM and `parse_utc` refuse every second 60, also
   inside a real leap second; the OMM reader has its own retry for it.
-- Open: T-0243 (catalogue cache tests, ADR 0047 T1, reviewed) + T-0244 (model, running).
+- T-0243 + T-0244 (merged): **catalogue cache** `apsis_io::catalogue` (ADR 0047 T1, T2): `store`,
+  `load`, `dir`; fixture `tests/data/catalogue/25544.json` (the reply the ADR only hashed, taken
+  from the architect's scratch copy, hash checked), state within 1 mm and 1e-6 m/s of
+  python-sgp4 2.27. Only a lowercase 64-hex-digit name is looked up, whatever files exist.
+- Open: T-0245 (ADR 0046 T1, the gRPC schema built with `protox`; running). Next on `apsis-net`,
+  one at a time (root `Cargo.toml`): ADR 0047 T3/T4 (download), ADR 0046 T2/T3 (service).
 - T-0240 (merged): **`crates/apsis-net`**, `session::spawn` (ADR 0040 task 4, ADR 0044 T3), `tokio`
   1.54.2 in this crate only; ADR 0040 amended (mailbox is a channel of `(Branch, flag)`, a failed
   fork still cancels, the starting plan is predicted, a record error cancels the running fork);

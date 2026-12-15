@@ -1,0 +1,36 @@
+title = "The gRPC schema of apsis-net, built without protoc"
+agent = "implementer"
+owns = ["crates/apsis-net/build.rs", "crates/apsis-net/proto/*", "crates/apsis-net/Cargo.toml", "crates/apsis-net/src/lib.rs", "crates/apsis-net/tests/proto.rs", "Cargo.toml", "Cargo.lock"]
+max_lines = 90
+goal = """
+ADR 0046 T1 (read all of `docs/adr/0046-*.md`; its `proto` block is the schema, verbatim): add
+`crates/apsis-net/proto/apsis.proto` exactly as the ADR gives it (package `apsis.v1`; if the ADR's
+block is abridged anywhere, stop and report BLOCKED with the missing part, do not invent
+messages), a `build.rs` that compiles it with `protox` into `tonic-prost-build` (no `protoc`, no
+network, no generated file in git), and the generated module exposed from `src/lib.rs` (one
+`pub mod` with `tonic::include_proto!`, documented; generated code may need its lints allowed at
+that module only: say which and why). The session amendment the ADR lists under T1 is already
+merged (T-0240): do not touch `src/session.rs`.
+
+Root `Cargo.toml` `[workspace.dependencies]`, exactly the ADR's lines (its "Lines:" sentence):
+`prost`, `protox`, `tokio-stream`, `tonic`, `tonic-prost`, `tonic-prost-build`, with the versions
+and features given there, and nothing else; add to the crate only those this task uses (`prost`,
+`tonic`, `tonic-prost` in `[dependencies]`; `protox`, `tonic-prost-build` in
+`[build-dependencies]`; `tokio-stream` waits for the task that uses it, and so does its root line
+if the gate's unused-dependency check rejects it: then leave that line out and say so). The gate
+runs `cargo deny` (licences MIT-compatible, as the ADR states for each crate): if it rejects a
+crate, report the crate and licence, do not add an exception.
+
+Test `tests/proto.rs`, one behaviour each: a message of each top-level kind the ADR names
+(`Input` with an estimate, `Outcome`, `Plan`, `Prediction`) encodes with `prost::Message` and
+decodes to an equal value; a state's `repeated double` fields round-trip in bits, -0.0 and a NaN
+payload included (the ADR's "Bits" rule); an `optional double` scalar keeps -0.0 distinct from
+absent. Determinism: the build must not depend on the host (no `protoc` lookup, no `OUT_DIR`
+content in git).
+"""
+accept = [
+  "cargo xtask check builds the crate on a machine without protoc (say how you know: PATH checked)",
+  "the proto file equals the ADR's block, and the tests of tests/proto.rs pass",
+  "cargo deny and the unused-dependency check pass in the gate with no exception added",
+  "cargo xtask verify passes on task/T-0245",
+]
