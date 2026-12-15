@@ -207,7 +207,7 @@ impl Gate {
                     let (high, first, seen) = o.into_mut();
                     if n > *high {
                         let jump = n - *high;
-                        c.missing += jump - 1;
+                        c.missing = c.missing.saturating_add(jump - 1);
                         *seen = if jump >= WINDOW { 1 } else { *seen << jump | 1 };
                         *high = n;
                     } else if *high - n >= WINDOW {
@@ -219,7 +219,7 @@ impl Gate {
                     } else {
                         *seen |= 1 << (*high - n);
                         c.late += 1;
-                        // Below the first, `n` was never counted missing; so `missing` never underflows.
+                        // Below the first, `n` was never counted missing; above it, it was, or the count saturated at u64::MAX: no underflow.
                         c.missing -= u64::from(n > *first);
                     }
                 }
@@ -227,5 +227,26 @@ impl Gate {
         }
         c.delivered += 1;
         Some(record)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_saturates_over_sources_and_a_late_number_still_subtracts() {
+        let line = |source: &str, n: u64| {
+            format!(
+                r#"{{"source":"{source}","sequence":{n},"time_system":"UTC","epoch":"2022-12-18T14:28:15","input":{{"observe":{{"spacecraft":0,"ref_frame":"GCRF","center_name":"EARTH","sigma_m":1.0,"position":{{"r_m":[1,2,3]}}}}}}}}"#
+            )
+        };
+        let mut gate = Gate::default();
+        for (source, n) in
+            [("a", 0), ("b", 0), ("a", u64::MAX), ("b", u64::MAX), ("a", u64::MAX - 1)]
+        {
+            gate.admit(line(source, n).as_bytes());
+        }
+        assert_eq!((gate.counts.late, gate.counts.missing), (1, u64::MAX - 1));
     }
 }
