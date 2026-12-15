@@ -1,0 +1,69 @@
+title = "Scaffold apsis-net: the session threads around a twin"
+agent = "implementer"
+owns = ["crates/apsis-net/*", "Cargo.toml", "Cargo.lock"]
+max_lines = 260
+goal = """
+ADR 0040 task 4 and ADR 0044 T3: create `crates/apsis-net` (already in `layers.toml`, above
+`apsis-io`) with `apsis_net::session`. Read all of `docs/adr/0040-*.md` (the Decision is the
+specification: twin thread, predictor thread, mailbox, cancellation, record, what ends a session),
+ADR 0038 (the mailbox and `cancel_on`), the "ADR 0040 amended" sentence of `docs/adr/0046-*.md`,
+ADR 0044's `tokio` line, then `crates/apsis-sim/src/twin.rs`, `branch.rs`, `run.rs` (`cancel_on`,
+`Provenance`), `crates/apsis-io/src/session.rs` (`Recorder`) and `apps/apsis-cli/src/lib.rs`
+`replay_session` (the offline fold your sessions must reproduce). Look at a sibling crate's
+`Cargo.toml` for the manifest's shape (lints, licence, edition from the workspace).
+
+Root `Cargo.toml`, `[workspace.dependencies]`, exactly this line (ADR 0044), nothing else there:
+`tokio = { version = "=1.54.2", default-features = false, features = ["fs", "io-util", "net", "rt", "sync", "time"] }`
+The crate uses only the features it needs of it in `[dependencies]`; tests may add `macros` and
+`rt-multi-thread` as dev features if needed. `apsis-sim` and `apsis-io` must not gain `tokio`.
+
+API, as amended by ADR 0046:
+
+    pub const CAPACITY: usize = 1024;
+    pub type Reply = oneshot::Sender<Result<[u8; 32], RunError>>;
+    pub fn spawn(scenario: Scenario, record: File) -> Session;
+    pub struct Prediction { pub provenance: Provenance, pub samples: Vec<WorldState>,
+        pub events: Vec<StateEvent>, pub stop: Result<(), RunError> } // never Cancelled
+    pub struct Session { pub inputs: mpsc::Sender<(Input, Option<Reply>)>,
+        pub estimate: watch::Receiver<Arc<(Plan, [u8; 32])>>,
+        pub prediction: watch::Receiver<Option<Arc<Prediction>>>,
+        pub thread: JoinHandle<Result<(), SnapshotError>> }
+
+Behaviour: the twin thread (std, no runtime inside) owns the scenario, builds
+`Twin::new(plan, forces, detectors, pairs, &[])` (process noise arrives with T-0239; leave one
+`// T-0239` free comment-less hook: just pass `&[]`), writes the record header, then takes inputs
+by `blocking_recv`; for each: apply, digest the plan if accepted (`snapshot::digest(plan,
+&scenario.physics)`), append `(input, Some(digest) | None)` to the record BEFORE publishing, send
+the reply if one was given (`Ok(digest)` or the `RunError`; a dropped receiver is not an error),
+publish the new `(Plan, digest)` on `estimate` if accepted, and post a fork to the predictor,
+cancelling the running prediction of an older plan (ADR 0040, 0038). The predictor (a scoped
+thread on the twin thread) drains one branch and publishes its `Prediction` unless cancelled;
+latest wins. The session ends `Ok(())` when every `inputs` sender is dropped (the predictor is
+stopped and joined); a record error ends it with that error. No wall clock, no sleep, no
+`unsafe`; no lock held across a propagation. If `RunError` is not `Clone`/`Send` as the reply
+needs, or anything in the ADR cannot be built as written, stop and report BLOCKED with the exact
+obstacle instead of redesigning.
+
+Tests in `crates/apsis-net/tests/session.rs` (plain `#[test]`s driving the handles with
+`blocking_send`/`blocking_recv` where that suffices; a current-thread runtime only where a watch
+must be awaited), one behaviour each, on `scenarios/leo-24h.toml`:
+1. inputs sent with replies (an accepted `Estimate`, a refused input, a `Schedule`) answer with the
+   digest or the error, and after the senders drop, the record read by `apsis_io::session::read`
+   holds them in order and folds through a new `Twin` to the same digests (the offline replay);
+2. `estimate` holds the last accepted plan and its digest after the session ends;
+3. a prediction is published for the last plan, its provenance current for that plan, its samples
+   non-empty, `stop` Ok;
+4. CAPACITY + 200 inputs sent while the twin works are all in the record: a full channel loses
+   nothing;
+5. a new plan cancels the prediction of the old one: no published prediction ever carries a
+   provenance older than a later-published one (collect what `prediction` shows, assert order);
+6. the same inputs through two sessions give byte-identical records;
+7. dropping every sender ends the thread with `Ok(())`.
+Keep the tests deterministic: assert on the record and on final values, never on timing.
+"""
+accept = [
+  "the seven tests exist and pass, one behaviour each, with no sleep and no timing assertion",
+  "apsis-sim and apsis-io do not depend on tokio; cargo deny and the unused-dependency check pass in the gate",
+  "cargo xtask mutants reports no missed mutant in session.rs, or each miss is explained",
+  "cargo xtask verify passes on task/T-0240",
+]
