@@ -714,8 +714,14 @@ extended-precision reference on the pinned DE440 kernel.
   `repeated double`, -0.0 against absent). `cargo-shear` ignores `prost` and `tonic-prost` for
   this crate (it cannot see `include_proto!`). Not shown: a build on a machine without `protoc`
   (this one has it; `build.rs` never looks it up). `tokio-stream` waits for the service task.
-- Open: T-0246 (ADR 0047 T3 + T4 as one task: `apsis_net::catalogue::fetch`, loopback tests;
-  running). Then ADR 0046 T2/T3 (service), ADR 0047 T5 and ADR 0046 T4 (CLI).
+- T-0246 (merged): **catalogue download** `apsis_net::catalogue` (ADR 0047 T3 + T4 as one task):
+  `fetch`, `Query`, `Group::new` (the only way to a group query: no unchecked name reaches a
+  request), `FetchError`; one GET, no retry, stores only a 200 that parses; loopback tests.
+- Open: T-0247 (telemetry tests, ADR 0044 T1, running) + T-0248 (model, stub committed); T-0249
+  (`apsis catalogue fetch|state`, ADR 0047 T5, running). **Gap:** no wire form of `observe`
+  exists (ADR 0044 says ADR 0045 adds it; it does not): telemetry carries estimates only until
+  an ADR amendment (architect) decides it. Then: ADR 0044 T4/T5 (`ingest`), ADR 0046 T2/T3
+  (service), T4 (`apsis serve`), the Orekit second reader for CCSDS, the Phase 5 milestone test.
 - T-0240 (merged): **`crates/apsis-net`**, `session::spawn` (ADR 0040 task 4, ADR 0044 T3), `tokio`
   1.54.2 in this crate only; ADR 0040 amended (mailbox is a channel of `(Branch, flag)`, a failed
   fork still cancels, the starting plan is predicted, a record error cancels the running fork);
