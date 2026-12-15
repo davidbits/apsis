@@ -754,9 +754,10 @@ extended-precision reference on the pinned DE440 kernel.
   truth; bounds are 2x the prototype's values. T-0262 (its T1, merged): the
   fixture `apps/apsis-cli/tests/data/s1c/` (275 kB, equal to the prototype's data) and
   `scenarios/s1c-twin.toml`. T-0264 (its T2, the test; contract written, dispatch after T-0258).
-  T-0263 (running): the refused-dial
-  test of `apsis-net/tests/ingest.rs` failed once and passed on a rerun (log lost; suspected: it
-  frees a port and binds it again); it now holds the port with a bound, not listening socket.
+
+- T-0263 (merged): the refused-dial test of `apsis-net/tests/ingest.rs` had failed once in a gate
+  (log lost, never reproduced; suspected: it freed a port and bound it again). It now holds the
+  port with a bound, not listening socket. If it fails again, the cause is another.
 - T-0260 + T-0259 (merged, VALID): **observations on the telemetry wire** (position, range) and an
   exact `missing` per source (ADR 0044 amendment). **ADR 0044 is complete.**
 - T-0240 (merged): **`crates/apsis-net`**, `session::spawn` (ADR 0040 task 4, ADR 0044 T3), `tokio`
