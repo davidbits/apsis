@@ -11,7 +11,7 @@ use apsis_io::{
 use apsis_sim::{twin::Input, world::SpacecraftId};
 use proptest::prelude::*;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const EPOCH: &str = "2022-12-18T14:28:15.1172";
 // Multiples of 1/8 km and 1/8 km/s: exact in binary, so the OPM's km (x 1e3) and the line's m are the same bits.
@@ -81,10 +81,7 @@ fn a_line_equals_read_opm_of_its_state_in_every_time_system_and_frame() {
             let want =
                 read_opm(opm(ts, EPOCH, frame, "EARTH").as_bytes()).expect("reference input");
             let line = bytes(&estimate(ts, EPOCH, frame, "EARTH"));
-            let got = parse(&line, 9).expect("a valid line");
-            let Input::Estimate(id, est) = got.input else {
-                panic!("{ts} {frame}: not an estimate")
-            };
+            let Input::Estimate(id, est) = parse(&line, 9).expect("a line").input else { panic!() };
             assert_eq!(id, SpacecraftId(3));
             assert_eq!(est.provenance, Provenance::Given);
             assert_eq!(est.state, want.state, "{ts} {frame}");
@@ -247,7 +244,7 @@ fn run(rule: &str, script: &str) {
 }
 
 /// (derivation from the ADR's rule, script).
-const SCRIPTS: [(&str, &str); 17] = [
+const SCRIPTS: [(&str, &str); 15] = [
     ("in order: no number skipped, missing 0", "A1=d0 A2=d0 A3=d0"),
     ("4 - 1 - 1 = 2 skipped (2, 3)", "A1=d0 A4=d2"),
     (
@@ -261,14 +258,6 @@ const SCRIPTS: [(&str, &str); 17] = [
     (
         "200 skips 2..199 = 198; 200 - 1 = 199 >= 128 -> expired though seen",
         "A1=d0 A200=d198 A1=e198 A200=u198",
-    ),
-    (
-        "1128 skips 1001..1127 = 127; 1128 - 1001 = 127 < 128 -> late (126); 1128 - 1000 = 128 -> expired",
-        "A1000=d0 A1128=d127 A1001=l126 A1000=e126",
-    ),
-    (
-        "1127 skips 1001..1126 = 126; 1127 - 1000 = 127 < 128, seen -> duplicate; 1001 unseen -> late (125)",
-        "A1000=d0 A1127=d126 A1000=u126 A1001=l125",
     ),
     (
         "move of 127 keeps what was seen (A), move of 128 forgets it (B): A 1127 - 1000 = 127 -> duplicate, \
@@ -343,26 +332,58 @@ fn script() -> impl Strategy<Value = Vec<(usize, u8, u64)>> {
     prop::collection::vec((0..3_usize, 0..10_u8, 0..400_u64), 0..200)
 }
 
+/// The ADR's rule with a set of delivered numbers per source instead of a bitmap; `missing` stops at 0.
+#[derive(Default)]
+struct Model {
+    sources: BTreeMap<usize, (u64, BTreeSet<u64>)>,
+    counts: Counts,
+}
+impl Model {
+    fn admit(&mut self, source: usize, kind: u8, n: u64) {
+        let c = &mut self.counts;
+        c.lines += 1;
+        if kind >= 7 {
+            c.invalid += 1;
+        } else if kind == 6 {
+            c.delivered += 1;
+        } else if let Some((high, set)) = self.sources.get_mut(&source) {
+            if n > *high {
+                c.missing += n - *high - 1;
+                if n - *high >= WINDOW {
+                    set.clear();
+                }
+                (*high, c.delivered) = (n, c.delivered + 1);
+                set.insert(n);
+            } else if *high - n >= WINDOW {
+                c.expired += 1;
+            } else if set.insert(n) {
+                c.delivered += 1;
+                c.late += 1;
+                c.missing = c.missing.saturating_sub(1);
+            } else {
+                c.duplicate += 1;
+            }
+        } else {
+            self.sources.insert(source, (n, BTreeSet::from([n])));
+            c.delivered += 1;
+        }
+    }
+}
+
 proptest! {
     #[test]
-    fn every_line_is_counted_once_and_no_number_is_delivered_twice(steps in script()) {
-        let mut gate = Gate::default();
-        let (mut delivered, mut invalid, mut lines) = (0, 0, 0);
+    fn every_count_equals_the_model_and_no_number_is_delivered_twice(steps in script()) {
+        let (mut gate, mut model) = (Gate::default(), Model::default());
         let mut seen = BTreeSet::new();
         for (source, kind, sequence) in steps {
             let got = gate.admit(&scripted(source, kind, sequence));
-            lines += 1;
-            invalid += u64::from(kind >= 7);
-            delivered += u64::from(got.is_some());
-            prop_assert!(kind != 6 || got.is_some());
+            model.admit(source, kind, sequence);
             if let Some(Record { source, sequence: Some(s), .. }) = got {
                 prop_assert!(seen.insert((source, s)), "delivered twice");
             }
-            let c = gate.counts;
-            prop_assert_eq!((c.lines, c.delivered, c.invalid), (lines, delivered, invalid));
+            prop_assert_eq!(gate.counts, model.counts);
+            let c = model.counts;
             prop_assert_eq!(c.lines, c.delivered + c.duplicate + c.expired + c.invalid);
-            // Each source skips fewer numbers than its mark (< 400); an underflow wraps to about 1.8e19.
-            prop_assert!(c.missing <= 3 * 400 && c.late <= c.delivered, "{c:?}");
         }
     }
 
