@@ -1,7 +1,7 @@
 title = "Reference tests for the CCSDS OEM reader and writer"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_oem.rs", "crates/apsis-io/tests/data/ccsds/oem_*"]
-max_lines = 440
+max_lines = 470
 goal = """
 Write the reference tests of `apsis_io::ccsds::{read_oem, write_oem}` before the model exists (ADR
 0041: read all of `docs/adr/0041-*.md`). The exact API is the stub
@@ -51,6 +51,13 @@ absent or textually equal to `REF_FRAME`, else `CovarianceFrame`. The writer tak
 STOP_TIME from the segment's first and last state; a segment without states is
 `Missing("START_TIME")`; a segment whose states are not all in one frame is `Unwritable` with the
 first differing state's frame.
+Validation (T-0229, first pass): every line of an OEM is accounted for. A line without `=` is a data
+line only between `META_STOP` and the next `META_START`, `COVARIANCE_START` or the end, and a
+covariance row or `EPOCH`/`COV_REF_FRAME` line only between `COVARIANCE_START` and
+`COVARIANCE_STOP`; anywhere else (in the header, inside a metadata block, after `COVARIANCE_STOP`)
+a line without `=`, an unknown key, a second covariance section or a data line is `Kvn` with its
+line. Hour 24 is `Kvn` in every scale, UTC included (the CCSDS hour is 00 to 23; `parse_utc` alone
+would take it).
 A rotation names its direction and carries a literal from an independent tool. State every place
 the ADR leaves a behaviour open; do not choose silently.
 """
