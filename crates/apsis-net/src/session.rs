@@ -9,11 +9,11 @@ use apsis_sim::{
     twin::{Input, Twin},
     world::WorldState,
 };
-use std::fs::File;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
+use std::{fs::File, io::Write};
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// Inputs the channel holds before a sender waits for room.
@@ -52,7 +52,7 @@ pub struct Session {
 /// If a plan does not serialise.
 #[must_use]
 pub fn spawn(scenario: Scenario, record: File) -> Session {
-    let (inputs, mut taken) = mpsc::channel::<(Input, Option<Reply>)>(CAPACITY);
+    let (inputs, taken) = mpsc::channel::<(Input, Option<Reply>)>(CAPACITY);
     let first = digest(&scenario.plan, &scenario.physics).expect("a plan serialises");
     let (estimate_out, estimate) = watch::channel(Arc::new((scenario.plan.clone(), first)));
     let (prediction_out, prediction) = watch::channel(None);
@@ -61,35 +61,45 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
         let s = &scenario;
         thread::scope(move |scope| {
             scope.spawn(move || predict(drained, &prediction_out));
-            let mut record = Recorder::new(record, &s.plan, &s.physics)?;
-            let mut twin =
-                Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
-            let mut running = Arc::<AtomicBool>::default();
-            post(&mut running, twin.fork(), &forks);
-            let ended = (|| {
-                while let Some((input, reply)) = taken.blocking_recv() {
-                    let outcome = twin
-                        .apply(&input)
-                        .map(|()| digest(twin.plan(), &s.physics).expect("a plan serialises"));
-                    let accepted = outcome.as_ref().ok().copied();
-                    record.append(&input, accepted)?;
-                    if let Some(reply) = reply {
-                        let _ = reply.send(outcome);
-                    }
-                    if let Some(plan) = accepted {
-                        estimate_out.send_replace(Arc::new((twin.plan().clone(), plan)));
-                        post(&mut running, twin.fork(), &forks);
-                    }
-                }
-                Ok(())
-            })();
-            if ended.is_err() {
-                running.store(true, Relaxed);
-            }
-            ended
+            serve(s, record, taken, &forks, &estimate_out)
         })
     });
     Session { inputs, estimate, prediction, thread }
+}
+
+/// The twin thread's work: takes inputs until they end, recording each, and cancels the running fork if it fails.
+fn serve<'a, W: Write>(
+    s: &'a Scenario,
+    record: W,
+    mut taken: mpsc::Receiver<(Input, Option<Reply>)>,
+    forks: &Sender<(Branch<'a>, Arc<AtomicBool>)>,
+    estimate_out: &watch::Sender<Arc<(Plan, [u8; 32])>>,
+) -> Result<(), SnapshotError> {
+    let mut record = Recorder::new(record, &s.plan, &s.physics)?;
+    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
+    let mut running = Arc::<AtomicBool>::default();
+    post(&mut running, twin.fork(), forks);
+    let ended = (|| {
+        while let Some((input, reply)) = taken.blocking_recv() {
+            let outcome = twin
+                .apply(&input)
+                .map(|()| digest(twin.plan(), &s.physics).expect("a plan serialises"));
+            let accepted = outcome.as_ref().ok().copied();
+            record.append(&input, accepted)?;
+            if let Some(reply) = reply {
+                let _ = reply.send(outcome);
+            }
+            if let Some(plan) = accepted {
+                estimate_out.send_replace(Arc::new((twin.plan().clone(), plan)));
+                post(&mut running, twin.fork(), forks);
+            }
+        }
+        Ok(())
+    })();
+    if ended.is_err() {
+        running.store(true, Relaxed);
+    }
+    ended
 }
 
 /// Cancels the running fork for a new plan, then queues the new plan's `fork`, if it has one.
@@ -181,5 +191,49 @@ mod tests {
         post(&mut running, twin.fork(), &forks);
         let (_, flag) = queued.try_recv().expect("queued");
         assert!(old.load(Relaxed) && !flag.load(Relaxed) && Arc::ptr_eq(&flag, &running));
+    }
+
+    #[test]
+    fn of_two_posted_forks_with_the_first_cancelled_only_the_second_is_published() {
+        let s = scenario();
+        let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+        let (forks, drained) = channel();
+        let mut running = Arc::<AtomicBool>::default();
+        post(&mut running, twin.fork(), &forks);
+        twin.apply(&Input::Cancel(s.plan.schedule.events()[0])).expect("accepted");
+        let second = twin.fork().expect("forks");
+        let provenance = second.provenance();
+        post(&mut running, Ok(second), &forks);
+        drop(forks);
+        let (out, published) = watch::channel(None);
+        predict(drained, &out);
+        assert_eq!(published.borrow().as_ref().map(|p| p.provenance), Some(provenance));
+    }
+
+    struct FailsAfter(usize);
+
+    impl Write for FailsAfter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.checked_sub(bytes.len()).ok_or(std::io::ErrorKind::StorageFull)?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_record_failure_cancels_the_running_fork() {
+        let s = scenario();
+        let (forks, queued) = channel();
+        let (inputs, taken) = mpsc::channel(1);
+        inputs.blocking_send((Input::Cancel(s.plan.schedule.events()[0]), None)).expect("open");
+        let (out, _) = watch::channel(Arc::new((s.plan.clone(), [0; 32])));
+        // The header is 42 bytes; the first frame does not fit.
+        let ended = serve(&s, FailsAfter(42), taken, &forks, &out);
+        assert!(matches!(ended, Err(SnapshotError::Io(_))));
+        let (_, flag) = queued.try_recv().expect("the starting plan's fork");
+        assert!(flag.load(Relaxed));
     }
 }
