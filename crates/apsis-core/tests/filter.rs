@@ -171,6 +171,28 @@ fn update_refuses_a_sigma_that_is_not_finite_as_not_positive_definite() {
 }
 
 #[test]
+fn update_refuses_a_measurement_that_is_not_finite_as_an_outlier_with_the_computed_nis() {
+    // S is finite, so the gate must see the NIS: NaN for a NaN innovation, NaN or inf for an infinite one (which, by the
+    // order of the substitutions in the Cholesky solve, meets 0 * inf). `NaN > gate` is false, so match on the variant.
+    let p = Matrix6::identity() * 1e6;
+    let station = Vector6::from_column_slice(&get("rng.station"));
+    let range = |range| Measurement::Range { station, range, sigma: 5.0 };
+    let cases = [
+        ("fix nan", fix([f64::NAN, 2.5e6, -3.2e6], 10.0), "fix.x"),
+        ("fix infinite", fix([3.0e6, 2.5e6, f64::INFINITY], 10.0), "fix.x"),
+        ("range nan", range(f64::NAN), "rng.x"),
+        ("range infinite", range(f64::INFINITY), "rng.x"),
+    ];
+    for (name, m, x) in cases {
+        let r = update(&state(&get(x)), &p, &m);
+        assert!(
+            matches!(r, Err(UpdateError::Outlier { nis }) if !nis.is_finite()),
+            "{name}: {r:?}"
+        );
+    }
+}
+
+#[test]
 fn process_noise_is_the_white_acceleration_blocks_of_the_adr() {
     // q = 2 m^2/s^3, h = 3 s: q h^3 / 3 = 18, q h^2 / 2 = 9, q h = 6, all exact in binary.
     #[rustfmt::skip]
