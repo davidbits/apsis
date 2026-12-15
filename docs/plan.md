@@ -746,8 +746,13 @@ extended-precision reference on the pinned DE440 kernel.
   T2/T3), 13 tests over loopback. `Prediction.until` is mapped but untested: every published
   prediction has none (only `branch::predict` sets it). An input estimate without a covariance
   is `INVALID_ARGUMENT`.
-- Open: T-0258 (`apsis serve`, ADR 0046 T4, running). T-0261 (architect, running): ADR 0048, the Phase 5
-  milestone on real orbit data (the repository holds none; candidate Sentinel-1). T-0259 (tests,
+- Open: T-0258 (`apsis serve`, ADR 0046 T4, running). 
+  **ADR 0048 (T-0261, merged)**: the milestone is a twin of Sentinel-1C, 516 RESORB fixes over two
+  days, POEORB as unseen truth; prototype posterior max 0.117 m, prediction max 1.5, 2.2, 3.8,
+  12.3 m at 1, 3, 6, 12 h. Known weak: q = 1e-10 is about tenfold too high (sigma 158 m at 12 h), so
+  the covariance checks pass easily; RESORB is a smoothed product from the same tracking as the
+  truth; bounds are 2x the prototype's values. T-0262 (its T1, fixture and scenario, running),
+  then its T2 (the test) after T-0258 and T-0260. T-0259 (tests,
   running) + T-0260 (model, stub committed): observations on the telemetry wire and an exact
   `missing` (lead decision, ADR 0044 amendment).
 - T-0240 (merged): **`crates/apsis-net`**, `session::spawn` (ADR 0040 task 4, ADR 0044 T3), `tokio`
