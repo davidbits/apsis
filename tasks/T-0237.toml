@@ -2,7 +2,7 @@ title = "CCSDS OMM reader and writer"
 agent = "implementer"
 tests = "T-0236"
 owns = ["crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/omm.rs"]
-max_lines = 130
+max_lines = 150
 goal = """
 Implement `apsis_io::ccsds::{MeanElements, Omm, read_omm, write_omm}` as ADR 0041 decides (read all
 of `docs/adr/0041-*.md`) with the API of the stub `tasks/T-0237.stub/crates/apsis-io/src/`
@@ -17,6 +17,9 @@ Fixed: the elements stay in the file's units (rev/day, deg, 1/Earth radii), no c
 `MEAN_ELEMENT_THEORY` SGP or SGP4, `REF_FRAME` TEME, `CENTER_NAME` EARTH, else the ADR's variants;
 every line is accounted for (a keyless line, a repeated key other than `COMMENT`, a wrong unit are
 `Kvn`); epochs are written as TAI labels.
+
+The skipped covariance keys are exactly the standard's 21 names (`CX_X` to `CZ_DOT_Z_DOT`), by
+name and not by prefix: `CX_BOGUS` is `Kvn`. A repeated key is `Kvn` at its second occurrence.
 
 Lead decisions (the tests of T-0236 assume them): `NORAD_CAT_ID`, `BSTAR`, `MEAN_MOTION_DOT` and
 `MEAN_MOTION_DDOT` are mandatory here (`Missing(name)`), though the standard's table 4-3 makes
