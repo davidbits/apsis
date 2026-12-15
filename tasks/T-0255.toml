@@ -1,6 +1,6 @@
 title = "Rust API of the gRPC service and its wire conversions, with the stub"
 agent = "architect"
-owns = ["docs/adr/0046-remote-service-api-and-apsis-serve.md", "tasks/T-0257.stub/*"]
+owns = ["docs/adr/0046-remote-service-api.md", "tasks/T-0257.stub/*"]
 max_lines = 0
 goal = """
 ADR 0046 gives the gRPC schema and behaviour of the `Twin` service but no Rust API for its tasks
