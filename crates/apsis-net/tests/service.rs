@@ -65,14 +65,14 @@ fn msg(input: Msg) -> proto::Input {
     proto::Input { input: Some(input) }
 }
 
-fn frame(f: FrameId) -> Option<proto::Frame> {
-    Some(proto::Frame { centre: f.centre, orientation: f.orientation })
+fn frame(f: FrameId) -> proto::Frame {
+    proto::Frame { centre: f.centre, orientation: f.orientation }
 }
 
 /// `o` at `epoch` ET ns, from the hand-written schema.
 fn state(o: CartesianState, epoch: i64) -> proto::State {
     let vec3 = |v: Vector3<f64>| v.as_slice().to_vec();
-    proto::State { epoch, frame: frame(o.frame), r: vec3(o.position), v: vec3(o.velocity) }
+    proto::State { epoch, frame: Some(frame(o.frame)), r: vec3(o.position), v: vec3(o.velocity) }
 }
 
 /// The identity as the lower triangle by rows: ones at 0, 2, 5, 9, 14, 20 (ADR 0044).
@@ -85,7 +85,7 @@ fn est(o: CartesianState) -> proto::Estimate {
 }
 
 fn obs(m: Meas) -> proto::Observe {
-    let (epoch, frame, sigma) = (t0(), frame(orbit(0).frame), Some(100.0));
+    let (epoch, frame, sigma) = (t0(), Some(frame(orbit(0).frame)), Some(100.0));
     proto::Observe { spacecraft: 0, epoch, frame, sigma, measurement: Some(m) }
 }
 
@@ -195,7 +195,9 @@ fn fill(session: &Session) -> Vec<Input> {
         Input::Cancel(Event::Maneuver(SpacecraftId(0), m))
     };
     let queued: Vec<_> = (0..).take(CAPACITY).map(make).collect();
-    queued.iter().for_each(|&i| session.inputs.try_send((i, None)).expect("room"));
+    for &input in &queued {
+        session.inputs.try_send((input, None)).expect("room");
+    }
     queued
 }
 
@@ -274,4 +276,229 @@ fn a_non_finite_component_is_not_finite_going_either_way() {
             (Err(WireError::NotFinite(field)), Err(WireError::NotFinite(field)))
         );
     }
+}
+
+/// Every `INVALID_ARGUMENT` case of the amendment's `WireError` list: what the message must name, and the input.
+fn invalid() -> Vec<(&'static str, proto::Input)> {
+    let ce = |f: fn(&mut proto::Estimate)| msg(Msg::Estimate(tweak(est(orbit(0)), f)));
+    let co = |f: fn(&mut proto::Observe)| msg(Msg::Observe(tweak(obs(Meas::Position(pos())), f)));
+    let cp = |f: fn(&mut proto::Position)| msg(Msg::Observe(obs(Meas::Position(tweak(pos(), f)))));
+    let cr = |f: fn(&mut proto::Range)| msg(Msg::Observe(obs(Meas::Range(tweak(rng(), f)))));
+    let cm =
+        |f: fn(&mut proto::Maneuver)| msg(Msg::Schedule(event(0, Ev::Maneuver(tweak(man(), f)))));
+    let cb = |f: fn(&mut proto::Burn)| msg(Msg::Schedule(event(0, Ev::Burn(tweak(burn(), f)))));
+    let cv = |f: fn(&mut proto::Event)| msg(Msg::Cancel(tweak(event(0, Ev::Maneuver(man())), f)));
+    vec![
+        ("Input.input", proto::Input { input: None }),
+        ("Estimate.state", ce(|x| x.state = None)),
+        ("State.frame", ce(|x| x.state.as_mut().expect("state").frame = None)),
+        ("Observe.frame", co(|x| x.frame = None)),
+        ("Observe.measurement", co(|x| x.measurement = None)),
+        ("Observe.sigma", co(|x| x.sigma = None)),
+        ("Range.range", cr(|x| x.range = None)),
+        ("Event.event", cv(|x| x.event = None)),
+        ("Burn.isp", cb(|x| x.isp = None)),
+        ("State.r", ce(|x| x.state.as_mut().expect("state").r.truncate(2))),
+        ("State.v", ce(|x| x.state.as_mut().expect("state").v.push(0.0))),
+        ("Estimate.covariance", ce(|x| x.covariance.truncate(20))),
+        // ASSUMES: no covariance is a length, not a missing field.
+        ("Estimate.covariance", ce(|x| x.covariance.clear())),
+        ("Position.r", cp(|x| x.r.truncate(2))),
+        ("Range.station", cr(|x| x.station.truncate(5))),
+        ("Maneuver.delta_v", cm(|x| x.delta_v.truncate(2))),
+        ("Burn.force", cb(|x| x.force.truncate(2))),
+        ("State.r", ce(|x| x.state.as_mut().expect("state").r[0] = f64::NAN)),
+        ("State.v", ce(|x| x.state.as_mut().expect("state").v[1] = f64::INFINITY)),
+        ("Estimate.covariance", ce(|x| x.covariance[3] = f64::NAN)),
+        ("Observe.sigma", co(|x| x.sigma = Some(f64::INFINITY))),
+        ("Position.r", cp(|x| x.r[2] = f64::NAN)),
+        ("Range.station", cr(|x| x.station[0] = f64::NAN)),
+        ("Range.range", cr(|x| x.range = Some(f64::NAN))),
+        ("Maneuver.delta_v", cm(|x| x.delta_v[0] = f64::INFINITY)),
+        ("Burn.force", cb(|x| x.force[1] = f64::NAN)),
+        ("Burn.isp", cb(|x| x.isp = Some(f64::NEG_INFINITY))),
+        ("Observe.sigma", co(|x| x.sigma = Some(0.0))),
+        ("Observe.sigma", co(|x| x.sigma = Some(-1.0))),
+        ("Event.axes", cv(|x| x.axes = 2)),
+        ("Event.axes", cv(|x| x.axes = -1)),
+        ("covariance", ce(|x| x.covariance[0] = -1.0)),
+    ]
+}
+
+#[test]
+fn an_invalid_message_is_invalid_argument_naming_its_field_and_is_not_recorded() {
+    let (s, session, file, rt, mut client) = live("invalid");
+    let (valid, expected) = estimate(orbit(0));
+    rt.block_on(async {
+        for (field, input) in invalid() {
+            let status = client.submit(input).await.expect_err(field);
+            assert_eq!(status.code(), Code::InvalidArgument, "{field}");
+            assert!(status.message().contains(field), "{field}: {}", status.message());
+        }
+        submit(&mut client, valid).await;
+    });
+    let frames = finish(rt, client, session, &file, &s);
+    assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), [expected]);
+}
+
+#[test]
+fn a_refused_frame_or_an_unknown_spacecraft_is_an_outcome_and_is_recorded() {
+    let (s, session, file, rt, mut client) = live("refused");
+    let (moved, moved_in) =
+        estimate(CartesianState { frame: FrameId { centre: 301, ..orbit(0).frame }, ..orbit(0) });
+    let (stray, stray_in) = maneuver(7);
+    let outcomes = rt.block_on(async {
+        let first = submit(&mut client, moved).await;
+        (first, submit(&mut client, msg(Msg::Schedule(stray))).await)
+    });
+    let refused = Some(Out::Refused(RunError::Branch(BranchError::Spacecraft).to_string()));
+    assert_eq!(outcomes, (refused.clone(), refused));
+    let frames = finish(rt, client, session, &file, &s);
+    assert_eq!(frames, [(moved_in, None), (Input::Schedule(stray_in), None)]);
+}
+
+fn origin(s: &Scenario, plan: &Plan) -> Vec<u8> {
+    let run = Run::new(plan.clone(), &s.forces, &s.detectors, &s.pairs).expect("valid");
+    run.origin().plan.to_vec()
+}
+
+#[test]
+fn estimates_and_predictions_give_the_current_plan_then_a_newer_one() {
+    let (s, session, file, rt, mut client) = live("streams");
+    let (m, em) = maneuver(0);
+    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
+    twin.apply(&Input::Schedule(em)).expect("accepted");
+    // The plan `p` ran to its end, with samples by epoch, then id: 0, 1 at each.
+    let ordered = |p: &proto::Prediction, plan: Vec<u8>| {
+        let keys: Vec<_> = p
+            .samples
+            .iter()
+            .map(|e| (e.state.as_ref().expect("state").epoch, e.spacecraft))
+            .collect();
+        assert_eq!((&p.plan, p.stop.as_str()), (&plan, ""));
+        assert!(
+            keys.len() > 200
+                && keys[..2].iter().map(|k| k.1).eq([0, 1])
+                && keys.windows(2).all(|w| w[0] < w[1])
+        );
+    };
+    rt.block_on(async {
+        let mut plans = client.estimates(proto::Empty {}).await.expect("opens").into_inner();
+        let mut predictions =
+            client.predictions(proto::Empty {}).await.expect("opens").into_inner();
+        let first = plans.message().await.expect("streams").expect("a plan");
+        assert_eq!(first.digest, digest(&s.plan, &s.physics).expect("digests"));
+        let estimate = |i: usize| proto::Estimate {
+            spacecraft: 0,
+            state: Some(state(orbit(i), ns(orbit(0).epoch))),
+            covariance: vec![],
+        };
+        assert_eq!(first.spacecraft[0], estimate(0));
+        ordered(&predictions.message().await.expect("streams").expect("one"), origin(&s, &s.plan));
+        let outcome = submit(&mut client, msg(Msg::Schedule(m))).await;
+        let newer = plans.message().await.expect("streams").expect("a newer plan");
+        assert_eq!((outcome, newer.digest.len()), (Some(Out::Plan(newer.digest)), 32));
+        ordered(
+            &predictions.message().await.expect("streams").expect("newer"),
+            origin(&s, twin.plan()),
+        );
+    });
+    finish(rt, client, session, &file, &s);
+}
+
+#[test]
+fn health_has_one_source_per_entry_in_order_with_every_counter() {
+    let counts = Counts {
+        lines: 4,
+        delivered: 5,
+        late: 6,
+        duplicate: 7,
+        expired: 8,
+        missing: 9,
+        invalid: 10,
+    };
+    let a = Health { counts, connected: true, connections: 1, torn: 2, stale: 3 };
+    let (_a, a_rx) = watch::channel(a);
+    let (_b, b_rx) = watch::channel(Health::default());
+    let got = health(vec![("tcp:a".to_owned(), a_rx), ("file:b".to_owned(), b_rx)]);
+    let first = proto::Source {
+        transport: "tcp:a".to_owned(),
+        connected: true,
+        connections: 1,
+        torn: 2,
+        stale: 3,
+        lines: 4,
+        delivered: 5,
+        late: 6,
+        duplicate: 7,
+        expired: 8,
+        missing: 9,
+        invalid: 10,
+    };
+    assert_eq!(
+        got,
+        [first, proto::Source { transport: "file:b".to_owned(), ..Default::default() }]
+    );
+}
+
+fn health(sources: Sources) -> Vec<proto::Source> {
+    let (session, _taken) = hand();
+    let (rt, mut client) = connect(&session, sources);
+    rt.block_on(client.health(proto::Empty {})).expect("answers").into_inner().sources
+}
+
+#[test]
+fn health_without_ingestions_is_an_empty_list() {
+    assert_eq!(health(vec![]), []);
+}
+
+#[test]
+fn a_submit_to_a_full_channel_waits_and_is_taken_after_those_queued_when_room_is_made() {
+    let (session, mut taken) = hand();
+    let (rt, mut client) = connect(&session, vec![]);
+    let queued = fill(&session);
+    let (m, em) = maneuver(0);
+    rt.block_on(async {
+        let waiting = tokio::spawn(async move { submit(&mut client, msg(Msg::Schedule(m))).await });
+        settle().await;
+        assert!(!waiting.is_finished());
+        for want in queued {
+            assert_eq!(taken.recv().await.expect("open").0, want);
+        }
+        let (input, reply) = taken.recv().await.expect("open");
+        assert_eq!(input, Input::Schedule(em));
+        reply.expect("a reply wanted").send(Ok([7; 32])).expect("the submit waits");
+        assert_eq!(waiting.await.expect("no panic"), Some(Out::Plan(vec![7; 32])));
+    });
+}
+
+#[test]
+fn a_deadline_expiring_while_awaiting_room_is_not_taken_when_room_is_made_later() {
+    let (session, mut taken) = hand();
+    let (rt, mut client) = connect(&session, vec![]);
+    let queued = fill(&session);
+    rt.block_on(async {
+        let mut request = Request::new(msg(Msg::Schedule(maneuver(0).0)));
+        request.set_timeout(Duration::from_millis(50));
+        let status = client.submit(request).await.expect_err("expires");
+        assert_eq!(status.code(), Code::Cancelled);
+        // The client's timer fires before the server's, which may still hold the send: room made at the client's error
+        // would take the expired input (ADR 0046, T-0255, 3 runs of 3). Made 100 ms later, the server's has dropped it.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut got = vec![taken.recv().await.expect("open").0];
+        settle().await;
+        while let Ok((input, _)) = taken.try_recv() {
+            got.push(input);
+        }
+        assert_eq!(got, queued);
+    });
+}
+
+#[test]
+fn a_closed_session_is_unavailable() {
+    let (session, taken) = hand();
+    drop(taken);
+    let (rt, mut client) = connect(&session, vec![]);
+    let status = rt.block_on(client.submit(estimate(orbit(0)).0)).expect_err("closed");
+    assert_eq!(status.code(), Code::Unavailable);
 }
