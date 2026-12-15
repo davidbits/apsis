@@ -349,7 +349,8 @@ fn missing_mandatory_keys_are_named() {
 #[test]
 fn hour_24_and_second_60_labels_are_refused_where_the_scale_has_no_leap_second() {
     // TAI, TT, GPS and TDB have no leap second: both labels were read as the next minute or day. UTC second 60
-    // is `LeapSecond` (above); UTC hour 24 is `Kvn`.
+    // is `LeapSecond` (above). UTC hour 24 is `Kvn` too: the CCSDS hour runs 00 to 23, although `parse_utc`
+    // alone would take it.
     let others = ["TAI", "TT", "GPS", "TDB"].into_iter();
     let labels = others.flat_map(|s| [(s, "2019-12-18T24:00:00"), (s, "2019-12-18T23:59:60")]);
     for (system, label) in labels.chain([("UTC", "2019-12-18T24:00:00")]) {
@@ -436,4 +437,28 @@ fn covariance_epochs_out_of_order_are_read_as_given() {
     let text = G13.replace("EPOCH = 2019-12-28T21:29:07.267", "EPOCH = 2019-12-29T22:00:00");
     let epochs = ok(&gcrf(&text)).segments[0].covariances.iter().map(|c| c.0).collect::<Vec<_>>();
     assert_eq!(epochs, [utc(2019, 12, 29, 22, 0, 0, 0), utc(2019, 12, 29, 21, 0, 0, 0)]);
+}
+
+#[test]
+fn lines_outside_their_place_are_refused_at_their_line_not_dropped() {
+    // (figure, line after which `new` is inserted, `new`, lines from that line to the one refused).
+    let state = format!("{TN} 1 2 3 4 5 6");
+    let empty_section = format!("COVARIANCE_START\nCOVARIANCE_STOP\n{state}");
+    let cases = [
+        (G13, "COVARIANCE_STOP", state.as_str(), 1),
+        (G13, "COVARIANCE_STOP", "COVARIANCE_START\nCOVARIANCE_STOP", 1),
+        (G13, "COVARIANCE_STOP", "STRAY WORDS", 1),
+        (G12, "ORIGINATOR", "STRAY WORDS", 1),
+        (G12, "ORIGINATOR", state.as_str(), 1),
+        (G12, "INTERPOLATION", "INTERPOLATION_ORDER 7", 1),
+        (G12, "INTERPOLATION", state.as_str(), 1),
+        (G12, TN, empty_section.as_str(), 3),
+    ];
+    for (figure, after, new, offset) in cases {
+        let n = line_of(figure, after);
+        let mut lines: Vec<&str> = figure.lines().collect();
+        lines.insert(n, new);
+        let want = format!("Kvn {{ line: {},", n + offset);
+        assert!(refusal(&lines.join("\n")).starts_with(&want), "{after} {new}");
+    }
 }
