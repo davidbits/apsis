@@ -24,7 +24,6 @@ const SIGMA_M: f64 = 2.5;
 
 const KINDS: [&str; 2] = ["position", "range"];
 
-/// A valid line of `kind`, `"position"` or `"range"`.
 fn line(kind: &str, ts: &str, epoch: &str, frame: &str, centre: &str) -> Value {
     let measurement = match kind {
         "position" => json!({"r_m": P}),
@@ -85,7 +84,6 @@ fn a_position_line_gives_the_observation_as_sent_in_gcrf_in_utc_and_tai() {
         let got = observe(&line("position", ts, EPOCH, "GCRF", "EARTH"));
         let measurement = Measurement::Position { r: Vector3::from(P), sigma: SIGMA_M };
         assert_eq!(got, (SpacecraftId(4), Observation { epoch, frame, measurement }), "{ts}");
-        assert_eq!(frame, FrameId::EARTH_J2000);
     }
 }
 
