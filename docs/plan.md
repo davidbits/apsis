@@ -623,10 +623,21 @@ extended-precision reference on the pinned DE440 kernel.
   reports the stacked test commits as out of scope every time (overrule); a worker verifies against
   its branch's copy of the contract, so a raised limit reaches it only by rebasing onto main.
   **Unblocked by this merge:** ADR 0045 filter tasks 1 to 6, the SGP4 Orekit cross-check.
-- T-0215 + T-0216 (CCSDS OPM), **in progress**: tests fixed (tip 299a0cb). Model worktree
-  `.claude/worktrees/agent-a1e897c1688177ef9`, tip a08e9e2: bias transposed, day of year checked,
-  alias gone, per the worker; its whole-branch mutants run and verify are running. Next: reviewer
-  and numerics-validator again, then `cargo xtask merge T-0216`.
+- T-0215 + T-0216 (merged): **CCSDS OPM reader and writer**, `apsis_io::ccsds` (`Header`,
+  `CcsdsError`, `Opm`, `OpmManeuver`, `read_opm`, `write_opm`; the KVN layer in `ccsds.rs`, private:
+  `lines`, `need`, `numbers`, `label`, `meta`, `header`, `frame_bias`, `kv`, `meta_lines`,
+  `tai_label`). 410 Rust lines of model, 25 tests, fixtures are the standard's figures G-1 to G-4
+  (user: commit them, revisit if a licence turns up). Validator VALID on the second pass (bias
+  B^T against SOFA and Orekit to the millimetre). **Follow-ups not done:** (1) for TAI, TT, GPS and
+  TDB labels hour 24 and second 60 are read as the next minute or day instead of refused
+  (`ccsds.rs` `label`); (2) `MAN_DURATION` is written as f64 seconds, bit-exact to the ns only up
+  to about 104 days. Give both to the OEM pair, which touches `ccsds.rs` next.
+- Filter pair T-0226 (tests, approved) + T-0227 (model, running): ADR 0045 tasks 1 and 2. Lead
+  decisions beyond the ADR, in both contracts: S not finite or not factorisable is
+  `Covariance(NotPositiveDefinite)` before the gate; zero or negative sigma and an asymmetric `p`
+  are preconditions; a `Station::inertial` CSPICE test in `apsis-core` (mutants run only the
+  crate's own tests). Accepted gap: a range gate at 9 + 1 ulp is not detected (squares of doubles
+  near 3 skip it).
 - T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
   code on `nalgebra` static matrices (`apsis_core::filter`): a position fix and a two-way station
   range **with light time** (geometric range is up to 45.4 m off); Joseph update, stored
