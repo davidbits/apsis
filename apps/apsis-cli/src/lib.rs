@@ -76,10 +76,13 @@ enum Command {
     Replay {
         scenario: PathBuf,
         /// The `--out` the run was recorded with.
-        #[arg(long, value_parser = output_format)]
-        record: Output,
+        #[arg(long, value_parser = output_format, required_unless_present = "session")]
+        record: Option<Output>,
+        /// A twin session record (ADR 0040) to fold through a new twin, comparing each plan's digest.
+        #[arg(long, conflicts_with = "record")]
+        session: Option<PathBuf>,
         /// Snapshot to resume from; the samples before it are taken from the record.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "session")]
         from: Option<PathBuf>,
     },
 }
@@ -134,9 +137,13 @@ pub fn execute(
         Command::MonteCarlo { scenario, runs, out, threads } => {
             monte_carlo(&scenario, runs, threads, &out, stdout)?;
         }
-        Command::Replay { scenario, record, from } => {
+        Command::Replay { scenario, record: Some(record), from, .. } => {
             replay(&scenario, &record, from.as_deref(), stdout)?;
         }
+        Command::Replay { scenario, session: Some(file), .. } => {
+            replay_session(&scenario, &file, stdout)?;
+        }
+        Command::Replay { .. } => unreachable!("clap requires --record or --session"),
     }
     Ok(())
 }
@@ -419,6 +426,25 @@ fn replay(
     let old = |p: &Path| read_events(&s, p);
     let want = encode_events(&s, &events)?;
     verify(&events_path(record), &want, &events, old, key, "event", stdout)
+}
+
+/// Folds the session record `file` through a new twin of the scenario, without process noise (the scenario
+/// does not carry it yet), and fails at the first input whose plan digest differs from the recorded one.
+fn replay_session(path: &Path, file: &Path, stdout: &mut impl Write) -> anyhow::Result<()> {
+    let s = scenario::load(path)?;
+    let name = || file.display().to_string();
+    let frames = apsis_io::session::read(File::open(file).with_context(name)?, &s.plan, &s.physics)
+        .with_context(name)?;
+    let mut twin =
+        apsis_sim::twin::Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+    for (k, (input, want)) in frames.iter().enumerate() {
+        let got = twin.apply(input).ok().map(|()| snapshot::digest(twin.plan(), &s.physics));
+        if got.transpose()? != *want {
+            bail!("{} differs at input {k}", file.display());
+        }
+    }
+    let refused = frames.iter().filter(|f| f.1.is_none()).count();
+    Ok(writeln!(stdout, "identical {} {} inputs, {refused} refused", file.display(), frames.len())?)
 }
 
 #[cfg(test)]

@@ -124,6 +124,7 @@ dependencies = [
  "apsis-sim",
  "clap",
  "hifitime",
+ "nalgebra",
 ]
 
 [[package]]
