@@ -1,7 +1,7 @@
 //! The Orbit Mean-Elements Message of an SGP4 TLE: TEME, EARTH, SGP/SGP4, elements in the file's units (502.0-B-3 §4).
 
 use super::{
-    CcsdsError, Header, Line, SCALES, header, header_lines, kv, lines, need, numbers, tai_label,
+    CcsdsError, Header, SCALES, header, header_lines, kv, lines, need, numbers, tai_label,
 };
 use hifitime::Epoch;
 use std::io::{Read, Write};
@@ -40,6 +40,7 @@ pub struct Omm {
     /// The mean elements.
     pub elements: MeanElements,
 }
+type Refuse = fn(String) -> CcsdsError;
 const ELEMENTS: &str = "MEAN_MOTION:rev/day ECCENTRICITY: INCLINATION:deg RA_OF_ASC_NODE:deg \
     ARG_OF_PERICENTER:deg MEAN_ANOMALY:deg BSTAR:1/ER MEAN_MOTION_DOT:rev/day**2 MEAN_MOTION_DDOT:rev/day**3";
 const KEYS: &str = "CCSDS_OMM_VERS CREATION_DATE ORIGINATOR MESSAGE_ID OBJECT_NAME OBJECT_ID CENTER_NAME \
@@ -64,7 +65,7 @@ pub fn read_omm(mut input: impl Read) -> Result<Omm, CcsdsError> {
             return Err(x.err());
         }
     }
-    let checks: [(_, &[_], fn(String) -> CcsdsError); 4] = [
+    let checks: [(&str, &[&str], Refuse); 4] = [
         ("CCSDS_OMM_VERS", &["2.0", "3.0"], CcsdsError::Version),
         ("CENTER_NAME", &["EARTH"], CcsdsError::Centre),
         ("REF_FRAME", &["TEME"], CcsdsError::Frame),
