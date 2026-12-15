@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 /// SGP4 mean elements in TEME, in the file's units, as SGP4 takes them (ADR 0042).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeanElements {
-    /// `EPOCH`, in the file's time system.
+    /// `EPOCH` as an ET epoch (ADR 0003), read in the file's time system.
     pub epoch: Epoch,
     /// `NORAD_CAT_ID`.
     pub norad_cat_id: u32,
@@ -77,7 +77,11 @@ fn epoch(x: &Line, scale: TimeScale) -> Result<Epoch, CcsdsError> {
     let at = parse_utc(&format!("{minute}:59.{ns:09}Z")).map_err(|_| x.err())?;
     // One SI second of TAI, not of the ET that `parse_utc` returns.
     let at = at.to_time_scale(TimeScale::TAI) + Unit::Second;
-    if format_utc(at).starts_with(&format!("{minute}:60")) { Ok(at) } else { Err(leap) }
+    if format_utc(at).starts_with(&format!("{minute}:60")) {
+        Ok(at.to_time_scale(TimeScale::ET))
+    } else {
+        Err(leap)
+    }
 }
 /// Reads an OMM in KVN, version 2.0 or 3.0.
 pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
