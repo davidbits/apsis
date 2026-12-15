@@ -35,6 +35,9 @@ Validator's fourth finding (7.7.1.1): a unit on a key that has none (header, met
 (`GM` `km**3/s**2`, the covariance keys, `SEMI_MAJOR_AXIS` `km` and the rest of tables 4-2 and
 4-3) accepts no unit or exactly its own. Take the units from the tables, not from memory.
 
+`BSTAR`'s unit (validator's fifth finding): table 4-3 prints `1/[Earth radii]`, figure G-9 writes
+`[1/ER]`. Both are read (`BSTAR = 0.0001 [1/[Earth radii]]` and `[1/ER]`); `[1/ER]` is written.
+
 Lead decisions (the tests of T-0236 assume them): `NORAD_CAT_ID`, `BSTAR`, `MEAN_MOTION_DOT` and
 `MEAN_MOTION_DDOT` are mandatory here (`Missing(name)`), though the standard's table 4-3 makes
 them optional or conditional: `MeanElements` has no `Option`. `SEMI_MAJOR_AXIS` in place of
