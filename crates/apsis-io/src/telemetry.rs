@@ -233,7 +233,6 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn missing_saturates_over_sources_and_a_late_number_still_subtracts() {
         let line = |source: &str, n: u64| {
