@@ -1,0 +1,52 @@
+title = "Reference tests for observations in the twin and the Phi-mapped process noise"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/filter.rs", "crates/apsis-sim/tests/twin.rs", "crates/apsis-sim/tests/data/lyapunov.*"]
+max_lines = 250
+goal = """
+Write the reference tests of `Input::Observe` and `Twin::prior` before the model exists (ADR 0045,
+tests (d), (e), (f): read all of `docs/adr/0045-measurement-models-and-filters.md`, and ADR 0040
+for the twin). The exact API is the stub `tasks/T-0232.stub/crates/apsis-sim/src/{twin.rs,run.rs}`:
+`Input::Observe(SpacecraftId, Observation)`, `Twin::new` with a fifth argument `process_noise:
+&[f64]` (q per spacecraft, m^2/s^3; empty: none), `Twin::prior(id, t) -> (World, P-)`,
+`RunError::Update`. Your tests are linted against the stub and cannot run until T-0232. The merged
+`apsis_core::filter` (`update`, `range`, `Measurement`, `Observation`, `UpdateError`) and
+`Station::inertial` are real: read `crates/apsis-core/src/filter.rs` and its tests. Read
+`crates/apsis-sim/tests/twin.rs` (you own it: add `&[]` as the fifth argument of its seven
+`Twin::new` calls, change nothing else there), `tests/covariance.rs`, `src/random.rs` (`Draws`),
+and the `testing` and `numerics-validation` skills. New tests go in `tests/filter.rs`.
+
+(d) Statistical consistency, the ADR's prototype case (its code is at
+`/home/davidyoung/claude-scratch/apsis-T-0222/proto/`: read it for the set-up, do not copy its
+filter): 6878 km at 1.0005 circular speed, 51.6 deg, point mass and J2, DOP853 1e-12, 6 h; station
+45 N 7.5 E 300 m, uniform Earth spin, 5 deg mask (no kernels: the station's [s; w] is built in the
+test, as the prototype does); a range every 30 s in view, sigma 5 m; prior 100 m, 0.1 m/s per
+axis, the truth's error drawn; `Draws::branch(2026, k)`, 50 branches, each fed through
+`Twin::apply(Input::Observe(..))`. Assert: the mean over branches of the end e^T P^-1 e (6 dof) and
+the mean NIS over all accepted ranges lie in two-sided 99 % chi-square bands (Wilson-Hilferty,
+computed in the test from the counts, stated in a comment); under 1 % of ranges refused as
+`Outlier`; every branch's end position error inside 3 sqrt(tr P_rr). The ADR's measured values
+(mean 6.107, NIS mean 0.9885 over 2792, 8 of 2800 refused) go in a comment as what to expect, not
+as assertions. If the run is slow, mark the test as the crate's other long tests are marked and
+say so.
+(e) `Observe` is `Estimate` of `filter::update` on `Twin::prior`, bit for bit: apply an `Observe`
+to one twin; on a second identical twin take `prior(id, t)`, call `update`, and apply the
+`Estimate` built from it (`Provenance` as the ADR says); the two plans are equal. Refusals leave
+the plan equal to before, each by its variant: another frame or a spacecraft without covariance
+(`Branch(Spacecraft)`, as the ADR's `Spacecraft`: check `twin.rs` for the variant in use), an
+outlier (`Update(Outlier { nis })`), t before the plan start (the ADR's `Outside`: name the
+variant the code has). An observation after a later accepted one is refused the same way.
+(f) `Twin::prior` with q = 1e-8, P0 = diag(1 m, 1 mm/s)^2, point mass and J2, at 300, 6120 and
+21600 s against a numpy RK4 (1 s) integration of dP/dt = A P + P A^T + G q G^T along the same
+orbit, generator `tests/data/lyapunov.py` beside `lyapunov.csv` (command in the header, no host
+path; state the orbit and how A is formed): each entry within 1e-3 of sqrt(P_ii P_jj). With q = 0
+(or an empty `process_noise`) the prior's covariance equals the run's own covariance at t in every
+bit (compare with a plain `Run` to t).
+One behaviour per test. A place where the ADR leaves a behaviour open is reported, not chosen.
+"""
+accept = [
+  "(d), (e) and (f) are tests with tolerances justified in comments; the chi-square bands are computed, not copied",
+  "tests/twin.rs changes only by the fifth argument of its Twin::new calls",
+  "lyapunov.py reruns to a byte-identical CSV",
+  "cargo xtask verify passes on task/T-0231 against the stub",
+  "the report lists what the ADR leaves open and which RunError variants the refusals use",
+]

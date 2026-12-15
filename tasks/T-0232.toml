@@ -1,0 +1,32 @@
+title = "Observations in the twin: Observe, the Phi-mapped prior, process noise"
+agent = "numerics-engineer"
+tests = "T-0231"
+owns = ["crates/apsis-sim/src/twin.rs", "crates/apsis-sim/src/run.rs"]
+max_lines = 125
+goal = """
+Implement ADR 0045's twin part (read all of `docs/adr/0045-measurement-models-and-filters.md`, and
+ADR 0040) with the API of the stub `tasks/T-0232.stub/crates/apsis-sim/src/{twin.rs,run.rs}`:
+`Input::Observe(SpacecraftId, Observation)`; `Twin::new(.., process_noise: &'a [f64])`;
+`Twin::prior(&self, id, t) -> Result<(World, Matrix6<f64>), RunError>`; `RunError::Update(#[from]
+UpdateError)`; and the crate-private `Run::transition(&mut self, id, epoch) ->
+Result<Option<Matrix6<f64>>, RunError>` (Phi from the plan start; `None` without a covariance;
+epochs not decreasing): `run.rs` already has `Track::transition` and `transition_at` to build on.
+Your branch is stacked on `task/T-0231`, whose tests (`crates/apsis-sim/tests/filter.rs`,
+`twin.rs`) you must pass and may not edit: a test you think is wrong goes in your report.
+
+Fixed by the ADR: `Observe` at t is `Estimate`'s path: the plan cut at t gives id's prior, the
+update (`apsis_core::filter::update`) replaces its orbit and covariance, the plan restarts there.
+The prior: pieces end at t_k = start + 30 k s and at t, Phi_k the cut run's Phi at t_k,
+P- = Phi (P0 + sum_k Phi_k^-1 Q(t_k - t_k-1) Phi_k^-T) Phi^T with Q from
+`filter::process_noise`; a singular Phi_k is `Update(Covariance(NotPositiveDefinite))`; with q = 0
+or no entry for the spacecraft the prior is the run's own covariance in every bit (no sum, no
+inverse). Refusals leave the plan unchanged, by the variants the tests name. Samples and forks stay
+noise-free. No `#[allow]`, no `#[rustfmt::skip]`. If the limit binds, report it: do not trade
+clarity or checks for lines.
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/filter.rs and twin.rs passes",
+  "with empty process noise every existing test's bits are unchanged (the gate passes with no tolerance touched)",
+  "cargo xtask mutants reports no missed mutant in the changed lines, or each miss is explained",
+  "cargo xtask verify passes on task/T-0232",
+]
