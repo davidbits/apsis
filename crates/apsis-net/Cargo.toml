@@ -13,11 +13,13 @@ apsis-core = { path = "../apsis-core" }
 apsis-io = { path = "../apsis-io" }
 apsis-sim = { path = "../apsis-sim" }
 hifitime.workspace = true
+nalgebra.workspace = true
 prost.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-stream.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
 ureq.workspace = true
@@ -27,7 +29,6 @@ protox.workspace = true
 tonic-prost-build.workspace = true
 
 [dev-dependencies]
-nalgebra.workspace = true
 proptest.workspace = true
 tonic = { workspace = true, features = ["channel"] }
 

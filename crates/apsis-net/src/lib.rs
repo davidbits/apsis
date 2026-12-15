@@ -10,6 +10,7 @@
 
 pub mod catalogue;
 pub mod ingest;
+pub mod service;
 pub mod session;
 pub mod wire;
 
