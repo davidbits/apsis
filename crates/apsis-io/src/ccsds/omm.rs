@@ -54,12 +54,14 @@ fn element_table() -> (Vec<&'static str>, Vec<&'static str>) {
 pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
     let l = lines(&std::io::read_to_string(input)?)?;
     let (keys, units) = element_table();
-    let known = |k: &str| {
-        ["USER_DEFINED_", "CX_", "CY_", "CZ_"].iter().any(|p| k.starts_with(p))
-            || KEYS.split_whitespace().chain(keys.clone()).any(|x| x == k)
-    };
+    let axes = ["X", "Y", "Z", "X_DOT", "Y_DOT", "Z_DOT"];
+    let covariance = (0..6).flat_map(|a| (0..=a).map(move |b| format!("C{}_{}", axes[a], axes[b])));
+    let known: Vec<_> =
+        covariance.chain(KEYS.split_whitespace().chain(keys.clone()).map(String::from)).collect();
     for (i, x) in l.iter().enumerate() {
-        if !known(&x.key) || l[..i].iter().any(|y| y.key == x.key) {
+        if !(x.key.starts_with("USER_DEFINED_") || known.contains(&x.key))
+            || l[..i].iter().any(|y| y.key == x.key)
+        {
             return Err(x.err());
         }
     }
@@ -76,11 +78,11 @@ pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
     let system = need(&l, "TIME_SYSTEM")?;
     let scale = SCALES.iter().find(|s| s.0 == system.value).map(|s| s.1);
     let scale = scale.ok_or_else(|| CcsdsError::TimeSystem(system.value.clone()))?;
+    let id = need(&l, "NORAD_CAT_ID")?;
     let v = numbers(&l, &keys, &units, 0)?;
     let elements = MeanElements {
         epoch: need(&l, "EPOCH")?.epoch(scale)?,
-        norad_cat_id: need(&l, "NORAD_CAT_ID")
-            .and_then(|x| x.value.parse().map_err(|_| x.err()))?,
+        norad_cat_id: id.value.parse().map_err(|_| id.err())?,
         mean_motion_rev_per_day: v[0],
         eccentricity: v[1],
         inclination_deg: v[2],
