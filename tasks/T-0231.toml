@@ -1,7 +1,7 @@
 title = "Reference tests for observations in the twin and the Phi-mapped process noise"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/filter.rs", "crates/apsis-sim/tests/twin.rs", "crates/apsis-sim/tests/data/lyapunov.*"]
-max_lines = 250
+max_lines = 290
 goal = """
 Write the reference tests of `Input::Observe` and `Twin::prior` before the model exists (ADR 0045,
 tests (d), (e), (f): read all of `docs/adr/0045-measurement-models-and-filters.md`, and ADR 0040
@@ -41,6 +41,10 @@ orbit, generator `tests/data/lyapunov.py` beside `lyapunov.csv` (command in the 
 path; state the orbit and how A is formed): each entry within 1e-3 of sqrt(P_ii P_jj). With q = 0
 (or an empty `process_noise`) the prior's covariance equals the run's own covariance at t in every
 bit (compare with a plain `Run` to t).
+Lead decisions on what the ADR leaves open: an `Observe` or a `prior` naming a spacecraft not in the
+world, or one without a covariance, is `Branch(Spacecraft)`; `prior` at a t before the plan start or
+after its end is `Branch(Outside)`, as `Observe` is; the `Estimate` an `Observe` equals carries
+`Provenance::Given` (the twin ignores it). (e) holds for a position fix as well as a range.
 One behaviour per test. A place where the ADR leaves a behaviour open is reported, not chosen.
 """
 accept = [

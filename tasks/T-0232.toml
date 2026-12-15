@@ -21,7 +21,11 @@ P- = Phi (P0 + sum_k Phi_k^-1 Q(t_k - t_k-1) Phi_k^-T) Phi^T with Q from
 `filter::process_noise`; a singular Phi_k is `Update(Covariance(NotPositiveDefinite))`; with q = 0
 or no entry for the spacecraft the prior is the run's own covariance in every bit (no sum, no
 inverse). Refusals leave the plan unchanged, by the variants the tests name. Samples and forks stay
-noise-free. No `#[allow]`, no `#[rustfmt::skip]`. If the limit binds, report it: do not trade
+noise-free. Lead decisions on what the ADR leaves open: an `Observe` or a `prior` naming a spacecraft not in the
+world, or one without a covariance, is `Branch(Spacecraft)`; `prior` at a t before the plan start or
+after its end is `Branch(Outside)`, as `Observe` is; the `Estimate` an `Observe` equals carries
+`Provenance::Given` (the twin ignores it). (e) holds for a position fix as well as a range.
+No `#[allow]`, no `#[rustfmt::skip]`. If the limit binds, report it: do not trade
 clarity or checks for lines.
 """
 accept = [
