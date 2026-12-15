@@ -729,11 +729,18 @@ extended-precision reference on the pinned DE440 kernel.
   Orekit reads Apsis-written OPM and OEM within 1 ulp; Apsis reads an Orekit-written EME2000 OEM
   within 4.8e-6 m, 4.0e-9 m/s (printed IERS xi0 against Orekit's digits; bound 1e-5 m, ADR 0041
   amendment). Orekit refuses the Apsis OMM for want of `ELEMENT_SET_NO`, `REV_AT_EPOCH`: pinned.
-- Open: T-0253 (tests, running) + T-0254 (model): the two OMM keys as `Option<u32>`;
-  T-0251 (ingest tests, ADR 0044 T4,
-  running) + T-0252 (model, stub committed; `to` is the session's `(Input, Option<Reply>)`).
-  Then, on `apsis-net` one at a time: ADR 0046 T2/T3 (service: the ADR gives no Rust API for
-  `service.rs`/`wire.rs`, the stub must fix it), then T4 (`apsis serve`). **Gap:** no wire form of `observe`
+- T-0254 + T-0253 (merged): **OMM `ELEMENT_SET_NO`, `REV_AT_EPOCH`** as `Option<u32>` on
+  `MeanElements` (502.0-B-3 table 4-3: both optional; a leading `+` reads, 7.5.4). Orekit now
+  reads the Apsis-written OMM as written. **ADR 0041 is complete.**
+- T-0252 + T-0251 (merged): **telemetry ingestion** `apsis_net::ingest` (ADR 0044 T4/T5):
+  `ingest`, `Transport`, `Health`; one gate across redials; backoff doubles after every attempt
+  (unit-tested), its reset after a complete line is untested (no elapsed-time assertions);
+  `to` is the session's `(Input, Option<Reply>)`. Open in the ADR: an unterminated last line and
+  an over-long line count `torn`; `connections` counts successful dials only. **ADR 0044 is
+  complete but for the wire form of `observe`.**
+- Open: T-0255 (architect, running): the Rust API of `apsis_net::{service, wire}` as an ADR 0046
+  amendment and the stub `tasks/T-0257.stub/` for the pair T-0256 (tests, ADR 0046 T2) + T-0257
+  (model, T3). Then T4 (`apsis serve`), the Phase 5 milestone test. **Gap:** no wire form of `observe`
   exists (ADR 0044 says ADR 0045 adds it; it does not): telemetry carries estimates only until
   an ADR amendment (architect) decides it. Then: ADR 0044 T4/T5 (`ingest`), ADR 0046 T2/T3
   (service), T4 (`apsis serve`), the Orekit second reader for CCSDS, the Phase 5 milestone test.
