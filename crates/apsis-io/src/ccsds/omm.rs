@@ -103,7 +103,13 @@ fn epoch(x: &Line, scale: TimeScale) -> Result<Epoch, CcsdsError> {
 }
 /// Reads an OMM in KVN, version 2.0 or 3.0.
 pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
-    let l = lines(&std::io::read_to_string(input)?)?;
+    let mut l = lines(&std::io::read_to_string(input)?)?;
+    // Table 4-3 prints the unit of `BSTAR` as `1/[Earth radii]`, figure G-9 as `1/ER`, which is written.
+    for x in
+        l.iter_mut().filter(|x| x.key == "BSTAR" && x.unit.as_deref() == Some("1/[Earth radii]"))
+    {
+        x.unit = Some("1/ER".into());
+    }
     let checks: [(&str, &[&str], Refuse); 4] = [
         ("CCSDS_OMM_VERS", &["2.0", "3.0"], CcsdsError::Version),
         ("CENTER_NAME", &["EARTH"], CcsdsError::Centre),
