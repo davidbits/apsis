@@ -58,7 +58,7 @@ fn header() -> Header {
         object_id: "1995-025A".into(),
     }
 }
-/// Elements with the annex figures' `ELEMENT_SET_NO` and `REV_AT_EPOCH`, from `[n, e, i, raan, argp, M, bstar, n-dot, n-ddot]`, in file units.
+/// Elements from `[n, e, i, raan, argp, M, bstar, n-dot, n-ddot]` in file units, with the annex figures' set number and revolution.
 fn elements(epoch: Epoch, norad_cat_id: u32, v: [f64; 9]) -> MeanElements {
     MeanElements {
         epoch,
