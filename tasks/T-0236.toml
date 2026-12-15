@@ -1,0 +1,52 @@
+title = "Reference tests for the CCSDS OMM reader and writer"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/ccsds_omm.rs", "crates/apsis-io/tests/data/ccsds/omm_*"]
+max_lines = 300
+goal = """
+Write the reference tests of `apsis_io::ccsds::{read_omm, write_omm}` before the model exists (ADR
+0041: read all of `docs/adr/0041-*.md`; ADR 0042 for what SGP4 takes). The exact API is the stub
+`tasks/T-0237.stub/crates/apsis-io/src/ccsds/omm.rs` (and `ccsds.rs`, the merged layer plus the OMM
+exports); your tests are linted against it and cannot run until T-0237. Read
+`crates/apsis-io/tests/ccsds_oem.rs` and `ccsds_opm.rs` first: they are the pattern (helpers, one
+behaviour per test, tables of edited figures with the 1-based line of each refusal).
+
+Fixtures: the KVN OMM figures of annex G of CCSDS 502.0-B-3
+(https://public.ccsds.org/Pubs/502x0b3e1.pdf, SHA-256 in the ADR): G-7 to G-9 per the OEM task's
+finding; check the figure numbers against the PDF, say which is which, and leave out any that is
+XML. Commit them verbatim but indentation as `tests/data/ccsds/omm_g<n>.kvn`, the figure cited in a
+`COMMENT`. The user decided: commit them (the PDF states no licence; revisit if one turns up).
+
+Tests:
+1. Each figure is read: every field of `MeanElements` by literals in the file's units (rev/day,
+   deg, 1/Earth radii; no conversion: to the bit), the epoch in the file's `TIME_SYSTEM`, the
+   header. `MEAN_ELEMENT_THEORY` other than SGP/SGP4 (also SGP4-XP, DSST, USM) is
+   `Theory(name)`; `REF_FRAME` other than TEME is `Frame(name)`; `CENTER_NAME` other than EARTH is
+   `Centre(name)`. A figure the ADR refuses is refused by that variant.
+2. Skipped, per the ADR: the covariance section, spacecraft parameters, user-defined parameters
+   and the other TLE fields (`EPHEMERIS_TYPE`, `CLASSIFICATION_TYPE`, `ELEMENT_SET_NO`,
+   `REV_AT_EPOCH`): a file with them reads equal to one without. A key the standard does not
+   define is `Kvn` with its line. `SEMI_MAJOR_AXIS` in place of `MEAN_MOTION`: the standard allows
+   it for some theories; for SGP4 it is refused: say by which variant the ADR implies, or report it
+   as open.
+3. Mandatory keys: each missing one is `Missing(name)`; `BSTAR`, `MEAN_MOTION_DOT` and
+   `MEAN_MOTION_DDOT` are mandatory for SGP/SGP4 (check the standard's table and cite the
+   clause).
+4. `write_omm` then `read_omm` returns an equal `Omm` (a `proptest` over finite elements and
+   epochs); the writer is repeatable, writes TAI labels, version 3.0, TEME, EARTH, SGP4;
+   non-finite is `NonFinite`.
+5. The lessons of the OEM pair, as tests: every line is accounted for (a line without `=`, a key
+   repeated other than `COMMENT`, a unit that is not the key's own are each `Kvn` with the line);
+   hour 24 is `Kvn`; UTC second 60 that is not a leap second is `LeapSecond`.
+6. The elements feed SGP4: the 00005 elements of Vallado's `SGP4-VER.TLE`, written as an OMM in
+   the test (values from the TLE, cite it), read by `read_omm`, agree field for field with what
+   `sgp4::Elements::from_tle` holds for the same two lines, if the `sgp4` crate is reachable from
+   this crate's tests; it is not a dependency of `apsis-io`, so if it is not reachable, compare
+   with literals taken from the TLE's fields and say so.
+State every place the ADR or the standard leaves a behaviour open; do not choose silently.
+"""
+accept = [
+  "each KVN OMM figure of annex G is a fixture and is read or refused by the ADR's variant",
+  "the six groups above are tests, one behaviour each, tolerances justified in comments",
+  "cargo xtask verify passes on task/T-0236 against the stub",
+  "the report lists what the ADR and the standard leave open, each with what the tests assume",
+]

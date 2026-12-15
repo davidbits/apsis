@@ -1,0 +1,45 @@
+title = "The session record: inputs as taken, with their plan digests"
+agent = "implementer"
+owns = ["crates/apsis-io/src/session.rs", "crates/apsis-io/src/lib.rs", "crates/apsis-io/tests/session.rs"]
+max_lines = 190
+goal = """
+ADR 0040 task 2 (read all of `docs/adr/0040-*.md`, ADR 0019 for the snapshot format and its digest,
+and ADR 0045's amendment for `Input::Observe` and process noise). Add `apsis_io::session`
+(`pub mod session;` in `lib.rs`) with exactly:
+
+    pub struct Recorder<W: Write>(W);
+    impl<W: Write> Recorder<W> {
+        pub fn new(out: W, plan: &Plan, physics: &impl Serialize) -> Result<Self, SnapshotError>;
+        pub fn append(&mut self, input: &Input, plan: Option<[u8; 32]>) -> Result<(), SnapshotError>;
+    }
+    pub fn read(input: impl Read, plan: &Plan, physics: &impl Serialize)
+        -> Result<Vec<(Input, Option<[u8; 32]>)>, SnapshotError>;
+
+Read `crates/apsis-sim/src/snapshot.rs` first (`SnapshotError`, `write`, `read`, `digest(plan,
+forces)`: reuse its error type, its header layout and its digest; do not write a second digest) and
+`crates/apsis-sim/src/twin.rs` (`Input`, `Twin`). The file: the magic `APSISSES`, a version, ADR
+0019's digest of the first plan and the physics, then one `u32`-length-prefixed postcard frame per
+`append`, each `(Input, Option<[u8; 32]>)`: the input as taken and the digest of the plan after it
+(`None`: refused). `append` flushes. `read` checks the magic, the version and that the digest
+matches `plan` and `physics` (the variants `snapshot::read` uses for each), and returns the frames
+in order; a torn last frame (a short length prefix or a short body) is `Corrupt`, as is a frame
+that does not decode or trailing bytes inside a frame. The "physics" is whatever the caller
+digests (forces, and the per-spacecraft process noise, ADR 0045): this module only passes it on.
+
+Tests in `tests/session.rs`, one behaviour each: a record of inputs of every `Input` variant
+(`Estimate`, `Schedule`, `Cancel`, `Observe`) with `Some` and `None` digests reads back equal; an
+empty record reads as empty; the wrong magic, another version, another plan and another physics
+are each refused by their variant; a record cut at every byte offset inside its last frame is
+`Corrupt` and cut exactly at a frame boundary reads the frames before it; the same inputs written
+twice give the same bytes; folding a record through a new `Twin` (apply each input, compare
+`snapshot::digest` of `twin.plan()` after each accepted one with the recorded digest, and a refused
+one with `None`) reproduces every digest, for a plan with one spacecraft, a point-mass force and at
+least one accepted `Estimate`, one refused input and one `Schedule`. No wall clock, no thread, no
+`unsafe`. Use maintained crates already in the workspace (`postcard`, `sha2`, `serde`).
+"""
+accept = [
+  "the listed tests exist and pass, one behaviour each",
+  "the record's bytes are the same on two writes of the same inputs",
+  "cargo xtask mutants reports no missed mutant in session.rs, or each miss is explained",
+  "cargo xtask verify passes on task/T-0235",
+]

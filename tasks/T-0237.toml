@@ -1,0 +1,27 @@
+title = "CCSDS OMM reader and writer"
+agent = "implementer"
+tests = "T-0236"
+owns = ["crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/omm.rs"]
+max_lines = 130
+goal = """
+Implement `apsis_io::ccsds::{MeanElements, Omm, read_omm, write_omm}` as ADR 0041 decides (read all
+of `docs/adr/0041-*.md`) with the API of the stub `tasks/T-0237.stub/crates/apsis-io/src/`
+(`ccsds/omm.rs`; `ccsds.rs` gains `mod omm;` and the `pub use` line). Read `src/ccsds.rs`,
+`src/ccsds/opm.rs` and `src/ccsds/oem.rs` first and reuse the KVN layer (`lines`, `need`,
+`numbers`, `only`, `label`, `header`, `header_lines`, `kv`, `tai_label`), without changing what
+the OPM and OEM tests pin. Your branch is stacked on `task/T-0236`, whose `tests/ccsds_omm.rs` you
+must pass and may not edit: a test you think is wrong goes in your report. Do not rebase the stack
+onto main yourself: if the contract changes, the lead has the test branch rebased first.
+
+Fixed: the elements stay in the file's units (rev/day, deg, 1/Earth radii), no conversion;
+`MEAN_ELEMENT_THEORY` SGP or SGP4, `REF_FRAME` TEME, `CENTER_NAME` EARTH, else the ADR's variants;
+every line is accounted for (a keyless line, a repeated key other than `COMMENT`, a wrong unit are
+`Kvn`); epochs are written as TAI labels. Document every public item; no `#[allow]`, no
+`#[rustfmt::skip]`, no `Result` alias. If the limit binds, report it: do not trade clarity or
+checks for lines.
+"""
+accept = [
+  "every test of crates/apsis-io/tests/ccsds_omm.rs, ccsds_oem.rs and ccsds_opm.rs passes",
+  "cargo xtask mutants reports no missed mutant in the changed lines, or each miss is explained",
+  "cargo xtask verify passes on task/T-0237",
+]
