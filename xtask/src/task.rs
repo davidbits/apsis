@@ -204,20 +204,29 @@ pub fn merge(root: &Path, id: &str) -> Result<()> {
     }
     git(root, &["merge", "--ff-only", &base])?;
 
+    let mut closed = vec![];
     for (id, worktree) in stack.iter().zip(&worktrees) {
         let worktree = worktree.to_str().context("worktree path is not UTF-8")?;
         let _ = git(root, &["worktree", "unlock", worktree]);
         git(root, &["worktree", "remove", worktree])?;
         git(root, &["branch", "-d", &format!("task/{id}")])?;
-        git(root, &["rm", "--quiet", &format!("tasks/{id}.toml")])?;
-        git(root, &["rm", "-r", "--quiet", "--ignore-unmatch", &format!("tasks/{id}.stub")])?;
+        for path in [format!("tasks/{id}.toml"), format!("tasks/{id}.stub")] {
+            if root.join(&path).exists() {
+                git(root, &["rm", "-r", "--quiet", &path])?;
+                closed.push(path);
+            }
+        }
     }
     // Claude Code leaves one `worktree-agent-*` branch per subagent worktree.
     for stale in git(root, &["branch", "--merged", "main", "--list", "worktree-agent-*"])?.lines() {
         git(root, &["branch", "-d", stale.trim()])?;
     }
     let ids = stack.join(" and ");
-    git(root, &["commit", "--quiet", "-m", &format!("chore(tasks): close {ids}")])?;
+    // Only the closed contracts: whatever else the lead staged meanwhile keeps its own commit (T-0230).
+    let message = format!("chore(tasks): close {ids}");
+    let mut commit = vec!["commit", "--quiet", "-m", &message, "--"];
+    commit.extend(closed.iter().map(String::as_str));
+    git(root, &commit)?;
     println!("merged {ids}");
     Ok(())
 }
