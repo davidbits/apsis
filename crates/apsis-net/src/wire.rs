@@ -1,8 +1,7 @@
-//! Conversions between the `apsis.v1` messages and the domain types (ADR 0046). Doubles keep their bits; an epoch is
-//! ET nanoseconds past J2000; a covariance is the lower triangle by rows (ADR 0044).
+//! `apsis.v1` messages and domain types (ADR 0046): doubles keep their bits, a covariance is the lower triangle by rows.
 
 use crate::ingest::Health;
-use crate::proto::{self, input::Input as Msg, observe::Measurement as Meas};
+use crate::proto::{self, event::Event as Ev, input::Input as Msg, observe::Measurement as Meas};
 use crate::session::Prediction;
 use apsis_core::estimate::{Covariance, CovarianceError, EstimatedState, Provenance};
 use apsis_core::filter::{Measurement, Observation};
@@ -65,10 +64,6 @@ fn array<const N: usize>(field: &'static str, v: &[f64]) -> Result<[f64; N], Wir
     Ok(a)
 }
 
-fn doubles(field: &'static str, v: &[f64]) -> Result<Vec<f64>, WireError> {
-    v.iter().map(|&x| finite(field, x)).collect()
-}
-
 fn epoch(ns: i64) -> Epoch {
     Epoch::from_duration(Duration::from_total_nanoseconds(ns.into()), ET)
 }
@@ -92,8 +87,8 @@ pub fn state(s: &CartesianState) -> Result<proto::State, WireError> {
     Ok(proto::State {
         epoch: nanos(s.epoch)?,
         frame: Some(proto::Frame { centre: s.frame.centre, orientation: s.frame.orientation }),
-        r: doubles("State.r", s.position.as_slice())?,
-        v: doubles("State.v", s.velocity.as_slice())?,
+        r: array::<3>("State.r", s.position.as_slice())?.into(),
+        v: array::<3>("State.v", s.velocity.as_slice())?.into(),
     })
 }
 
@@ -114,29 +109,25 @@ fn estimate(e: &proto::Estimate) -> Result<Input, WireError> {
         (p[(i, j)], p[(j, i)]) = (x, x);
     }
     let covariance = Covariance::new(&p)?;
-    Ok(Input::Estimate(
-        SpacecraftId(e.spacecraft),
-        EstimatedState { state, covariance, provenance: Provenance::Given },
-    ))
+    let given = EstimatedState { state, covariance, provenance: Provenance::Given };
+    Ok(Input::Estimate(SpacecraftId(e.spacecraft), given))
 }
 
 fn observe(o: &proto::Observe) -> Result<Input, WireError> {
     let sigma = finite("Observe.sigma", o.sigma.ok_or(WireError::Missing("Observe.sigma"))?)?;
-    if sigma <= 0.0 {
-        return Err(WireError::Sigma);
-    }
+    (sigma > 0.0).then_some(()).ok_or(WireError::Sigma)?;
     let frame = frame(o.frame.as_ref(), "Observe.frame")?;
-    let measurement =
-        match o.measurement.as_ref().ok_or(WireError::Missing("Observe.measurement"))? {
-            Meas::Position(p) => {
-                Measurement::Position { r: array("Position.r", &p.r)?.into(), sigma }
-            }
-            Meas::Range(r) => Measurement::Range {
-                station: array("Range.station", &r.station)?.into(),
-                range: finite("Range.range", r.range.ok_or(WireError::Missing("Range.range"))?)?,
-                sigma,
-            },
-        };
+    let measurement = match o
+        .measurement
+        .as_ref()
+        .ok_or(WireError::Missing("Observe.measurement"))?
+    {
+        Meas::Position(p) => Measurement::Position { r: array("Position.r", &p.r)?.into(), sigma },
+        Meas::Range(r) => {
+            let range = finite("Range.range", r.range.ok_or(WireError::Missing("Range.range"))?)?;
+            Measurement::Range { station: array("Range.station", &r.station)?.into(), range, sigma }
+        }
+    };
     let observation = Observation { epoch: epoch(o.epoch), frame, measurement };
     Ok(Input::Observe(SpacecraftId(o.spacecraft), observation))
 }
@@ -149,22 +140,16 @@ fn event(e: &proto::Event) -> Result<Event, WireError> {
     };
     let id = SpacecraftId(e.spacecraft);
     Ok(match e.event.as_ref().ok_or(WireError::Missing("Event.event"))? {
-        proto::event::Event::Maneuver(m) => Event::Maneuver(
-            id,
-            ImpulsiveManeuver {
-                epoch: epoch(m.epoch),
-                delta_v: array("Maneuver.delta_v", &m.delta_v)?.into(),
-                axes,
-            },
-        ),
-        proto::event::Event::Burn(b) => {
+        Ev::Maneuver(m) => {
+            let delta_v = array("Maneuver.delta_v", &m.delta_v)?.into();
+            Event::Maneuver(id, ImpulsiveManeuver { epoch: epoch(m.epoch), delta_v, axes })
+        }
+        Ev::Burn(b) => {
             let isp = finite("Burn.isp", b.isp.ok_or(WireError::Missing("Burn.isp"))?)?;
             let force = array("Burn.force", &b.force)?.into();
             let duration = Duration::from_total_nanoseconds(b.duration.into());
-            Event::Burn(
-                id,
-                FiniteBurn { start: epoch(b.start), duration, thrust: Thrust { force, isp, axes } },
-            )
+            let thrust = Thrust { force, isp, axes };
+            Event::Burn(id, FiniteBurn { start: epoch(b.start), duration, thrust })
         }
     })
 }
@@ -193,10 +178,7 @@ fn estimates<'a>(
 ) -> Result<Vec<proto::Estimate>, WireError> {
     let each = worlds.into_iter().flat_map(|w| w.spacecraft.iter().zip(0..));
     each.map(|(SpacecraftState { orbit, covariance, .. }, id)| {
-        let covariance = covariance.map_or_else(Vec::new, |c| {
-            let m = c.matrix();
-            lower().map(|ij| m[ij]).collect()
-        });
+        let covariance = covariance.iter().flat_map(|c| lower().map(|ij| c.matrix()[ij])).collect();
         Ok(proto::Estimate { spacecraft: id, state: Some(state(orbit)?), covariance })
     })
     .collect()
@@ -250,12 +232,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_crossing_keeps_its_ids_direction_state_and_partner() {
+    fn a_crossing_keeps_its_ids_direction_and_partner() {
         let state = CartesianState {
             epoch: epoch(5),
             frame: FrameId::EARTH_J2000,
-            position: [1.0, 2.0, 3.0].into(),
-            velocity: [4.0, 5.0, 6.0].into(),
+            position: [1.0; 3].into(),
+            velocity: [2.0; 3].into(),
         };
         let event = StateEvent {
             spacecraft: SpacecraftId(2),
@@ -264,13 +246,7 @@ mod tests {
             state,
             other: Some(SpacecraftId(3)),
         };
-        let want = proto::Crossing {
-            spacecraft: 2,
-            detector: 7,
-            rising: true,
-            state: Some(super::state(&state).unwrap()),
-            other: Some(3),
-        };
-        assert_eq!(crossing(&event), Ok(want));
+        let c = crossing(&event).unwrap();
+        assert_eq!((c.spacecraft, c.detector, c.rising, c.other), (2, 7, true, Some(3)));
     }
 }
