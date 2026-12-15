@@ -1,0 +1,38 @@
+title = "apsis replay --session: fold a session record and compare digests"
+agent = "implementer"
+owns = ["apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/session.rs", "apps/apsis-cli/Cargo.toml"]
+max_lines = 120
+goal = """
+ADR 0040 task 3 (read all of `docs/adr/0040-*.md`): `apsis replay <scenario> --session <file>`
+replays a recorded twin session offline and says whether it reproduces. Read
+`crates/apsis-io/src/session.rs` (`Recorder`, `read`, `Frame`), `crates/apsis-io/tests/session.rs`
+(its `fold` is exactly the replay: a `Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs,
+&[])`, each input applied, `snapshot::digest(twin.plan(), &s.physics)` after an accepted one, `None`
+after a refused one), `apps/apsis-cli/src/lib.rs` (`Command::Replay`, `replay`, how a difference is
+reported with `bail!`) and `apps/apsis-cli/tests/replay.rs` (how the binary is driven in tests).
+
+Decided: `Command::Replay` gains `--session <file>`; exactly one of `--record` and `--session` is
+given (`clap` refuses both and neither; `--from` goes with `--record` only). With `--session`: load
+the scenario, `session::read(file, &s.plan, &s.physics)`, fold the frames through a new `Twin` as
+above, and compare each frame's recorded digest with the replayed one (`Some` against `Some` by
+value, `None` against a refused input). All equal: print one line with the number of inputs and
+how many were refused, exit 0. The first frame that differs: fail naming the file and the 0-based
+input index, as the existing replay names a differing sample. A record of another scenario, a
+corrupt or torn record: fail with `session::read`'s error and the file name. Process noise is
+empty for now: the scenario does not carry it yet (a follow-up puts it in the scenario's physics,
+so it is digested with it); say so in one doc line. No wall clock, no thread.
+
+Tests in `tests/session.rs`, through the binary as `tests/replay.rs` does, one behaviour each: a
+record made in the test with `Recorder` from a fold of `scenarios/leo-24h.toml` (an accepted
+`Estimate`, a refused input, a `Schedule`) replays with exit 0 and the counts in its line; the same
+record with one digest replaced fails naming that index; a digest recorded for a refused input, and
+`None` recorded for an accepted one, each fail at that index; a record against an edited scenario
+fails as a mismatch; a torn record fails; `--record` with `--session`, and neither, are usage
+errors. Add to `Cargo.toml` only dev-dependencies the tests need that the workspace already has.
+"""
+accept = [
+  "the listed tests exist and pass, one behaviour each",
+  "the existing tests of tests/replay.rs pass unchanged",
+  "cargo xtask mutants reports no missed mutant in the changed lines, or each miss is explained",
+  "cargo xtask verify passes on task/T-0238",
+]

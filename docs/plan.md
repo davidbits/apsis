@@ -683,8 +683,15 @@ extended-precision reference on the pinned DE440 kernel.
   side. Orekit traps, both in the generator: one-argument `ConstantProcessNoise(p0)` adds p0 as
   noise at every step (pass an explicit zero matrix); its default integrator dP of 1 m leaves
   0.15 m across the gap between passes (dP 1e-6 m used).
-- Open: T-0235 (session record, ADR 0040 task 2, running), T-0236 (OMM tests, running) + T-0237
-  (OMM model, stub committed). Both on `apsis-io`, disjoint files.
+- T-0235 (merged): **session record** `apsis_io::session` (ADR 0040 task 2): `Recorder`, `read`,
+  `Frame`; `APSISSES`, `snapshot::VERSION` (shared with the snapshot: either format's change bumps
+  both), ADR 0019's digest, `u32`-prefixed postcard frames; 67 lines of model, 6 tests.
+  **Open decision taken:** process noise q will live in the scenario's physics, so the digest
+  covers it; no task yet, replay and the record's tests use none.
+- Open: T-0236 (OMM tests, reviewed, tip 9b69883) + T-0237 (OMM model, running); T-0238
+  (`apsis replay --session`, ADR 0040 task 3, running). OMM decisions are in T-0237's contract;
+  the standard's 4.2.4.7 note 2 (OMM derivatives are 2 and 6 times the TLE's) is not applied,
+  as CelesTrak's OMMs carry the TLE values; SGP4 uses neither.
 - T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
   code on `nalgebra` static matrices (`apsis_core::filter`): a position fix and a two-way station
   range **with light time** (geometric range is up to 45.4 m off); Joseph update, stored
