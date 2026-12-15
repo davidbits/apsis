@@ -428,15 +428,20 @@ fn replay(
     verify(&events_path(record), &want, &events, old, key, "event", stdout)
 }
 
-/// Folds the session record `file` through a new twin of the scenario, without process noise (the scenario
-/// does not carry it yet), and fails at the first input whose plan digest differs from the recorded one.
+/// Folds the session record `file` through a new twin of the scenario and fails at the first input whose
+/// plan digest differs from the recorded one.
 fn replay_session(path: &Path, file: &Path, stdout: &mut impl Write) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
     let name = || file.display().to_string();
     let frames = apsis_io::session::read(File::open(file).with_context(name)?, &s.plan, &s.physics)
         .with_context(name)?;
-    let mut twin =
-        apsis_sim::twin::Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+    let mut twin = apsis_sim::twin::Twin::new(
+        s.plan.clone(),
+        &s.forces,
+        &s.detectors,
+        &s.pairs,
+        &s.process_noise,
+    );
     for (k, (input, want)) in frames.iter().enumerate() {
         let got = twin.apply(input).ok().map(|()| snapshot::digest(twin.plan(), &s.physics));
         if got.transpose()? != *want {

@@ -19,7 +19,7 @@ fn recorded(s: &Scenario) -> Vec<Frame> {
     let filed = Input::Cancel(s.plan.schedule.events()[0]);
     let epoch = orbit.epoch + 1000 * Unit::Second;
     let burn = Event::Maneuver(id, ImpulsiveManeuver { epoch, delta_v, axes: Axes::Rtn });
-    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
     let mut plan_after =
         |i| twin.apply(&i).ok().map(|()| digest(twin.plan(), &s.physics).expect("serialises"));
     let estimate = EstimatedState { state: orbit, covariance, provenance: Provenance::Given };
@@ -29,17 +29,22 @@ fn recorded(s: &Scenario) -> Vec<Frame> {
         .collect()
 }
 
-/// Records leo-24h's session with `edit` applied and `cut` bytes cut off its end, replays it against `scenario`.
-fn replay(name: &str, scenario: &str, edit: Edit, cut: usize) -> (i32, String) {
-    let s = scenario::load(Path::new(LEO)).expect("loads");
+/// Records the session of the scenario at `on` with `edit` applied and `cut` bytes cut off its end; returns its file.
+fn record(name: &str, on: &str, edit: Edit, cut: usize) -> String {
+    let s = scenario::load(Path::new(on)).expect("loads");
     let file = format!("{}/{name}.rec", env!("CARGO_TARGET_TMPDIR"));
     let mut frames = recorded(&s);
     edit(&mut frames);
-    let (mut bytes, file) = (vec![], &file);
+    let mut bytes = vec![];
     let mut recorder = Recorder::new(&mut bytes, &s.plan, &s.physics).expect("writes the header");
     frames.iter().try_for_each(|(i, d)| recorder.append(i, *d)).expect("writes the frames");
-    fs::write(file, &bytes[..bytes.len() - cut]).expect("writes");
-    run(&["replay", scenario, "--session", file])
+    fs::write(&file, &bytes[..bytes.len() - cut]).expect("writes");
+    file
+}
+
+/// Records leo-24h's session with `edit` applied and `cut` bytes cut off its end, replays it against `scenario`.
+fn replay(name: &str, scenario: &str, edit: Edit, cut: usize) -> (i32, String) {
+    run(&["replay", scenario, "--session", &record(name, LEO, edit, cut)])
 }
 
 fn run(words: &[&str]) -> (i32, String) {
@@ -87,4 +92,25 @@ fn record_with_session_and_neither_are_usage_errors() {
         let words: Vec<_> = ["replay", LEO].into_iter().chain(extra.split_whitespace()).collect();
         assert_eq!(run(&words).0, 2, "{extra}");
     }
+}
+
+#[test]
+fn a_record_made_with_process_noise_replays_only_against_a_scenario_carrying_it()
+-> anyhow::Result<()> {
+    let noisy = format!("{}/noisy.toml", env!("CARGO_TARGET_TMPDIR"));
+    let text = fs::read_to_string(LEO)?;
+    fs::write(
+        &noisy,
+        text.replacen(
+            "propellant_mass_kg = 0.0",
+            "propellant_mass_kg = 0.0\nprocess_noise_m2_s3 = 1e-9",
+            1,
+        ),
+    )?;
+    let file = record("noise", &noisy, |_| (), 0);
+    let (code, out) = run(&["replay", &noisy, "--session", &file]);
+    assert!(code == 0 && out.ends_with(" 4 inputs, 1 refused\n"), "{out}");
+    let (code, out) = run(&["replay", LEO, "--session", &file]);
+    assert!(code == 1 && out.contains("noise.rec") && out.contains("another plan"), "{out}");
+    Ok(())
 }
