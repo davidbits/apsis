@@ -12,6 +12,7 @@
 //! element-wise arithmetic covers Phi: the steps, and every bit of t, y and h, are those of the run without.
 
 use crate::force::{ForceModel, Segment, difference};
+use crate::frame::FrameId;
 use crate::maneuver::{Axes, Thrust, rtn_columns};
 use crate::state::CartesianState;
 use crate::time::tt_rate;
@@ -427,7 +428,8 @@ impl<'a> Propagator<'a> {
         if !valid || integrator.max_steps == 0 {
             return Err(E::InvalidConfig);
         }
-        let tt_epoch = (segment.frame.centre == 399).then(|| segment.epoch.to_et_seconds());
+        let earth = segment.frame.centre == FrameId::EARTH_J2000.centre;
+        let tt_epoch = earth.then(|| segment.epoch.to_et_seconds());
         let rhs = Rhs { forces, segment, tt_epoch };
         let mut method = match at.phi {
             None => stepper::<Vector6<f64>>(integrator.method),
@@ -711,7 +713,6 @@ impl<'a> Propagator<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::FrameId;
     use approx::assert_relative_eq;
     use hifitime::Epoch;
 
