@@ -81,7 +81,7 @@ pub fn store(
     Ok(stored)
 }
 
-/// Loads the reply named by its full `sha256`, re-hashing the file first.
+/// Loads the reply named by its full lowercase `sha256` (64 hex digits; any other name is `Missing`), re-hashing the file first.
 pub fn load(dir: &Path, sha256_hex: &str) -> Result<Vec<sgp4::Elements>, CatalogueFileError> {
     let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
     let file = dir.join(format!("{sha256_hex}.json"));
