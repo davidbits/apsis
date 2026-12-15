@@ -261,6 +261,14 @@ fn spacecraft_keys_read_with_their_table_unit_and_not_another() {
 }
 
 #[test]
+fn bstar_reads_with_either_spelling_of_its_unit_or_none() {
+    // Table 4-3 prints the unit as 1/[Earth radii]; G-9 writes [1/ER]; 7.7.1.1 requires the table's to read.
+    for unit in ["", " [1/ER]", " [1/[Earth radii]]"] {
+        assert_eq!(ok(&edit(G7, "BSTAR", &format!("BSTAR = 0.0001{unit}"))), goes(), "{unit}");
+    }
+}
+
+#[test]
 fn hour_24_and_second_60_labels_are_refused_where_the_scale_has_no_leap_second() {
     // TAI, TT, GPS and TDB have no leap second, so both labels would be the next minute or day (as the OEM test).
     let labels = ["2020-064T24:00:00", "2020-064T23:59:60"];
@@ -320,6 +328,8 @@ fn write_states_version_3_utc_label_teme_earth_and_sgp4() {
     ] {
         assert_eq!(fields(&text, key), [want], "{key}");
     }
+    // Open: only BSTAR's unit is pinned of the written units; the number is the writer's shortest form.
+    assert!(fields(&text, "BSTAR")[0].ends_with(" [1/ER]"));
 }
 
 #[test]
