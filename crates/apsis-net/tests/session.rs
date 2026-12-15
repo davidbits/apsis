@@ -4,6 +4,7 @@ use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_io::{scenario::*, session::*};
 use apsis_net::session::{CAPACITY, Prediction, spawn};
+use apsis_sim::snapshot::SnapshotError;
 use apsis_sim::{branch::*, run::*, schedule::Event, snapshot::digest, twin::*, world::*};
 use hifitime::Unit;
 use nalgebra::Matrix6;
@@ -121,4 +122,10 @@ fn dropping_every_sender_ends_the_thread_ok() {
     let session = spawn(scenario(), File::create("/dev/null").expect("opens"));
     drop(session.inputs);
     assert!(matches!(session.thread.join(), Ok(Ok(()))));
+}
+
+#[test]
+fn a_record_that_cannot_be_written_ends_the_session_with_its_error() {
+    let session = spawn(scenario(), File::create("/dev/full").expect("opens"));
+    assert!(matches!(session.thread.join(), Ok(Err(SnapshotError::Io(_)))));
 }

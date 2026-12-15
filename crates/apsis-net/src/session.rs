@@ -66,21 +66,27 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
                 Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
             let mut running = Arc::<AtomicBool>::default();
             post(&mut running, twin.fork(), &forks);
-            while let Some((input, reply)) = taken.blocking_recv() {
-                let outcome = twin
-                    .apply(&input)
-                    .map(|()| digest(twin.plan(), &s.physics).expect("a plan serialises"));
-                let accepted = outcome.as_ref().ok().copied();
-                record.append(&input, accepted)?;
-                if let Some(reply) = reply {
-                    let _ = reply.send(outcome);
+            let ended = (|| {
+                while let Some((input, reply)) = taken.blocking_recv() {
+                    let outcome = twin
+                        .apply(&input)
+                        .map(|()| digest(twin.plan(), &s.physics).expect("a plan serialises"));
+                    let accepted = outcome.as_ref().ok().copied();
+                    record.append(&input, accepted)?;
+                    if let Some(reply) = reply {
+                        let _ = reply.send(outcome);
+                    }
+                    if let Some(plan) = accepted {
+                        estimate_out.send_replace(Arc::new((twin.plan().clone(), plan)));
+                        post(&mut running, twin.fork(), &forks);
+                    }
                 }
-                if let Some(plan) = accepted {
-                    estimate_out.send_replace(Arc::new((twin.plan().clone(), plan)));
-                    post(&mut running, twin.fork(), &forks);
-                }
+                Ok(())
+            })();
+            if ended.is_err() {
+                running.store(true, Relaxed);
             }
-            Ok(())
+            ended
         })
     });
     Session { inputs, estimate, prediction, thread }
