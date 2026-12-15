@@ -4,14 +4,16 @@
 //! triangle by rows. The gate admits lines in arrival order and counts gaps, repeats and late arrivals with RFC 4303's
 //! anti-replay window (section 3.4.3), one `u128` per source.
 
-use crate::ccsds::{CcsdsError, Line, meta, opm::lower};
+use crate::ccsds::{CcsdsError, Line, Meta, meta, opm::lower};
 use apsis_core::{
     estimate::{CovarianceError, EstimatedState, Provenance},
+    filter::{Measurement, Observation},
     state::CartesianState,
 };
 use apsis_sim::{twin::Input, world::SpacecraftId};
-use nalgebra::Matrix6;
-use serde::Deserialize;
+use hifitime::Epoch;
+use nalgebra::{Matrix6, Vector6};
+use serde::{Deserialize, de::Error as _};
 use std::collections::{BTreeMap, btree_map::Entry};
 
 #[derive(Deserialize)]
@@ -27,6 +29,7 @@ struct Wire {
 #[serde(rename_all = "lowercase")]
 enum WireInput {
     Estimate(WireEstimate),
+    Observe(WireObserve),
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +40,29 @@ struct WireEstimate {
     r_m: [f64; 3],
     v_m_s: [f64; 3],
     covariance: [f64; 21],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireObserve {
+    spacecraft: u32,
+    ref_frame: String,
+    center_name: String,
+    sigma_m: f64,
+    position: Option<WirePosition>,
+    range: Option<WireRange>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WirePosition {
+    r_m: [f64; 3],
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireRange {
+    station_r_m: [f64; 3],
+    station_v_m_s: [f64; 3],
+    range_m: f64,
 }
 
 /// One admitted line.
@@ -64,33 +90,72 @@ pub enum TelemetryError {
     /// The matrix is not a covariance.
     #[error(transparent)]
     Covariance(#[from] CovarianceError),
+    /// An observation's `sigma_m` is zero or negative.
+    #[error("sigma_m is not positive: {0}")]
+    Sigma(f64),
 }
 
-/// Parses one line: an estimate in SI, epoch in ET, given, as `read_opm` reads the same state.
-pub fn parse(line: &[u8], received: u64) -> Result<Record, TelemetryError> {
-    let Wire { source, sequence, time_system, epoch, input: WireInput::Estimate(e) } =
-        serde_json::from_slice(line)?;
-    let label = |key: &str, value| Line { n: 0, key: key.into(), value, unit: None };
-    let labels = [
-        label("TIME_SYSTEM", time_system),
-        label("CENTER_NAME", e.center_name),
-        label("REF_FRAME", e.ref_frame),
-    ];
-    let meta = meta(&labels)?;
+fn estimate(e: &WireEstimate, meta: &Meta, epoch: Epoch) -> Result<Input, TelemetryError> {
     let mut p = Matrix6::zeros();
     for ((i, j), x) in lower().zip(e.covariance) {
         p[(i, j)] = x;
         p[(j, i)] = x;
     }
     let state = CartesianState {
-        epoch: label("EPOCH", epoch).epoch(meta.scale)?,
+        epoch,
         frame: meta.frame,
         position: meta.rotate(e.r_m.into()),
         velocity: meta.rotate(e.v_m_s.into()),
     };
-    let estimate =
-        EstimatedState { state, covariance: meta.covariance(&p)?, provenance: Provenance::Given };
-    let input = Input::Estimate(SpacecraftId(e.spacecraft), estimate);
+    let covariance = meta.covariance(&p)?;
+    let estimate = EstimatedState { state, covariance, provenance: Provenance::Given };
+    Ok(Input::Estimate(SpacecraftId(e.spacecraft), estimate))
+}
+
+/// Parses one line: an estimate or an observation in SI, epoch in ET, as `read_opm` reads the same labels and vectors.
+pub fn parse(line: &[u8], received: u64) -> Result<Record, TelemetryError> {
+    let Wire { source, sequence, time_system, epoch, input } = serde_json::from_slice(line)?;
+    let (centre, frame) = match &input {
+        WireInput::Estimate(e) => (&e.center_name, &e.ref_frame),
+        WireInput::Observe(o) => (&o.center_name, &o.ref_frame),
+    };
+    let label = |key: &str, value: &String| Line {
+        n: 0,
+        key: key.into(),
+        value: value.clone(),
+        unit: None,
+    };
+    let meta = meta(&[
+        label("TIME_SYSTEM", &time_system),
+        label("CENTER_NAME", centre),
+        label("REF_FRAME", frame),
+    ])?;
+    let epoch = label("EPOCH", &epoch).epoch(meta.scale)?;
+    let input = match input {
+        WireInput::Estimate(e) => estimate(&e, &meta, epoch)?,
+        WireInput::Observe(o) => {
+            let sigma = o.sigma_m;
+            if sigma <= 0.0 {
+                return Err(TelemetryError::Sigma(sigma));
+            }
+            let measurement = match (o.position, o.range) {
+                (Some(p), None) => Measurement::Position { r: meta.rotate(p.r_m.into()), sigma },
+                (None, Some(r)) => {
+                    let (s, w) =
+                        (meta.rotate(r.station_r_m.into()), meta.rotate(r.station_v_m_s.into()));
+                    let station = Vector6::new(s.x, s.y, s.z, w.x, w.y, w.z);
+                    Measurement::Range { station, range: r.range_m, sigma }
+                }
+                _ => {
+                    return Err(
+                        serde_json::Error::custom("exactly one of position and range").into()
+                    );
+                }
+            };
+            let observation = Observation { epoch, frame: meta.frame, measurement };
+            Input::Observe(SpacecraftId(o.spacecraft), observation)
+        }
+    };
     Ok(Record { source, sequence, received, input })
 }
 
@@ -110,16 +175,16 @@ pub struct Counts {
     pub duplicate: u64,
     /// Lines [`WINDOW`] or more below their source's high mark.
     pub expired: u64,
-    /// Numbers skipped by a jump and not yet filled by a late line.
+    /// Numbers above a source's first and below its high mark, not delivered.
     pub missing: u64,
     /// Lines [`parse`] refused.
     pub invalid: u64,
 }
 
-/// Admits lines in arrival order, per source: the high mark and a bitmap of the seen (bit `k`: `high - k`).
+/// Admits lines in arrival order, per source: the high mark, the first number and a bitmap of the seen (bit `k`: `high - k`).
 #[derive(Default)]
 pub struct Gate {
-    windows: BTreeMap<String, (u64, u128)>,
+    windows: BTreeMap<String, (u64, u64, u128)>,
     /// What the gate has counted so far.
     pub counts: Counts,
 }
@@ -136,13 +201,13 @@ impl Gate {
         if let Some(n) = record.sequence {
             match self.windows.entry(record.source.clone()) {
                 Entry::Vacant(v) => {
-                    v.insert((n, 1));
+                    v.insert((n, n, 1));
                 }
                 Entry::Occupied(o) => {
-                    let (high, seen) = o.into_mut();
+                    let (high, first, seen) = o.into_mut();
                     if n > *high {
                         let jump = n - *high;
-                        c.missing = c.missing.saturating_add(jump - 1);
+                        c.missing += jump - 1;
                         *seen = if jump >= WINDOW { 1 } else { *seen << jump | 1 };
                         *high = n;
                     } else if *high - n >= WINDOW {
@@ -154,7 +219,8 @@ impl Gate {
                     } else {
                         *seen |= 1 << (*high - n);
                         c.late += 1;
-                        c.missing = c.missing.saturating_sub(1);
+                        // Below the first, `n` was never counted missing; so `missing` never underflows.
+                        c.missing -= u64::from(n > *first);
                     }
                 }
             }
