@@ -51,6 +51,11 @@ plan cancels the prediction. **ADRs**: 0044 ingestion (`tokio`, transports, fram
 reorder window, historical replay); 0045 filters (`Observation`, `Input::Observe`, EKF, UKF, process noise, late data);
 0046 gRPC, `apsis serve` (`tonic`, `prost`, schema, deadlines when full); 0047 catalogue download (after 0041, 0042).
 
+**Amendment (T-0240): the mailbox is a channel.** The twin posts `(Branch, Arc<AtomicBool>)` on a std `mpsc` channel
+and sets the flag of the fork posted before, for every accepted plan and before forking (a failed fork still cancels
+the older prediction): no lock, and a fork taken cannot miss its flag. The starting plan is forked too, so a session
+without inputs publishes a prediction. `inputs` and `estimate` are as ADR 0046 amends them.
+
 ## Why
 Rule 2, BRIEF section 18; ADR 0035 foresaw telemetry resuming on a new plan. ADR 0038: 256 forks of 6 h `leo-gravity`,
 4.33 s on one thread, 17 ms each: one predictor keeps every fork up to about 50 inputs a second. No prototype.
