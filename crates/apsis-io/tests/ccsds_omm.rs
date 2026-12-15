@@ -86,6 +86,7 @@ fn figures_are_read_to_the_bit_in_file_units() {
 
 #[test]
 fn epochs_are_read_in_the_time_system_of_the_file_and_creation_date_stays_utc() {
+    // CREATION_DATE is UTC whatever TIME_SYSTEM says (table 4-1), as `header` in src/ccsds.rs reads OPM and OEM.
     let scales = [("TAI", TimeScale::TAI), ("TT", TimeScale::TT), ("GPS", TimeScale::GPST)];
     for (name, scale) in scales.into_iter().chain([("TDB", TimeScale::ET)]) {
         let got = ok(&G7.replace("= UTC", &format!("= {name}")));
@@ -128,7 +129,7 @@ fn theory_frame_centre_and_time_system_the_adr_refuses_are_named() {
 #[test]
 fn skipped_keys_do_not_change_the_reading() {
     // ADR 0041 skips covariance, spacecraft and user-defined parameters, other TLE fields. Open: GM, MESSAGE_ID,
-    // CLASSIFICATION, REF_FRAME_EPOCH are the standard's but not listed: assumed skipped (G-7 to G-9 need GM, MESSAGE_ID).
+    // CLASSIFICATION, REF_FRAME_EPOCH are the standard's but not listed: assumed skipped (G-7 to G-9 carry GM, G-7 MESSAGE_ID).
     let skipped = [
         "MESSAGE_ID",
         "GM",
@@ -257,7 +258,7 @@ fn write_states_version_3_tai_label_teme_earth_and_sgp4() {
         ("REF_FRAME", "TEME"),
         ("CENTER_NAME", "EARTH"),
         ("MEAN_ELEMENT_THEORY", "SGP4"),
-        // UTC 10:34:41.4264 is TAI 10:35:18.4264 in 2020 (TAI - UTC = 37 s).
+        // UTC 10:34:41.4264 is TAI 10:35:18.4264 in 2020 (TAI - UTC = 37 s); no `Z`, as `tai_label` writes OPM and OEM.
         ("EPOCH", "2020-03-04T10:35:18.426400000"),
     ] {
         assert_eq!(fields(&text, key), [want], "{key}");
