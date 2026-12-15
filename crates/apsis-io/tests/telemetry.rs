@@ -6,10 +6,12 @@
 use apsis_core::estimate::Provenance;
 use apsis_io::{
     ccsds::read_opm,
-    telemetry::{TelemetryError, parse},
+    telemetry::{Counts, Gate, Record, TelemetryError, WINDOW, parse},
 };
 use apsis_sim::{twin::Input, world::SpacecraftId};
+use proptest::prelude::*;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const EPOCH: &str = "2022-12-18T14:28:15.1172";
 // Multiples of 1/8 km and 1/8 km/s: exact in binary, so the OPM's km (x 1e3) and the line's m are the same bits.
@@ -106,6 +108,10 @@ fn a_gcrf_line_gives_the_si_numbers_the_lower_triangle_by_rows_and_its_labels() 
     let p = est.covariance.matrix();
     let lower: Vec<f64> = (0..6).flat_map(|i| (0..=i).map(move |j| p[(i, j)])).collect();
     assert_eq!(lower, cov_si());
+}
+
+#[test]
+fn a_line_without_a_sequence_gives_none() {
     assert_eq!(parse(&edited(|v| remove(v, "/sequence")), 0).expect("a valid line").sequence, None);
 }
 
@@ -185,5 +191,188 @@ fn a_covariance_that_is_not_positive_definite_is_refused_as_covariance() {
     for diagonal in [json!(-8e6), json!(0.0)] {
         let line = edited(|v| v["input"]["estimate"]["covariance"][0] = diagonal.clone());
         assert_eq!(refusal(&line), "Covariance", "{diagonal}");
+    }
+}
+
+// OPEN (ADR 0044): no length rule in `parse` (the transport cuts at 64 KiB) and no word on a trailing `\n`: untested.
+
+/// A valid line of source `name` with `sequence`; `indefinite` makes its covariance not positive definite.
+fn line(name: &str, sequence: Option<u64>, indefinite: bool) -> Vec<u8> {
+    let mut v = base();
+    v["source"] = json!(name);
+    match sequence {
+        Some(s) => v["sequence"] = json!(s),
+        None => remove(&mut v, "/sequence"),
+    }
+    if indefinite {
+        v["input"]["estimate"]["covariance"][0] = json!(-8e6);
+    }
+    bytes(&v)
+}
+/// Runs a script of tokens `<source><sequence>=<outcome><missing>` through one gate. Source: an upper-case letter,
+/// or the lower-case letter of a line of that source with an indefinite covariance, or "!" for a line that is not
+/// JSON. Sequence: a number, `M-<n>` for `u64::MAX - n`, `-` for none. Outcome: d delivered, l late, u duplicate,
+/// e expired, i invalid. Missing: the gate's `missing` after the line.
+fn run(rule: &str, script: &str) {
+    let (mut gate, mut want) = (Gate::default(), Counts::default());
+    for (n, token) in script.split_whitespace().enumerate() {
+        let (left, right) = token.split_once('=').expect("a token");
+        let sequence = match &left[1..] {
+            "-" | "" => None,
+            m if m.starts_with("M-") => Some(u64::MAX - m[2..].parse::<u64>().expect("a number")),
+            s => Some(s.parse().expect("a number")),
+        };
+        let source = left[..1].to_uppercase();
+        let indefinite = left.starts_with(|c: char| c.is_lowercase());
+        let text = if left.starts_with('!') {
+            b"not json".to_vec()
+        } else {
+            line(&source, sequence, indefinite)
+        };
+        let got = gate.admit(&text);
+        want.lines += 1;
+        want.missing = right[1..].parse().expect("a number");
+        match &right[..1] {
+            "d" | "l" => want.delivered += 1,
+            "u" => want.duplicate += 1,
+            "e" => want.expired += 1,
+            "i" => want.invalid += 1,
+            other => panic!("outcome {other}"),
+        }
+        want.late += u64::from(right.starts_with('l'));
+        assert_eq!(got.is_some(), right.starts_with(['d', 'l']), "{rule}: {n} {token}");
+        assert_eq!(gate.counts, want, "{rule}: {n} {token}");
+        assert!(got.is_none_or(|r| r.sequence == sequence), "{rule}: {n} {token}");
+    }
+}
+
+/// (derivation from the ADR's rule, script).
+const SCRIPTS: [(&str, &str); 17] = [
+    ("in order: no number skipped, missing 0", "A1=d0 A2=d0 A3=d0"),
+    ("4 - 1 - 1 = 2 skipped (2, 3)", "A1=d0 A4=d2"),
+    (
+        "high 4: 3 and 2 are 1 and 2 below, unseen: late, missing 2 -> 1 -> 0",
+        "A1=d0 A4=d2 A3=l1 A2=l0",
+    ),
+    (
+        "repeats of 1, 2 and the late 4 are seen; 5 skips 3, 4 (2); 4 is late (1), then seen",
+        "A1=d0 A2=d0 A1=u0 A2=u0 A5=d2 A4=l1 A4=u1",
+    ),
+    (
+        "200 skips 2..199 = 198; 200 - 1 = 199 >= 128 -> expired though seen",
+        "A1=d0 A200=d198 A1=e198 A200=u198",
+    ),
+    (
+        "1128 skips 1001..1127 = 127; 1128 - 1001 = 127 < 128 -> late (126); 1128 - 1000 = 128 -> expired",
+        "A1000=d0 A1128=d127 A1001=l126 A1000=e126",
+    ),
+    (
+        "1127 skips 1001..1126 = 126; 1127 - 1000 = 127 < 128, seen -> duplicate; 1001 unseen -> late (125)",
+        "A1000=d0 A1127=d126 A1000=u126 A1001=l125",
+    ),
+    (
+        "move of 127 keeps what was seen (A), move of 128 forgets it (B): A 1127 - 1000 = 127 -> duplicate, \
+         B 1128 - 1000 = 128 -> expired; 1001 is unseen and inside on both -> late. \
+         Missing: A 126, B 127 more = 253, then -1 per late",
+        "A1000=d0 A1127=d126 B1000=d126 B1128=d253 A1000=u253 B1000=e253 A1001=l252 B1001=l251",
+    ),
+    (
+        "400 skips 102..399 = 298; 400 - 101 = 299 >= 128 -> expired; 400 - 399 = 1, skipped -> late (297)",
+        "A100=d0 A101=d0 A400=d298 A101=e298 A399=l297 A400=u297",
+    ),
+    (
+        "A's high 300 expires A's 100 (200 below); B has its own window: 100 delivered, then seen",
+        "A1=d0 A300=d298 B100=d298 A100=e298 B100=u298 B101=d298",
+    ),
+    (
+        "no sequence: delivered unchecked, moves no window; 3 skips 2 (1)",
+        "A1=d0 A-=d0 A-=d0 B-=d0 A3=d1",
+    ),
+    (
+        "an invalid line (A 50, B 9) is counted, not delivered, moves no window: 6 is 1 above 5, 9 is new for B",
+        "A5=d0 !=i0 a50=i0 A6=d0 b9=i0 B9=d0",
+    ),
+    ("sequence 0 is a number: delivered, seen, then 1 above", "A0=d0 A0=u0 A1=d0"),
+    (
+        "MAX first, nothing above: MAX - 1 is 1 below, unseen -> late; MAX seen; 0 is MAX below >= 128 -> expired, no wrap",
+        "AM-0=d0 AM-1=l0 AM-0=u0 A0=e0",
+    ),
+    (
+        "MAX - 2 first; MAX skips MAX - 1 (1); MAX - 1 late (0); MAX seen; 0 expired",
+        "AM-2=d0 AM-0=d1 AM-1=l0 AM-0=u0 A0=e0",
+    ),
+    (
+        "0 first, then MAX skips 1..MAX-1 = MAX - 1 = 18446744073709551614 (far over the window)",
+        "A0=d0 AM-0=d18446744073709551614",
+    ),
+    // OPEN: a first number has nothing before it to be missing; assumed `late`, missing stays 0.
+    ("100 first; 90 is 10 below, unseen -> late; missing 0 - 1 stays 0", "A100=d0 A90=l0"),
+];
+
+#[test]
+fn window_scripts_count_as_the_adr_rule_says() {
+    assert_eq!(WINDOW, 128);
+    for (rule, script) in SCRIPTS {
+        run(rule, script);
+    }
+}
+
+// OPEN (ADR 0044): `received` is "the line's index among its gate's lines". Assumed 0-based, counting every line
+// the gate saw, invalid and dropped ones included.
+#[test]
+fn received_is_the_index_among_all_the_lines_of_the_gate() {
+    let mut gate = Gate::default();
+    let lines = [Some(1), None, Some(2), Some(2), Some(5)]
+        .map(|n| n.map_or(b"x".to_vec(), |n| line("A", Some(n), false)));
+    let got: Vec<_> = lines.iter().map(|l| gate.admit(l).map(|r| r.received)).collect();
+    assert_eq!(got, [Some(0), None, Some(2), None, Some(4)]);
+}
+
+/// A line of three sources: kind 0..=5 sequenced, 6 without sequence, 7 not JSON, 8 invalid covariance, 9 missing field.
+fn scripted(source: usize, kind: u8, sequence: u64) -> Vec<u8> {
+    let source = ["A", "B", "C"][source];
+    match kind {
+        0..=5 => line(source, Some(sequence), false),
+        6 => line(source, None, false),
+        7 => b"{\"source\":".to_vec(),
+        8 => line(source, Some(sequence), true),
+        _ => edited(|v| remove(v, "/input/estimate/r_m")),
+    }
+}
+fn script() -> impl Strategy<Value = Vec<(usize, u8, u64)>> {
+    prop::collection::vec((0..3_usize, 0..10_u8, 0..400_u64), 0..200)
+}
+
+proptest! {
+    #[test]
+    fn every_line_is_counted_once_and_no_number_is_delivered_twice(steps in script()) {
+        let mut gate = Gate::default();
+        let (mut delivered, mut invalid, mut lines) = (0, 0, 0);
+        let mut seen = BTreeSet::new();
+        for (source, kind, sequence) in steps {
+            let got = gate.admit(&scripted(source, kind, sequence));
+            lines += 1;
+            invalid += u64::from(kind >= 7);
+            delivered += u64::from(got.is_some());
+            prop_assert!(kind != 6 || got.is_some());
+            if let Some(Record { source, sequence: Some(s), .. }) = got {
+                prop_assert!(seen.insert((source, s)), "delivered twice");
+            }
+            let c = gate.counts;
+            prop_assert_eq!((c.lines, c.delivered, c.invalid), (lines, delivered, invalid));
+            prop_assert_eq!(c.lines, c.delivered + c.duplicate + c.expired + c.invalid);
+            // Each source skips fewer numbers than its mark (< 400); an underflow wraps to about 1.8e19.
+            prop_assert!(c.missing <= 3 * 400 && c.late <= c.delivered, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn the_same_lines_through_two_gates_give_equal_records_and_counts(steps in script()) {
+        let (mut a, mut b) = (Gate::default(), Gate::default());
+        for (source, kind, sequence) in steps {
+            let text = scripted(source, kind, sequence);
+            prop_assert_eq!(a.admit(&text), b.admit(&text));
+            prop_assert_eq!(a.counts, b.counts);
+        }
     }
 }
