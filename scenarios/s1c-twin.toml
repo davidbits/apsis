@@ -1,0 +1,30 @@
+# Sentinel-1C twin on its own orbit products, ADR 0048 (the Phase 5 milestone). Contains modified Copernicus Sentinel data 2026
+# (https://sentinels.copernicus.eu/documents/247904/690755/Sentinel_Data_Legal_Notice). The observations are
+# apps/apsis-cli/tests/data/s1c/observations.jsonl; the truth, truth.csv beside it, is never read by the scenario.
+schema = 2
+epoch_utc = "2026-06-27T03:27:16.972569Z"   # the first RESORB fix, UTC, as the generator s1c.py prints it
+duration_s = 86400.0                        # the prediction span, ADR 0048
+output_step_s = 600.0
+frame_orientation = 1                       # NAIF id, J2000 (GCRF to the data's precision)
+central_body = { naif_id = 399 }
+# Point mass, EGM2008 40 x 40 (20 x 20 refuses fixes, ADR 0048), Sun, Moon, NRLMSISE-00, radiation. Process noise absorbs
+# what this cannonball misses: box-wing, HWM14, tides, relativity, albedo (CPOD handbook GMV-CPOD3-PH-0001 v1.15, 3.2).
+forces = ["point_mass", { gravity_field = { degree = 40 } }, { third_body = 10 }, { third_body = 301 },
+  { drag = { model = "nrlmsise00" } }, "solar_radiation"]
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1_000_000 }
+
+[[spacecraft]]
+name = "s1c"
+dry_mass_kg = 2300.0                        # ESA, "around 2.3 tonnes", Sentinel-1C launch page
+propellant_mass_kg = 0.0
+drag_coefficient = 2.2                      # CPOD estimates one per arc and publishes none
+drag_area_m2 = 6.35                         # orbit-averaged frontal area, GMV-GMESPOD-TN-0025 v1.4 table 5-1
+radiation_coefficient = 1.2                 # 1 + rho_s + 2/3 rho_d of table 5-3, area-weighted
+radiation_area_m2 = 41.25                   # solar array 34.456 + side 6.79
+# The first fix, ITRF2020 to GCRF by Orekit 13.1.9, as s1c.py prints it.
+initial_state.cartesian = { position_m = [-7049553.774900, -618932.423713, -22194.755617], velocity_m_s = [-107.592058206, 1060.784119372, 7430.759178651] }
+# P0: 1 m and 1 mm/s per axis, above the 1.4 cm the first fix is off (ADR 0048).
+covariance = [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+  [0.0, 0.0, 0.0, 1e-6, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 1e-6, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 1e-6]]
+process_noise_m2_s3 = 1e-10                 # q, ADR 0048: 0.1 m fixes leave no room below it
