@@ -1,0 +1,26 @@
+title = "CCSDS OEM reader and writer"
+agent = "implementer"
+tests = "T-0228"
+owns = ["crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/oem.rs"]
+max_lines = 170
+goal = """
+Implement `apsis_io::ccsds::{Oem, OemSegment, read_oem, write_oem}` as ADR 0041 decides (read all
+of `docs/adr/0041-*.md`) with the API of the stub `tasks/T-0229.stub/crates/apsis-io/src/`
+(`ccsds/oem.rs`; `ccsds.rs` gains `mod oem;` and the `pub use` line). Read `src/ccsds.rs` and
+`src/ccsds/opm.rs` first and reuse the KVN layer (`lines`, `need`, `numbers`, `label`, `meta`,
+`header`, `kv`, `meta_lines`, `tai_label`, `Meta::rotate`); extend it where the OEM needs it (data
+lines without a key, `META_START`/`META_STOP`, `COVARIANCE_START`/`COVARIANCE_STOP`), without
+changing what the OPM tests pin. Your branch is stacked on `task/T-0228`, whose
+`tests/ccsds_oem.rs` you must pass and may not edit: a test you think is wrong goes in your report.
+
+Fixed: the frame bias is applied transposed on read (B takes GCRS to mean J2000), as the OPM does;
+numbers enter SI by moving the exponent; epochs are written as TAI labels. In `label`, for TAI, TT,
+GPS and TDB an hour 24 or a second 60 is `Kvn` (the tests say so); UTC keeps `parse_utc`'s rules.
+Document every public item; no `#[allow]`, no `#[rustfmt::skip]`, no `Result` alias. If the limit
+binds, report it: do not trade clarity or checks for lines.
+"""
+accept = [
+  "every test of crates/apsis-io/tests/ccsds_oem.rs and ccsds_opm.rs passes",
+  "cargo xtask mutants reports no missed mutant in the changed lines, or each miss is explained",
+  "cargo xtask verify passes on task/T-0229",
+]

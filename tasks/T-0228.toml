@@ -1,0 +1,51 @@
+title = "Reference tests for the CCSDS OEM reader and writer"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/ccsds_oem.rs", "crates/apsis-io/tests/data/ccsds/oem_*"]
+max_lines = 260
+goal = """
+Write the reference tests of `apsis_io::ccsds::{read_oem, write_oem}` before the model exists (ADR
+0041: read all of `docs/adr/0041-*.md`). The exact API is the stub
+`tasks/T-0229.stub/crates/apsis-io/src/ccsds/oem.rs` (and `ccsds.rs`, the merged OPM layer plus the
+OEM exports); your tests are linted against it and cannot run until T-0229. Read
+`crates/apsis-io/tests/ccsds_opm.rs` first: it is the pattern (helpers, one behaviour per test,
+fixtures cited by figure), and `crates/apsis-io/tests/data/ccsds/opm_g*.kvn`.
+
+Fixtures: the OEM figures of annex G of CCSDS 502.0-B-3 (https://public.ccsds.org/Pubs/502x0b3e1.pdf,
+SHA-256 in the ADR; G-7 to G-9 per the ADR: check the figure numbers against the PDF and say which
+figure is which), committed verbatim but indentation as `tests/data/ccsds/oem_g<n>.kvn`, the figure
+cited in a `COMMENT`. The user decided: commit them (the PDF states no licence; revisit if one
+turns up).
+
+Tests:
+1. Each figure is read: segment count, state count per segment, first and last state of each
+   segment by literals in SI (km to m by moving the exponent: `-063.042` km is `-063.042e3` m, to
+   the bit), epochs in the file's `TIME_SYSTEM`, the frame and centre; a figure the ADR refuses
+   (frame, time system) is refused with the ADR's variant. Accelerations are skipped, `USEABLE_*`
+   and `INTERPOLATION*` are skipped.
+2. Covariances: epoch, the 21 values in SI (km^2 by 6), order of the lower triangle; `COV_REF_FRAME`
+   absent or equal to `REF_FRAME`, else `CovarianceFrame`.
+3. EME2000: the frame bias direction is fixed (merged with T-0216): B = R1(-eta0) R2(xi0) R3(dalpha0)
+   takes GCRS to mean J2000, so a read EME2000 state is x_GCRF = B^T x and P_GCRF = blockdiag(B^T,
+   B^T) P blockdiag(B, B). Pin one OEM state against the Orekit 13.1.9 literal already in
+   `ccsds_opm.rs` (`g2_position_in_eme2000_matches_orekit`) by building an OEM line from the same
+   numbers, within 1e-3 m.
+4. `write_oem` then `read_oem` returns an equal `Oem` (a `proptest` over finite states and epochs,
+   two segments, one with covariances); the writer is repeatable, writes TAI labels, version 3.0,
+   GCRF for centre 399, else ICRF, else `Unwritable`; non-finite is `NonFinite`.
+5. Refusals by variant with the line where the variant carries one: XML, version, an unknown key,
+   a data line with 5 or 7 numbers before any accelerations rule applies (say what the standard
+   allows: 6 or 9), a state epoch outside its segment's `START_TIME..=STOP_TIME`, epochs not
+   increasing within a segment (say what the standard requires), a missing mandatory key by name,
+   UTC second 60 that is not a leap second.
+6. Follow-up from the OPM validation, shared code in `ccsds.rs` `label`: for TAI, TT, GPS and TDB
+   an epoch label with hour 24, or with second 60, is `Kvn` with the line (those scales have no
+   leap second; today it is read as the next minute or day). For UTC, hour 24 is `Kvn` too.
+A rotation names its direction and carries a literal from an independent tool. State every place
+the ADR leaves a behaviour open; do not choose silently.
+"""
+accept = [
+  "each OEM figure of annex G is a fixture and is read or refused by the ADR's variant",
+  "the six groups above are tests, one behaviour each, tolerances justified in comments",
+  "cargo xtask verify passes on task/T-0228 against the stub",
+  "the report lists what the ADR and the standard leave open",
+]
