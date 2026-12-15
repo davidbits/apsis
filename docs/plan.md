@@ -659,17 +659,25 @@ extended-precision reference on the pinned DE440 kernel.
 - Tooling: `cargo xtask merge` now commits only the contracts it closes (`d636d91`): a contract
   amendment the lead staged while T-0230's merge ran went into its "close" commit (`dd43bda` holds
   the T-0228/T-0229 decisions). Do not stage on `main` while a merge runs.
-- CCSDS OEM pair T-0228 (tests, tip 201e2c2) + T-0229 (model, in its third round): validator
-  INVALID twice, both silent acceptances: lines outside their section dropped (after
-  `COVARIANCE_STOP`, in the header, inside a metadata block), then a trailing `[unit]` on a data
-  line or covariance row ignored (a `[m**2]` row read 1e6 too large). Rules now in the contracts:
-  every line accounted for; a unit on a keyless line and a repeated key (not `COMMENT`) are `Kvn`.
-  The OEM figures are G-11 to G-13 (ADR 0041's "G-7 to G-9" are OMMs). Hour 24 is `Kvn` in every
-  scale (closes OPM follow-up (1)). **Follow-up not done:** the OPM reader takes the first of a
-  repeated key silently (its maneuver blocks repeat keys, so the rule needs care). Lessons: an OEM
-  test file needs about 490 lines, not 260 (five limit raises); a raised limit reaches a stacked
-  model only when the test branch is rebased first, never by the model worker rebasing onto main;
-  a permissive decision ("may overlap", "read as given") needs a test as much as a refusal does.
+- T-0228 + T-0229 (merged): **CCSDS OEM reader and writer** (`Oem`, `OemSegment`, `read_oem`,
+  `write_oem`; 228 Rust lines of model, 29 tests, fixtures G-11 to G-13; ADR 0041's "G-7 to G-9"
+  are OMMs). Validator INVALID twice, VALID on the third pass; both faults were silent acceptances:
+  lines outside their section dropped, then a trailing `[unit]` on a data line ignored (a `[m**2]`
+  row read 1e6 too large). Rules: every line accounted for; a unit on a keyless line and a repeated
+  key (not `COMMENT`) are `Kvn`; hour 24 is `Kvn` in every scale (closes OPM follow-up (1)); the
+  header lines are written once by `header_lines`, the covariance rotation is `Meta::covariance`.
+  **Follow-ups not done:** (a) `CLASSIFICATION` (header) and `REF_FRAME_EPOCH` (metadata) are
+  valid optional keys the OPM and OEM readers refuse as `Kvn`; (b) the OPM reader takes the first
+  of a repeated key silently; (c) segments may differ in `TIME_SYSTEM`, which 502.0-B-3 5.2.4.5
+  forbids (lenient, epochs still right); (d) `MAN_DURATION` bit-exact only to about 104 days.
+  Lessons: an OEM test file needs about 490 lines, not 260 (five limit raises); a raised limit
+  reaches a stacked model only when the test branch is rebased first; a permissive decision needs
+  a test as much as a refusal; a reader that gains a lenient path (keyless lines) needs a test
+  for every place that path must stay closed.
+- T-0234 (merged): Orekit `TLEPropagator` cross-check, `apsis-core/tests/orekit_sgp4.rs` (the test
+  needs the `sgp4` crate, so it cannot live in `apsis-io`): TEME within 5.1e-6 m and 2.9e-9 m/s
+  (bounds 1e-2, 1e-5), J2000 against GCRF 1.12e-7 |r| (bound 5e-7). Not perturbation-checked.
+- T-0233 (running): Orekit `KalmanEstimator` cross-check, ADR 0045 task 6, the last of that ADR.
 - T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
   code on `nalgebra` static matrices (`apsis_core::filter`): a position fix and a two-way station
   range **with light time** (geometric range is up to 45.4 m off); Joseph update, stored
