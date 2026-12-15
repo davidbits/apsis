@@ -20,6 +20,9 @@ apsis-net = { path = "../../crates/apsis-net" }
 apsis-sim = { path = "../../crates/apsis-sim" }
 clap.workspace = true
 hifitime.workspace = true
+tokio = { workspace = true, features = ["macros", "signal"] }
+tonic.workspace = true
 
 [dev-dependencies]
 nalgebra.workspace = true
+tonic = { workspace = true, features = ["channel"] }

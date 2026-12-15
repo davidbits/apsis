@@ -7,6 +7,8 @@
 //! assert!(out.starts_with(b"ok "));
 //! # Ok::<(), anyhow::Error>(())
 //! ```
+mod serve;
+
 use anyhow::{Context, bail};
 use apsis_core::{catalogue::Sgp4, frame::FrameId, state::CartesianState, time};
 use apsis_io::catalogue;
@@ -87,6 +89,22 @@ enum Command {
         /// Snapshot to resume from; the samples before it are taken from the record.
         #[arg(long, conflicts_with = "session")]
         from: Option<PathBuf>,
+    },
+    /// Serve the scenario's twin over gRPC (ADR 0046), recording its session; print `listening <addr>`, stop on SIGINT or SIGTERM.
+    Serve {
+        scenario: PathBuf,
+        /// The session record (ADR 0040), created: an existing file is an error.
+        #[arg(long)]
+        record: PathBuf,
+        /// Address to listen on.
+        #[arg(long, default_value = "127.0.0.1:50051")]
+        listen: std::net::SocketAddr,
+        /// A telemetry source (ADR 0044), `tcp:<host:port>` or `file:<path>`; repeatable.
+        #[arg(long, value_parser = serve::telemetry)]
+        telemetry: Vec<String>,
+        /// Seconds a source may be silent before its connection is dropped.
+        #[arg(long = "stale-s", default_value = "10", value_parser = serve::stale)]
+        stale: std::time::Duration,
     },
     /// Download and read `CelesTrak` GP catalogue replies (ADR 0047).
     #[command(subcommand)]
@@ -190,6 +208,9 @@ pub fn execute(
             replay_session(&scenario, &file, stdout)?;
         }
         Command::Replay { .. } => unreachable!("clap requires --record or --session"),
+        Command::Serve { scenario, record, listen, telemetry, stale } => {
+            serve::serve(&scenario, &record, listen, &telemetry, stale, stdout)?;
+        }
         Command::Catalogue(CatalogueCommand::Fetch { select, base }) => {
             let query = match select {
                 Select { catnr: Some(n), .. } => Query::Catnr(n),
