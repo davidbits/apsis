@@ -31,6 +31,7 @@ sgp4 = "=2.4.0"
 sha2 = "=0.10.9"
 thiserror = "=2.0.21"
 toml = "=1.2.3"
+tokio = { version = "=1.54.2", default-features = false, features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
