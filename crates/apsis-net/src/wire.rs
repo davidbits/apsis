@@ -244,3 +244,33 @@ pub(crate) fn source(name: &str, h: Health) -> proto::Source {
         invalid: h.counts.invalid,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crossing_keeps_its_ids_direction_state_and_partner() {
+        let state = CartesianState {
+            epoch: epoch(5),
+            frame: FrameId::EARTH_J2000,
+            position: [1.0, 2.0, 3.0].into(),
+            velocity: [4.0, 5.0, 6.0].into(),
+        };
+        let event = StateEvent {
+            spacecraft: SpacecraftId(2),
+            detector: 7,
+            rising: true,
+            state,
+            other: Some(SpacecraftId(3)),
+        };
+        let want = proto::Crossing {
+            spacecraft: 2,
+            detector: 7,
+            rising: true,
+            state: Some(super::state(&state).unwrap()),
+            other: Some(3),
+        };
+        assert_eq!(crossing(&event), Ok(want));
+    }
+}
