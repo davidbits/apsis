@@ -1,0 +1,42 @@
+title = "Orekit as the second reader of Apsis-written CCSDS messages"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/orekit_ccsds.rs", "crates/apsis-io/tests/data/orekit_ccsds*", "crates/apsis-io/tests/data/orekit_ccsds/*"]
+max_lines = 200
+goal = """
+ADR 0041's interoperability check (read all of `docs/adr/0041-*.md`, with its amendment: the OMM
+is written in UTC): Orekit 13.1.9 reads what Apsis writes, and Apsis reads what Orekit writes.
+The readers and writers are merged: read `crates/apsis-io/src/ccsds.rs`, `ccsds/opm.rs`,
+`ccsds/oem.rs`, `ccsds/omm.rs` (the public API only matters) and their tests `tests/ccsds_*.rs`
+(how messages are built and written), `tests/orekit_range.rs` with `tests/data/orekit_range.py`
+(the generator pattern: header, `repr` floats, byte-identical reruns), and the
+`numerics-validation` skill. Orekit venv: `/home/davidyoung/claude-scratch/apsis-T-0156/venv`;
+orekit-data: `/home/davidyoung/claude-scratch/apsis-T-0109/dl/orekit-data-main` (on the command
+line only, never in a committed file).
+
+Fixtures under `tests/data/orekit_ccsds/`:
+- `apsis.opm`, `apsis.oem`, `apsis.omm`: written by `write_opm`, `write_oem`, `write_omm` from
+  values stated in the test (an OPM in GCRF with a covariance and one maneuver; an OEM of two
+  segments, GCRF, at least four states each, one with a covariance; an OMM of Vallado's 00005
+  elements). A test asserts each writer reproduces its committed file byte for byte, so the files
+  stay Apsis-written; to create them, run that test once with an environment variable that makes
+  it write (say which, in the file's header comment), then commit the files.
+- `orekit.oem`: written by Orekit in EME2000 from stated GCRF states (Orekit's own writer, KVN).
+Generator `tests/data/orekit_ccsds.py`, output `tests/data/orekit_ccsds.csv`: Orekit's parsers
+(`ParserBuilder`: OPM, OEM, OMM) read the three Apsis files and print every epoch (as a TAI
+label, ns), every state, covariance entry, maneuver field and mean element Orekit holds, SI
+where Orekit converts, one value per row with a stable key; and for `orekit.oem`, the GCRF states
+it was written from. If an Orekit parser refuses an Apsis-written file, that is a finding: stop,
+report the file, the line and Orekit's message verbatim, and do not edit the file by hand.
+
+Tests, one behaviour each: Orekit's values of each Apsis file equal what Apsis wrote: epochs to
+the ns, numbers within 1 ulp (the ADR: Orekit scales after parsing; state the largest difference
+seen per message, and tighten to 0 where it is 0); Apsis's `read_oem` of `orekit.oem` gives the
+GCRF states of the CSV within 1e-7 m and 1e-10 m/s (the ADR's bound for the frame bias B; state
+the largest difference); the three byte-for-byte writer checks. State what Orekit ignores or
+defaults that Apsis writes (and the reverse), without loosening a bound to hide it.
+"""
+accept = [
+  "the generator reruns to a byte-identical CSV and no host path is in a committed file",
+  "Orekit reads all three Apsis-written files, or the report gives Orekit's refusal verbatim",
+  "the listed tests exist with the largest differences stated; cargo xtask verify passes on task/T-0250",
+]
