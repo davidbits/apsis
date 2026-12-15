@@ -80,7 +80,10 @@ fn gate_edge(
         let mid = lo + (hi - lo) / 2;
         if f(f64::from_bits(mid)).is_ok() { lo = mid } else { hi = mid }
     }
-    let Err(UpdateError::Outlier { nis }) = f(f64::from_bits(hi)) else { panic!("not refused") };
+    let nis = match f(f64::from_bits(hi)) {
+        Err(UpdateError::Outlier { nis }) => nis,
+        other => panic!("expected an outlier, got {other:?}"),
+    };
     (f(f64::from_bits(lo)).expect("taken").nis, nis)
 }
 
@@ -99,7 +102,8 @@ fn fix_gate_is_14_156_to_the_ulp() {
 fn range_gate_is_9_to_the_ulp_as_far_as_a_scalar_innovation_reaches() {
     // P = 1e-20 I makes S = 4 + 1.5e-20 = 4 exactly, so nis = (nu / 2)^2 with nu = fl(z - h) the double that
     // `update` forms; z = h - t with h = 7.3 m, z under 4 m, so nu reaches every double near 6 (nu = 6 gives 9 exactly).
-    // Doubles of nu near 6 give nis 9 - 1 ulp, 9, 9 + 2 ulp: 9 + 1 ulp is unreachable (checked over nu and S).
+    // Doubles of nu near 6 give nis 9 - 1 ulp, 9, 9 + 2 ulp. 9 + 1 ulp is unreachable: nu / sqrt(S) is a double near 3,
+    // squares of those step 1.5 ulp, and no sigma (S moved by single ulps, scales 0.1 to 10) lands on it.
     // The last taken is exactly 9, the first refused is at most 2 ulp above; a gate of 9 - 1 ulp or 9 + 2 ulp moves it.
     let p = Matrix6::identity() * 1e-20;
     let station = Vector6::new(7.0e6, 0.0, 0.0, 0.0, 500.0, 0.0);
@@ -143,38 +147,52 @@ fn posterior_covariance_is_symmetric_in_its_bits_for_strongly_correlated_prior()
     assert!(q.iter().zip(q.transpose().iter()).all(|(a, b)| a.to_bits() == b.to_bits()));
 }
 
+/// Sigma zero or negative and an asymmetric `p` are preconditions of `update` (ADR 0045): untested.
 #[test]
-fn update_refuses_a_prior_that_is_not_positive_definite() {
-    // ADR: the posterior is stored through `Covariance::new`; a negative velocity variance survives a position fix.
-    let p = Matrix6::from_diagonal(&Vector6::new(1e6, 1e6, 1e6, 1e6, 1e6, -1.0));
-    let r = update(&state(&get("fix.x")), &p, &fix([3.0e6, 2.5e6, -3.2e6], 10.0));
-    assert_eq!(r.err(), Some(UpdateError::Covariance(CovarianceError::NotPositiveDefinite)));
+fn update_refuses_a_prior_that_is_not_positive_definite_where_measured_or_after() {
+    // A negative position variance fails the Cholesky of S; a negative velocity variance survives a position fix to
+    // the posterior, which `Covariance::new` refuses.
+    let refused = Some(UpdateError::Covariance(CovarianceError::NotPositiveDefinite));
+    for diagonal in [[-1e6, 1e6, 1e6, 1e6, 1e6, 1e6], [1e6, 1e6, 1e6, 1e6, 1e6, -1.0]] {
+        let p = Matrix6::from_diagonal(&Vector6::from_column_slice(&diagonal));
+        let r = update(&state(&get("fix.x")), &p, &fix([3.0e6, 2.5e6, -3.2e6], 10.0));
+        assert_eq!(r.err(), refused, "{diagonal:?}");
+    }
 }
 
 #[test]
-fn update_refuses_a_sigma_that_is_not_finite() {
-    // Which variant (Outlier with NaN, or Covariance(NotSymmetric) for the NaN posterior) the ADR leaves open.
+fn update_refuses_a_sigma_that_is_not_finite_as_not_positive_definite() {
     let p = Matrix6::identity() * 1e6;
     for sigma in [f64::NAN, f64::INFINITY] {
-        assert!(
-            update(&state(&get("fix.x")), &p, &fix([3.0e6, 2.5e6, -3.2e6], sigma)).is_err(),
-            "{sigma}"
-        );
+        let r = update(&state(&get("fix.x")), &p, &fix([3.0e6, 2.5e6, -3.2e6], sigma));
+        let refused = Some(UpdateError::Covariance(CovarianceError::NotPositiveDefinite));
+        assert_eq!(r.err(), refused, "{sigma}");
     }
 }
 
 #[test]
 fn process_noise_is_the_white_acceleration_blocks_of_the_adr() {
     // q = 2 m^2/s^3, h = 3 s: q h^3 / 3 = 18, q h^2 / 2 = 9, q h = 6, all exact in binary.
-    let expected = Matrix6::from_fn(|i, j| match (i / 3 == j / 3, i % 3 == j % 3, i / 3) {
-        (_, false, _) => 0.0,
-        (false, _, _) => 9.0,
-        (true, _, 0) => 18.0,
-        (true, _, _) => 6.0,
-    });
-    let q = process_noise(2.0, 3.0);
-    assert_eq!(q, expected);
+    #[rustfmt::skip]
+    let expected = Matrix6::from_row_slice(&[
+        18., 0., 0., 9., 0., 0.,
+        0., 18., 0., 0., 9., 0.,
+        0., 0., 18., 0., 0., 9.,
+        9., 0., 0., 6., 0., 0.,
+        0., 9., 0., 0., 6., 0.,
+        0., 0., 9., 0., 0., 6.,
+    ]);
+    assert_eq!(process_noise(2.0, 3.0), expected);
+}
+
+#[test]
+fn process_noise_is_symmetric_in_its_bits() {
+    let q = process_noise(1e-8, 30.0);
     assert!(q.iter().zip(q.transpose().iter()).all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
+#[test]
+fn process_noise_is_zero_for_zero_density() {
     assert_eq!(process_noise(0.0, 3.0), Matrix6::zeros());
 }
 
