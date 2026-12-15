@@ -63,3 +63,10 @@ system, number form, comments, units. Exponent shift: 0 of 3998018 random f64 lo
 - `ccsds-ndm` 0.0.9 (MPL-2.0): a segfault advisory in a parser of downloaded files; 45890 lines for 10 messages.
 - `lox-odm` 0.1.0-alpha.6 (MPL-2.0): alpha; `lox-time`, `lox-frames` own time again. `spacelab-ndm` 0.4.1: no OMM.
 - XML: `quick-xml` and its advisories; Space-Track, CelesTrak, Orekit offer KVN. UTC, TDB labels: lossy (above).
+
+## Amendment (T-0250): Orekit as second reader, measured
+The frame bias keeps IERS 2010 eq. 5.21 as printed (xi0 = -0.016617"). Orekit's EME2000 uses xi0 = psi_bias sin(eps0)
+= -0.016617141": 6.8e-13 rad apart, 4.8e-6 m and 4.0e-9 m/s at the fixture's radius (2e-16 with Orekit's digits). The
+bound for reading an Orekit-written EME2000 OEM is therefore 1e-5 m and 1e-8 m/s, not 1e-7 m and 1e-10 m/s. Open:
+Orekit refuses an Apsis-written SGP4 OMM (`value for key ELEMENT_SET_NO has not been initialized`; `REV_AT_EPOCH` too):
+`MeanElements` holds neither, and `read_omm` drops them.

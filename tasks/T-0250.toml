@@ -1,7 +1,7 @@
 title = "Orekit as the second reader of Apsis-written CCSDS messages"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/orekit_ccsds.rs", "crates/apsis-io/tests/data/orekit_ccsds*", "crates/apsis-io/tests/data/orekit_ccsds/*"]
-max_lines = 200
+max_lines = 270
 goal = """
 ADR 0041's interoperability check (read all of `docs/adr/0041-*.md`, with its amendment: the OMM
 is written in UTC): Orekit 13.1.9 reads what Apsis writes, and Apsis reads what Orekit writes.
@@ -31,8 +31,8 @@ report the file, the line and Orekit's message verbatim, and do not edit the fil
 Tests, one behaviour each: Orekit's values of each Apsis file equal what Apsis wrote: epochs to
 the ns, numbers within 1 ulp (the ADR: Orekit scales after parsing; state the largest difference
 seen per message, and tighten to 0 where it is 0); Apsis's `read_oem` of `orekit.oem` gives the
-GCRF states of the CSV within 1e-7 m and 1e-10 m/s (the ADR's bound for the frame bias B; state
-the largest difference); the three byte-for-byte writer checks. State what Orekit ignores or
+GCRF states of the CSV within 1e-5 m and 1e-8 m/s (ADR 0041's amendment: the reader keeps IERS
+2010's printed xi0, Orekit carries more digits; state the largest difference and that cause); the three byte-for-byte writer checks. State what Orekit ignores or
 defaults that Apsis writes (and the reverse), without loosening a bound to hide it.
 """
 accept = [

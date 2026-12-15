@@ -725,6 +725,9 @@ extended-precision reference on the pinned DE440 kernel.
   ADR's amendment): `missing` is one counter over all sources, so a late first-window number of
   one source takes one from another's gaps; a refused wire epoch reports line 0; a trailing
   newline is untested.
+- Follow-up from T-0250: Orekit refuses an Apsis-written SGP4 OMM for want of `ELEMENT_SET_NO`
+  and `REV_AT_EPOCH`; `MeanElements` needs both (a model task on `ccsds/omm.rs`), then T-0250's
+  pinned-refusal test turns into a plain read. Bias bound revised to 1e-5 m (ADR 0041 amendment).
 - Open: T-0250 (Orekit second reader of CCSDS, running); T-0251 (ingest tests, ADR 0044 T4,
   running) + T-0252 (model, stub committed; `to` is the session's `(Input, Option<Reply>)`).
   Then, on `apsis-net` one at a time: ADR 0046 T2/T3 (service: the ADR gives no Rust API for
