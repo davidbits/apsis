@@ -2,7 +2,7 @@ title = "The gRPC Twin service and its wire conversions"
 agent = "implementer"
 tests = "T-0256"
 owns = ["crates/apsis-net/src/service.rs", "crates/apsis-net/src/wire.rs", "crates/apsis-net/src/lib.rs", "crates/apsis-net/Cargo.toml", "Cargo.toml", "Cargo.lock"]
-max_lines = 330
+max_lines = 380
 goal = """
 ADR 0046 T3 (read all of `docs/adr/0046-*.md`; its amendment "the service in Rust" is the
 specification): implement `apsis_net::service` and `apsis_net::wire` with the API of the stub
