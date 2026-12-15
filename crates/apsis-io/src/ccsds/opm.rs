@@ -1,7 +1,8 @@
 //! The Orbit Parameter Message: a state, an optional covariance and impulsive or finite maneuvers (502.0-B-3 §3).
 
 use super::{
-    CcsdsError, Header, Line, Meta, header, kv, lines, meta, meta_lines, need, numbers, tai_label,
+    CcsdsError, Header, Line, Meta, header, header_lines, kv, lines, meta, meta_lines, need,
+    numbers, tai_label,
 };
 use apsis_core::estimate::Covariance;
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
@@ -109,6 +110,7 @@ pub fn read_opm(mut input: impl Read) -> Result<Opm, CcsdsError> {
 pub fn write_opm(mut out: impl Write, m: &Opm) -> Result<(), CcsdsError> {
     let s = &m.state;
     let mut t = vec!["CCSDS_OPM_VERS = 3.0".to_string()];
+    t.extend(header_lines(&m.header));
     let reference = meta_lines(&mut t, &m.header, s.frame)?;
     t.push(format!("EPOCH = {}", tai_label(s.epoch)));
     for (i, (key, x)) in STATE.iter().zip(s.position.iter().chain(&s.velocity)).enumerate() {

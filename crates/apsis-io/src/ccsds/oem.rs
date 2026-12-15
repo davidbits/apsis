@@ -1,7 +1,8 @@
 //! The Orbit Ephemeris Message: segments of states and covariances (502.0-B-3 §5).
 
 use super::{
-    CcsdsError, Header, Line, Meta, header, lines, meta, meta_lines, need, sci, tai_label,
+    CcsdsError, Header, Line, Meta, header, header_lines, lines, meta, meta_lines, need, sci,
+    tai_label,
 };
 use apsis_core::estimate::Covariance;
 use apsis_core::state::CartesianState;
@@ -27,15 +28,22 @@ pub struct Oem {
     pub segments: Vec<OemSegment>,
 }
 
-/// Header keys, then the metadata keys; the skipped ones are `USEABLE_*` and `INTERPOLATION*`.
-const KEYS: &str = "CCSDS_OEM_VERS CREATION_DATE ORIGINATOR MESSAGE_ID OBJECT_NAME OBJECT_ID CENTER_NAME \
-    REF_FRAME TIME_SYSTEM START_TIME USEABLE_START_TIME USEABLE_STOP_TIME STOP_TIME INTERPOLATION \
-    INTERPOLATION_DEGREE";
+/// The keys of the header, before the first `META_START`.
+const HEAD: &str = "CCSDS_OEM_VERS CREATION_DATE ORIGINATOR MESSAGE_ID";
+/// The keys of a metadata block; the skipped ones are `USEABLE_*` and `INTERPOLATION*`.
+const META: &str = "OBJECT_NAME OBJECT_ID CENTER_NAME REF_FRAME TIME_SYSTEM START_TIME USEABLE_START_TIME \
+    USEABLE_STOP_TIME STOP_TIME INTERPOLATION INTERPOLATION_DEGREE";
 
 fn is(l: &Line, word: &str) -> bool {
     l.key.is_empty() && l.value == word
 }
-fn numbers(l: &Line, shift: i32) -> Result<Vec<f64>, CcsdsError> {
+/// Refuses the first line whose key is not in `keys`; a keyless line never is.
+fn only(l: &[Line], keys: &str) -> Result<(), CcsdsError> {
+    let stray = l.iter().find(|x| !keys.split_whitespace().any(|k| k == x.key));
+    stray.map_or(Ok(()), |x| Err(x.err()))
+}
+/// The numbers of the words of one data or covariance line (`Line::numbers` reads one value per key).
+fn words(l: &Line, shift: i32) -> Result<Vec<f64>, CcsdsError> {
     l.value.split_whitespace().map(|w| l.word(w).number("", shift)).collect()
 }
 /// SI values as space-separated numbers with the exponent lowered by `shift` (3 for km, 6 for km^2).
@@ -56,7 +64,7 @@ fn segment(meta_lines: &[Line], rest: &[Line]) -> Result<OemSegment, CcsdsError>
             .filter(|_| l.key.is_empty())
             .ok_or_else(|| l.err())?;
         let epoch = l.word(epoch).epoch(meta.scale)?;
-        let v = numbers(&l.word(v), 3)?;
+        let v = words(&l.word(v), 3)?;
         if ![6, 9].contains(&v.len())
             || !span.contains(&epoch)
             || states.last().is_some_and(|s| s.epoch >= epoch)
@@ -75,7 +83,8 @@ fn segment(meta_lines: &[Line], rest: &[Line]) -> Result<OemSegment, CcsdsError>
         None => Vec::new(),
         Some((_, c)) => {
             let end = c.iter().position(|l| is(l, "COVARIANCE_STOP"));
-            let c = &c[..end.ok_or(CcsdsError::Missing("COVARIANCE_STOP"))?];
+            let (c, after) = c.split_at(end.ok_or(CcsdsError::Missing("COVARIANCE_STOP"))?);
+            only(&after[1..], "")?;
             c.chunk_by(|_, b| b.key != "EPOCH")
                 .map(|c| covariance(c, &meta))
                 .collect::<Result<_, _>>()?
@@ -97,7 +106,7 @@ fn covariance(c: &[Line], meta: &Meta) -> Result<(Epoch, Covariance), CcsdsError
     }
     let mut p = Matrix6::zeros();
     for (i, row) in rows.into_iter().enumerate() {
-        let v = numbers(row, 6)?;
+        let v = words(row, 6)?;
         if v.len() != i + 1 {
             return Err(row.err());
         }
@@ -113,11 +122,9 @@ pub fn read_oem(mut input: impl Read) -> Result<Oem, CcsdsError> {
     let mut text = String::new();
     input.read_to_string(&mut text)?;
     let l = lines(&text)?;
-    let known: Vec<_> = KEYS.split_whitespace().chain(["EPOCH", "COV_REF_FRAME"]).collect();
-    let keyed = |x: &&Line| !x.key.is_empty() && !known.contains(&x.key.as_str());
-    l.iter().find(keyed).map_or(Ok(()), |x| Err(x.err()))?;
     let mut blocks = l.split(|x| is(x, "META_START"));
     let head = blocks.next().unwrap_or_default();
+    only(head, HEAD)?;
     let version = &need(head, "CCSDS_OEM_VERS")?.value;
     if !["2.0", "3.0"].contains(&version.as_str()) {
         return Err(CcsdsError::Version(version.clone()));
@@ -125,7 +132,8 @@ pub fn read_oem(mut input: impl Read) -> Result<Oem, CcsdsError> {
     let blocks: Vec<_> = blocks
         .map(|b| {
             let stop = b.iter().position(|x| is(x, "META_STOP"));
-            stop.map(|i| b.split_at(i)).ok_or(CcsdsError::Missing("META_STOP"))
+            let (m, rest) = b.split_at(stop.ok_or(CcsdsError::Missing("META_STOP"))?);
+            only(m, META).map(|()| (m, rest))
         })
         .collect::<Result<_, _>>()?;
     let first = blocks.first().ok_or(CcsdsError::Missing("META_START"))?.0;
@@ -143,6 +151,7 @@ pub fn read_oem(mut input: impl Read) -> Result<Oem, CcsdsError> {
 /// Writes `m` as an OEM 3.0 in KVN: TAI epochs, GCRF for centre 399 else ICRF, SI numbers in km.
 pub fn write_oem(mut out: impl Write, m: &Oem) -> Result<(), CcsdsError> {
     let mut t = vec!["CCSDS_OEM_VERS = 3.0".to_string()];
+    t.extend(header_lines(&m.header));
     for seg in &m.segments {
         let [first, last] = [seg.states.first(), seg.states.last()]
             .map(|s| s.ok_or(CcsdsError::Missing("START_TIME")));
@@ -150,14 +159,8 @@ pub fn write_oem(mut out: impl Write, m: &Oem) -> Result<(), CcsdsError> {
         if let Some(s) = seg.states.iter().find(|s| s.frame != first.frame) {
             return Err(CcsdsError::Unwritable(s.frame));
         }
-        let mut block = Vec::new();
-        let reference = meta_lines(&mut block, &m.header, first.frame)?;
-        let body = block.split_off(2);
-        if t.len() == 1 {
-            t.extend(block);
-        }
         t.push("META_START".into());
-        t.extend(body);
+        let reference = meta_lines(&mut t, &m.header, first.frame)?;
         t.extend(
             [("START_TIME", first), ("STOP_TIME", last)]
                 .map(|(k, s)| format!("{k} = {}", tai_label(s.epoch))),

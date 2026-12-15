@@ -274,14 +274,16 @@ fn sci(x: f64, shift: i32) -> Result<String, CcsdsError> {
     let e = e.parse::<i32>().map_err(|_| CcsdsError::NonFinite)?;
     Ok(format!("{m}e{}", e - shift))
 }
-/// Pushes the header and metadata lines of a message in `frame`, TAI as the time system; returns the frame's name.
+/// The `CREATION_DATE` and `ORIGINATOR` lines.
+fn header_lines(h: &Header) -> [String; 2] {
+    [format!("CREATION_DATE = {}", format_utc(h.created)), format!("ORIGINATOR = {}", h.originator)]
+}
+/// Pushes the object and metadata lines of a message in `frame`, TAI as the time system; returns the frame's name.
 fn meta_lines(t: &mut Vec<String>, h: &Header, frame: FrameId) -> Result<&'static str, CcsdsError> {
     let centre = CENTRES.iter().find(|c| c.1 == frame.centre && frame.orientation == 1);
     let centre = centre.ok_or(CcsdsError::Unwritable(frame))?.0;
     let reference = if frame.centre == 399 { "GCRF" } else { "ICRF" };
     t.extend([
-        format!("CREATION_DATE = {}", format_utc(h.created)),
-        format!("ORIGINATOR = {}", h.originator),
         format!("OBJECT_NAME = {}", h.object_name),
         format!("OBJECT_ID = {}", h.object_id),
         format!("CENTER_NAME = {centre}"),
