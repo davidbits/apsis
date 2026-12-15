@@ -366,6 +366,7 @@ fn origin(s: &Scenario, plan: &Plan) -> Vec<u8> {
 fn estimates_and_predictions_give_the_current_plan_then_a_newer_one() {
     let (s, session, file, rt, mut client) = live("streams");
     let (m, em) = maneuver(0);
+    let published = session.prediction.clone();
     let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
     twin.apply(&Input::Schedule(em)).expect("accepted");
     // The plan `p` ran to its end, with samples by epoch, then id: 0, 1 at each.
@@ -376,6 +377,11 @@ fn estimates_and_predictions_give_the_current_plan_then_a_newer_one() {
             .map(|e| (e.state.as_ref().expect("state").epoch, e.spacecraft))
             .collect();
         assert_eq!((&p.plan, p.stop.as_str()), (&plan, ""));
+        // The session forks each plan afresh: `fork` is its first sample (always set), `until` none (the
+        // domain `Provenance` has no change to date). Each is read from the session's own watch.
+        let domain = published.borrow().clone().expect("published").provenance;
+        assert!(domain.origin.fork.is_some() && domain.until.is_none());
+        assert_eq!((p.fork, p.until), (domain.origin.fork.map(ns), domain.until.map(ns)));
         assert!(
             keys.len() > 200
                 && keys[..2].iter().map(|k| k.1).eq([0, 1])
@@ -501,4 +507,11 @@ fn a_closed_session_is_unavailable() {
     let (rt, mut client) = connect(&session, vec![]);
     let status = rt.block_on(client.submit(estimate(orbit(0)).0)).expect_err("closed");
     assert_eq!(status.code(), Code::Unavailable);
+}
+
+#[test]
+fn an_epoch_past_two_to_the_63_ns_is_out_of_range() {
+    let epoch = Epoch::from_duration(3 * Unit::Century, TimeScale::ET);
+    let e = wire::state(&CartesianState { epoch, ..orbit(0) }).expect_err("300 years > 2^63 ns");
+    assert_eq!((e, tonic::Status::from(e).code()), (WireError::Epoch, Code::OutOfRange));
 }
