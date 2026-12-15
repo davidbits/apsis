@@ -190,7 +190,7 @@ fn label(text: &str) -> Option<(i32, u8, u8, u8, u8, u8, u32)> {
             let first = Epoch::from_day_of_year(y.try_into().ok()?, f64::from(doy), TimeScale::TAI);
             // `from_day_of_year` does not range-check: a day outside the year lands in another year.
             let (year, mo, d, ..) = first.to_gregorian(TimeScale::TAI);
-            (u32::try_from(year).ok().filter(|&n| n == y && doy > 0)?, mo.into(), d.into())
+            (u32::try_from(year).ok().filter(|&n| n == y)?, mo.into(), d.into())
         }
         _ => return None,
     };
