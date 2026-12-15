@@ -1,0 +1,27 @@
+title = "EKF update, two-way range with light time, station inertial state"
+agent = "numerics-engineer"
+tests = "T-0226"
+owns = ["crates/apsis-core/src/filter.rs", "crates/apsis-core/src/access.rs", "crates/apsis-core/src/lib.rs"]
+max_lines = 190
+goal = """
+Implement `apsis_core::filter` and `Station::inertial` exactly as ADR 0045 decides (read all of
+`docs/adr/0045-measurement-models-and-filters.md`) with the API of the stub
+`tasks/T-0227.stub/crates/apsis-core/src/` (`filter.rs`, the method appended to `access.rs`, the
+`pub mod filter;` line in `lib.rs`). Your branch is stacked on `task/T-0226`, whose
+`crates/apsis-core/tests/filter.rs` you must pass and may not edit: a test you think is wrong goes
+in your report.
+
+Fixed by the ADR: static `nalgebra` matrices only, fixed operation order, no FMA, three fixed-point
+light-time steps each from 0; S by `Cholesky`; gates 9.0 (range) and 14.156 (fix); Joseph form,
+stored as `Covariance::new(&((P+ + P+^T) * 0.5))`; H = [g^T, -tau_d g^T]. `Station::inertial`
+takes R and omega from `Ephemeris::rotation` (R is J2000 to ITRF93: the station in J2000 is
+R^T p; say the direction in the doc comment). Document every public item (`docs` skill); no
+`#[allow]`, no `#[rustfmt::skip]`, no type alias for `Result` (cargo-mutants cannot build its
+mutants through one). If the limit binds, report it: do not trade clarity or checks for lines.
+"""
+accept = [
+  "every test of crates/apsis-core/tests/filter.rs passes, data tests included",
+  "the same input gives the same bits twice, and P+ is symmetric in bits",
+  "cargo xtask mutants reports no missed mutant in filter.rs and the new method, or each miss is explained",
+  "cargo xtask verify passes on task/T-0227",
+]

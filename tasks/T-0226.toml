@@ -1,0 +1,45 @@
+title = "Reference tests for the EKF update, the range model and the station's inertial state"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/filter.rs", "crates/apsis-core/tests/data/filter_*"]
+max_lines = 230
+goal = """
+Write the reference tests of `apsis_core::filter` and `Station::inertial` before the model exists
+(ADR 0045, test set (a): read all of `docs/adr/0045-measurement-models-and-filters.md`). The exact
+API is the stub `tasks/T-0227.stub/crates/apsis-core/src/{filter.rs,access.rs}`; your tests are
+linted against it and cannot run until T-0227. Read `crates/apsis-core/tests/estimate.rs` (the
+prior covariance; the ADR's "tests/covariance.rs" means this file) and `tests/access.rs` (how data
+tests load kernels and are marked `#[ignore = "dataset: ..."]`), and the `testing` and
+`numerics-validation` skills. One behaviour per test.
+
+References, each generator committed beside its CSV under `tests/data/filter_*` with its command in
+the header, deterministic, no host path:
+1. `update` with a position fix, sigma 10 m, on a prior from `tests/estimate.rs`: posterior state and
+   covariance against a 40-digit `mpmath` information-form solution (P+ = (P^-1 + H^T R^-1 H)^-1,
+   x+ = P+ (P^-1 x + H^T R^-1 z)), within 1e-12 of sqrt(P_ii P_jj) (state: of sqrt(P_ii)); `nis`
+   against the same script.
+2. `update` with a range, same method (H from the model's own `range`, stated), same tolerance.
+3. Gates: a fix whose NIS is one ulp under 14.156 is taken, one ulp over is `Outlier { nis }`; the
+   same either side of 9.0 for a range. Build z from the gate so the NIS is exact (state how).
+4. `range`: h against a 40-digit `mpmath` solution of the two light-time equations of the ADR
+   (converged, not three steps) for at least 5 geometries (LEO pass, GEO, zenith, horizon, a
+   moving station): within 1e-3 m (the ADR's bound a tau^2/2 < 2.1e-4 m); H within 1e-4 relative of
+   central differences of that reference.
+5. P+ is symmetric in its bits (`matrix()` equals its transpose) for a prior with large
+   off-diagonal terms; a prior that is not positive definite, or a non-finite sigma, is refused with
+   the ADR's variant, never a panic. A sigma that is zero or negative: state what the ADR implies
+   (sigma > 0 is a precondition) and test only what it fixes.
+6. `process_noise(q, h)`: the four blocks of the ADR's formula at one (q, h) by literals, symmetric
+   in bits, zero for q = 0.
+7. `Station::inertial` (data test, datasets as `tests/access.rs`): [s; w] of a station against
+   CSPICE (`spkcpo`/`sxform` from ITRF93 to J2000 with the same kernels, generator beside the CSV)
+   at 3 epochs, Earth-centred J2000: position within 1e-6 m, velocity within 1e-9 m/s (state what
+   the residual is if larger, do not loosen silently); and for a Sun-centred frame the Earth's state
+   is added.
+A rotation or sign names its direction and carries one literal from the independent tool.
+"""
+accept = [
+  "each of the seven references is a test, with its generator and CSV beside it and the tolerance justified in a comment",
+  "the gate tests fail if the gate moves by one ulp (say how you know)",
+  "cargo xtask verify passes on task/T-0226 against the stub",
+  "the report lists any place where the ADR left a behaviour open",
+]
