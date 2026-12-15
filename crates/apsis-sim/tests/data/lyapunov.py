@@ -2,7 +2,7 @@
 
 Run: python lyapunov.py   (numpy; writes lyapunov.csv next to this file)
 
-Orbit: 6878 km at 1.005 times circular speed (mu 3.986004418e14), inclination 51.6 deg, at +x with the velocity
+Orbit: 6878 km at 1.0005 times circular speed (mu 3.986004418e14), inclination 51.6 deg, at +x with the velocity
 (0, v cos i, v sin i), Earth-centred inertial axes; acceleration of a point mass and the zonal J2 (1.08262668e-3,
 equatorial radius 6378137 m; Vallado 5e eq. 8-29).
 Covariance: dP/dt = A P + P A^T + G q G^T, G = [0; I3], q = 1e-8 m^2/s^3, P(0) = diag(1 m, 1 mm/s)^2. A = [0 I; da/dr 0],
@@ -44,7 +44,7 @@ def step(y, p):
 
 
 r0, inc = 6.878e6, np.radians(51.6)
-v0 = 1.005 * np.sqrt(MU / r0)
+v0 = 1.0005 * np.sqrt(MU / r0)
 y = np.array([r0, 0.0, 0.0, 0.0, v0 * np.cos(inc), v0 * np.sin(inc)])
 p = np.diag([1.0, 1.0, 1.0, 1e-3, 1e-3, 1e-3]) ** 2
 rows = []
