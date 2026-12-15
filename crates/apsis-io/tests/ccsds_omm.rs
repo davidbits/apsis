@@ -222,6 +222,40 @@ fn a_covariance_key_outside_the_standards_21_names_is_refused_at_its_line() {
 }
 
 #[test]
+fn covariance_keys_read_with_their_own_unit_and_are_refused_with_another() {
+    // Units as table 4-3 prints them: position-position km**2, velocity-position km**2/s, velocity-velocity
+    // km**2/s**2. Each covariance key keeps its figure value and gains a unit; a unit of another kind is `Kvn`.
+    let cases = [
+        ("CX_X", "km**2", "km"),
+        ("CX_DOT_Y", "km**2/s", "km**2"),
+        ("CX_DOT_X", "km**2/s", "km**2/s**2"),
+        ("CZ_DOT_Z_DOT", "km**2/s**2", "km**2/s"),
+    ];
+    for (key, own, other) in cases {
+        let line = |unit| format!("{key} = {} [{unit}]", fields(G8, key)[0]);
+        assert_eq!(ok(&edit(G8, key, &line(own))), goes(), "{key} [{own}]");
+        let want = format!("Kvn {{ line: {},", line_of(G8, key));
+        assert!(refusal(&edit(G8, key, &line(other))).starts_with(&want), "{key} [{other}]");
+    }
+}
+
+#[test]
+fn spacecraft_keys_read_with_their_table_unit_and_not_another() {
+    // Table 4-3: MASS kg, SOLAR_RAD_AREA m**2 (both skipped).
+    let base = without(G7, &["GM"]);
+    for (line, wrong) in [
+        ("MASS = 1500.0 [kg]", "MASS = 1500.0 [m**2]"),
+        ("SOLAR_RAD_AREA = 20.0 [m**2]", "SOLAR_RAD_AREA = 20.0 [kg]"),
+    ] {
+        let at =
+            |new: &str| edit(&base, "MEAN_ANOMALY", &format!("MEAN_ANOMALY = 150.1602\n{new}"));
+        assert_eq!(ok(&at(line)), goes(), "{line}");
+        let want = format!("Kvn {{ line: {},", line_of(&base, "MEAN_ANOMALY") + 1);
+        assert!(refusal(&at(wrong)).starts_with(&want), "{wrong}");
+    }
+}
+
+#[test]
 fn hour_24_and_second_60_labels_are_refused_where_the_scale_has_no_leap_second() {
     // TAI, TT, GPS and TDB have no leap second, so both labels would be the next minute or day (as the OEM test).
     let labels = ["2020-064T24:00:00", "2020-064T23:59:60"];
