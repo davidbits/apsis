@@ -62,7 +62,8 @@ const KEYS: &str = "CCSDS_OMM_VERS CREATION_DATE ORIGINATOR MESSAGE_ID OBJECT_NA
     SOLAR_RAD_COEFF DRAG_AREA DRAG_COEFF COV_REF_FRAME";
 /// One of the covariance keys `C<row>_<column>`, column up to row, in the order of `AXES`.
 fn is_covariance_key(key: &str) -> bool {
-    let column = |row: &str| key.strip_prefix('C')?.strip_prefix(row)?.strip_prefix('_');
+    let Some(key) = key.strip_prefix('C') else { return false };
+    let column = |row: &str| key.strip_prefix(row)?.strip_prefix('_');
     AXES.iter().enumerate().any(|(i, row)| column(row).is_some_and(|c| AXES[..=i].contains(&c)))
 }
 /// The epoch of `x`; unlike OPM and OEM, a UTC second 60 inside an inserted leap second is read, as `write_omm` prints it.
@@ -150,6 +151,7 @@ pub fn write_omm(mut out: impl Write, m: &Omm) -> Result<(), CcsdsError> {
         e.mean_motion_ddot_rev_per_day3,
     ];
     for ((key, unit), x) in ELEMENTS.into_iter().zip(values) {
+        // The standard's order (7.4.8, table 4-3): the catalogue number follows the six elements.
         if key == "BSTAR" {
             t.push(format!("NORAD_CAT_ID = {}", e.norad_cat_id));
         }
