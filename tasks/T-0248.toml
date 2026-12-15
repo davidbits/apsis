@@ -1,0 +1,29 @@
+title = "Telemetry line parser and sequence gate"
+agent = "implementer"
+tests = "T-0247"
+owns = ["crates/apsis-io/src/telemetry.rs", "crates/apsis-io/src/lib.rs", "crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/opm.rs"]
+max_lines = 190
+goal = """
+ADR 0044 T2 (read all of `docs/adr/0044-*.md`): implement `apsis_io::telemetry` with the API of
+the stub `tasks/T-0248.stub/crates/apsis-io/src/telemetry.rs` (`lib.rs` gains `pub mod
+telemetry;`). Your branch is stacked on `task/T-0247`, whose `tests/telemetry.rs` you must pass
+and may not edit: a test you think is wrong goes in your report. Do not rebase the stack onto
+main yourself.
+
+`parse`: one JSON object by `serde` with unknown fields refused at every level; `epoch`,
+`time_system`, `ref_frame`, `center_name` go through ADR 0041's readers in `ccsds.rs` /
+`ccsds/opm.rs`, made `pub(crate)` where needed (visibility only: no behaviour of OPM, OEM or OMM
+may change, their tests pin it), so a line is refused exactly as an OPM is, EME2000 is biased
+the same way and the epoch is ET; the covariance is the OPM's lower triangle by rows through the
+same rotation and `Covariance::new`; provenance `Given`. Only `{"estimate": ...}` exists on the
+wire. `Gate::admit`: parse (an invalid line counts and returns `None`), then the per-source
+window of the ADR (one `u128`, RFC 4303's anti-replay), counting as the ADR's Order paragraph
+says; `received` is the line's index among the gate's lines. No clock, no I/O, no `unsafe`.
+Document every public item; no `#[allow]`, no `Result` alias. If the limit binds, report the
+number: do not squeeze, and write `if`/`else` where it is the plain form.
+"""
+accept = [
+  "every test of crates/apsis-io/tests/telemetry.rs, ccsds_opm.rs, ccsds_oem.rs and ccsds_omm.rs passes",
+  "cargo xtask mutants reports no missed mutant in the changed lines, or each miss is explained",
+  "cargo xtask verify passes on task/T-0248",
+]

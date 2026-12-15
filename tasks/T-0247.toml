@@ -1,0 +1,53 @@
+title = "Reference tests for the telemetry line parser and its sequence gate"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/telemetry.rs", "crates/apsis-io/tests/data/telemetry/*"]
+max_lines = 330
+goal = """
+ADR 0044 T1 (read all of `docs/adr/0044-*.md`: Wire, Order, Gaps and the code block are the
+specification; ADR 0041 for what "as in an OPM" means; RFC 4303 section 3.4.3 for the anti-replay
+window the gate copies): the reference tests of `apsis_io::telemetry::{parse, Gate, Record,
+Counts, TelemetryError, WINDOW}` before the model exists. The exact API is the stub
+`tasks/T-0248.stub/crates/apsis-io/src/telemetry.rs`; your tests are linted against it and cannot
+run until T-0248. Read `crates/apsis-io/tests/ccsds_opm.rs` (the pattern, and how an OPM text is
+built and read), `crates/apsis-io/src/ccsds.rs` (the error variants), `crates/apsis-sim/src/
+twin.rs` (`Input`), and the `numerics-validation` and `testing` skills.
+
+The wire carries only `{"estimate": ...}` for now (the ADR's example line): no wire form of
+`observe`, `schedule` or `cancel` is decided, so each is refused as an unknown field (`Json`);
+say so in one comment.
+
+Tests, one behaviour each:
+1. A line equals `read_opm` of its state: for UTC, TAI, TT and GPS and for GCRF and EME2000, the
+   `Input::Estimate` a line gives has the orbit (epoch in ET, frame, r, v to the bit) that
+   `read_opm` gives for an OPM text of the same epoch label, time system, frame, centre and
+   numbers in km (the line is SI: state which numbers are exactly representable so the comparison
+   can be to the bit, or bound it and say why); `spacecraft`, `source`, `sequence` (present and
+   absent) and `received` are carried; the covariance is the OPM's lower triangle by rows, 21
+   numbers, SI, rotated as the OPM's is in EME2000; provenance `Given`.
+2. Refusals by variant: not JSON, a truncated object, an unknown field at each level, a missing
+   field, `r_m` of two numbers, a covariance of 20 numbers: `Json`; an unknown `time_system`,
+   `ref_frame`, `center_name`, a bad epoch label, hour 24, a UTC second 60: `Ccsds` with the
+   variant an OPM gives; a non-positive-definite covariance: `Covariance`; NaN or infinity (not
+   JSON numbers): `Json`. A line over 64 KiB is the transport's to cut (ADR): say that `parse`
+   has no length rule, or report it open.
+3. The gate on scripts (a table of sequence numbers per source and the expected `Counts` after
+   each line and which lines are delivered): in order; a skip adds to `missing`; a late one
+   inside the window is delivered, `late` + 1 and `missing` - 1; a repeat is `duplicate`, not
+   delivered; one `WINDOW` or more below the high mark is `expired`, not delivered; exactly at
+   the window's edges (high - 127 inside, high - 128 expired); a jump of more than `WINDOW`
+   (the bitmap shifts out: what was seen is forgotten, the skipped count as `missing`); two
+   sources interleaved keep separate windows; no `sequence`: delivered unchecked; an invalid
+   line counts `invalid`, is not delivered and moves no window; `sequence` 0 first and
+   `u64::MAX`. `received` is the line's index among the gate's lines, invalid ones included (say
+   what the ADR implies, or report it open).
+4. The invariant `lines = delivered + duplicate + expired + invalid` after every line, by
+   `proptest` over random scripts of valid and invalid lines from three sources, and: no sequence
+   number of a source is delivered twice; `missing` never underflows.
+5. Determinism: the same lines through two gates give equal records and counts.
+State every behaviour the ADR leaves open; do not choose silently.
+"""
+accept = [
+  "the five groups are tests, one behaviour each, each window expectation derived in a comment from the ADR's rule",
+  "cargo xtask verify passes on task/T-0247 against the stub",
+  "the report lists what the ADR leaves open, each with what the tests assume",
+]
