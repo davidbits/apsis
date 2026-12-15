@@ -1,5 +1,6 @@
 //! CCSDS Orbit Data Messages in KVN (502.0-B-3, ADR 0041): SI numbers rounded once, TAI epoch labels.
 
+mod oem;
 mod opm;
 
 use apsis_core::time::{TimeError, format_utc, parse_utc};
@@ -7,6 +8,7 @@ use apsis_core::{estimate::CovarianceError, frame::FrameId};
 use hifitime::{Epoch, TimeScale};
 use nalgebra::{Matrix3, Rotation3, Vector3};
 
+pub use oem::{Oem, OemSegment, read_oem, write_oem};
 pub use opm::{Opm, OpmManeuver, read_opm, write_opm};
 
 /// Message header.
@@ -105,6 +107,7 @@ const CENTRES: [(&str, i32); 15] = [
     ("EARTH", 399),
 ];
 
+#[derive(Clone)]
 struct Line {
     n: usize,
     key: String,
@@ -118,9 +121,10 @@ fn lines(text: &str) -> Result<Vec<Line>, CcsdsError> {
     let rows = text.lines().enumerate().map(|(i, l)| (i + 1, l.trim()));
     rows.filter(|(_, l)| !l.is_empty() && !l.starts_with("COMMENT"))
         .map(|(n, text)| {
-            let (key, rest) = text
-                .split_once('=')
-                .ok_or_else(|| CcsdsError::Kvn { line: n, text: text.into() })?;
+            // A line without `=` (a data line or keyword of an OEM) has an empty key and the whole line as value.
+            let Some((key, rest)) = text.split_once('=') else {
+                return Ok(Line { n, key: String::new(), value: text.into(), unit: None });
+            };
             let (value, unit) = match rest.trim().strip_suffix(']').and_then(|r| r.split_once('['))
             {
                 Some((v, u)) => (v.trim(), Some(u.trim().into())),
@@ -145,7 +149,16 @@ fn numbers(
 }
 impl Line {
     fn err(&self) -> CcsdsError {
-        CcsdsError::Kvn { line: self.n, text: format!("{} = {}", self.key, self.value) }
+        let text = if self.key.is_empty() {
+            self.value.clone()
+        } else {
+            format!("{} = {}", self.key, self.value)
+        };
+        CcsdsError::Kvn { line: self.n, text }
+    }
+    /// This line with `value` in place of its own: one word of a data line.
+    fn word(&self, value: &str) -> Line {
+        Line { n: self.n, key: String::new(), value: value.into(), unit: None }
     }
     /// The value in SI: its decimal exponent plus `shift` (3 for km, 6 for km^2), parsed once.
     fn number(&self, unit: &str, shift: i32) -> Result<f64, CcsdsError> {
@@ -158,7 +171,8 @@ impl Line {
     }
     /// The epoch as an ET epoch; a UTC label is read by `parse_utc`.
     fn epoch(&self, scale: TimeScale) -> Result<Epoch, CcsdsError> {
-        let (y, mo, d, h, mi, s, ns) = label(&self.value).ok_or_else(|| self.err())?;
+        let (y, mo, d, h, mi, s, ns) =
+            label(&self.value).filter(|l| l.3 < 24).ok_or_else(|| self.err())?;
         if scale == TimeScale::UTC {
             // `parse_utc` reads only `YYYY-MM-DDThh:mm:ss.fffffffffZ`; `label` has put every CCSDS form (day of
             // year, no `Z`, any fraction) into that one.
@@ -247,10 +261,14 @@ fn frame_bias() -> Matrix3<f64> {
 
 /// `KEY = value [unit]`: the SI value's shortest digits, exponent lowered by `shift`.
 fn kv(key: &str, x: f64, unit: &str, shift: i32) -> Result<String, CcsdsError> {
+    Ok(format!("{key} = {} [{unit}]", sci(x, shift)?))
+}
+/// The SI value's shortest digits as `m e exp`, exponent lowered by `shift`.
+fn sci(x: f64, shift: i32) -> Result<String, CcsdsError> {
     let s = format!("{x:e}");
     let (m, e) = s.split_once('e').ok_or(CcsdsError::NonFinite)?;
     let e = e.parse::<i32>().map_err(|_| CcsdsError::NonFinite)?;
-    Ok(format!("{key} = {m}e{} [{unit}]", e - shift))
+    Ok(format!("{m}e{}", e - shift))
 }
 /// Pushes the header and metadata lines of a message in `frame`, TAI as the time system; returns the frame's name.
 fn meta_lines(t: &mut Vec<String>, h: &Header, frame: FrameId) -> Result<&'static str, CcsdsError> {
