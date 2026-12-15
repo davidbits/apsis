@@ -78,11 +78,11 @@ pub fn read_omm(mut input: impl Read) -> Result<Omm, CcsdsError> {
     let system = need(&l, "TIME_SYSTEM")?;
     let scale = SCALES.iter().find(|s| s.0 == system.value).map(|s| s.1);
     let scale = scale.ok_or_else(|| CcsdsError::TimeSystem(system.value.clone()))?;
-    let id = need(&l, "NORAD_CAT_ID")?;
     let v = numbers(&l, &keys, &units, 0)?;
     let elements = MeanElements {
         epoch: need(&l, "EPOCH")?.epoch(scale)?,
-        norad_cat_id: id.value.parse().map_err(|_| id.err())?,
+        norad_cat_id: need(&l, "NORAD_CAT_ID")
+            .and_then(|x| x.value.parse().map_err(|_| x.err()))?,
         mean_motion_rev_per_day: v[0],
         eccentricity: v[1],
         inclination_deg: v[2],
