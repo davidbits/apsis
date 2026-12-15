@@ -1,6 +1,6 @@
 title = "Cross-check SGP4 and TEME against Orekit's TLEPropagator"
 agent = "test-author"
-owns = ["crates/apsis-io/tests/orekit_sgp4.rs", "crates/apsis-io/tests/data/orekit_sgp4.*"]
+owns = ["crates/apsis-core/tests/orekit_sgp4.rs", "crates/apsis-core/tests/data/orekit_sgp4.*"]
 max_lines = 80
 goal = """
 ADR 0042's Orekit cross-check, split off from its test task (read all of
@@ -12,6 +12,7 @@ how a TEME state is carried to J2000 through the ephemeris, and which datasets t
 its `#[ignore = "dataset: ..."]`), `crates/apsis-io/tests/orekit_range.rs` and its generator (the
 pattern), and the `numerics-validation` skill.
 
+The test lives in `crates/apsis-core/tests/` (the crate that depends on `sgp4`; `apsis-io` does not).
 Generator `tests/data/orekit_sgp4.py`, CSV `tests/data/orekit_sgp4.csv`. Orekit 13.1.9 venv:
 `/home/davidyoung/claude-scratch/apsis-T-0156/venv`; orekit-data:
 `/home/davidyoung/claude-scratch/apsis-T-0109/dl/orekit-data-main` (on the command line only). The
