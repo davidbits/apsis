@@ -64,3 +64,13 @@ from 4995 on the redial. 10 033 lines, 1 torn: delivered 9990 (each distinct one
 amendment), and `ingest` sends `(input, None)`: telemetry asks for no reply, and a refused input is in the record.
 Open, found by T-0248's validation: `missing` is one counter over all sources, so a source whose first number is 100
 and whose 90 comes next takes one from another source's gaps; and a refused wire epoch reports line 0.
+
+## Amendment (T-0259): the wire form of `observe`, and `missing`
+`"input":{"observe":{"spacecraft":0,"ref_frame":"GCRF","center_name":"EARTH","sigma_m":5.0,"position":{"r_m":[3]}}}`, or
+in place of `position`, `"range":{"station_r_m":[3],"station_v_m_s":[3],"range_m":7.1e5}`: exactly one of the two, the
+domain's `Measurement` (ADR 0045) and the fields of ADR 0046's `Observe`. The record's `epoch` is the reception; labels
+pass the OPM readers and an EME2000 vector (r, station r and v) is rotated as a state's; `sigma_m` <= 0 is
+`TelemetryError::Sigma`. `schedule` and `cancel` stay off the wire: commands come by gRPC.
+**`missing`** counts, over all sources, the numbers above a source's first and below its high mark not delivered. A late
+number below its source's first is `late` and leaves `missing` as it is, so no source changes another's count: the
+window keeps the first number.

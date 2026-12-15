@@ -1,0 +1,32 @@
+title = "Tests of observations on the telemetry wire and of the exact missing count"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/telemetry.rs", "crates/apsis-io/tests/telemetry_observe.rs"]
+max_lines = 260
+goal = """
+ADR 0044's last amendment ("the wire form of `observe`, and `missing`") is the specification;
+read the whole ADR, ADR 0045 for what a measurement means, `crates/apsis-core/src/filter.rs`
+(`Observation`, `Measurement`), `crates/apsis-io/src/telemetry.rs` and its
+`tests/telemetry.rs`. The exact API is the stub `tasks/T-0260.stub/crates/apsis-io/src/
+telemetry.rs` (one new variant, `TelemetryError::Sigma(f64)`); your tests are linted against it
+and cannot run until T-0260.
+
+1. `tests/telemetry_observe.rs` (new), one behaviour each: a position and a range line each give
+   the `Input::Observe` with every field as sent, to the bit, in GCRF, for UTC and one other
+   time system (epoch in ET equal to what `read_opm` gives for the same label); in EME2000 the
+   position, the station's r and the station's v are each rotated as `read_opm` rotates a state's
+   r and v (distinct components; compare to the bit with an OPM of the same vectors), while
+   `range_m` and `sigma_m` are not; `sigma_m` of 0, negative: `Sigma`; both measurements,
+   neither, an unknown field at each level, a missing field, a wrong vector length: `Json`; a bad
+   frame, centre or epoch: `Ccsds` as an OPM; `schedule` and `cancel` are still refused as
+   `Json`.
+2. `tests/telemetry.rs`: what the amendment changes and nothing else. `observe` leaves the
+   refused inputs; the window scripts and the set model follow the exact `missing`: a late number
+   below its source's first leaves `missing` unchanged. Add a script with two sources where the
+   old rule would have taken one from the other's gap, derived in a comment, and a duplicate and
+   an expired one below the first.
+State every behaviour the amendment leaves open; do not choose silently.
+"""
+accept = [
+  "the listed tests exist, one behaviour each, every expectation derived from the amendment",
+  "cargo xtask verify passes on task/T-0259 against the stub",
+]
