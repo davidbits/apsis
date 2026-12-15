@@ -56,15 +56,33 @@ const ELEMENTS: [(&str, &str); 9] = [
     ("MEAN_MOTION_DDOT", "rev/day**3"),
 ];
 const AXES: [&str; 6] = ["X", "Y", "Z", "X_DOT", "Y_DOT", "Z_DOT"];
-const KEYS: &str = "CCSDS_OMM_VERS CREATION_DATE ORIGINATOR MESSAGE_ID OBJECT_NAME OBJECT_ID CENTER_NAME \
-    REF_FRAME REF_FRAME_EPOCH TIME_SYSTEM MEAN_ELEMENT_THEORY EPOCH NORAD_CAT_ID SEMI_MAJOR_AXIS GM \
-    EPHEMERIS_TYPE CLASSIFICATION CLASSIFICATION_TYPE ELEMENT_SET_NO REV_AT_EPOCH MASS SOLAR_RAD_AREA \
-    SOLAR_RAD_COEFF DRAG_AREA DRAG_COEFF COV_REF_FRAME";
-/// One of the covariance keys `C<row>_<column>`, column up to row, in the order of `AXES`.
-fn is_covariance_key(key: &str) -> bool {
-    let Some(key) = key.strip_prefix('C') else { return false };
-    let column = |row: &str| key.strip_prefix(row)?.strip_prefix('_');
-    AXES.iter().enumerate().any(|(i, row)| column(row).is_some_and(|c| AXES[..=i].contains(&c)))
+/// Skipped keys with a unit in tables 4-2 and 4-3.
+const SKIPPED: [(&str, &str); 5] = [
+    ("GM", "km**3/s**2"),
+    ("SEMI_MAJOR_AXIS", "km"),
+    ("MASS", "kg"),
+    ("SOLAR_RAD_AREA", "m**2"),
+    ("DRAG_AREA", "m**2"),
+];
+/// Keys without a unit in tables 4-1 to 4-3.
+const UNITLESS: &str = "CCSDS_OMM_VERS CREATION_DATE ORIGINATOR MESSAGE_ID OBJECT_NAME OBJECT_ID CENTER_NAME \
+    REF_FRAME REF_FRAME_EPOCH TIME_SYSTEM MEAN_ELEMENT_THEORY EPOCH NORAD_CAT_ID EPHEMERIS_TYPE CLASSIFICATION \
+    CLASSIFICATION_TYPE ELEMENT_SET_NO REV_AT_EPOCH SOLAR_RAD_COEFF DRAG_COEFF COV_REF_FRAME";
+const COVARIANCE_UNITS: [&str; 3] = ["km**2", "km**2/s", "km**2/s**2"];
+/// The unit of a covariance key `C<row>_<column>`, column up to row, in the order of `AXES`.
+fn covariance_unit(key: &str) -> Option<&'static str> {
+    let key = key.strip_prefix('C')?;
+    AXES.iter().enumerate().find_map(|(i, row)| {
+        let column = key.strip_prefix(row)?.strip_prefix('_')?;
+        let j = AXES[..=i].iter().position(|a| *a == column)?;
+        Some(COVARIANCE_UNITS[i / 3 + j / 3])
+    })
+}
+/// The unit the tables give a key, empty for none; `None` for a key the tables do not have.
+fn table_unit(key: &str) -> Option<&'static str> {
+    let with_unit = ELEMENTS.iter().chain(&SKIPPED).find(|e| e.0 == key).map(|e| e.1);
+    let unitless = UNITLESS.split_whitespace().any(|k| k == key).then_some("");
+    with_unit.or(unitless).or_else(|| covariance_unit(key))
 }
 /// The epoch of `x`; unlike OPM and OEM, a UTC second 60 inside an inserted leap second is read, as `write_omm` prints it.
 fn epoch(x: &Line, scale: TimeScale) -> Result<Epoch, CcsdsError> {
@@ -77,8 +95,11 @@ fn epoch(x: &Line, scale: TimeScale) -> Result<Epoch, CcsdsError> {
     let at = parse_utc(&format!("{minute}:59.{ns:09}Z")).map_err(|_| x.err())?;
     // One SI second of TAI, not of the ET that `parse_utc` returns.
     let at = at.to_time_scale(TimeScale::TAI) + Unit::Second;
-    let inside = format_utc(at).starts_with(&format!("{minute}:60"));
-    inside.then(|| at.to_time_scale(TimeScale::ET)).ok_or(leap)
+    if format_utc(at).starts_with(&format!("{minute}:60")) {
+        Ok(at.to_time_scale(TimeScale::ET))
+    } else {
+        Err(leap)
+    }
 }
 /// Reads an OMM in KVN, version 2.0 or 3.0.
 pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
@@ -95,14 +116,13 @@ pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
             return Err(refuse(x.value.clone()));
         }
     }
-    let known = |k: &str| {
-        k.starts_with("USER_DEFINED_")
-            || KEYS.split_whitespace().any(|x| x == k)
-            || ELEMENTS.iter().any(|e| e.0 == k)
-            || is_covariance_key(k)
-    };
     for (i, x) in l.iter().enumerate() {
-        if !known(&x.key) || l[..i].iter().any(|y| y.key == x.key) {
+        // 7.7.1.1: a unit shown must match the tables; a user-defined key has no table.
+        let wrong_unit = match table_unit(&x.key) {
+            Some(table) => x.unit.as_deref().is_some_and(|u| u != table),
+            None => !x.key.starts_with("USER_DEFINED_"),
+        };
+        if wrong_unit || l[..i].iter().any(|y| y.key == x.key) {
             return Err(x.err());
         }
     }
