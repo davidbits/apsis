@@ -38,7 +38,11 @@ of `estimates.json`; the times are not accuracy-equivalent across methods.
 The dTT/dET rate of ADR 0043 (2026-12-12, T-0220, user-mode instructions per 24 h run, the method of T-0195), main /
 the rate as first written / with the epoch converted once and `sin_cos`: `dop853_1e-12` point mass 4.795M / 9.152M /
 8.512M (+78 %), `rk4_10s` 5.843M / 17.50M / 15.53M (+166 %). Per evaluation (RK4's 34 560): 169 instructions on main,
-280 more for the rate, nearly all `tt_rate`'s sine and two cosines; the epoch conversion saved 57, `sin_cos` 2. Accepted.
+280 more for the rate, nearly all `tt_rate`'s sine and two cosines. The two reductions together saved 57 (the epoch
+conversion alone cost 59 in a variant with the rate held at 1, so `sin_cos` saved nothing measurable). Accepted. With
+Phi (same orbit, the matrix from the identity), main / rate computed twice an evaluation / once: RK4 35.22M / 55.59M /
+46.59M, 1019, 1608 and 1348 instructions an evaluation with the step's share (the rate 589, then 329); DOP853 29.59M /
+36.19M / 33.25M.
 
 ## Prediction
 
