@@ -71,7 +71,7 @@ fn replies_carry_the_digest_or_the_error_and_the_record_folds_to_them() {
     let s = scenario();
     let frames = recorded(&s, &done.path);
     assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), inputs());
-    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
     for ((input, recorded), reply) in frames.iter().zip(&done.replies) {
         let folded = twin.apply(input).map(|()| digest(twin.plan(), &s.physics).expect("ok"));
         assert_eq!((&folded, folded.as_ref().ok()), (reply, recorded.as_ref()));

@@ -62,7 +62,8 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
         thread::scope(move |scope| {
             scope.spawn(move || predict(drained, &prediction_out));
             let mut record = Recorder::new(record, &s.plan, &s.physics)?;
-            let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+            let mut twin =
+                Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
             let mut running = Arc::<AtomicBool>::default();
             post(&mut running, twin.fork(), &forks);
             while let Some((input, reply)) = taken.blocking_recv() {
