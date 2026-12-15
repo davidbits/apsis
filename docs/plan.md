@@ -726,10 +726,28 @@ extended-precision reference on the pinned DE440 kernel.
   **Unblocked:** ADR 0044 T4/T5 (`ingest`), ADR 0046 T1, ADR 0047 T3/T4; ADR 0044 T1/T2
   (`apsis-io` `telemetry.rs`) wait for the OMM pair (`ccsds.rs` visibility).
 - ADR 0041 amended: the OMM is written in UTC (502.0-B-3 4.2.4.6), theory checked before keys.
-- Open: T-0236 (OMM tests, tip 7307b6e) + T-0237 (OMM model, validator INVALID once: leap second
-  added in ET, keys out of table order; fixing). OMM decisions are in T-0237's contract;
-  the standard's 4.2.4.7 note 2 (OMM derivatives are 2 and 6 times the TLE's) is not applied,
-  as CelesTrak's OMMs carry the TLE values; SGP4 uses neither.
+- T-0236 + T-0237 (merged): **CCSDS OMM reader and writer** (`MeanElements`, `Omm`, `read_omm`,
+  `write_omm`; 199 Rust lines of model against 130 estimated, 400 of tests against 300; fixtures
+  G-7 to G-9). Validator: VALID, then INVALID four times, VALID on the sixth pass. Each fault was
+  found by reading the standard, not by a test: (1) my contract wrote `TIME_SYSTEM = TAI`
+  (4.2.4.6 requires UTC: ADR 0041 amended); (2) a `:60` label's second added in ET, not TAI, and
+  keys out of table order (7.4.8); (3) a leap-second epoch returned tagged TAI, not ET (hifitime's
+  `PartialEq` hides it: tests assert `time_scale`); (4) a unit ignored on keys that have none
+  (7.7.1.1); (5) my decision to read `BSTAR` only as `[1/ER]`: the table's `1/[Earth radii]`
+  reads too. Decisions: elements stay in file units; `NORAD_CAT_ID`, `BSTAR` and both
+  derivatives mandatory; the derivatives kept as written (4.2.4.7 note 2 says the OMM holds 2
+  and 6 times the TLE's fields; CelesTrak's hold the TLE's; SGP4 uses neither); the theory is
+  checked before the keys; skipped keys take no unit or exactly table 4-3's.
+  **Follow-ups not done, all in the shared `ccsds.rs` layer unless said:** (a) a message created
+  inside a leap second writes a `CREATION_DATE` its reader refuses; (b) OPM and OEM refuse every
+  second 60 and may ignore a unit on a unit-less key (not checked); (c) `BTERM`/`AGOM` in an SGP4
+  file are unknown keys; (d) `[]` on a unit-less key reads as no unit; (e) epochs read in TAI,
+  TT, GPS, TDB are compared by `==`, which ignores the scale tag; (f) the covariance block of an
+  OMM is skipped unchecked. Lessons: a format reader needs the standard's "shall" clauses in the
+  contract (time system, key order, unit rule) before the tests are written; ask the test author
+  for the units and orders from the PDF, never the model worker; my size estimates for a format
+  pair are low by half.
+  **Unblocked:** ADR 0044 T1/T2 (`apsis_io::telemetry`), the Orekit second reader for CCSDS.
 - T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
   code on `nalgebra` static matrices (`apsis_core::filter`): a position fix and a two-way station
   range **with light time** (geometric range is up to 45.4 m off); Joseph update, stored
