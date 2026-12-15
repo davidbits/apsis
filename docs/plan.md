@@ -701,8 +701,15 @@ extended-precision reference on the pinned DE440 kernel.
   four fail today, the round trip passes because both directions are wrong alike) + T-0242
   (numerics-engineer, running). Follow-up not done: OPM, OEM and `parse_utc` refuse every second
   60, also inside a real leap second; the OMM reader has its own retry for it.
-- T-0240 (in review rounds): `crates/apsis-net`, `session::spawn`; ADR 0040 amended (mailbox is a
-  channel of `(Branch, flag)`, a failed fork still cancels, the starting plan is predicted).
+- T-0240 (merged): **`crates/apsis-net`**, `session::spawn` (ADR 0040 task 4, ADR 0044 T3), `tokio`
+  1.54.2 in this crate only; ADR 0040 amended (mailbox is a channel of `(Branch, flag)`, a failed
+  fork still cancels, the starting plan is predicted, a record error cancels the running fork);
+  the twin thread's body is a private `serve<W: Write>`. 381 Rust lines against 260 estimated:
+  four review rounds each added tests (a FIFO predictor makes an integration test of
+  cancellation vacuous: unit tests drive `post` and `predict`). **Not tested:** a session with
+  q > 0 (for the ingest tests); whether a cancelled first fork was published before the second.
+  **Unblocked:** ADR 0044 T4/T5 (`ingest`), ADR 0046 T1, ADR 0047 T3/T4; ADR 0044 T1/T2
+  (`apsis-io` `telemetry.rs`) wait for the OMM pair (`ccsds.rs` visibility).
 - ADR 0041 amended: the OMM is written in UTC (502.0-B-3 4.2.4.6), theory checked before keys.
 - Open: T-0236 (OMM tests, tip 7307b6e) + T-0237 (OMM model, validator INVALID once: leap second
   added in ET, keys out of table order; fixing). OMM decisions are in T-0237's contract;
