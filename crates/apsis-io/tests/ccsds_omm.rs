@@ -86,6 +86,7 @@ fn goes() -> Omm {
 fn figures_are_read_to_the_bit_in_file_units() {
     for figure in [G7, G8, G9] {
         assert_eq!(ok(figure), goes());
+        assert_eq!(ok(figure).elements.epoch.time_scale, TimeScale::ET, "ADR 0003");
     }
 }
 
@@ -289,7 +290,9 @@ fn epochs_inside_a_leap_second_are_written_with_second_60_and_read_back_equal() 
         let epoch = Epoch::from_gregorian(y, mo, d, h, mi, sec, ns, TimeScale::TAI);
         let m = Omm { header: header(), elements: elements(epoch, 23581, GOES) };
         assert_eq!(fields(&written(&m), "EPOCH"), [label]);
-        assert_eq!(ok(&written(&m)), m, "{label}");
+        // ADR 0003: every epoch in the engine is ET; `==` converts scales, so the tag is checked.
+        let back = ok(&written(&m));
+        assert_eq!((back.clone(), back.elements.epoch.time_scale), (m, TimeScale::ET), "{label}");
     }
 }
 
