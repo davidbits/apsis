@@ -113,18 +113,30 @@ pub async fn ingest(
         Transport::Tcp(addr) => addr,
     };
     loop {
-        let failed = match timeout(stale, TcpStream::connect(&addr)).await {
-            Ok(Ok(socket)) => {
-                if state.serve(BufReader::new(socket)).await {
-                    return Ok(());
-                }
-                false
-            }
-            _ => true,
-        };
+        if let Ok(Ok(socket)) = timeout(stale, TcpStream::connect(&addr)).await
+            && state.serve(BufReader::new(socket)).await
+        {
+            return Ok(());
+        }
         sleep(state.backoff).await;
-        if failed {
-            state.backoff = (state.backoff * 2).min(BACKOFF_MAX);
+        state.backoff = next_backoff(state.backoff);
+    }
+}
+
+fn next_backoff(backoff: Duration) -> Duration {
+    (backoff * 2).min(BACKOFF_MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_from_min_and_clamps_at_max() {
+        let mut b = BACKOFF_MIN;
+        for ms in [200, 400, 800, 1_600, 3_200, 6_400, 12_800, 25_600, 30_000, 30_000] {
+            b = next_backoff(b);
+            assert_eq!(b, Duration::from_millis(ms));
         }
     }
 }
