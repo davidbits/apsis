@@ -58,11 +58,13 @@ fn header() -> Header {
         object_id: "1995-025A".into(),
     }
 }
-/// Elements from `[n, e, i, raan, argp, M, bstar, n-dot, n-ddot]`, in file units.
+/// Elements with the annex figures' `ELEMENT_SET_NO` and `REV_AT_EPOCH`, from `[n, e, i, raan, argp, M, bstar, n-dot, n-ddot]`, in file units.
 fn elements(epoch: Epoch, norad_cat_id: u32, v: [f64; 9]) -> MeanElements {
     MeanElements {
         epoch,
         norad_cat_id,
+        element_set_no: Some(925),
+        rev_at_epoch: Some(4316),
         mean_motion_rev_per_day: v[0],
         eccentricity: v[1],
         inclination_deg: v[2],
@@ -136,19 +138,12 @@ fn theory_frame_centre_and_time_system_the_adr_refuses_are_named() {
 fn skipped_keys_do_not_change_the_reading() {
     // ADR 0041 skips covariance, spacecraft and user-defined parameters, other TLE fields. Open: GM, MESSAGE_ID,
     // CLASSIFICATION, REF_FRAME_EPOCH are the standard's but not listed: assumed skipped (G-7 to G-9 carry GM, G-7 MESSAGE_ID).
-    let skipped = [
-        "MESSAGE_ID",
-        "GM",
-        "EPHEMERIS_TYPE",
-        "CLASSIFICATION_TYPE",
-        "ELEMENT_SET_NO",
-        "REV_AT_EPOCH",
-    ];
+    let skipped = ["MESSAGE_ID", "GM", "EPHEMERIS_TYPE", "CLASSIFICATION_TYPE"];
     let base = without(G7, &skipped);
     assert_eq!(ok(&base), goes());
     let extras = "MASS = 1500.0 [kg]|SOLAR_RAD_AREA = 20.0|SOLAR_RAD_COEFF = 1.3|DRAG_AREA = 10.0|DRAG_COEFF = 2.2|\
-        USER_DEFINED_X = anything at all|EPHEMERIS_TYPE = 2|CLASSIFICATION_TYPE = S|ELEMENT_SET_NO = 9999|\
-        REV_AT_EPOCH = 41366|GM = 398600.8|MESSAGE_ID = OMM 1|CLASSIFICATION = SBU|COMMENT any words|\
+        USER_DEFINED_X = anything at all|EPHEMERIS_TYPE = 2|CLASSIFICATION_TYPE = S|\
+        GM = 398600.8|MESSAGE_ID = OMM 1|CLASSIFICATION = SBU|COMMENT any words|\
         REF_FRAME_EPOCH = 2020-03-04T10:34:41";
     for extra in extras.split('|') {
         let line = format!("MEAN_ANOMALY = 150.1602\n{extra}");
@@ -290,9 +285,12 @@ fn finite() -> impl Strategy<Value = f64> {
 /// Elements at an ET nanosecond count of 1974 to 2038, where ADR 0041 lost 0 of 2e5 ns, with any finite figures.
 fn omm() -> impl Strategy<Value = Omm> {
     let ns = -800_000_000_000_000_000..1_200_000_000_000_000_000_i64;
-    (ns, any::<u32>(), prop::array::uniform9(finite())).prop_map(|(ns, id, v)| {
+    let tle = (any::<Option<u32>>(), any::<Option<u32>>());
+    (ns, any::<u32>(), tle, prop::array::uniform9(finite())).prop_map(|(ns, id, (set, rev), v)| {
         let epoch = Epoch::from_et_duration(Duration::from_truncated_nanoseconds(ns));
-        Omm { header: header(), elements: elements(epoch, id, v) }
+        let elements =
+            MeanElements { element_set_no: set, rev_at_epoch: rev, ..elements(epoch, id, v) };
+        Omm { header: header(), elements }
     })
 }
 proptest! {
@@ -353,10 +351,83 @@ fn epochs_inside_a_leap_second_are_written_with_second_60_and_read_back_equal() 
 
 #[test]
 fn written_keys_follow_the_order_of_tables_4_1_to_4_3() {
-    // 502.0-B-3 7.4.8: the order is that of tables 4-1 to 4-3 (NORAD_CAT_ID after the six elements, before BSTAR).
-    let text = written(&goes());
-    let keys = text.lines().filter_map(|l| l.split_once('=')).map(|(k, _)| k.trim());
-    assert!(keys.eq(KEYS.split_whitespace()), "{text}");
+    // 502.0-B-3 7.4.8: the order is that of tables 4-1 to 4-3 (NORAD_CAT_ID after the six elements, then
+    // ELEMENT_SET_NO and REV_AT_EPOCH, before BSTAR); a `None` key is not written.
+    let keys = |text: &str| -> Vec<String> {
+        text.lines().filter_map(|l| l.split_once('=')).map(|(k, _)| k.trim().into()).collect()
+    };
+    let mut all: Vec<_> = KEYS.split_whitespace().map(String::from).collect();
+    let at = all.iter().position(|k| k == "NORAD_CAT_ID").expect("a key") + 1;
+    all.splice(at..at, ["ELEMENT_SET_NO".into(), "REV_AT_EPOCH".into()]);
+    assert_eq!(keys(&written(&goes())), all);
+    let mut bare = goes();
+    bare.elements = MeanElements { element_set_no: None, rev_at_epoch: None, ..bare.elements };
+    assert_eq!(keys(&written(&bare)), KEYS.split_whitespace().collect::<Vec<_>>());
+}
+
+// 502.0-B-3 table 4-3, TLE Related Parameters, verbatim (the units column is empty for both):
+//   ELEMENT_SET_NO   "Element set number for this satellite. Normally incremented sequentially but may be out of
+//                    sync if it is generated from a backup source. Used to distinguish different TLEs, and
+//                    therefore only meaningful if TLE-based data is being exchanged (i.e.,
+//                    MEAN_ELEMENT_THEORY = SGP/SGP4)."  O
+//   REV_AT_EPOCH     "Revolution Number"  O
+// Both are Optional, with no range stated, so `Option<u32>` is right and neither is obligatory for SGP4.
+#[test]
+fn element_set_no_and_rev_at_epoch_are_read_from_the_figures() {
+    for figure in [G7, G8, G9] {
+        let e = ok(figure).elements;
+        assert_eq!((e.element_set_no, e.rev_at_epoch), (Some(925), Some(4316)));
+    }
+}
+
+#[test]
+fn an_absent_element_set_no_or_rev_at_epoch_reads_as_none_alone() {
+    let cases = [
+        (&["ELEMENT_SET_NO"][..], (None, Some(4316))),
+        (&["REV_AT_EPOCH"], (Some(925), None)),
+        (&["ELEMENT_SET_NO", "REV_AT_EPOCH"], (None, None)),
+    ];
+    for (keys, want) in cases {
+        let e = ok(&without(G7, keys)).elements;
+        assert_eq!((e.element_set_no, e.rev_at_epoch), want, "{keys:?}");
+    }
+}
+
+#[test]
+fn element_set_no_and_rev_at_epoch_round_trip_when_some_and_when_none() {
+    for (set, rev) in
+        [(Some(925), Some(4316)), (None, Some(0)), (Some(u32::MAX), None), (None, None)]
+    {
+        let mut m = goes();
+        m.elements = MeanElements { element_set_no: set, rev_at_epoch: rev, ..m.elements };
+        let text = written(&m);
+        assert_eq!(ok(&text), m, "{set:?} {rev:?}");
+        let want = |x: Option<u32>| x.map(|x| x.to_string()).into_iter().collect::<Vec<_>>();
+        assert_eq!(fields(&text, "ELEMENT_SET_NO"), want(set));
+        assert_eq!(fields(&text, "REV_AT_EPOCH"), want(rev));
+    }
+}
+
+#[test]
+fn element_set_no_and_rev_at_epoch_refuse_what_is_not_an_unsigned_integer_as_norad_cat_id() {
+    // Table 4-3 gives no unit; a sign, a fraction, text, an empty value and 2^32 are `Kvn` at the line, as for NORAD_CAT_ID.
+    for key in ["ELEMENT_SET_NO", "REV_AT_EPOCH"] {
+        for value in ["-5", "+5", "12.5", "abc", "", "4294967296", "925 [km]", "925 [rev]"] {
+            let err = refusal(&edit(G7, key, &format!("{key} = {value}")));
+            assert!(
+                err.starts_with(&format!("Kvn {{ line: {},", line_of(G7, key))),
+                "{key} {value}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_repeated_element_set_no_or_rev_at_epoch_is_refused_at_its_second_occurrence() {
+    for key in ["ELEMENT_SET_NO", "REV_AT_EPOCH"] {
+        let err = refusal(&edit(G7, "ECCENTRICITY", &format!("{key} = 5")));
+        assert!(err.starts_with(&format!("Kvn {{ line: {},", line_of(G7, key))), "{key}: {err}");
+    }
 }
 
 #[test]
@@ -395,6 +466,10 @@ fn elements_of_vallado_00005_read_as_the_tle_fields() {
         MEAN_MOTION_DOT = 0.00000023\nMEAN_MOTION_DDOT = 0.0\n";
     let epoch = utc(2000, 6, 27, 18, 50, 19, 733_568_000);
     let v = [10.82419157, 0.1859667, 34.2682, 348.7242, 331.7664, 19.3264, 2.8098e-5, 2.3e-7, 0.0];
-    let want = elements(epoch, 5, v);
+    let want = MeanElements {
+        element_set_no: Some(475),
+        rev_at_epoch: Some(41366),
+        ..elements(epoch, 5, v)
+    };
     assert_eq!(ok(text).elements, want);
 }
