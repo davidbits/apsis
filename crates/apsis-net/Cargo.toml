@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+apsis-core = { path = "../apsis-core" }
 apsis-io = { path = "../apsis-io" }
 apsis-sim = { path = "../apsis-sim" }
 hifitime.workspace = true
@@ -26,8 +27,9 @@ protox.workspace = true
 tonic-prost-build.workspace = true
 
 [dev-dependencies]
-apsis-core = { path = "../apsis-core" }
 nalgebra.workspace = true
+proptest.workspace = true
+tonic = { workspace = true, features = ["channel"] }
 
 # The generated module uses both through `include_proto!`, which shear cannot see.
 [package.metadata.cargo-shear]

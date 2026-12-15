@@ -11,6 +11,7 @@
 pub mod catalogue;
 pub mod ingest;
 pub mod session;
+pub mod wire;
 
 /// The gRPC schema `apsis.v1` (ADR 0046), generated at build time from `proto/apsis.proto`.
 // Generated code is not written to this workspace's pedantic standard, and has no docs.
