@@ -1,7 +1,7 @@
 title = "Process noise per spacecraft in the scenario and its physics"
 agent = "implementer"
 owns = ["crates/apsis-io/src/scenario.rs", "crates/apsis-io/tests/scenario*.rs", "apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/session.rs", "scenarios/*.toml"]
-max_lines = 90
+max_lines = 130
 goal = """
 A twin needs the process noise q of each spacecraft (ADR 0045: read its "Process noise" sentences,
 its amendment and the `Twin::new` line; `process_noise[i]` is q of `SpacecraftId(i)`, m^2/s^3, a
