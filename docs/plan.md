@@ -691,7 +691,21 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0238 (merged): **`apsis replay <scenario> --session <file>`** (ADR 0040 task 3): folds the
   record through a new twin, fails at the first input whose digest differs; exactly one of
   `--record` and `--session`. ADR 0040 tasks 1 to 3 are done; task 4 is `apsis-net`.
-- Open: T-0236 (OMM tests, tip d230825) + T-0237 (OMM model, in review rounds). OMM decisions are in T-0237's contract;
+- T-0239 (merged): **process noise in the scenario**: spacecraft key `process_noise_m2_s3` (finite,
+  >= 0, absent 0), `Scenario::process_noise`, carried in `Physics` and serialised only when some
+  q is positive, so old digests hold (pinned for `leo-24h`); `replay --session` passes it to the
+  twin. A noisy record against a scenario without the key fails at the header ("another plan").
+- **Found by T-0237's validator, on `main` since the time module:** `apsis_core::time` is off by a
+  whole second for labels and instants in about the last 240 ns before a leap second ends
+  (`parse_utc`, `format_utc`, `utc_day`). Pair T-0241 (tests, reviewed, tip 65e98c0; three of
+  four fail today, the round trip passes because both directions are wrong alike) + T-0242
+  (numerics-engineer, running). Follow-up not done: OPM, OEM and `parse_utc` refuse every second
+  60, also inside a real leap second; the OMM reader has its own retry for it.
+- T-0240 (in review rounds): `crates/apsis-net`, `session::spawn`; ADR 0040 amended (mailbox is a
+  channel of `(Branch, flag)`, a failed fork still cancels, the starting plan is predicted).
+- ADR 0041 amended: the OMM is written in UTC (502.0-B-3 4.2.4.6), theory checked before keys.
+- Open: T-0236 (OMM tests, tip 7307b6e) + T-0237 (OMM model, validator INVALID once: leap second
+  added in ET, keys out of table order; fixing). OMM decisions are in T-0237's contract;
   the standard's 4.2.4.7 note 2 (OMM derivatives are 2 and 6 times the TLE's) is not applied,
   as CelesTrak's OMMs carry the TLE values; SGP4 uses neither.
 - T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
