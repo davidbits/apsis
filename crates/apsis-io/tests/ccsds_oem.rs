@@ -242,6 +242,13 @@ proptest! {
 }
 
 #[test]
+fn written_figures_read_back_equal() {
+    for figure in [G11, G12, G13] {
+        assert_eq!(ok(&written(&ok(figure))), ok(figure));
+    }
+}
+
+#[test]
 fn write_states_version_3_and_tai_labels_in_every_segment() {
     let text = written(&ok(G11));
     assert_eq!(fields(&text, "CCSDS_OEM_VERS"), ["3.0"]);
