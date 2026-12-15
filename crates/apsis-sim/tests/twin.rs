@@ -112,7 +112,7 @@ fn an_estimate_equals_run_new_on_the_replaced_world_and_keeps_the_others() {
         (s.orbit, s.covariance) = (state, Some(covariance));
         let hand = Plan { world, end: at(t + SPAN), schedule: Schedule::new(later), ..base() };
 
-        let mut twin = Twin::new(base(), &f, &[], &[]);
+        let mut twin = Twin::new(base(), &f, &[], &[], &[]);
         twin.apply(&Input::Estimate(SpacecraftId(0), e)).expect("inside the plan");
         assert_eq!(id(twin.plan()), id(&hand), "plan at {t}");
         assert_eq!(samples(twin.plan().clone(), &f), samples(hand, &f), "run at {t}");
@@ -126,7 +126,7 @@ fn an_estimate_leaves_the_others_propagated_with_their_covariance_and_propellant
     let old = Run::new(cut, &f, &[], &[]).expect("valid").finish().expect("propagates");
     let state = old.state().spacecraft[0].orbit;
     let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
-    let mut twin = Twin::new(base(), &f, &[], &[]);
+    let mut twin = Twin::new(base(), &f, &[], &[], &[]);
     twin.apply(&Input::Estimate(
         SpacecraftId(0),
         EstimatedState { state, covariance, provenance: Provenance::Given },
@@ -142,7 +142,7 @@ fn an_estimate_leaves_the_others_propagated_with_their_covariance_and_propellant
 #[test]
 fn schedule_and_cancel_give_the_plan_written_so() {
     let f = forces();
-    let mut twin = Twin::new(base(), &f, &[], &[]);
+    let mut twin = Twin::new(base(), &f, &[], &[], &[]);
     let (added, last) = (maneuver(1400.0), maneuver(SPAN));
     twin.apply(&Input::Schedule(added)).expect("inside");
     twin.apply(&Input::Schedule(last)).expect("the end is inside");
@@ -159,7 +159,7 @@ fn schedule_and_cancel_give_the_plan_written_so() {
 #[test]
 fn an_event_outside_the_span_or_not_scheduled_is_refused_and_changes_nothing() {
     let f = forces();
-    let mut twin = Twin::new(base(), &f, &[], &[]);
+    let mut twin = Twin::new(base(), &f, &[], &[], &[]);
     let before = id(twin.plan());
     let past_end = maneuver_at(at(SPAN) + Unit::Nanosecond);
     let refusals = [
@@ -177,7 +177,7 @@ fn an_event_outside_the_span_or_not_scheduled_is_refused_and_changes_nothing() {
 #[test]
 fn an_event_for_an_unknown_spacecraft_is_refused_and_the_plan_still_forks() {
     let f = forces();
-    let mut twin = Twin::new(base(), &f, &[], &[]);
+    let mut twin = Twin::new(base(), &f, &[], &[], &[]);
     let before = id(twin.plan());
     let Event::Maneuver(_, m) = maneuver(1400.0) else { unreachable!() };
     let unknown = Input::Schedule(Event::Maneuver(SpacecraftId(2), m));
@@ -189,7 +189,7 @@ fn an_event_for_an_unknown_spacecraft_is_refused_and_the_plan_still_forks() {
 #[test]
 fn an_estimate_outside_the_plan_or_of_another_spacecraft_or_frame_is_refused_and_changes_nothing() {
     let f = forces();
-    let mut twin = Twin::new(base(), &f, &[], &[]);
+    let mut twin = Twin::new(base(), &f, &[], &[], &[]);
     let before = id(twin.plan());
     let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
     let state = base().world.state().spacecraft[0].orbit;
@@ -216,7 +216,7 @@ fn fold(f: &[Vec<Box<dyn ForceModel>>]) -> (Twin<'_>, apsis_sim::branch::Provena
         Input::Estimate(SpacecraftId(0), estimate),
         Input::Cancel(maneuver(1300.0)),
     ];
-    let mut twin = Twin::new(base(), f, &[], &[]);
+    let mut twin = Twin::new(base(), f, &[], &[], &[]);
     let fork = twin.fork().expect("plan runs").provenance();
     inputs.iter().try_for_each(|i| twin.apply(i)).expect("accepted");
     (twin, fork)
