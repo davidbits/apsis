@@ -177,8 +177,8 @@ fn mandatory_keys_are_named_when_missing() {
 
 #[test]
 fn bad_lines_are_refused_with_their_variant_and_line() {
-    // `@` is the line of the edited line. Open: a unit on a skipped key, a repeated skipped key, a bad number on a
-    // skipped key and the order of keys are not tested. Units on read keys must be the key's own (table 4-3).
+    // `@` is the line of the edited line. G-9's GM [km**3/s**2] is its only skipped key with a unit. Open, not tested:
+    // a repeated skipped key, a bad number on a skipped key, the order of keys read. Units on read keys are the key's own.
     let (kvn, leap) = ("Kvn { line: @,", "LeapSecond { line: @ }");
     let cases = [
         ("CCSDS_OMM_VERS", "CCSDS_OMM_VERS = 4.0", "Version(\"4.0\")"),
@@ -198,6 +198,12 @@ fn bad_lines_are_refused_with_their_variant_and_line() {
         ("NORAD_CAT_ID", "NORAD_CAT_ID = 12.5", kvn),
         ("NORAD_CAT_ID", "NORAD_CAT_ID = 4294967296", kvn),
         ("EPOCH", "EPOCH = 2020-064T24:00:00", kvn),
+        // 7.7.1.1: a unit shown must match the tables; these keys have none (4-2, 4-3), GM has km**3/s**2.
+        ("NORAD_CAT_ID", "NORAD_CAT_ID = 23581 [km]", kvn),
+        ("EPOCH", "EPOCH = 2020-064T10:34:41.4264 [s]", kvn),
+        ("MEAN_ELEMENT_THEORY", "MEAN_ELEMENT_THEORY = SGP/SGP4 [deg]", kvn),
+        ("TIME_SYSTEM", "TIME_SYSTEM = UTC [s]", kvn),
+        ("GM", "GM = 398600.8 [deg]", kvn),
         ("EPOCH", "EPOCH = 2020-064T23:59:60", leap),
     ];
     for (key, new, want) in cases {
