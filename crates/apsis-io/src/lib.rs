@@ -8,4 +8,5 @@ pub mod campaign;
 pub mod ccsds;
 pub mod dataset;
 pub mod scenario;
+pub mod session;
 pub mod trajectory;
