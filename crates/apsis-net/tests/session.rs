@@ -34,24 +34,12 @@ struct Done {
     path: String,
     estimate: Arc<(Plan, [u8; 32])>,
     prediction: Option<Arc<Prediction>>,
-    seen: Vec<[u8; 32]>,
 }
 
 fn run(name: &str, inputs: &[Input]) -> Done {
     let path = format!("{}/../../target/net-{name}.rec", env!("CARGO_MANIFEST_DIR"));
     let session = spawn(scenario(), File::create(&path).expect("creates"));
-    let (estimate, mut prediction) = (session.estimate.clone(), session.prediction.clone());
-    let collector = std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
-        let mut seen = vec![];
-        rt.block_on(async {
-            while prediction.changed().await.is_ok() {
-                let published = prediction.borrow_and_update().clone().expect("published");
-                seen.push(published.provenance.origin.plan);
-            }
-        });
-        (seen, prediction.borrow().clone())
-    });
+    let (estimate, prediction) = (session.estimate.clone(), session.prediction.clone());
     let mut replies = vec![];
     for &input in inputs {
         let (reply, outcome) = tokio::sync::oneshot::channel();
@@ -61,8 +49,12 @@ fn run(name: &str, inputs: &[Input]) -> Done {
     let replies = replies.into_iter().map(|r| r.blocking_recv().expect("answered")).collect();
     drop(session.inputs);
     session.thread.join().expect("no panic").expect("recorded");
-    let (seen, prediction) = collector.join().expect("collects");
-    Done { replies, path, estimate: estimate.borrow().clone(), prediction, seen }
+    Done {
+        replies,
+        path,
+        estimate: estimate.borrow().clone(),
+        prediction: prediction.borrow().clone(),
+    }
 }
 
 fn recorded(s: &Scenario, path: &str) -> Vec<Frame> {
@@ -112,20 +104,10 @@ fn a_full_channel_loses_nothing() {
 }
 
 #[test]
-fn a_new_plan_cancels_the_prediction_of_the_old_one() {
-    let all: Vec<_> = (1..=20).map(|k| maneuver(100 * k)).collect();
-    let done = run("cancel", &all);
-    let s = scenario();
-    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
-    let mut order = vec![origin(&s, &s.plan).plan];
-    for input in &all {
-        twin.apply(input).expect("accepted");
-        order.push(origin(&s, twin.plan()).plan);
-    }
-    let rank = |p| order.iter().position(|o| o == p).expect("a known plan");
-    let ranks: Vec<_> = done.seen.iter().map(rank).collect();
-    assert!(ranks.is_sorted());
-    assert_eq!(ranks.last(), Some(&all.len()));
+fn a_session_without_inputs_predicts_its_starting_plan() {
+    let (s, done) = (scenario(), run("none", &[]));
+    let published = done.prediction.expect("published");
+    assert!(published.provenance.current(&origin(&s, &s.plan)));
 }
 
 #[test]

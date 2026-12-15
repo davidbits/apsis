@@ -12,7 +12,7 @@ use apsis_sim::{
 use std::fs::File;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -60,28 +60,11 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
         let (forks, drained) = channel::<(Branch, Arc<AtomicBool>)>();
         let s = &scenario;
         thread::scope(move |scope| {
-            scope.spawn(move || {
-                for (branch, cancel) in drained {
-                    let (provenance, mut samples, mut events) =
-                        (branch.provenance(), vec![], vec![]);
-                    let stop = (|| {
-                        let mut run = branch.start()?;
-                        run.cancel_on(&cancel);
-                        while let Some(world) = run.next_sample()? {
-                            samples.push(world.clone());
-                            events.extend_from_slice(run.events());
-                        }
-                        Ok(())
-                    })();
-                    if !matches!(stop, Err(RunError::Cancelled)) {
-                        let published = Prediction { provenance, samples, events, stop };
-                        prediction_out.send_replace(Some(Arc::new(published)));
-                    }
-                }
-            });
+            scope.spawn(move || predict(drained, &prediction_out));
             let mut record = Recorder::new(record, &s.plan, &s.physics)?;
             let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
             let mut running = Arc::<AtomicBool>::default();
+            post(&mut running, twin.fork(), &forks);
             while let Some((input, reply)) = taken.blocking_recv() {
                 let outcome = twin
                     .apply(&input)
@@ -93,15 +76,103 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
                 }
                 if let Some(plan) = accepted {
                     estimate_out.send_replace(Arc::new((twin.plan().clone(), plan)));
-                    if let Ok(fork) = twin.fork() {
-                        running.store(true, Relaxed);
-                        running = Arc::default();
-                        let _ = forks.send((fork, running.clone()));
-                    }
+                    post(&mut running, twin.fork(), &forks);
                 }
             }
             Ok(())
         })
     });
     Session { inputs, estimate, prediction, thread }
+}
+
+/// Cancels the running fork for a new plan, then queues the new plan's `fork`, if it has one.
+fn post<'a>(
+    running: &mut Arc<AtomicBool>,
+    fork: Result<Branch<'a>, RunError>,
+    forks: &Sender<(Branch<'a>, Arc<AtomicBool>)>,
+) {
+    running.store(true, Relaxed);
+    if let Ok(fork) = fork {
+        *running = Arc::default();
+        let _ = forks.send((fork, running.clone()));
+    }
+}
+
+/// Drains each fork in order, publishing it unless the twin cancelled it for a newer plan.
+fn predict(
+    forks: Receiver<(Branch, Arc<AtomicBool>)>,
+    out: &watch::Sender<Option<Arc<Prediction>>>,
+) {
+    for (branch, cancel) in forks {
+        let (provenance, mut samples, mut events) = (branch.provenance(), vec![], vec![]);
+        let stop = (|| {
+            let mut run = branch.start()?;
+            run.cancel_on(&cancel);
+            while let Some(world) = run.next_sample()? {
+                samples.push(world.clone());
+                events.extend_from_slice(run.events());
+            }
+            Ok(())
+        })();
+        if !matches!(stop, Err(RunError::Cancelled)) {
+            out.send_replace(Some(Arc::new(Prediction { provenance, samples, events, stop })));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use apsis_io::scenario::{Format, parse};
+
+    fn scenario() -> Scenario {
+        parse(include_str!("../../../scenarios/leo-24h.toml"), Format::Toml).expect("valid")
+    }
+
+    #[test]
+    fn a_fork_posted_cancelled_publishes_nothing() {
+        let s = scenario();
+        let twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+        let (forks, drained) = channel();
+        forks.send((twin.fork().expect("forks"), Arc::new(AtomicBool::new(true)))).expect("open");
+        drop(forks);
+        let (out, published) = watch::channel(None);
+        predict(drained, &out);
+        assert!(published.borrow().is_none());
+    }
+
+    #[test]
+    fn a_fork_with_its_flag_clear_publishes_its_prediction() {
+        let s = scenario();
+        let twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+        let (fork, (forks, drained)) = (twin.fork().expect("forks"), channel());
+        let provenance = fork.provenance();
+        forks.send((fork, Arc::default())).expect("open");
+        drop(forks);
+        let (out, published) = watch::channel(None);
+        predict(drained, &out);
+        let prediction = published.borrow().clone().expect("published");
+        assert_eq!((prediction.provenance, &prediction.stop), (provenance, &Ok(())));
+    }
+
+    #[test]
+    fn a_plan_without_a_fork_still_cancels_the_running_one() {
+        let (forks, queued) = channel();
+        let mut running = Arc::<AtomicBool>::default();
+        let old = running.clone();
+        post(&mut running, Err(RunError::InvalidPlan), &forks);
+        assert!(old.load(Relaxed) && Arc::ptr_eq(&old, &running) && queued.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_new_fork_cancels_the_old_flag_and_runs_under_its_own() {
+        let s = scenario();
+        let twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+        let (forks, queued) = channel();
+        let mut running = Arc::<AtomicBool>::default();
+        let old = running.clone();
+        post(&mut running, twin.fork(), &forks);
+        let (_, flag) = queued.try_recv().expect("queued");
+        assert!(old.load(Relaxed) && !flag.load(Relaxed) && Arc::ptr_eq(&flag, &running));
+    }
 }
