@@ -58,3 +58,30 @@ runs), 22 to 30 s without `TCP_NODELAY`; state bits kept; 52 new crates past ADR
 ## Rejected
 - JSON Lines over TCP (ADR 0044): no reply per input or typed stream. `protoc`: unpinned. Generated code in git: drifts.
 - ET label: a parse. Multi-thread runtime: physics has threads. Graceful HTTP/2 stop: endless streams. Server deadline.
+
+## Amendment (T-0255): the service in Rust
+**`apsis_net::service`**: `pub struct Service` (private: clones of a `Session`'s `inputs`, `estimate`, `prediction`;
+`sources`), `pub fn server(session: &Session, sources: Vec<(String, watch::Receiver<Health>)>) -> TwinServer<Service>`,
+`impl Twin for Service` (streams `tonic::codegen::BoxStream<_>`). The caller keeps the `Session` and ingest tasks, names
+each source; the session ends once it drops `inputs`, the server and ingestions. **Submit**: `wire` converts (else
+`INVALID_ARGUMENT`, not sent), `send((input, Some(reply))).await`, awaits the reply: `Ok(d)`: `Outcome.plan`, 32 bytes;
+`Err(e)`: `Outcome.refused = e.to_string()`, as the fold's; closed: `UNAVAILABLE`. No timer of ours: tonic's
+`GrpcTimeout` on each end honours `grpc-timeout`; a tonic client gets `CANCELLED` "Timeout expired" from its own timer,
+which races the server's (`<scratch>/apsis-T-0255/deadline/`, a full channel of 1: room freed at the client's error took
+the expired input, 3 runs of 3; freed 100 ms later, never), so T2 drains 100 ms later. **Health**: a `Source` per entry
+in order, of `*borrow()`. **Estimates**, **Predictions**: `WatchStream::new` (current, then newer; `None` skipped).
+**`apsis_net::wire`**, public: `WireError`, `impl From<WireError> for Status` (`Epoch`: `OUT_OF_RANGE`, else
+`INVALID_ARGUMENT`; message: its text), `pub fn state(s: &CartesianState) -> Result<proto::State, WireError>`, `pub fn
+cartesian(s: &proto::State) -> Result<CartesianState, WireError>` (T2's `proptest` on finite `u64` bits, no socket).
+Inner: `input(&proto::Input) -> Result<Input, _>`, `outcome`, `plan(&(Plan, [u8; 32]))`, `prediction(&Prediction)`,
+`source(&str, Health)`. Epoch: `Epoch::from_duration(ns, ET)`, out by `to_duration_in_time_scale(ET)`; covariance: OPM's
+lower triangle by rows (ADR 0044) by `Covariance::new`, out `None`: none; `Given`; `Estimate.spacecraft`: world index,
+samples by epoch, then id; `Prediction`: the `Origin`'s `plan`, `fork`, the `Provenance`'s `until`, `stop` "" or the
+`RunError`'s text. **`WireError`** (field `Message.field`): `Missing`: `Input.input`, `Estimate.state`, `State.frame`,
+`Observe.{frame,measurement,sigma}`, `Range.range`, `Event.event`, `Burn.isp`; `Length(field, n)`: `State.{r,v}` 3,
+`Estimate.covariance` 21, `Position.r` 3, `Range.station` 6, `Maneuver.delta_v` 3, `Burn.force` 3; `NotFinite`: NaN, inf
+(as JSON); `Sigma`: <= 0; `Axes(i32)`: not 0, 1; `Covariance`: not positive definite. Recorded refusals instead:
+any NAIF pair (a `FrameId`; not the spacecraft's: `Spacecraft`), ids, epochs, isp. Schema kept; an epoch past 2^63 ns of
+J2000 (1707 to 2292; DE440s 1849 to 2150) goes out as `Epoch`. **Lines**: `apsis-core` to `[dependencies]`; T3 moves
+`nalgebra` there, adds `tokio-stream = { version = "=0.1.19", default-features = false, features = ["sync"] }`; dev:
+`proptest`, `tonic` with `channel`. No `tokio` feature now; `macros`, `signal` are T4's, in `apps/apsis-cli`.
