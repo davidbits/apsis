@@ -16,12 +16,11 @@
 #   Keys: opm.epoch, opm.{r,v}.{x,y,z}, opm.cov.<i><j> (lower triangle), opm.man.epoch,
 #   opm.man.dv.{x,y,z}, opm.man.duration, opm.man.dm;
 #   oem.s<segment>.t<k>.{epoch,r.x..v.z}, oem.s<segment>.c<k>.{epoch,cov.<i><j>};
-#   omm.{epoch,n,e,i,raan,argp,m,bstar,ndot,nddot,norad}.
+#   omm.{epoch,n,e,i,raan,argp,m,bstar,ndot,nddot,norad,elset,rev}.
 # - meta.*: the header and metadata strings Orekit holds (originator, object name and id, centre, frame, time system).
 # - default.*: what Orekit supplies that Apsis does not write (mass, mu, semi-major axis, TLE fields).
-# - refusal.omm: Orekit's message on the unchanged apsis.omm. Orekit 13.1.9 requires ELEMENT_SET_NO and REV_AT_EPOCH of a
-#   TLE-based OMM, which write_omm omits (ADR 0041 skips them). The omm.* rows are therefore read from a copy of the file
-#   made here, in memory, with `ELEMENT_SET_NO = 0` and `REV_AT_EPOCH = 0` inserted after NORAD_CAT_ID; the file is not changed.
+# - omm.elset, omm.rev: ELEMENT_SET_NO and REV_AT_EPOCH, which Orekit 13.1.9 requires of a TLE-based OMM and refuses to
+#   read without (`value for key ELEMENT_SET_NO has not been initialized`); write_omm writes them from the elements.
 # - src.<k>.{epoch,r.x..v.z}: the GCRF states (m, m/s) orekit.oem was written from: UTC 2025-06-01T12:00:00 + 60 k s,
 #   k = 0..3, a 7e6 m circular orbit at 51.6 deg; the OEM holds them in EME2000 (Orekit's GCRF to EME2000 transform).
 opm.epoch,2025-06-01T12:00:37.000000000000000000
@@ -161,7 +160,6 @@ meta.oem.s1.object_id,2026-001A
 meta.oem.s1.centre,EARTH
 meta.oem.s1.frame,GCRF
 meta.oem.s1.time_system,TAI
-refusal.omm,org.orekit.errors.OrekitException: value for key ELEMENT_SET_NO has not been initialized
 omm.epoch,2000-06-27T18:50:51.733568000000000000
 omm.n,0.0007871574240129761
 omm.e,0.1859667
@@ -173,6 +171,8 @@ omm.bstar,2.8098e-05
 omm.ndot,1.9358879627637722e-16
 omm.nddot,0.0
 omm.norad,5.0
+omm.elset,475.0
+omm.rev,41366.0
 meta.omm.originator,APSIS
 meta.omm.created,2026-12-15T09:30:37.000000000000000000
 meta.omm.object_name,VANGUARD 2

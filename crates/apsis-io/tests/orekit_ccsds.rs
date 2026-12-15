@@ -4,8 +4,8 @@
 //! parsing, so the ADR allows 1 ulp; largest seen: OPM 1 (`opm.cov.44`), OEM 1 (`oem.s0.t0.v.z`), OMM 1 (`omm.n`).
 //! Orekit ignores nothing Apsis writes: header, metadata, frames and time system are in the `meta.*` rows. It defaults
 //! what Apsis omits (`default.*` rows): OPM mass NaN, OMM mu 3.986008e14 (EIGEN5C) with the semi-major axis from it,
-//! ephemeris type 0, classification U, and it requires `ELEMENT_SET_NO` and `REV_AT_EPOCH` (the refusal test). Apsis
-//! ignores Orekit's `INTERPOLATION*` lines.
+//! ephemeris type 0, classification U, and it requires `ELEMENT_SET_NO` and `REV_AT_EPOCH`, which `write_omm` writes.
+//! Apsis ignores Orekit's `INTERPOLATION*` lines.
 
 use apsis_core::{estimate::Covariance, frame::FrameId};
 use apsis_core::{
@@ -80,11 +80,13 @@ fn oem() -> Oem {
     let segments = vec![segment(12, vec![(utc(12, 1), covariance(2.0))]), segment(13, vec![])];
     Oem { header: header("APSIS OEM"), segments }
 }
-/// Vallado's SGP4 test satellite 00005 (TLE of the SGP4-VER set), in the file's units.
+/// Vallado's SGP4 test satellite 00005 (TLE of the SGP4-VER set, set 475, revolution 41366), in the file's units.
 fn omm() -> Omm {
     let elements = MeanElements {
         epoch: Epoch::from_gregorian_utc(2000, 6, 27, 18, 50, 19, 733_568_000),
         norad_cat_id: 5,
+        element_set_no: Some(475),
+        rev_at_epoch: Some(41366),
         mean_motion_rev_per_day: 10.82419157,
         eccentricity: 0.1859667,
         inclination_deg: 34.2682,
@@ -157,8 +159,11 @@ fn omm_rows(m: &Omm) -> Rows {
         rev(e.mean_motion_dot_rev_per_day2, 2),
         rev(e.mean_motion_ddot_rev_per_day3, 3),
         f64::from(e.norad_cat_id),
+        f64::from(e.element_set_no.expect("set")),
+        f64::from(e.rev_at_epoch.expect("rev")),
     ];
-    let keys = ["n", "e", "i", "raan", "argp", "m", "bstar", "ndot", "nddot", "norad"];
+    let keys =
+        ["n", "e", "i", "raan", "argp", "m", "bstar", "ndot", "nddot", "norad", "elset", "rev"];
     Rows { epochs: vec![("omm.epoch".into(), e.epoch)], numbers: numbers("omm", keys, &x) }
 }
 
@@ -213,7 +218,7 @@ fn orekit_holds_the_oem_apsis_wrote() {
     compare("oem.", &oem_rows(&oem()), 1);
 }
 #[test]
-fn orekit_holds_the_omm_apsis_wrote_once_given_the_tle_keys_it_requires() {
+fn orekit_holds_the_omm_apsis_wrote() {
     compare("omm.", &omm_rows(&omm()), 1);
 }
 #[test]
@@ -227,20 +232,10 @@ fn omm_values_are_the_hand_worked_si() {
     }
 }
 #[test]
-fn orekit_refuses_the_omm_apsis_wrote_for_the_tle_keys_it_omits() {
-    // ELEMENT_SET_NO and REV_AT_EPOCH, which ADR 0041 skips; the generator adds them in memory to read the elements.
-    let message =
-        "org.orekit.errors.OrekitException: value for key ELEMENT_SET_NO has not been initialized";
-    assert_eq!(csv()["refusal.omm"], message);
-    let file = fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/orekit_ccsds/apsis.omm"
-    ));
-    let file = file.expect("a committed fixture");
-    assert!(
-        !file.contains("ELEMENT_SET_NO") && !file.contains("REV_AT_EPOCH"),
-        "write_omm changed: rewrite this test"
-    );
+fn orekit_holds_element_set_no_and_rev_at_epoch_exactly() {
+    // Orekit 13.1.9 refuses an OMM without them; integers in an f64 are exact, so no ulp is allowed.
+    let csv = csv();
+    assert_eq!((csv["omm.elset"], csv["omm.rev"]), ("475.0", "41366.0"));
 }
 #[test]
 fn orekit_holds_the_header_and_metadata_apsis_wrote() {

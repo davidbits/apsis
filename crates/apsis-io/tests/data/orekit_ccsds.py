@@ -16,12 +16,11 @@ Rows are `key,value`, one value per row, floats by repr (shortest round trip):
   Keys: opm.epoch, opm.{r,v}.{x,y,z}, opm.cov.<i><j> (lower triangle), opm.man.epoch,
   opm.man.dv.{x,y,z}, opm.man.duration, opm.man.dm;
   oem.s<segment>.t<k>.{epoch,r.x..v.z}, oem.s<segment>.c<k>.{epoch,cov.<i><j>};
-  omm.{epoch,n,e,i,raan,argp,m,bstar,ndot,nddot,norad}.
+  omm.{epoch,n,e,i,raan,argp,m,bstar,ndot,nddot,norad,elset,rev}.
 - meta.*: the header and metadata strings Orekit holds (originator, object name and id, centre, frame, time system).
 - default.*: what Orekit supplies that Apsis does not write (mass, mu, semi-major axis, TLE fields).
-- refusal.omm: Orekit's message on the unchanged apsis.omm. Orekit 13.1.9 requires ELEMENT_SET_NO and REV_AT_EPOCH of a
-  TLE-based OMM, which write_omm omits (ADR 0041 skips them). The omm.* rows are therefore read from a copy of the file
-  made here, in memory, with `ELEMENT_SET_NO = 0` and `REV_AT_EPOCH = 0` inserted after NORAD_CAT_ID; the file is not changed.
+- omm.elset, omm.rev: ELEMENT_SET_NO and REV_AT_EPOCH, which Orekit 13.1.9 requires of a TLE-based OMM and refuses to
+  read without (`value for key ELEMENT_SET_NO has not been initialized`); write_omm writes them from the elements.
 - src.<k>.{epoch,r.x..v.z}: the GCRF states (m, m/s) orekit.oem was written from: UTC 2025-06-01T12:00:00 + 60 k s,
   k = 0..3, a 7e6 m circular orbit at 51.6 deg; the OEM holds them in EME2000 (Orekit's GCRF to EME2000 transform).
 """
@@ -33,9 +32,9 @@ from pathlib import Path
 import orekit_jpype
 
 orekit_jpype.initVM()
-from java.io import File, StringReader, StringWriter
+from java.io import File, StringWriter
 from java.util import ArrayList
-from jpype import JClass, JImplements, JOverride
+from jpype import JClass
 from org.orekit.data import DataContext, DataSource, DirectoryCrawler
 from org.orekit.files.ccsds.definitions import BodyFacade, CenterName, FrameFacade, TimeSystem
 from org.orekit.files.ccsds.ndm import ParserBuilder, WriterBuilder
@@ -100,17 +99,8 @@ def meta(key, header, metadata):
     text(f"meta.{key}.time_system", metadata.getTimeSystem().name())
 
 
-def source(path, string=None):
-    if string is None:
-        return DataSource(File(str(path)))
-
-    @JImplements(DataSource.ReaderOpener)
-    class Opener:
-        @JOverride
-        def openOnce(self):
-            return StringReader(string)
-
-    return DataSource(path.name, Opener())
+def source(path):
+    return DataSource(File(str(path)))
 
 
 builder = ParserBuilder()
@@ -143,21 +133,14 @@ for i, segment in enumerate(oem.getSegments()):
         text(f"meta.oem.s{i}.c{k}.frame", c.getReferenceFrame().getName())
     meta(f"oem.s{i}", oem.getHeader(), segment.getMetadata())
 
-omm_text = (files / "apsis.omm").read_text()
-try:
-    builder.buildOmmParser().parseMessage(source(files / "apsis.omm"))
-    text("refusal.omm", "none")
-except Exception as e:
-    text("refusal.omm", str(e))
-omm_text = omm_text.replace("NORAD_CAT_ID = 5\n", "NORAD_CAT_ID = 5\nELEMENT_SET_NO = 0\nREV_AT_EPOCH = 0\n")
-omm = builder.buildOmmParser().parseMessage(source(files / "apsis.omm", omm_text))
+omm = builder.buildOmmParser().parseMessage(source(files / "apsis.omm"))
 elements = omm.getData().getKeplerianElementsBlock()
 tle = omm.getData().getTLEBlock()
 text("omm.epoch", label(elements.getEpoch()))
 for key, x in (("n", elements.getMeanMotion()), ("e", elements.getE()), ("i", elements.getI()),
                ("raan", elements.getRaan()), ("argp", elements.getPa()), ("m", elements.getAnomaly()),
                ("bstar", tle.getBStar()), ("ndot", tle.getMeanMotionDot()), ("nddot", tle.getMeanMotionDotDot()),
-               ("norad", tle.getNoradID())):
+               ("norad", tle.getNoradID()), ("elset", tle.getElementSetNumber()), ("rev", tle.getRevAtEpoch())):
     num(f"omm.{key}", x)
 meta("omm", omm.getHeader(), omm.getSegments().get(0).getMetadata())
 num("default.omm.mu", elements.getMu())
