@@ -143,20 +143,6 @@ impl Rhs<'_> {
     fn rate(&self, t: f64) -> f64 {
         self.tt_epoch.map_or(1.0, |et| tt_rate(et + t))
     }
-
-    /// dy/dET with the rate left out.
-    fn unscaled(&self, t: f64, y: &Vector6<f64>, dydt: &mut Vector6<f64>) {
-        let mut a = Vector3::zeros();
-        for f in self.forces {
-            f.accelerate(&self.segment, t, y, &mut a);
-        }
-        // Tested here as well, so a coast makes no call at every stage.
-        if self.segment.thrust.is_some() {
-            Engine.accelerate(&self.segment, t, y, &mut a);
-        }
-        dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
-        dydt.fixed_rows_mut::<3>(3).copy_from(&a);
-    }
 }
 
 /// The segment's thrust as a force, so [`difference`] takes its partials.
@@ -179,14 +165,24 @@ impl ForceModel for Engine {
 
 impl ODE<f64, Vector6<f64>> for Rhs<'_> {
     fn diff(&self, t: f64, y: &Vector6<f64>, dydt: &mut Vector6<f64>) {
-        self.unscaled(t, y, dydt);
+        let mut a = Vector3::zeros();
+        for f in self.forces {
+            f.accelerate(&self.segment, t, y, &mut a);
+        }
+        // Tested here as well, so a coast makes no call at every stage.
+        if self.segment.thrust.is_some() {
+            Engine.accelerate(&self.segment, t, y, &mut a);
+        }
+        dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
+        dydt.fixed_rows_mut::<3>(3).copy_from(&a);
         *dydt *= self.rate(t);
     }
 }
 
 impl ODE<f64, Variational> for Rhs<'_> {
     fn diff(&self, t: f64, x: &Variational, dxdt: &mut Variational) {
-        self.unscaled(t, &x.y, &mut dxdt.y);
+        // y' without the rate, which is computed once for y' and Phi'.
+        Rhs { tt_epoch: None, ..*self }.diff(t, &x.y, &mut dxdt.y);
         let (s, mut jac, rate) = (&self.segment, Matrix3x6::zeros(), self.rate(t));
         for f in self.forces {
             f.partials(s, t, &x.y, &mut jac);
