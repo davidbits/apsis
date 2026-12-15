@@ -105,9 +105,26 @@ fn load_of_an_absent_or_malformed_hash_is_missing() {
     let dir = fresh("missing");
     let outside = dir.parent().expect("parent").join("x.json");
     fs::write(&outside, REPLY).expect("decoy outside the directory");
-    for name in [&"0".repeat(64), "../x", "x", ""] {
+    // Only a 64-digit lowercase hex name is looked up (`store` writes lowercase): a file that
+    // exists inside `dir` under any other name, uppercase hex included, is still `Missing`.
+    let upper = SHA.to_uppercase();
+    let non_hex = format!("{}g", "0".repeat(63));
+    let malformed = [
+        "abc".to_string(),
+        "0".repeat(63),
+        non_hex,
+        upper,
+        "../x".into(),
+        "x".into(),
+        String::new(),
+    ];
+    store(&dir, REPLY, URL, retrieved()).expect("stores");
+    let absent = "0".repeat(64);
+    assert!(matches!(load(&dir, &absent), Err(E::Missing(m)) if m.contains(&absent)));
+    for name in &malformed {
+        fs::write(dir.join(format!("{name}.json")), REPLY).ok();
         match load(&dir, name) {
-            Err(E::Missing(m)) => assert!(m.contains(name), "{m}"),
+            Err(E::Missing(m)) => assert!(m.contains(name.as_str()), "{m}"),
             other => panic!("{name}: {other:?}"),
         }
     }
