@@ -4,9 +4,11 @@
 //! the figures with the exponent moved to SI; EME2000 against the IERS 2010 frame bias and an Orekit 13.1.9 literal.
 
 use apsis_core::{estimate::Covariance, frame::FrameId, state::CartesianState};
-use apsis_io::ccsds::{CcsdsError, Header, Oem, OemSegment, read_oem};
-use hifitime::{Epoch, TimeScale};
-use nalgebra::{Matrix3, Matrix6, Vector3};
+use apsis_io::ccsds::{CcsdsError, Header, Oem, OemSegment, read_oem, write_oem};
+use hifitime::{Duration, Epoch, TimeScale};
+use nalgebra::{Matrix3, Matrix6, Vector3, Vector6};
+use proptest::prelude::*;
+use std::collections::BTreeMap;
 
 const G11: &str = include_str!("data/ccsds/oem_g11.kvn");
 const G12: &str = include_str!("data/ccsds/oem_g12.kvn");
@@ -32,6 +34,15 @@ fn refusal(text: &str) -> String {
 }
 fn gcrf(text: &str) -> String {
     text.replace("EME2000", "GCRF")
+}
+fn written(m: &Oem) -> String {
+    let mut out = Vec::new();
+    write_oem(&mut out, m).expect("reference input");
+    String::from_utf8(out).expect("reference input")
+}
+fn fields(text: &str, key: &str) -> Vec<String> {
+    let pairs = text.lines().filter_map(|l| l.split_once('='));
+    pairs.filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().into()).collect()
 }
 fn line_of(text: &str, key: &str) -> usize {
     text.lines().position(|l| l.split_whitespace().next() == Some(key)).expect("reference input")
@@ -192,6 +203,151 @@ fn eme2000_covariances_are_rotated_by_the_bias_in_all_blocks() {
             // Rounding of two 3 x 3 products is 1e-15 of sqrt(P_ii P_jj); a missing bias moves entries by 1e-7 of it.
             let tol = 1e-13 * (want[(i, i)] * want[(j, j)]).sqrt();
             assert!((got[(i, j)] - want[(i, j)]).abs() <= tol, "{i} {j}");
+        }
+    }
+}
+
+fn finite() -> impl Strategy<Value = f64> {
+    any::<u64>().prop_map(f64::from_bits).prop_filter("finite", |x| x.is_finite())
+}
+/// States by ET nanoseconds from J2000 (1974 to 2038, where ADR 0041 lost 0 of 2e5 ns), strictly increasing.
+fn rows() -> impl Strategy<Value = BTreeMap<i64, [f64; 6]>> {
+    let ns = -800_000_000_000_000_000..1_200_000_000_000_000_000_i64;
+    prop::collection::btree_map(ns, prop::array::uniform6(finite()), 1..6)
+}
+/// Diagonal covariances at the epochs of the first states; the off-diagonals are G-13's (`written_figures`).
+fn segment(frame: FrameId, rows: &BTreeMap<i64, [f64; 6]>, diagonals: &[[f64; 6]]) -> OemSegment {
+    let epoch = |ns: &i64| Epoch::from_et_duration(Duration::from_truncated_nanoseconds(*ns));
+    let states: Vec<_> =
+        rows.iter().map(|(ns, v)| CartesianState { frame, ..at(epoch(ns), *v) }).collect();
+    let covariances = diagonals.iter().zip(&states).map(|(d, s)| {
+        let p = Matrix6::from_diagonal(&Vector6::from_column_slice(d));
+        (s.epoch, Covariance::new(&p).expect("reference input"))
+    });
+    let covariances = covariances.collect();
+    OemSegment { states, covariances }
+}
+proptest! {
+    #[test]
+    fn written_oem_reads_back_equal_to_the_bit_and_repeats(
+        a in rows(),
+        b in rows(),
+        d in prop::collection::vec(prop::array::uniform6(finite().prop_map(f64::abs).prop_filter("> 0", |x| *x > 0.0)), 0..3),
+    ) {
+        let segments = vec![segment(MARS, &a, &[]), segment(FrameId::EARTH_J2000, &b, &d)];
+        let m = Oem { header: header(utc(2019, 11, 4, 17, 22, 31, 0), "1996-062A"), segments };
+        prop_assert_eq!(ok(&written(&m)), m.clone());
+        prop_assert_eq!(written(&m), written(&m));
+    }
+}
+
+#[test]
+fn written_figures_read_back_equal() {
+    for figure in [G11, G12, G13] {
+        assert_eq!(ok(&written(&ok(figure))), ok(figure));
+    }
+}
+
+#[test]
+fn write_states_version_3_and_tai_labels_in_every_segment() {
+    let text = written(&ok(G11));
+    assert_eq!(fields(&text, "CCSDS_OEM_VERS"), ["3.0"]);
+    assert_eq!(fields(&text, "TIME_SYSTEM"), ["TAI", "TAI"]);
+    // UTC 12:00:00.331 is TAI 12:00:37.331 in 2019 (TAI - UTC = 37 s).
+    assert!(
+        text.lines().any(|l| l.split_whitespace().next() == Some("2019-12-18T12:00:37.331000000"))
+    );
+}
+
+#[test]
+fn write_names_gcrf_for_earth_and_icrf_for_another_centre() {
+    let mut m = ok(&gcrf(G11));
+    m.segments[1].states.iter_mut().for_each(|s| s.frame = FrameId::EARTH_J2000);
+    let text = written(&m);
+    assert_eq!(fields(&text, "REF_FRAME"), ["ICRF", "GCRF"]);
+    assert_eq!(fields(&text, "CENTER_NAME"), ["MARS BARYCENTER", "EARTH"]);
+}
+
+#[test]
+fn write_refuses_a_frame_with_no_ccsds_name() {
+    // ITRF93 is orientation 2; centre 401 (Phobos) is outside the table of ADR 0041.
+    for frame in [FrameId::EARTH_ITRF93, FrameId { centre: 401, orientation: 1 }] {
+        let mut m = ok(G12);
+        m.segments[0].states.iter_mut().for_each(|s| s.frame = frame);
+        assert!(matches!(write_oem(Vec::new(), &m), Err(CcsdsError::Unwritable(f)) if f == frame));
+    }
+}
+
+#[test]
+fn write_refuses_non_finite_values() {
+    let edits: [fn(&mut Oem); 2] = [
+        |m| m.segments[0].states[0].position.x = f64::NAN,
+        |m| m.segments[1].states[3].velocity.z = f64::INFINITY,
+    ];
+    for corrupt in edits {
+        let mut m = ok(G11);
+        corrupt(&mut m);
+        assert!(matches!(write_oem(Vec::new(), &m), Err(CcsdsError::NonFinite)));
+    }
+}
+
+#[test]
+fn xml_is_refused() {
+    assert_eq!(refusal("<?xml version=\"1.0\"?>\n<ndm><oem id=\"CCSDS_OEM_VERS\"/></ndm>"), "Xml");
+}
+
+#[test]
+fn bad_files_are_refused_with_their_variant_and_line() {
+    // `@` is the line of the edited line. The standard allows 6 or 9 numbers (5.2.4.1, 5.2.4.2); the range and
+    // increasing order of data lines are the contract's (5.2.3; 5.2.5.7 for covariances), applied to data lines.
+    let (kvn, leap) = ("Kvn { line: @,", "LeapSecond { line: @ }");
+    let cases = [
+        ("CCSDS_OEM_VERS", "CCSDS_OEM_VERS = 4.0".into(), "Version(\"4.0\")"),
+        ("CCSDS_OEM_VERS", "CCSDS_OEM_VERS = 1.0".into(), "Version(\"1.0\")"),
+        ("INTERPOLATION", "BOGUS_KEY = 1".into(), kvn),
+        (T0, format!("{T0} 1 2 3 4 5"), kvn),
+        (T0, format!("{T0} 1 2 3 4 5 6 7"), kvn),
+        (T0, format!("2019-12-18T11:59:59.331{REST}"), kvn),
+        (TN, format!("2019-12-28T21:28:00.332{REST}"), kvn),
+        (T1, format!("{T0}{REST}"), kvn),
+        (T2, format!("2019-12-18T12:00:30.331{REST}"), kvn),
+        (T0, format!("2019-12-18T12:00:60.331{REST}"), leap),
+        ("STOP_TIME", "STOP_TIME = 2019-12-28T21:28:60.331".into(), leap),
+        ("TIME_SYSTEM", "TIME_SYSTEM = UT1".into(), "TimeSystem(\"UT1\")"),
+        ("REF_FRAME", "REF_FRAME = TEME".into(), "Frame(\"TEME\")"),
+        ("CENTER_NAME", "CENTER_NAME = KRYPTON".into(), "Centre(\"KRYPTON\")"),
+    ];
+    for (key, new, want) in cases {
+        let err = refusal(&edit(G12, key, &new));
+        assert!(
+            err.starts_with(&want.replace('@', &line_of(G12, key).to_string())),
+            "{new}: {err}"
+        );
+    }
+}
+
+#[test]
+fn missing_mandatory_keys_are_named() {
+    let keys = ["CREATION_DATE", "ORIGINATOR", "OBJECT_NAME", "OBJECT_ID", "CENTER_NAME"];
+    for key in keys.into_iter().chain(["REF_FRAME", "TIME_SYSTEM", "START_TIME", "STOP_TIME"]) {
+        assert_eq!(refusal(&edit(G12, key, "")), format!("Missing(\"{key}\")"));
+    }
+}
+
+#[test]
+fn hour_24_and_second_60_labels_are_refused_where_the_scale_has_no_leap_second() {
+    // TAI, TT, GPS and TDB have no leap second: both labels were read as the next minute or day. UTC second 60
+    // is `LeapSecond` (above); UTC hour 24 is `Kvn`.
+    let others = ["TAI", "TT", "GPS", "TDB"].into_iter();
+    let labels = others.flat_map(|s| [(s, "2019-12-18T24:00:00"), (s, "2019-12-18T23:59:60")]);
+    for (system, label) in labels.chain([("UTC", "2019-12-18T24:00:00")]) {
+        let base = G12.replace("= UTC", &format!("= {system}"));
+        assert!(read(&base).is_ok(), "{system}");
+        for (key, new) in
+            [("START_TIME", format!("START_TIME = {label}")), (T0, format!("{label}{REST}"))]
+        {
+            let want = format!("Kvn {{ line: {},", line_of(&base, key));
+            assert!(refusal(&edit(&base, key, &new)).starts_with(&want), "{system} {new}");
         }
     }
 }
