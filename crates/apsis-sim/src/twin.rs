@@ -43,23 +43,27 @@ fn start(plan: &Plan) -> Option<Epoch> {
     plan.world.state().spacecraft.first().map(|s| s.orbit.epoch)
 }
 
-/// `sum_k Phi_k^-1 Q(t_k - t_k-1) Phi_k^-T` of `q` m^2/s^3 for `id`, the pieces ending at `start + 30 k` s
-/// before `t`, then at `t` (ADR 0045: 7.4e-4 of the dynamics' own noise).
+/// `id`'s prior `P- = Phi (P0 + sum_k Phi_k^-1 Q(t_k - t_k-1) Phi_k^-T) Phi^T` at `t` in `run`, from P0
+/// at `start` and noise `q` m^2/s^3; the pieces end at `start + 30 k` s before `t`, then at `t`, which keeps the
+/// mapping error at 7.4e-4 of the noise (ADR 0045).
 fn mapped(
     run: &mut Run,
     id: SpacecraftId,
-    q: f64,
+    (q, p0): (f64, Covariance),
     (start, t): (Epoch, Epoch),
-) -> Result<Matrix6<f64>, RunError> {
+) -> Result<Covariance, RunError> {
     let ends = (1..).map(|k| start + 30 * Unit::Second * k).take_while(|&e| e < t);
-    let (mut sum, mut from) = (Matrix6::zeros(), start);
+    let (mut sum, mut from, mut phi) = (Matrix6::zeros(), start, Matrix6::identity());
     for to in ends.chain([t]) {
-        let inverse = run.transition(id, to)?.and_then(Matrix6::try_inverse);
-        let inverse = inverse.ok_or(UpdateError::from(CovarianceError::NotPositiveDefinite))?;
+        phi = run.transition(id, to)?.ok_or(BranchError::Spacecraft)?;
+        let inverse = phi.try_inverse().ok_or(CovarianceError::NotPositiveDefinite);
+        let inverse = inverse.map_err(UpdateError::from)?;
         sum += inverse * process_noise(q, (to - from).to_seconds()) * inverse.transpose();
         from = to;
     }
-    Ok(sum)
+    let n = phi * sum * phi.transpose();
+    let p = p0.propagate(&phi).matrix() + (n + n.transpose()) * 0.5;
+    Ok(Covariance::new(&p).map_err(UpdateError::from)?)
 }
 
 impl<'a> Twin<'a> {
@@ -80,22 +84,27 @@ impl<'a> Twin<'a> {
     /// The world of the plan cut at `t` and `id`'s prior covariance P- there: the run's own with `id`'s
     /// process noise mapped by Phi in 30 s pieces (ADR 0045), with none exactly the run's.
     pub fn prior(&self, id: SpacecraftId, t: Epoch) -> Result<(World, Matrix6<f64>), RunError> {
-        let i = id.0 as usize;
-        let known = self.plan.world.state().spacecraft.get(i);
-        let p0 = known.and_then(|s| s.covariance).ok_or(BranchError::Spacecraft)?;
+        self.priors(id, t, |j| j == id)
+    }
+
+    /// [`Twin::prior`] with the priors of the spacecraft `among` picks as their covariances in the world.
+    fn priors(
+        &self,
+        id: SpacecraftId,
+        t: Epoch,
+        among: impl Fn(SpacecraftId) -> bool,
+    ) -> Result<(World, Matrix6<f64>), RunError> {
+        let known = self.plan.world.state().spacecraft.get(id.0 as usize);
+        if known.is_none_or(|s| s.covariance.is_none()) {
+            return Err(BranchError::Spacecraft.into());
+        }
         if t > self.plan.end {
             return Err(BranchError::Outside.into());
         }
-        let (mut run, start) = self.cut(t)?;
-        let q = self.process_noise.get(i).filter(|&&q| q != 0.0);
-        let sum = q.map(|&q| mapped(&mut run, id, q, (start, t))).transpose()?;
-        let phi = run.transition(id, t)?.ok_or(BranchError::Spacecraft)?;
-        let p = p0.propagate(&phi).matrix();
-        let p = sum.map_or(p, |sum| {
-            let n = phi * sum * phi.transpose();
-            p + (n + n.transpose()) * 0.5
-        });
-        Ok((run.finish()?, p))
+        let world = self.cut(t, among)?;
+        let p =
+            world.state().spacecraft[id.0 as usize].covariance.ok_or(BranchError::Spacecraft)?;
+        Ok((world, p.matrix()))
     }
 
     /// Takes `input` into the plan; a refusal leaves the plan unchanged.
@@ -138,7 +147,7 @@ impl<'a> Twin<'a> {
 
     fn estimate(&mut self, id: SpacecraftId, e: &EstimatedState) -> Result<(), RunError> {
         self.known(id, e.state.frame)?;
-        let world = self.cut(e.state.epoch)?.0.finish()?;
+        let world = self.cut(e.state.epoch, |j| j != id)?;
         self.restart(world, id, e.state, e.covariance);
         Ok(())
     }
@@ -146,7 +155,7 @@ impl<'a> Twin<'a> {
     /// `Estimate`'s path with the update of `id`'s prior at the observation's epoch (ADR 0045).
     fn observe(&mut self, id: SpacecraftId, o: &Observation) -> Result<(), RunError> {
         self.known(id, o.frame)?;
-        let (world, p) = self.prior(id, o.epoch)?;
+        let (world, p) = self.priors(id, o.epoch, |_| true)?;
         let u = update(&world.state().spacecraft[id.0 as usize].orbit, &p, &o.measurement)?;
         self.restart(world, id, u.state, u.covariance);
         Ok(())
@@ -161,12 +170,26 @@ impl<'a> Twin<'a> {
         Ok(())
     }
 
-    /// The run of the plan cut at `t`, `Outside` before its start, and that start.
-    fn cut(&self, t: Epoch) -> Result<(Run<'a>, Epoch), RunError> {
+    /// The world of the plan cut at `t`, `Outside` before its start. Each spacecraft `among` picks with a
+    /// covariance and q != 0 has its prior there as its covariance (ADR 0045's amendment); one run serves all.
+    fn cut(&self, t: Epoch, among: impl Fn(SpacecraftId) -> bool) -> Result<World, RunError> {
         let start = start(&self.plan).filter(|&s| s <= t).ok_or(BranchError::Outside)?;
         let events = self.plan.schedule.events().iter().filter(|e| e.epoch() <= t).copied();
         let cut = Plan { end: t, schedule: Schedule::new(events.collect()), ..self.plan.clone() };
-        Ok((Run::new(cut, self.forces, self.detectors, self.pairs)?, start))
+        let mut run = Run::new(cut, self.forces, self.detectors, self.pairs)?;
+        let mut priors = vec![];
+        let crafts = (0..).map(SpacecraftId).zip(&self.plan.world.state().spacecraft);
+        for (j, s) in crafts.filter(|(j, _)| among(*j)) {
+            let q = self.process_noise.get(j.0 as usize).filter(|&&q| q != 0.0);
+            if let (Some(&q), Some(p0)) = (q, s.covariance) {
+                priors.push((j, mapped(&mut run, j, (q, p0), (start, t))?));
+            }
+        }
+        let mut world = run.finish()?;
+        for (j, p) in priors {
+            world.spacecraft_mut(j).expect("known id").covariance = Some(p);
+        }
+        Ok(world)
     }
 
     /// Restarts the plan at `world`, the plan cut at `state`'s epoch t, with `id`'s orbit and covariance.
