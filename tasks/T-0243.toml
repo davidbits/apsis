@@ -11,8 +11,10 @@ exact API is the stub `tasks/T-0244.stub/crates/apsis-io/src/catalogue.rs` (with
 `crates/apsis-core/tests/orekit_sgp4.rs` (a small test of it), and the `numerics-validation` skill.
 
 Fixture `tests/data/catalogue/25544.json`: the recorded CelesTrak reply of the ADR's "Why" section,
-byte for byte as the ADR gives it (if the ADR does not hold the whole reply, stop and report
-BLOCKED: do not download; the network is not yours to use and CelesTrak throttles repeats). Its
+byte for byte: the ADR gives only its SHA-256 (4df42411...c55e) and size (423 bytes); the bytes
+the architect recorded are at `/home/davidyoung/claude-scratch/apsis-T-0223/run/raw.json`. Copy
+that file, check `sha256sum` against the ADR's hash before using it, and never write that host
+path in a committed file. Do not download: CelesTrak throttles repeats. Its
 reference state is the ADR's: python-sgp4 2.27 `omm.initialize` at the element epoch; write a
 generator `tests/data/catalogue/reference.py` that prints it from the fixture if python-sgp4 is
 installable into a venv under `/home/davidyoung/claude-scratch/` (paths on the command line only),
