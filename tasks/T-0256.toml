@@ -1,7 +1,7 @@
 title = "Tests of the gRPC Twin service over loopback and of the wire bits"
 agent = "test-author"
 owns = ["crates/apsis-net/tests/service.rs", "Cargo.lock"]
-max_lines = 420
+max_lines = 540
 goal = """
 ADR 0046 T2 (read all of `docs/adr/0046-*.md`: the schema, Bits, Submit, Deadline, Streams, and
 the amendment "the service in Rust", which is the specification of `apsis_net::{service, wire}`;
