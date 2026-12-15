@@ -127,6 +127,7 @@ dependencies = [
  "anyhow",
  "apsis-core",
  "apsis-io",
+ "apsis-net",
  "apsis-sim",
  "clap",
  "hifitime",

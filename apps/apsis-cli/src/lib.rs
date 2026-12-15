@@ -8,16 +8,19 @@
 //! # Ok::<(), anyhow::Error>(())
 //! ```
 use anyhow::{Context, bail};
-use apsis_core::{frame::FrameId, state::CartesianState};
+use apsis_core::{catalogue::Sgp4, frame::FrameId, state::CartesianState, time};
+use apsis_io::catalogue;
 use apsis_io::scenario::{self, Scenario};
 use apsis_io::{campaign::event_columns, campaign::write_csv, trajectory};
+use apsis_net::catalogue::{CELESTRAK, Group, Query};
 use apsis_sim::branch::predict;
 use apsis_sim::campaign::{CampaignError, Outcome, record, summarize};
 use apsis_sim::clock::ClockMode;
 use apsis_sim::run::{Run, RunError, StateEvent};
 use apsis_sim::snapshot;
 use apsis_sim::world::{SpacecraftState as State, World, WorldState};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+use hifitime::{Duration, Epoch};
 use std::sync::{OnceLock, atomic::AtomicBool};
 use std::{ffi::OsString, fs, fs::File, io::Write, num::NonZeroUsize, path::Path, path::PathBuf};
 use std::{thread::available_parallelism, time::Instant};
@@ -85,6 +88,49 @@ enum Command {
         #[arg(long, conflicts_with = "session")]
         from: Option<PathBuf>,
     },
+    /// Download and read `CelesTrak` GP catalogue replies (ADR 0047).
+    #[command(subcommand)]
+    Catalogue(CatalogueCommand),
+}
+
+#[derive(Subcommand)]
+enum CatalogueCommand {
+    /// Download one reply into the cache; print `<sha256> <size_bytes> <objects> <url>`.
+    Fetch {
+        #[command(flatten)]
+        select: Select,
+        #[arg(long, hide = true, default_value = CELESTRAK)]
+        base: String,
+    },
+    /// Offline: print an object's TEME state from a cached reply.
+    State {
+        /// Full SHA-256 of the cached reply.
+        sha256: String,
+        /// NORAD catalogue number of the object.
+        #[arg(long)]
+        catnr: u64,
+        /// Epoch of the state, UTC.
+        #[arg(long, value_parser = utc)]
+        at: Epoch,
+        /// The state is refused further than this many days from the element epoch.
+        #[arg(long, value_parser = positive)]
+        max_age_days: f64,
+    },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct Select {
+    /// NORAD catalogue number.
+    #[arg(long)]
+    catnr: Option<u32>,
+    /// `CelesTrak` group name, `[a-z0-9-]+`.
+    #[arg(long, value_parser = |g: &str| Group::new(g).ok_or("a group name matches [a-z0-9-]+"))]
+    group: Option<Group>,
+}
+
+fn utc(text: &str) -> Result<Epoch, String> {
+    time::parse_utc(text).map_err(|e| e.to_string())
 }
 
 #[derive(Clone)]
@@ -144,6 +190,34 @@ pub fn execute(
             replay_session(&scenario, &file, stdout)?;
         }
         Command::Replay { .. } => unreachable!("clap requires --record or --session"),
+        Command::Catalogue(CatalogueCommand::Fetch { select, base }) => {
+            let query = match select {
+                Select { catnr: Some(n), .. } => Query::Catnr(n),
+                Select { group: Some(g), .. } => Query::Group(g),
+                Select { .. } => unreachable!("clap requires --catnr or --group"),
+            };
+            let s = apsis_net::catalogue::fetch(&base, &query, &catalogue::dir())?;
+            writeln!(stdout, "{} {} {} {}", s.sha256, s.size_bytes, s.objects, query.url(&base))?;
+        }
+        Command::Catalogue(CatalogueCommand::State { sha256, catnr, at, max_age_days }) => {
+            let elements = catalogue::load(&catalogue::dir(), &sha256)?;
+            let e = elements.iter().find(|e| e.norad_id == catnr);
+            let e = e.with_context(|| format!("no object {catnr} in {sha256}"))?;
+            let c = Sgp4::new(e, Duration::from_days(max_age_days))?.teme(at)?;
+            let (r, v) = (c.state.position, c.state.velocity);
+            writeln!(
+                stdout,
+                "{catnr} TEME {} r_m {} {} {} v_m_s {} {} {} elements {}",
+                time::format_utc(at),
+                r.x,
+                r.y,
+                r.z,
+                v.x,
+                v.y,
+                v.z,
+                time::format_utc(c.elements)
+            )?;
+        }
     }
     Ok(())
 }

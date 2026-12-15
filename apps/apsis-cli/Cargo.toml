@@ -16,9 +16,10 @@ path = "src/main.rs"
 anyhow.workspace = true
 apsis-core = { path = "../../crates/apsis-core" }
 apsis-io = { path = "../../crates/apsis-io" }
+apsis-net = { path = "../../crates/apsis-net" }
 apsis-sim = { path = "../../crates/apsis-sim" }
 clap.workspace = true
+hifitime.workspace = true
 
 [dev-dependencies]
-hifitime.workspace = true
 nalgebra.workspace = true
