@@ -75,7 +75,9 @@ fn epoch(x: &Line, scale: TimeScale) -> Result<Epoch, CcsdsError> {
     };
     let (y, mo, d, h, mi, _, ns) = label(&x.value).ok_or_else(|| x.err())?;
     let minute = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}");
-    let at = parse_utc(&format!("{minute}:59.{ns:09}Z")).map_err(|_| x.err())? + Unit::Second;
+    let at = parse_utc(&format!("{minute}:59.{ns:09}Z")).map_err(|_| x.err())?;
+    // One SI second of TAI, not of the ET that `parse_utc` returns.
+    let at = at.to_time_scale(TimeScale::TAI) + Unit::Second;
     if format_utc(at).starts_with(&format!("{minute}:60")) { Ok(at) } else { Err(leap) }
 }
 /// Reads an OMM in KVN, version 2.0 or 3.0.
@@ -137,7 +139,6 @@ pub fn write_omm(mut out: impl Write, m: &Omm) -> Result<(), CcsdsError> {
         "TIME_SYSTEM = UTC".into(),
         "MEAN_ELEMENT_THEORY = SGP4".into(),
         format!("EPOCH = {}", format_utc(e.epoch).trim_end_matches('Z')),
-        format!("NORAD_CAT_ID = {}", e.norad_cat_id),
     ]);
     let values = [
         e.mean_motion_rev_per_day,
@@ -151,6 +152,10 @@ pub fn write_omm(mut out: impl Write, m: &Omm) -> Result<(), CcsdsError> {
         e.mean_motion_ddot_rev_per_day3,
     ];
     for ((key, unit), x) in ELEMENTS.into_iter().zip(values) {
+        // Table 4-3 puts the catalogue number between the angles and `BSTAR`.
+        if key == "BSTAR" {
+            t.push(format!("NORAD_CAT_ID = {}", e.norad_cat_id));
+        }
         t.push(if unit.is_empty() {
             format!("{key} = {}", sci(x, 0)?)
         } else {
