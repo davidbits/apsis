@@ -746,7 +746,8 @@ extended-precision reference on the pinned DE440 kernel.
   T2/T3), 13 tests over loopback. `Prediction.until` is mapped but untested: every published
   prediction has none (only `branch::predict` sets it). An input estimate without a covariance
   is `INVALID_ARGUMENT`.
-- Open: T-0258 (`apsis serve`, ADR 0046 T4, running). Then the Phase 5 milestone test. T-0259 (tests,
+- Open: T-0258 (`apsis serve`, ADR 0046 T4, running). T-0261 (architect, running): ADR 0048, the Phase 5
+  milestone on real orbit data (the repository holds none; candidate Sentinel-1). T-0259 (tests,
   running) + T-0260 (model, stub committed): observations on the telemetry wire and an exact
   `missing` (lead decision, ADR 0044 amendment).
 - T-0240 (merged): **`crates/apsis-net`**, `session::spawn` (ADR 0040 task 4, ADR 0044 T3), `tokio`
