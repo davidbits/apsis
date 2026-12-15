@@ -146,9 +146,15 @@ async fn poll_health(client: &mut TwinClient<Channel>) -> proto::Source {
     }
 }
 
-#[test]
-fn a_tcp_source_that_is_down_does_not_stop_the_server() {
-    let mut served = start(&fresh("down"), &["--telemetry", "tcp:127.0.0.1:1"]);
+#[tokio::test(flavor = "current_thread")]
+async fn a_tcp_source_that_is_down_is_listed_and_does_not_stop_the_server() {
+    let name = "tcp:127.0.0.1:1";
+    let mut served = start(&fresh("down"), &["--telemetry", name]);
+    let mut twin = client(&served).await;
+    let sources = twin.health(proto::Empty {}).await.expect("answered").into_inner().sources;
+    let [source] = &sources[..] else { panic!("{sources:?}") };
+    assert_eq!((&source.transport[..], source.connected, source.delivered), (name, false, 0));
+    submit_20(&mut twin).await;
     assert_eq!(served.signal("-TERM"), Some(0));
 }
 

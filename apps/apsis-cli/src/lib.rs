@@ -101,7 +101,7 @@ enum Command {
         listen: std::net::SocketAddr,
         /// A telemetry source (ADR 0044), `tcp:<host:port>` or `file:<path>`; repeatable.
         #[arg(long, value_parser = serve::telemetry)]
-        telemetry: Vec<String>,
+        telemetry: Vec<serve::Source>,
         /// Seconds a source may be silent before its connection is dropped.
         #[arg(long = "stale-s", default_value = "10", value_parser = serve::stale)]
         stale: std::time::Duration,

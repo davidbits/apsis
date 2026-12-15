@@ -21,14 +21,23 @@ pub(crate) fn stale(text: &str) -> Result<Duration, String> {
     Duration::try_from_secs_f64(positive(text)?).map_err(|e| e.to_string())
 }
 
+/// A `--telemetry` argument: its text names the source in `Health`.
+#[derive(Clone)]
+pub(crate) struct Source {
+    name: String,
+    tcp: bool,
+    target: String,
+}
+
 /// `tcp:<host:port>` or `file:<path>`.
-pub(crate) fn telemetry(text: &str) -> Result<String, String> {
+pub(crate) fn telemetry(text: &str) -> Result<Source, String> {
     let port = |a: &str| {
         a.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok())
     };
+    let source = |tcp, target: &str| Ok(Source { name: text.into(), tcp, target: target.into() });
     match text.split_once(':') {
-        Some(("tcp", a)) if port(a) => Ok(text.into()),
-        Some(("file", p)) if !p.is_empty() => Ok(text.into()),
+        Some(("tcp", a)) if port(a) => source(true, a),
+        Some(("file", p)) if !p.is_empty() => source(false, p),
         _ => Err("expected tcp:<host:port> or file:<path>".into()),
     }
 }
@@ -38,7 +47,7 @@ pub(crate) fn serve(
     scenario: &Path,
     record: &Path,
     listen: SocketAddr,
-    sources: &[String],
+    sources: &[Source],
     stale: Duration,
     stdout: &mut impl Write,
 ) -> anyhow::Result<()> {
@@ -57,7 +66,7 @@ async fn run(
     scenario: Scenario,
     record: &Path,
     listen: SocketAddr,
-    sources: &[String],
+    sources: &[Source],
     stale: Duration,
     stdout: &mut impl Write,
 ) -> anyhow::Result<(JoinHandle<Result<(), SnapshotError>>, anyhow::Result<()>)> {
@@ -66,11 +75,8 @@ async fn run(
     let file = OpenOptions::new().write(true).create_new(true).open(record);
     let session = session::spawn(scenario, file.with_context(|| record.display().to_string())?);
     let (mut tasks, mut healths) = (JoinSet::new(), vec![]);
-    for name in sources.iter().cloned() {
-        let from = name.strip_prefix("tcp:").map_or_else(
-            || Transport::File(name.strip_prefix("file:").unwrap_or(&name).into()),
-            |addr| Transport::Tcp(addr.into()),
-        );
+    for Source { name, tcp, target } in sources.iter().cloned() {
+        let from = if tcp { Transport::Tcp(target) } else { Transport::File(target.into()) };
         let (tx, rx) = watch::channel(Health::default());
         healths.push((name.clone(), rx));
         let inputs = session.inputs.clone();
