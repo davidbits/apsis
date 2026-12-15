@@ -1,0 +1,215 @@
+# Orekit 13.1.9 as the second reader of Apsis-written CCSDS messages, for tests/orekit_ccsds.rs (ADR 0041).
+#
+# Run (orekit_jpype 13.1.9.1 and Java 21; orekit-data is
+# https://gitlab.orekit.org/orekit/orekit-data/-/archive/main/orekit-data-main.zip, unzipped, retrieved 2026-12-09):
+#
+#     python crates/apsis-io/tests/data/orekit_ccsds.py --orekit-data <dir>/orekit-data-main
+#
+# reads orekit_ccsds/apsis.opm, apsis.oem and apsis.omm (written by write_opm, write_oem and write_omm; tests/orekit_ccsds.rs
+# recreates them with APSIS_WRITE_CCSDS_FIXTURES=1) with Orekit's ParserBuilder parsers, writes orekit_ccsds/orekit.oem with
+# Orekit's OemWriter, and writes orekit_ccsds.csv beside this file. Rerunning gives a byte-identical CSV and OEM.
+#
+# Rows are `key,value`, one value per row, floats by repr (shortest round trip):
+# - opm.* and oem.* and omm.*: what Orekit holds after parsing. Epochs are TAI labels YYYY-MM-DDThh:mm:ss.aaaaaaaaaaaaaaaaaa
+#   (18 digits: attoseconds, Orekit's resolution); numbers are SI where Orekit converts (km to m, km^2 to m^2, degrees
+#   to radians, rev/day to rad/s, rev/day^2 to rad/s^2, rev/day^3 to rad/s^3), as Orekit holds them: no rounding here.
+#   Keys, in file order (the test relies on it): opm.epoch, opm.{r,v}.{x,y,z}, opm.cov.<i><j> (lower triangle), opm.man.epoch,
+#   opm.man.dv.{x,y,z}, opm.man.duration, opm.man.dm;
+#   oem.s<segment>.t<k>.{epoch,r.x..v.z}, oem.s<segment>.c<k>.{epoch,cov.<i><j>};
+#   omm.{epoch,n,e,i,raan,argp,m,bstar,ndot,nddot,norad}.
+# - meta.*: the header and metadata strings Orekit holds (originator, object name and id, centre, frame, time system).
+# - default.*: what Orekit supplies that Apsis does not write (mass, mu, semi-major axis, TLE fields).
+# - refusal.omm: Orekit's message on the unchanged apsis.omm. Orekit 13.1.9 requires ELEMENT_SET_NO and REV_AT_EPOCH of a
+#   TLE-based OMM, which write_omm omits (ADR 0041 skips them). The omm.* rows are therefore read from a copy of the file
+#   made here, in memory, with `ELEMENT_SET_NO = 0` and `REV_AT_EPOCH = 0` inserted after NORAD_CAT_ID; the file is not changed.
+# - src.<k>.{epoch,r.x..v.z}: the GCRF states (m, m/s) orekit.oem was written from: UTC 2025-06-01T12:00:00 + 60 k s,
+#   k = 0..3, a 7e6 m circular orbit at 51.6 deg; the OEM holds them in EME2000 (Orekit's GCRF to EME2000 transform).
+opm.epoch,2025-06-01T12:00:37.000000000000000000
+opm.r.x,5353895.405067008
+opm.r.y,2801080.7543250187
+opm.r.z,3534084.368171248
+opm.v.x,-4861.266667895617
+opm.v.y,3584.9538829494263
+opm.v.z,4523.086119093123
+opm.cov.00,152.41578750190519
+opm.cov.10,54.107605063176344
+opm.cov.11,76.83279989971041
+opm.cov.20,31.175956815064218
+opm.cov.21,44.26985908648211
+opm.cov.22,102.03040504030201
+opm.cov.30,0.019051973437738148
+opm.cov.31,0.027053802531588175
+opm.cov.32,0.062351913630128444
+opm.cov.33,0.0001524157875019052
+opm.cov.40,0.006763450632897043
+opm.cov.41,0.009604099987463801
+opm.cov.42,0.02213492954324105
+opm.cov.43,5.410760506317634e-05
+opm.cov.44,7.683279989971039e-05
+opm.cov.50,0.0038969946018830278
+opm.cov.51,0.0055337323858102635
+opm.cov.52,0.012753800630037752
+opm.cov.53,3.1175956815064224e-05
+opm.cov.54,4.426985908648211e-05
+opm.cov.55,0.00010203040504030201
+opm.man.epoch,2025-06-01T12:10:37.000000000000000000
+opm.man.dv.x,0.0123456789
+opm.man.dv.y,-0.0234567891
+opm.man.dv.z,0.0034567891
+opm.man.duration,30.0
+opm.man.dm,-0.5
+meta.opm.man_frame,GCRF
+meta.opm.cov_frame,GCRF
+meta.opm.originator,APSIS
+meta.opm.created,2026-12-15T09:30:37.000000000000000000
+meta.opm.object_name,APSIS OPM
+meta.opm.object_id,2026-001A
+meta.opm.centre,EARTH
+meta.opm.frame,GCRF
+meta.opm.time_system,TAI
+default.opm.mass,nan
+oem.s0.t0.epoch,2025-06-01T12:00:37.000000000000000000
+oem.s0.t0.r.x,2536504.3259067177
+oem.s0.t0.r.y,4052538.1368770585
+oem.s0.t0.r.z,5113030.62535455
+oem.s0.t0.v.x,-7033.166942708691
+oem.s0.t0.v.y,1698.4364363321915
+oem.s0.t0.v.z,2142.8934709240443
+oem.s0.t1.epoch,2025-06-01T12:01:37.000000000000000000
+oem.s0.t1.r.x,2471135.8519566976
+oem.s0.t1.r.y,4068090.6893864404
+oem.s0.t1.r.z,5132653.063095304
+oem.s0.t1.v.x,-7060.158347721851
+oem.s0.t1.v.y,1654.6658829725168
+oem.s0.t1.v.z,2087.668776607115
+oem.s0.t2.epoch,2025-06-01T12:02:37.000000000000000000
+oem.s0.t2.r.x,2405520.2664807546
+oem.s0.t2.r.y,4083236.4362169476
+oem.s0.t2.r.z,5151762.239806946
+oem.s0.t2.v.x,-7086.443742783685
+oem.s0.t2.v.y,1610.7298644034283
+oem.s0.t2.v.z,2032.2353171522436
+oem.s0.t3.epoch,2025-06-01T12:03:37.000000000000000000
+oem.s0.t3.r.x,2339664.130982757
+oem.s0.t3.r.y,4097973.8628065195
+oem.s0.t3.r.z,5170356.244587729
+oem.s0.t3.v.x,-7112.02049937659
+oem.s0.t3.v.y,1566.63277419017
+oem.s0.t3.v.z,1976.5986358591806
+oem.s0.c0.epoch,2025-06-01T12:01:37.000000000000000000
+oem.s0.c0.cov.00,304.83157500381037
+oem.s0.c0.cov.10,108.21521012635269
+oem.s0.c0.cov.11,153.66559979942082
+oem.s0.c0.cov.20,62.351913630128436
+oem.s0.c0.cov.21,88.53971817296421
+oem.s0.c0.cov.22,204.06081008060403
+oem.s0.c0.cov.30,0.038103946875476295
+oem.s0.c0.cov.31,0.05410760506317635
+oem.s0.c0.cov.32,0.12470382726025689
+oem.s0.c0.cov.33,0.0003048315750038104
+oem.s0.c0.cov.40,0.013526901265794086
+oem.s0.c0.cov.41,0.019208199974927603
+oem.s0.c0.cov.42,0.0442698590864821
+oem.s0.c0.cov.43,0.00010821521012635268
+oem.s0.c0.cov.44,0.00015366559979942078
+oem.s0.c0.cov.50,0.0077939892037660555
+oem.s0.c0.cov.51,0.011067464771620527
+oem.s0.c0.cov.52,0.025507601260075504
+oem.s0.c0.cov.53,6.235191363012845e-05
+oem.s0.c0.cov.54,8.85397181729642e-05
+oem.s0.c0.cov.55,0.00020406081008060402
+meta.oem.s0.c0.frame,GCRF
+meta.oem.s0.originator,APSIS
+meta.oem.s0.created,2026-12-15T09:30:37.000000000000000000
+meta.oem.s0.object_name,APSIS OEM
+meta.oem.s0.object_id,2026-001A
+meta.oem.s0.centre,EARTH
+meta.oem.s0.frame,GCRF
+meta.oem.s0.time_system,TAI
+oem.s1.t0.epoch,2025-06-01T13:00:37.000000000000000000
+oem.s1.t0.r.x,1872491.8332744674
+oem.s1.t0.r.y,4189584.269903181
+oem.s1.t0.r.z,5285939.812531
+oem.s1.t0.v.x,-7271.010067158139
+oem.s1.t0.v.y,1253.815467170931
+oem.s1.t0.v.z,1581.921419530043
+oem.s1.t1.epoch,2025-06-01T13:01:37.000000000000000000
+oem.s1.t1.r.x,1804950.259444241
+oem.s1.t1.r.y,4201005.540045561
+oem.s1.t1.r.z,5300349.869153797
+oem.s1.t1.v.x,-7290.8316448696905
+oem.s1.t1.v.y,1208.589812008892
+oem.s1.t1.v.z,1524.8608436427978
+oem.s1.t2.epoch,2025-06-01T13:02:37.000000000000000000
+oem.s1.t2.r.x,1737228.1920921907
+oem.s1.t2.r.y,4212006.713134765
+oem.s1.t2.r.z,5314229.895206622
+oem.s1.t2.v.x,-7309.9241454924295
+oem.s1.t2.v.y,1163.2432988728074
+oem.s1.t2.v.z,1467.6477829419016
+oem.s1.t3.epoch,2025-06-01T13:03:37.000000000000000000
+oem.s1.t3.r.x,1669332.4033686165
+oem.s1.t3.r.y,4222586.6890626475
+oem.s1.t3.r.z,5327578.502698435
+oem.s1.t3.v.x,-7328.285659792204
+oem.s1.t3.v.y,1117.7804623762013
+oem.s1.t3.v.z,1410.2879586857468
+meta.oem.s1.originator,APSIS
+meta.oem.s1.created,2026-12-15T09:30:37.000000000000000000
+meta.oem.s1.object_name,APSIS OEM
+meta.oem.s1.object_id,2026-001A
+meta.oem.s1.centre,EARTH
+meta.oem.s1.frame,GCRF
+meta.oem.s1.time_system,TAI
+refusal.omm,org.orekit.errors.OrekitException: value for key ELEMENT_SET_NO has not been initialized
+omm.epoch,2000-06-27T18:50:51.733568000000000000
+omm.n,0.0007871574240129761
+omm.e,0.1859667
+omm.i,0.5980929187319208
+omm.raan,6.08638547138321
+omm.argp,5.790416027488515
+omm.m,0.3373093125574321
+omm.bstar,2.8098e-05
+omm.ndot,1.9358879627637722e-16
+omm.nddot,0.0
+omm.norad,5.0
+meta.omm.originator,APSIS
+meta.omm.created,2026-12-15T09:30:37.000000000000000000
+meta.omm.object_name,VANGUARD 2
+meta.omm.object_id,2026-001A
+meta.omm.centre,EARTH
+meta.omm.frame,TEME
+meta.omm.time_system,UTC
+default.omm.mu,398600799999999.94
+default.omm.a,8632534.541773316
+default.omm.mass,nan
+default.omm.ephemeris_type,0
+default.omm.classification,U
+src.0.epoch,2025-06-01T12:00:37.000000000000000000
+src.0.r.x,7000000.123
+src.0.r.y,0.0
+src.0.r.z,0.0
+src.0.v.x,-0.0
+src.0.v.y,4687.18114998013
+src.0.v.z,5913.750828980787
+src.1.epoch,2025-06-01T12:01:37.000000000000000000
+src.1.r.x,6999650.125910507
+src.1.r.y,43479.62071469378
+src.1.r.z,54857.628672273655
+src.1.v.x,-75.45874233962165
+src.1.v.y,4686.946792875616
+src.1.v.z,5913.455143903393
+src.2.epoch,2025-06-01T12:02:37.000000000000000000
+src.2.r.x,6998600.169641444
+src.2.r.y,86954.89350354901
+src.2.r.z,109709.77162739464
+src.2.v.x,-150.9099388678914
+src.2.v.y,4686.243744997591
+src.2.v.z,5912.568118239471
+src.3.epoch,2025-06-01T12:03:37.000000000000000000
+src.3.r.x,6996850.359187567
+src.3.r.y,130421.47087551601
+src.3.r.z,164550.94369677737
+src.3.v.x,-226.34604452803225
+src.3.v.y,4685.072076650256
+src.3.v.z,5911.089840690849
