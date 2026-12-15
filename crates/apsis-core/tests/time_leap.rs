@@ -45,43 +45,29 @@ fn tai(date: Date, (h, mi, s): (u8, u8, u8), ns: u32, offset: i64) -> Epoch {
     Epoch::from_gregorian_tai(date.0, date.1, date.2, h, mi, s, ns) + offset.seconds()
 }
 
-/// Label, TAI instant, MJD, day of year and seconds of day (excluding the fraction) around a midnight.
-type Point = (String, Epoch, i64, i32, f64);
+/// Label, TAI instant, index of its UTC day (0 the leap day, 1 the next) and seconds of that day.
+type Point = (String, Epoch, usize, f64);
 
 /// The instants 23:59:58, 23:59:59, [23:59:60 if inserted,] 00:00:00 with fraction `ns`.
 fn points(c: &Midnight, ns: u32) -> Vec<Point> {
-    let (d, n) = (c.day, c.next);
     let frac = f64::from(ns) * 1e-9;
-    let mut out = vec![
-        (
-            text(d, "23:59:58", ns),
-            tai(d, (23, 59, 58), ns, c.before),
-            c.mjd[0],
-            c.doy[0],
-            86398.0 + frac,
-        ),
-        (
-            text(d, "23:59:59", ns),
-            tai(d, (23, 59, 59), ns, c.before),
-            c.mjd[0],
-            c.doy[0],
-            86399.0 + frac,
-        ),
-        (text(n, "00:00:00", ns), tai(n, (0, 0, 0), ns, c.after), c.mjd[1], c.doy[1], frac),
+    let (d, n) = (c.day, c.next);
+    // (label date, h:m:s, TAI reading date, TAI - UTC, day index, whole seconds of day)
+    let mut rows = vec![
+        (d, (23, 59, 58), d, c.before, 0, 86398.0),
+        (d, (23, 59, 59), d, c.before, 0, 86399.0),
+        (n, (0, 0, 0), n, c.after, 1, 0.0),
     ];
     if c.after != c.before {
-        out.insert(
-            2,
-            (
-                text(d, "23:59:60", ns),
-                tai(n, (0, 0, 0), ns, c.before),
-                c.mjd[0],
-                c.doy[0],
-                86400.0 + frac,
-            ),
-        );
+        rows.insert(2, (d, (23, 59, 60), n, c.before, 0, 86400.0));
     }
-    out
+    rows.into_iter()
+        .map(|(date, (h, mi, s), reading, offset, day, secs)| {
+            let reading = if s == 60 { (reading, (0, 0, 0)) } else { (reading, (h, mi, s)) };
+            let label = text(date, &format!("{h:02}:{mi:02}:{s:02}"), ns);
+            (label, tai(reading.0, reading.1, ns, offset), day, secs + frac)
+        })
+        .collect()
 }
 
 fn each_point(check: impl Fn(&Midnight, Point)) {
@@ -108,9 +94,9 @@ fn format_labels_the_table_tai_instant() {
 
 #[test]
 fn utc_day_follows_the_label() {
-    each_point(|_, (label, instant, mjd, doy, seconds)| {
+    each_point(|c, (label, instant, day, seconds)| {
         let (m, d, s) = utc_day(instant);
-        assert_eq!((m, d), (mjd, doy), "{label}");
+        assert_eq!((m, d), (c.mjd[day], c.doy[day]), "{label}");
         assert_abs_diff_eq!(s, seconds, epsilon = 5e-10);
     });
 }
