@@ -1,8 +1,8 @@
 title = "CCSDS OEM reader and writer"
 agent = "implementer"
 tests = "T-0228"
-owns = ["crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/oem.rs"]
-max_lines = 170
+owns = ["crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/oem.rs", "crates/apsis-io/src/ccsds/opm.rs"]
+max_lines = 215
 goal = """
 Implement `apsis_io::ccsds::{Oem, OemSegment, read_oem, write_oem}` as ADR 0041 decides (read all
 of `docs/adr/0041-*.md`) with the API of the stub `tasks/T-0229.stub/crates/apsis-io/src/`
@@ -27,6 +27,8 @@ absent or textually equal to `REF_FRAME`, else `CovarianceFrame`. The writer tak
 STOP_TIME from the segment's first and last state; a segment without states is
 `Missing("START_TIME")`; a segment whose states are not all in one frame is `Unwritable` with the
 first differing state's frame.
+You own `opm.rs` only to share code: what the OEM and the OPM both do (the covariance read and its
+rotation) lives once in `ccsds.rs`, and the OPM's behaviour and tests do not change.
 Document every public item; no `#[allow]`, no `#[rustfmt::skip]`, no `Result` alias. If the limit
 binds, report it: do not trade clarity or checks for lines.
 """
