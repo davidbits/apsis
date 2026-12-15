@@ -141,7 +141,8 @@ fn gain<const M: usize>(
         .ok_or(CovarianceError::NotPositiveDefinite)?;
     let a = chol.l_dirty().solve_lower_triangular_unchecked(&nu);
     let nis = a.dot(&a);
-    if nis > gate {
+    // A measurement that is not finite gives a NaN NIS, refused with it.
+    if nis.is_nan() || nis > gate {
         return Err(UpdateError::Outlier { nis });
     }
     let k = chol.solve(&ph.transpose()).transpose();
