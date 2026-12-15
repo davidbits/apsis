@@ -1,9 +1,7 @@
 //! UTC labels within a second of a leap second against the IERS leap second table.
-//!
 //! TAI - UTC: 10 s from 1972-01-01, 11 s from 1972-07-01, 31 s from 1997-07-01, 35 s from 2012-07-01,
 //! 37 s from 2017-01-01 (IERS `Leap_Second.dat`, Bulletin C 1-52; the same table as USNO `tai-utc.dat`).
-//! A label's TAI instant is its calendar reading as if TAI, plus the table offset in force at that label.
-//! Expectations are exact to 1 ns, the resolution of `Epoch`.
+//! A label's TAI instant is its calendar reading as if TAI plus the table offset, exact to 1 ns.
 
 use apsis_core::time::{format_utc, parse_utc, utc_day};
 use hifitime::{Epoch, TimeScale, TimeUnits};
