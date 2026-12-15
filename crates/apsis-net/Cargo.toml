@@ -12,3 +12,8 @@ workspace = true
 apsis-io = { path = "../apsis-io" }
 apsis-sim = { path = "../apsis-sim" }
 tokio.workspace = true
+
+[dev-dependencies]
+apsis-core = { path = "../apsis-core" }
+hifitime.workspace = true
+nalgebra.workspace = true

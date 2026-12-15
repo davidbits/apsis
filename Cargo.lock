@@ -166,8 +166,11 @@ dependencies = [
 name = "apsis-net"
 version = "0.1.0"
 dependencies = [
+ "apsis-core",
  "apsis-io",
  "apsis-sim",
+ "hifitime",
+ "nalgebra",
  "tokio",
 ]
 
