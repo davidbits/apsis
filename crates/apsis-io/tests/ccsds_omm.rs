@@ -1,0 +1,299 @@
+//! `apsis_io::ccsds` OMM reader and writer against CCSDS 502.0-B-3 annex G, figures G-7, G-8 (covariance), G-9
+//! (units, user-defined parameter) in `tests/data/ccsds/omm_g*.kvn`; G-10 is XML. All three name TEME, EARTH, SGP/SGP4
+//! and UTC, which ADR 0041 accepts, so the refusals are edits of G-7. "Open" marks what ADR and standard leave open.
+
+use apsis_io::ccsds::{CcsdsError, Header, MeanElements, Omm, read_omm, write_omm};
+use hifitime::{Duration, Epoch, TimeScale};
+use proptest::prelude::*;
+
+const G7: &str = include_str!("data/ccsds/omm_g7.kvn");
+const G8: &str = include_str!("data/ccsds/omm_g8.kvn");
+const G9: &str = include_str!("data/ccsds/omm_g9.kvn");
+fn read(text: &str) -> Result<Omm, CcsdsError> {
+    read_omm(text.as_bytes())
+}
+fn ok(text: &str) -> Omm {
+    read(text).expect("reference input")
+}
+fn refusal(text: &str) -> String {
+    format!("{:?}", read(text).expect_err("a refused input"))
+}
+fn written(m: &Omm) -> String {
+    let mut out = Vec::new();
+    write_omm(&mut out, m).expect("reference input");
+    String::from_utf8(out).expect("reference input")
+}
+fn fields(text: &str, key: &str) -> Vec<String> {
+    let pairs = text.lines().filter_map(|l| l.split_once('='));
+    pairs.filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().into()).collect()
+}
+fn line_of(text: &str, key: &str) -> usize {
+    text.lines().position(|l| l.split_whitespace().next() == Some(key)).expect("reference input")
+        + 1
+}
+/// `text` with the first line whose first word is `key` replaced by `new`.
+fn edit(text: &str, key: &str, new: &str) -> String {
+    let n = line_of(text, key);
+    let lines = text.lines().enumerate();
+    lines.map(|(i, l)| if i + 1 == n { new } else { l }).collect::<Vec<_>>().join("\n")
+}
+fn without(text: &str, keys: &[&str]) -> String {
+    let first = |l: &str| l.split_whitespace().next().unwrap_or("").to_owned();
+    text.lines().filter(|l| !keys.contains(&first(l).as_str())).collect::<Vec<_>>().join("\n")
+}
+fn utc(y: i32, mo: u8, d: u8, h: u8, mi: u8, s: u8, ns: u32) -> Epoch {
+    Epoch::from_gregorian_utc(y, mo, d, h, mi, s, ns)
+}
+fn header() -> Header {
+    let created = utc(2020, 3, 5, 16, 0, 0, 0);
+    Header {
+        originator: "NOAA".into(),
+        created,
+        object_name: "GOES 9".into(),
+        object_id: "1995-025A".into(),
+    }
+}
+/// Elements from `[n, e, i, raan, argp, M, bstar, n-dot, n-ddot]`, in file units.
+fn elements(epoch: Epoch, norad_cat_id: u32, v: [f64; 9]) -> MeanElements {
+    MeanElements {
+        epoch,
+        norad_cat_id,
+        mean_motion_rev_per_day: v[0],
+        eccentricity: v[1],
+        inclination_deg: v[2],
+        raan_deg: v[3],
+        arg_of_pericenter_deg: v[4],
+        mean_anomaly_deg: v[5],
+        bstar_per_earth_radius: v[6],
+        mean_motion_dot_rev_per_day2: v[7],
+        mean_motion_ddot_rev_per_day3: v[8],
+    }
+}
+const GOES: [f64; 9] =
+    [1.00273272, 0.0005013, 3.0539, 81.7939, 249.2363, 150.1602, 0.0001, -0.00000113, 0.0];
+/// G-7, G-8 and G-9 as typed from the figures; `2020-064` is 4 March (2020 has 29 February).
+fn goes() -> Omm {
+    let epoch = utc(2020, 3, 4, 10, 34, 41, 426_400_000);
+    Omm { header: header(), elements: elements(epoch, 23581, GOES) }
+}
+
+#[test]
+fn figures_are_read_to_the_bit_in_file_units() {
+    for figure in [G7, G8, G9] {
+        assert_eq!(ok(figure), goes());
+    }
+}
+
+#[test]
+fn epochs_are_read_in_the_time_system_of_the_file_and_creation_date_stays_utc() {
+    let scales = [("TAI", TimeScale::TAI), ("TT", TimeScale::TT), ("GPS", TimeScale::GPST)];
+    for (name, scale) in scales.into_iter().chain([("TDB", TimeScale::ET)]) {
+        let got = ok(&G7.replace("= UTC", &format!("= {name}")));
+        let epoch = Epoch::from_gregorian(2020, 3, 4, 10, 34, 41, 426_400_000, scale);
+        assert_eq!(got.elements.epoch, epoch, "{name}");
+        assert_eq!(got.header, header(), "{name}");
+    }
+}
+
+#[test]
+fn version_theory_and_date_spellings_read_equal() {
+    for (key, line) in [
+        ("CCSDS_OMM_VERS", "CCSDS_OMM_VERS = 2.0"),
+        ("MEAN_ELEMENT_THEORY", "MEAN_ELEMENT_THEORY = SGP4"),
+        ("EPOCH", "EPOCH = 2020-03-04T10:34:41.4264Z"),
+        ("EPOCH", "EPOCH = 2020-064T10:34:41.4264000Z"),
+        ("CREATION_DATE", "CREATION_DATE = 2020-03-05T16:00:00Z"),
+    ] {
+        assert_eq!(ok(&edit(G7, key, line)), goes(), "{line}");
+    }
+}
+
+#[test]
+fn theory_frame_centre_and_time_system_the_adr_refuses_are_named() {
+    // Open: bare "SGP" is neither tested nor assumed; 4.2.4.6 fixes UTC for TLE OMMs but the ADR reads other systems.
+    let cases = [
+        ("MEAN_ELEMENT_THEORY", "SGP4-XP DSST USM", "Theory"),
+        ("REF_FRAME", "ICRF GCRF EME2000 TOD", "Frame"),
+        ("CENTER_NAME", "MARS MOON", "Centre"),
+        ("TIME_SYSTEM", "UT1", "TimeSystem"),
+    ];
+    for (key, values, variant) in cases {
+        for value in values.split(' ') {
+            let got = refusal(&edit(G7, key, &format!("{key} = {value}")));
+            assert_eq!(got, format!("{variant}(\"{value}\")"));
+        }
+    }
+}
+
+#[test]
+fn skipped_keys_do_not_change_the_reading() {
+    // ADR 0041 skips covariance, spacecraft and user-defined parameters, other TLE fields. Open: GM, MESSAGE_ID,
+    // CLASSIFICATION, REF_FRAME_EPOCH are the standard's but not listed: assumed skipped (G-7 to G-9 need GM, MESSAGE_ID).
+    let skipped = [
+        "MESSAGE_ID",
+        "GM",
+        "EPHEMERIS_TYPE",
+        "CLASSIFICATION_TYPE",
+        "ELEMENT_SET_NO",
+        "REV_AT_EPOCH",
+    ];
+    let base = without(G7, &skipped);
+    assert_eq!(ok(&base), goes());
+    let extras = "MASS = 1500.0 [kg]|SOLAR_RAD_AREA = 20.0|SOLAR_RAD_COEFF = 1.3|DRAG_AREA = 10.0|DRAG_COEFF = 2.2|\
+        USER_DEFINED_X = anything at all|EPHEMERIS_TYPE = 2|CLASSIFICATION_TYPE = S|ELEMENT_SET_NO = 9999|\
+        REV_AT_EPOCH = 41366|GM = 398600.8|MESSAGE_ID = OMM 1|CLASSIFICATION = SBU|COMMENT any words|\
+        REF_FRAME_EPOCH = 2020-03-04T10:34:41";
+    for extra in extras.split('|') {
+        let line = format!("MEAN_ANOMALY = 150.1602\n{extra}");
+        assert_eq!(ok(&edit(&base, "MEAN_ANOMALY", &line)), goes(), "{extra}");
+    }
+}
+
+#[test]
+fn semi_major_axis_in_place_of_mean_motion_is_a_missing_mean_motion() {
+    // Open: the standard allows SEMI_MAJOR_AXIS (preferred) but 4.2.4.6 demands MEAN_MOTION for TLE-based OMMs and
+    // SGP4 takes rev/day. The ADR names no variant; assumed: the key is the standard's, so not `Kvn`, and is not
+    // read, so the elements lack `MEAN_MOTION`.
+    let text = edit(G7, "MEAN_MOTION", "SEMI_MAJOR_AXIS = 42164.0 [km]");
+    assert_eq!(refusal(&text), "Missing(\"MEAN_MOTION\")");
+}
+
+#[test]
+fn mandatory_keys_are_named_when_missing() {
+    // Table 4-2 and 4-3 (M): all but NORAD_CAT_ID, BSTAR, MEAN_MOTION_DOT and MEAN_MOTION_DDOT. Those are O or C in
+    // table 4-3 (BSTAR required for SGP4; DOT and DDOT "required when SGP or PPT3", not SGP4): open. `MeanElements`
+    // has no `Option`, so ADR 0041's struct needs them: assumed mandatory, as is NORAD_CAT_ID (4.2.4.1 table text).
+    let keys = "CCSDS_OMM_VERS CREATION_DATE ORIGINATOR OBJECT_NAME OBJECT_ID CENTER_NAME REF_FRAME TIME_SYSTEM \
+        MEAN_ELEMENT_THEORY EPOCH MEAN_MOTION ECCENTRICITY INCLINATION RA_OF_ASC_NODE ARG_OF_PERICENTER \
+        MEAN_ANOMALY NORAD_CAT_ID BSTAR MEAN_MOTION_DOT MEAN_MOTION_DDOT";
+    for key in keys.split_whitespace() {
+        assert_eq!(refusal(&edit(G7, key, "")), format!("Missing(\"{key}\")"));
+    }
+}
+
+#[test]
+fn bad_lines_are_refused_with_their_variant_and_line() {
+    // `@` is the line of the edited line. Open: a unit on a skipped key, a repeated skipped key, a bad number on a
+    // skipped key and the order of keys are not tested. Units on read keys must be the key's own (table 4-3).
+    let (kvn, leap) = ("Kvn { line: @,", "LeapSecond { line: @ }");
+    let cases = [
+        ("CCSDS_OMM_VERS", "CCSDS_OMM_VERS = 4.0", "Version(\"4.0\")"),
+        ("CCSDS_OMM_VERS", "CCSDS_OMM_VERS = 1.0", "Version(\"1.0\")"),
+        ("GM", "BOGUS_KEY = 1", kvn),
+        ("GM", "STRAY WORDS", kvn),
+        ("GM", "ECCENTRICITY = 0.1", kvn),
+        ("GM", "NORAD_CAT_ID = 5", kvn),
+        ("MEAN_MOTION", "MEAN_MOTION = 1.00273272 [deg]", kvn),
+        ("INCLINATION", "INCLINATION = 3.0539 [rad]", kvn),
+        ("RA_OF_ASC_NODE", "RA_OF_ASC_NODE = 81.7939 [rev/day]", kvn),
+        ("ARG_OF_PERICENTER", "ARG_OF_PERICENTER = 249.2363 [km]", kvn),
+        ("MEAN_ANOMALY", "MEAN_ANOMALY = 150.1602 [1/ER]", kvn),
+        ("BSTAR", "BSTAR = 0.0001 [deg]", kvn),
+        ("MEAN_MOTION_DOT", "MEAN_MOTION_DOT = -0.00000113 [rev/day]", kvn),
+        ("ECCENTRICITY", "ECCENTRICITY = abc", kvn),
+        ("MEAN_MOTION", "MEAN_MOTION =", kvn),
+        ("NORAD_CAT_ID", "NORAD_CAT_ID = 12.5", kvn),
+        ("NORAD_CAT_ID", "NORAD_CAT_ID = 4294967296", kvn),
+        ("EPOCH", "EPOCH = 2020-064T24:00:00", kvn),
+        ("EPOCH", "EPOCH = 2020-064T23:59:60", leap),
+    ];
+    for (key, new, want) in cases {
+        let err = refusal(&edit(G7, key, new));
+        assert!(err.starts_with(&want.replace('@', &line_of(G7, key).to_string())), "{new}: {err}");
+    }
+}
+
+#[test]
+fn hour_24_and_second_60_labels_are_refused_where_the_scale_has_no_leap_second() {
+    // TAI, TT, GPS and TDB have no leap second, so both labels would be the next minute or day (as the OEM test).
+    let labels = ["2020-064T24:00:00", "2020-064T23:59:60"];
+    for system in ["TAI", "TT", "GPS", "TDB"] {
+        let base = G7.replace("= UTC", &format!("= {system}"));
+        for label in labels {
+            let want = format!("Kvn {{ line: {},", line_of(&base, "EPOCH"));
+            assert!(
+                refusal(&edit(&base, "EPOCH", &format!("EPOCH = {label}"))).starts_with(&want),
+                "{system} {label}"
+            );
+        }
+    }
+}
+
+fn finite() -> impl Strategy<Value = f64> {
+    any::<u64>().prop_map(f64::from_bits).prop_filter("finite", |x| x.is_finite())
+}
+/// Elements at an ET nanosecond count of 1974 to 2038, where ADR 0041 lost 0 of 2e5 ns, with any finite figures.
+fn omm() -> impl Strategy<Value = Omm> {
+    let ns = -800_000_000_000_000_000..1_200_000_000_000_000_000_i64;
+    (ns, any::<u32>(), prop::array::uniform9(finite())).prop_map(|(ns, id, v)| {
+        let epoch = Epoch::from_et_duration(Duration::from_truncated_nanoseconds(ns));
+        Omm { header: header(), elements: elements(epoch, id, v) }
+    })
+}
+proptest! {
+    #[test]
+    fn written_omm_reads_back_equal_to_the_bit_and_repeats(m in omm()) {
+        let back = ok(&written(&m));
+        prop_assert_eq!(&back, &m);
+        // Debug prints the shortest text that parses back, so it tells -0.0 from 0.0 and differs in any bit.
+        prop_assert_eq!(format!("{:?}", back.elements), format!("{:?}", m.elements));
+        prop_assert_eq!(written(&m), written(&m));
+    }
+}
+
+#[test]
+fn written_figures_read_back_equal() {
+    for figure in [G7, G8, G9] {
+        assert_eq!(ok(&written(&ok(figure))), goes());
+    }
+}
+
+#[test]
+fn write_states_version_3_tai_label_teme_earth_and_sgp4() {
+    let text = written(&goes());
+    for (key, want) in [
+        ("CCSDS_OMM_VERS", "3.0"),
+        ("TIME_SYSTEM", "TAI"),
+        ("REF_FRAME", "TEME"),
+        ("CENTER_NAME", "EARTH"),
+        ("MEAN_ELEMENT_THEORY", "SGP4"),
+        // UTC 10:34:41.4264 is TAI 10:35:18.4264 in 2020 (TAI - UTC = 37 s).
+        ("EPOCH", "2020-03-04T10:35:18.426400000"),
+    ] {
+        assert_eq!(fields(&text, key), [want], "{key}");
+    }
+}
+
+#[test]
+fn write_refuses_non_finite_values_in_every_field() {
+    for (i, bad) in
+        (0..9).flat_map(|i| [f64::NAN, f64::INFINITY, f64::NEG_INFINITY].map(|b| (i, b)))
+    {
+        let mut v = GOES;
+        v[i] = bad;
+        let m = Omm { header: header(), elements: elements(goes().elements.epoch, 23581, v) };
+        assert!(matches!(write_omm(Vec::new(), &m), Err(CcsdsError::NonFinite)), "{i} {bad}");
+    }
+}
+
+#[test]
+fn elements_of_vallado_00005_read_as_the_tle_fields() {
+    // Line 1 and 2 of 00005 in Vallado's SGP4-VER.TLE (ADR 0042, dataset `sgp4_ver_tle`):
+    //   1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753
+    //   2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667
+    // `sgp4` is not a dependency of apsis-io, so `Elements::from_tle` is out of reach: the expectation is the TLE's
+    // fields. Day 179.78495062 of 2000 is 27 June 18:50:19.733568 (0.78495062 d = 67 819.733568 s); "28098-4" is
+    // 0.28098e-4. Open: 502.0-B-3 4.2.4.7 note 2 doubles n-dot and sextuples n-ddot for an OMM; as CelesTrak's OMM
+    // (ADR 0042: bit-identical) none is applied: the file's value is the TLE field.
+    let text = "CCSDS_OMM_VERS = 3.0\nCREATION_DATE = 2000-06-28T00:00:00\nORIGINATOR = TEST\n\
+        OBJECT_NAME = 00005\nOBJECT_ID = 1958-002B\nCENTER_NAME = EARTH\nREF_FRAME = TEME\nTIME_SYSTEM = UTC\n\
+        MEAN_ELEMENT_THEORY = SGP4\nEPOCH = 2000-06-27T18:50:19.733568\nMEAN_MOTION = 10.82419157\n\
+        ECCENTRICITY = 0.1859667\nINCLINATION = 34.2682\nRA_OF_ASC_NODE = 348.7242\n\
+        ARG_OF_PERICENTER = 331.7664\nMEAN_ANOMALY = 19.3264\nEPHEMERIS_TYPE = 0\nCLASSIFICATION_TYPE = U\n\
+        NORAD_CAT_ID = 5\nELEMENT_SET_NO = 475\nREV_AT_EPOCH = 41366\nBSTAR = 0.000028098\n\
+        MEAN_MOTION_DOT = 0.00000023\nMEAN_MOTION_DDOT = 0.0\n";
+    let epoch = utc(2000, 6, 27, 18, 50, 19, 733_568_000);
+    let v = [10.82419157, 0.1859667, 34.2682, 348.7242, 331.7664, 19.3264, 2.8098e-5, 2.3e-7, 0.0];
+    let want = elements(epoch, 5, v);
+    assert_eq!(ok(text).elements, want);
+}
