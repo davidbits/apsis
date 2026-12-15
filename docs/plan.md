@@ -709,8 +709,13 @@ extended-precision reference on the pinned DE440 kernel.
   `load`, `dir`; fixture `tests/data/catalogue/25544.json` (the reply the ADR only hashed, taken
   from the architect's scratch copy, hash checked), state within 1 mm and 1e-6 m/s of
   python-sgp4 2.27. Only a lowercase 64-hex-digit name is looked up, whatever files exist.
-- Open: T-0245 (ADR 0046 T1, the gRPC schema built with `protox`; running). Next on `apsis-net`,
-  one at a time (root `Cargo.toml`): ADR 0047 T3/T4 (download), ADR 0046 T2/T3 (service).
+- T-0245 (merged): **gRPC schema** `apsis_net::proto` (ADR 0046 T1): `proto/apsis.proto` as the
+  ADR gives it, built by `protox` into `tonic-prost-build`, six round-trip tests (bits of
+  `repeated double`, -0.0 against absent). `cargo-shear` ignores `prost` and `tonic-prost` for
+  this crate (it cannot see `include_proto!`). Not shown: a build on a machine without `protoc`
+  (this one has it; `build.rs` never looks it up). `tokio-stream` waits for the service task.
+- Open: T-0246 (ADR 0047 T3 + T4 as one task: `apsis_net::catalogue::fetch`, loopback tests;
+  running). Then ADR 0046 T2/T3 (service), ADR 0047 T5 and ADR 0046 T4 (CLI).
 - T-0240 (merged): **`crates/apsis-net`**, `session::spawn` (ADR 0040 task 4, ADR 0044 T3), `tokio`
   1.54.2 in this crate only; ADR 0040 amended (mailbox is a channel of `(Branch, flag)`, a failed
   fork still cancels, the starting plan is predicted, a record error cancels the running fork);
