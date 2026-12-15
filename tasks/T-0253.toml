@@ -1,7 +1,7 @@
 title = "Tests of ELEMENT_SET_NO and REV_AT_EPOCH in the OMM, read by Orekit"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_omm.rs", "crates/apsis-io/tests/orekit_ccsds.rs", "crates/apsis-io/tests/data/orekit_ccsds*", "crates/apsis-io/tests/data/orekit_ccsds/*"]
-max_lines = 120
+max_lines = 145
 goal = """
 ADR 0041's last amendment: Orekit 13.1.9 refuses an Apsis-written SGP4 OMM (`value for key
 ELEMENT_SET_NO has not been initialized`; `REV_AT_EPOCH` too) because `MeanElements` holds
@@ -16,7 +16,8 @@ Orekit venv: `/home/davidyoung/claude-scratch/apsis-T-0156/venv`; orekit-data:
 `/home/davidyoung/claude-scratch/apsis-T-0109/dl/orekit-data-main` (command line only).
 
 Decided: both are optional on read and written when `Some`, in table 4-3's key order; each is an
-unsigned integer with no unit (a unit on it is refused as on any unit-less key; a sign, a
+unsigned integer with no unit (a unit on it is refused as on any unit-less key; a leading `+` and
+leading zeroes are read, 502.0-B-3 7.5.4; a minus sign, a
 fraction or a non-number is refused with the variant the reader gives for a bad `NORAD_CAT_ID`);
 a repeated key is refused as other repeated OMM keys are.
 
