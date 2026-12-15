@@ -262,10 +262,10 @@ fn the_prior_without_process_noise_is_the_runs_covariance_in_every_bit() {
 const B: SpacecraftId = SpacecraftId(1);
 const T1: f64 = 6000.0;
 
-/// Two spacecraft with 100 m, 0.1 m/s priors: A is 6878 km at 51.6 deg, B 7000 km at 40 deg.
+/// A: 6878 km at 51.6 deg, prior 100 m, 0.1 m/s. B: 7000 km at 40 deg, prior 1 m, 1 mm/s.
 fn duo(noise: &'static [f64]) -> Twin<'static> {
-    let known = Covariance::new(&diag(1e4, 1e-2)).ok();
-    Twin::new(pair(&[(leo(), known), (orbit(7e6, 40.0), known)]), &FORCES, &[], &[], noise)
+    let [a, b] = [diag(1e4, 1e-2), diag(1.0, 1e-6)].map(|p| Covariance::new(&p).ok());
+    Twin::new(pair(&[(leo(), a), (orbit(7e6, 40.0), b)]), &FORCES, &[], &[], noise)
 }
 
 fn assert_close(p: &Matrix6<f64>, r: &Matrix6<f64>) {
@@ -277,9 +277,9 @@ fn assert_close(p: &Matrix6<f64>, r: &Matrix6<f64>) {
 
 // B's prior 120 s after A is updated at T1 against that of an identical twin without it. Not bit-equal: the
 // first's pieces start at the new plan start, the second's at 0. Without the amendment B loses its noise
-// before T1: q T1^3 / 3 = 720 m^2 per position variance (2e-3 of 3.6e5 m^2 after 6000 s of 0.1 m/s) and
-// q T1 = 6e-5 m^2/s^2 per velocity variance (6e-3 of 1e-2), mapped by Phi: 2e-3 to 6e-3 of
-// sqrt(P_ii P_jj) on the diagonal, above the 1e-3 allowed.
+// before T1, q T1^3 / 3 = 720 m^2 per position variance and q T1 = 6e-5 m^2/s^2 per velocity variance. B's
+// 1 m, 1 mm/s prior is 1 m^2 and 1e-6 m^2/s^2 (about 40 m^2 and 1e-6 m^2/s^2 after 6000 s of free motion),
+// so the noise is about 0.9 of sqrt(P_ii P_jj) on the diagonal in both: some 900 times the 1e-3 allowed.
 #[test]
 fn an_observation_or_an_estimate_of_a_keeps_the_noise_b_gathered_before_it() {
     let observe: fn(&Twin) -> Input = |t| Input::Observe(ID, near(t, T1, 3.0));
