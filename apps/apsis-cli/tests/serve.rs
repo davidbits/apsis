@@ -134,7 +134,7 @@ async fn a_telemetry_file_is_in_the_record_and_in_health_under_its_argument() {
     assert!(frames.len() == 3 && frames.iter().all(|f| matches!(f.0, Input::Estimate(..))));
 }
 
-/// Asks `Health` until the one source has delivered its three lines.
+/// Asks `Health` until the one file source has been read to its end.
 async fn poll_health(client: &mut TwinClient<Channel>) -> proto::Source {
     loop {
         let sources = client.health(proto::Empty {}).await.expect("answered").into_inner().sources;
@@ -144,6 +144,12 @@ async fn poll_health(client: &mut TwinClient<Channel>) -> proto::Source {
             return source.clone();
         }
     }
+}
+
+#[test]
+fn a_tcp_source_that_is_down_does_not_stop_the_server() {
+    let mut served = start(&fresh("down"), &["--telemetry", "tcp:127.0.0.1:1"]);
+    assert_eq!(served.signal("-TERM"), Some(0));
 }
 
 #[test]
