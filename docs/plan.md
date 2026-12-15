@@ -643,8 +643,33 @@ extended-precision reference on the pinned DE440 kernel.
   `Covariance::matrix()`, symmetric by construction; it can fail only through `Covariance::new`
   refusing an unaveraged P+ (not shown that this prior gives one). Next of ADR 0045: task 3 (Orekit
   range, T-0230), tasks 4 and 5 (`Observe` in the twin), task 6 (Orekit Kalman).
-- CCSDS OEM pair T-0228 (tests, running) + T-0229 (model), stub committed; the OEM tests also pin
-  the OPM follow-up (1) (hour 24 and second 60 in scales without leap seconds are `Kvn`).
+- T-0230 (merged): Orekit two-way `Range` cross-check, `apsis-io/tests/orekit_range.rs`: 62 rows, h
+  within 8.2e-5 m (bound 1e-3), H within 2.27e-5 relative (bound 1e-4). Orekit's definition (half
+  sum of the legs, dated at reception) rests on its docs and the agreement, not its source.
+- T-0231 + T-0232 (merged): **observations in the twin** (ADR 0045 tasks 4 and 5):
+  `Input::Observe`, `Twin::new(.., process_noise)`, `Twin::prior`, `RunError::Update`,
+  crate-private `Run::transition`; 137 Rust lines, validator VALID on the second pass (30 s pieces
+  measured 4.5e-4, 3.2e-4, 3.5e-4 of the noise against the Lyapunov reference; 60 s pieces fail the
+  test). **ADR 0045 amended** (validator's finding): at a restart every other spacecraft with a
+  covariance and q > 0 takes its own prior, else it would lose the noise gathered since the old
+  start. Lead decisions: unknown spacecraft or none with a covariance is `Branch(Spacecraft)`;
+  `prior` or `Observe` outside the plan is `Branch(Outside)`; the spacecraft is checked before the
+  epoch; q zero, negative or NaN is no noise. Follow-ups not done: no test of a negative q; an
+  `Estimate` after the plan end is still accepted while `Observe` there is refused.
+- Tooling: `cargo xtask merge` now commits only the contracts it closes (`d636d91`): a contract
+  amendment the lead staged while T-0230's merge ran went into its "close" commit (`dd43bda` holds
+  the T-0228/T-0229 decisions). Do not stage on `main` while a merge runs.
+- CCSDS OEM pair T-0228 (tests, tip 201e2c2) + T-0229 (model, in its third round): validator
+  INVALID twice, both silent acceptances: lines outside their section dropped (after
+  `COVARIANCE_STOP`, in the header, inside a metadata block), then a trailing `[unit]` on a data
+  line or covariance row ignored (a `[m**2]` row read 1e6 too large). Rules now in the contracts:
+  every line accounted for; a unit on a keyless line and a repeated key (not `COMMENT`) are `Kvn`.
+  The OEM figures are G-11 to G-13 (ADR 0041's "G-7 to G-9" are OMMs). Hour 24 is `Kvn` in every
+  scale (closes OPM follow-up (1)). **Follow-up not done:** the OPM reader takes the first of a
+  repeated key silently (its maneuver blocks repeat keys, so the rule needs care). Lessons: an OEM
+  test file needs about 490 lines, not 260 (five limit raises); a raised limit reaches a stacked
+  model only when the test branch is rebased first, never by the model worker rebasing onto main;
+  a permissive decision ("may overlap", "read as given") needs a test as much as a refusal does.
 - T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
   code on `nalgebra` static matrices (`apsis_core::filter`): a position fix and a two-way station
   range **with light time** (geometric range is up to 45.4 m off); Joseph update, stored
