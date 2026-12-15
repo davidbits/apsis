@@ -29,6 +29,7 @@ fn recorded(s: &Scenario) -> Vec<Frame> {
         .collect()
 }
 
+/// Records the session of the scenario at `on` with `edit` applied and `cut` bytes cut off its end; returns its file.
 fn record(name: &str, on: &str, edit: Edit, cut: usize) -> String {
     let s = scenario::load(Path::new(on)).expect("loads");
     let file = format!("{}/{name}.rec", env!("CARGO_TARGET_TMPDIR"));
