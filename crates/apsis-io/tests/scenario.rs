@@ -547,15 +547,10 @@ fn geo_pair_physics_names_the_ephemeris_gms_and_manifest_hashes_in_both_formats(
     ];
     let forces = vec![list.clone(), list];
     let datasets = ["de440s", "gm_de440", "pck00011"].map(|n| manifest()[n].sha256.clone());
+    let (detectors, bodies, process_noise) = (vec![], vec![], vec![0.0; 2]);
     assert_eq!(
         toml,
-        Physics {
-            forces,
-            datasets: datasets.to_vec(),
-            detectors: vec![],
-            bodies: vec![],
-            process_noise: vec![0.0; 2]
-        }
+        Physics { forces, datasets: datasets.to_vec(), detectors, bodies, process_noise }
     );
     assert_eq!(json, toml);
     assert_eq!(serde_json::to_string(&toml).unwrap(), GEO_PHYSICS);
@@ -810,9 +805,7 @@ fn events_at_one_epoch_keep_their_declared_order_in_the_global_index() {
     assert_eq!(owners, [0, 0, 1, 0, 1].map(SpacecraftId));
 }
 
-// ADR 0045: `[[spacecraft]] process_noise_m2_s3`.
 const NOISE: &str = "process_noise_m2_s3";
-
 #[test]
 fn process_noise_is_read_per_spacecraft_and_absent_is_zero() {
     let two = TEXT.to_owned() + &TEXT[TEXT.find(TABLE).unwrap()..].replacen("\"leo\"", "\"b\"", 1);

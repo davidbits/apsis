@@ -29,7 +29,6 @@ fn recorded(s: &Scenario) -> Vec<Frame> {
         .collect()
 }
 
-/// Records the session of the scenario at `on` with `edit` applied and `cut` bytes cut off its end; returns its file.
 fn record(name: &str, on: &str, edit: Edit, cut: usize) -> String {
     let s = scenario::load(Path::new(on)).expect("loads");
     let file = format!("{}/{name}.rec", env!("CARGO_TARGET_TMPDIR"));
@@ -98,15 +97,12 @@ fn record_with_session_and_neither_are_usage_errors() {
 fn a_record_made_with_process_noise_replays_only_against_a_scenario_carrying_it()
 -> anyhow::Result<()> {
     let noisy = format!("{}/noisy.toml", env!("CARGO_TARGET_TMPDIR"));
-    let text = fs::read_to_string(LEO)?;
-    fs::write(
-        &noisy,
-        text.replacen(
-            "propellant_mass_kg = 0.0",
-            "propellant_mass_kg = 0.0\nprocess_noise_m2_s3 = 1e-9",
-            1,
-        ),
-    )?;
+    let text = fs::read_to_string(LEO)?.replacen(
+        "dry_mass_kg",
+        "process_noise_m2_s3 = 1e-9\ndry_mass_kg",
+        1,
+    );
+    fs::write(&noisy, text)?;
     let file = record("noise", &noisy, |_| (), 0);
     let (code, out) = run(&["replay", &noisy, "--session", &file]);
     assert!(code == 0 && out.ends_with(" 4 inputs, 1 refused\n"), "{out}");
