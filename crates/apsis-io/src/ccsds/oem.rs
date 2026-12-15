@@ -6,7 +6,7 @@ use super::{
 use apsis_core::estimate::Covariance;
 use apsis_core::state::CartesianState;
 use hifitime::Epoch;
-use nalgebra::{Matrix2, Matrix6, Vector3};
+use nalgebra::{Matrix6, Vector3};
 use std::io::{Read, Write};
 
 /// One segment: its states in file order, all in one frame, and its covariances with their epochs.
@@ -105,8 +105,7 @@ fn covariance(c: &[Line], meta: &Meta) -> Result<(Epoch, Covariance), CcsdsError
             (p[(i, j)], p[(j, i)]) = (x, x);
         }
     }
-    let cov = Covariance::new(&p)?;
-    Ok((epoch, meta.bias.map_or(cov, |b| cov.propagate(&Matrix2::identity().kronecker(&b)))))
+    Ok((epoch, meta.covariance(&p)?))
 }
 
 /// Reads an OEM in KVN, version 2.0 or 3.0.

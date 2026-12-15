@@ -4,9 +4,12 @@ mod oem;
 mod opm;
 
 use apsis_core::time::{TimeError, format_utc, parse_utc};
-use apsis_core::{estimate::CovarianceError, frame::FrameId};
+use apsis_core::{
+    estimate::{Covariance, CovarianceError},
+    frame::FrameId,
+};
 use hifitime::{Epoch, TimeScale};
-use nalgebra::{Matrix3, Rotation3, Vector3};
+use nalgebra::{Matrix2, Matrix3, Matrix6, Rotation3, Vector3};
 
 pub use oem::{Oem, OemSegment, read_oem, write_oem};
 pub use opm::{Opm, OpmManeuver, read_opm, write_opm};
@@ -224,6 +227,11 @@ struct Meta {
 impl Meta {
     fn rotate(&self, v: Vector3<f64>) -> Vector3<f64> {
         self.bias.map_or(v, |b| b * v)
+    }
+    /// The covariance of `p` (SI) rotated like `rotate`.
+    fn covariance(&self, p: &Matrix6<f64>) -> Result<Covariance, CcsdsError> {
+        let cov = Covariance::new(p)?;
+        Ok(self.bias.map_or(cov, |b| cov.propagate(&Matrix2::identity().kronecker(&b))))
     }
 }
 fn meta(l: &[Line]) -> Result<Meta, CcsdsError> {

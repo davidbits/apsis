@@ -7,7 +7,7 @@ use apsis_core::estimate::Covariance;
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_core::state::CartesianState;
 use hifitime::{Duration, Unit};
-use nalgebra::{Matrix2, Matrix3, Matrix6, Vector3};
+use nalgebra::{Matrix6, Vector3};
 use std::io::{Read, Write};
 
 /// A maneuver of an OPM.
@@ -46,14 +46,13 @@ const KEYS: &str = "CREATION_DATE ORIGINATOR MESSAGE_ID OBJECT_NAME OBJECT_ID CE
 fn lower() -> impl Iterator<Item = (usize, usize)> {
     (0..6).flat_map(|i| (0..=i).map(move |j| (i, j)))
 }
-fn covariance(l: &[Line], bias: Option<Matrix3<f64>>) -> Result<Covariance, CcsdsError> {
+fn covariance(l: &[Line], meta: &Meta) -> Result<Covariance, CcsdsError> {
     let mut p = Matrix6::zeros();
     for ((i, j), key) in lower().zip(COV.split_whitespace()) {
         p[(i, j)] = need(l, key)?.number(COV_UNITS[i / 3 + j / 3], 6)?;
         p[(j, i)] = p[(i, j)];
     }
-    let cov = Covariance::new(&p)?;
-    Ok(bias.map_or(cov, |b| cov.propagate(&Matrix2::identity().kronecker(&b))))
+    meta.covariance(&p)
 }
 fn maneuver(m: &[Line], meta: &Meta) -> Result<OpmManeuver, CcsdsError> {
     let mass = need(m, "MAN_DELTA_MASS")?;
@@ -97,7 +96,7 @@ pub fn read_opm(mut input: impl Read) -> Result<Opm, CcsdsError> {
     if let Some(c) = need(&l, "COV_REF_FRAME").ok().filter(|c| c.value != meta.name) {
         return Err(CcsdsError::CovarianceFrame(c.value.clone()));
     }
-    let covariance = need(&l, "CX_X").ok().map(|_| covariance(&l, meta.bias)).transpose()?;
+    let covariance = need(&l, "CX_X").ok().map(|_| covariance(&l, &meta)).transpose()?;
     let maneuvers = l
         .chunk_by(|_, b| b.key != "MAN_EPOCH_IGNITION")
         .skip_while(|m| m[0].key != "MAN_EPOCH_IGNITION")
