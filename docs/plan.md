@@ -677,7 +677,14 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0234 (merged): Orekit `TLEPropagator` cross-check, `apsis-core/tests/orekit_sgp4.rs` (the test
   needs the `sgp4` crate, so it cannot live in `apsis-io`): TEME within 5.1e-6 m and 2.9e-9 m/s
   (bounds 1e-2, 1e-5), J2000 against GCRF 1.12e-7 |r| (bound 5e-7). Not perturbation-checked.
-- T-0233 (running): Orekit `KalmanEstimator` cross-check, ADR 0045 task 6, the last of that ADR.
+- T-0233 (merged): Orekit `KalmanEstimator` cross-check, `apsis-io/tests/orekit_kalman.rs`, ADR
+  0045 task 6, **the last of that ADR**: 62 ranges, position within 0.027 m (bound 0.1), velocity
+  2.6e-5 m/s (bound 1e-4), sigmas 1.7e-5 relative (bound 1e-3); no measurement rejected on either
+  side. Orekit traps, both in the generator: one-argument `ConstantProcessNoise(p0)` adds p0 as
+  noise at every step (pass an explicit zero matrix); its default integrator dP of 1 m leaves
+  0.15 m across the gap between passes (dP 1e-6 m used).
+- Open: T-0235 (session record, ADR 0040 task 2, running), T-0236 (OMM tests, running) + T-0237
+  (OMM model, stub committed). Both on `apsis-io`, disjoint files.
 - T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
   code on `nalgebra` static matrices (`apsis_core::filter`): a position fix and a two-way station
   range **with light time** (geometric range is up to 45.4 m off); Joseph update, stored
