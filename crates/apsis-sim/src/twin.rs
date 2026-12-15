@@ -5,11 +5,10 @@
 use crate::branch::{Branch, BranchError};
 use crate::run::{Detector, PairDetector, Plan, Run, RunError};
 use crate::schedule::{Event, Schedule};
-use crate::world::{SpacecraftId, World};
+use crate::world::{SpacecraftId, SpacecraftState, World};
 use apsis_core::estimate::{Covariance, CovarianceError, EstimatedState};
 use apsis_core::filter::{Observation, UpdateError, process_noise, update};
 use apsis_core::force::ForceModel;
-use apsis_core::frame::FrameId;
 use apsis_core::maneuver::FiniteBurn;
 use apsis_core::state::CartesianState as State;
 use hifitime::{Duration, Epoch, Unit};
@@ -68,7 +67,8 @@ fn mapped(
 
 impl<'a> Twin<'a> {
     /// Starts at `plan`; every later plan spans its end minus its start, zero without spacecraft.
-    /// `process_noise[i]` is q of `SpacecraftId(i)`, m^2/s^3, none for a missing entry (ADR 0045).
+    /// `process_noise[i]` is q of `SpacecraftId(i)`, m^2/s^3 (ADR 0045); a missing entry or a q that is not
+    /// positive (zero, negative or NaN) is no noise.
     #[must_use]
     pub fn new(
         plan: Plan,
@@ -84,26 +84,24 @@ impl<'a> Twin<'a> {
     /// The world of the plan cut at `t` and `id`'s prior covariance P- there: the run's own with `id`'s
     /// process noise mapped by Phi in 30 s pieces (ADR 0045), with none exactly the run's.
     pub fn prior(&self, id: SpacecraftId, t: Epoch) -> Result<(World, Matrix6<f64>), RunError> {
-        self.priors(id, t, |j| j == id)
+        self.priors(id, t, |j| j == id, |_| true)
     }
 
-    /// [`Twin::prior`] with the priors of the spacecraft `among` picks as their covariances in the world.
+    /// [`Twin::prior`] of an `id` that `fits`, with the priors of the spacecraft `among` picks as their
+    /// covariances in the world.
     fn priors(
         &self,
         id: SpacecraftId,
         t: Epoch,
         among: impl Fn(SpacecraftId) -> bool,
+        fits: impl Fn(&SpacecraftState) -> bool,
     ) -> Result<(World, Matrix6<f64>), RunError> {
-        let known = self.plan.world.state().spacecraft.get(id.0 as usize);
-        if known.is_none_or(|s| s.covariance.is_none()) {
-            return Err(BranchError::Spacecraft.into());
-        }
+        self.known(id, |s| s.covariance.is_some() && fits(s))?;
         if t > self.plan.end {
             return Err(BranchError::Outside.into());
         }
         let world = self.cut(t, among)?;
-        let p =
-            world.state().spacecraft[id.0 as usize].covariance.ok_or(BranchError::Spacecraft)?;
+        let p = world.state().spacecraft[id.0 as usize].covariance.expect("known to have one");
         Ok((world, p.matrix()))
     }
 
@@ -146,7 +144,7 @@ impl<'a> Twin<'a> {
     }
 
     fn estimate(&mut self, id: SpacecraftId, e: &EstimatedState) -> Result<(), RunError> {
-        self.known(id, e.state.frame)?;
+        self.known(id, |s| s.orbit.frame == e.state.frame)?;
         let world = self.cut(e.state.epoch, |j| j != id)?;
         self.restart(world, id, e.state, e.covariance);
         Ok(())
@@ -154,24 +152,24 @@ impl<'a> Twin<'a> {
 
     /// `Estimate`'s path with the update of `id`'s prior at the observation's epoch (ADR 0045).
     fn observe(&mut self, id: SpacecraftId, o: &Observation) -> Result<(), RunError> {
-        self.known(id, o.frame)?;
-        let (world, p) = self.priors(id, o.epoch, |_| true)?;
+        let (world, p) = self.priors(id, o.epoch, |_| true, |s| s.orbit.frame == o.frame)?;
         let u = update(&world.state().spacecraft[id.0 as usize].orbit, &p, &o.measurement)?;
         self.restart(world, id, u.state, u.covariance);
         Ok(())
     }
 
-    /// `Spacecraft` unless `id` is in the world with its orbit in `frame`.
-    fn known(&self, id: SpacecraftId, frame: FrameId) -> Result<(), RunError> {
+    /// `Spacecraft` unless `id` is in the world and its state `fits`.
+    fn known(
+        &self,
+        id: SpacecraftId,
+        fits: impl Fn(&SpacecraftState) -> bool,
+    ) -> Result<(), RunError> {
         let known = self.plan.world.state().spacecraft.get(id.0 as usize);
-        if known.is_none_or(|s| s.orbit.frame != frame) {
-            return Err(BranchError::Spacecraft.into());
-        }
-        Ok(())
+        known.filter(|s| fits(s)).map(|_| ()).ok_or(BranchError::Spacecraft.into())
     }
 
     /// The world of the plan cut at `t`, `Outside` before its start. Each spacecraft `among` picks with a
-    /// covariance and q != 0 has its prior there as its covariance (ADR 0045's amendment); one run serves all.
+    /// covariance and q > 0 has its prior there as its covariance (ADR 0045's amendment); one run serves all.
     fn cut(&self, t: Epoch, among: impl Fn(SpacecraftId) -> bool) -> Result<World, RunError> {
         let start = start(&self.plan).filter(|&s| s <= t).ok_or(BranchError::Outside)?;
         let events = self.plan.schedule.events().iter().filter(|e| e.epoch() <= t).copied();
@@ -180,7 +178,7 @@ impl<'a> Twin<'a> {
         let mut priors = vec![];
         let crafts = (0..).map(SpacecraftId).zip(&self.plan.world.state().spacecraft);
         for (j, s) in crafts.filter(|(j, _)| among(*j)) {
-            let q = self.process_noise.get(j.0 as usize).filter(|&&q| q != 0.0);
+            let q = self.process_noise.get(j.0 as usize).filter(|&&q| q > 0.0);
             if let (Some(&q), Some(p0)) = (q, s.covariance) {
                 priors.push((j, mapped(&mut run, j, (q, p0), (start, t))?));
             }
