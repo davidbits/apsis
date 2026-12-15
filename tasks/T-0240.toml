@@ -1,7 +1,7 @@
 title = "Scaffold apsis-net: the session threads around a twin"
 agent = "implementer"
 owns = ["crates/apsis-net/*", "Cargo.toml", "Cargo.lock"]
-max_lines = 320
+max_lines = 335
 goal = """
 ADR 0040 task 4 and ADR 0044 T3: create `crates/apsis-net` (already in `layers.toml`, above
 `apsis-io`) with `apsis_net::session`. Read all of `docs/adr/0040-*.md` (the Decision is the
