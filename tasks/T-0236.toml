@@ -1,7 +1,7 @@
 title = "Reference tests for the CCSDS OMM reader and writer"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_omm.rs", "crates/apsis-io/tests/data/ccsds/omm_*"]
-max_lines = 326
+max_lines = 342
 goal = """
 Write the reference tests of `apsis_io::ccsds::{read_omm, write_omm}` before the model exists (ADR
 0041: read all of `docs/adr/0041-*.md`; ADR 0042 for what SGP4 takes). The exact API is the stub
@@ -50,6 +50,11 @@ Tests:
    labels with 9 digits (this replaces the TAI label of item 4 for the OMM only); an epoch inside
    a leap second (2016-12-31T23:59:60.5 UTC) is written with second 60 and reads back equal. A
    file with `MEAN_ELEMENT_THEORY = SGP4-XP` and a `BTERM` line is `Theory("SGP4-XP")`, not `Kvn`.
+9. Validator's second findings: the leap-second read is also pinned in June, where ET's rate
+   differs most from TAI's: label `1997-06-30T23:59:60.5` is TAI 1997-07-01T00:00:30.5 and
+   `2012-06-30T23:59:60.690086198` is TAI 2012-07-01T00:00:34.690086198, to the ns. The written
+   keys are in the order of the standard's tables 4-1 to 4-3 (7.4.8): pin the whole key sequence
+   of a written OMM (`NORAD_CAT_ID` after the six elements, before `BSTAR`).
 State every place the ADR or the standard leaves a behaviour open; do not choose silently.
 """
 accept = [

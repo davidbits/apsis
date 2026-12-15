@@ -26,6 +26,10 @@ inside a leap second (OPM and OEM keep `tai_label`); the theory is checked befor
 SGP4-XP file with `BTERM` is `Theory`. The docs of the two mean-motion derivatives say that
 4.2.4.7 note 2 (2 and 6 times the TLE's fields) and CelesTrak's practice (the TLE's fields) differ.
 
+Validator's second findings: the leap second of a `:60` label is one second of TAI, not of ET
+(`to_time_scale(TimeScale::TAI)` before adding); keys are written in the order of the standard's
+tables 4-1 to 4-3 (7.4.8), `NORAD_CAT_ID` after the six elements and before `BSTAR`.
+
 Lead decisions (the tests of T-0236 assume them): `NORAD_CAT_ID`, `BSTAR`, `MEAN_MOTION_DOT` and
 `MEAN_MOTION_DDOT` are mandatory here (`Missing(name)`), though the standard's table 4-3 makes
 them optional or conditional: `MeanElements` has no `Option`. `SEMI_MAJOR_AXIS` in place of
