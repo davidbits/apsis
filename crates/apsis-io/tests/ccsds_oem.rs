@@ -453,6 +453,8 @@ fn lines_outside_their_place_are_refused_at_their_line_not_dropped() {
         (G12, "INTERPOLATION", "INTERPOLATION_ORDER 7", 1),
         (G12, "INTERPOLATION", state.as_str(), 1),
         (G12, TN, empty_section.as_str(), 3),
+        (G12, "ORIGINATOR", "ORIGINATOR = AGAIN", 1),
+        (G12, "REF_FRAME", "REF_FRAME = ICRF", 1),
     ];
     for (figure, after, new, offset) in cases {
         let n = line_of(figure, after);
@@ -461,4 +463,24 @@ fn lines_outside_their_place_are_refused_at_their_line_not_dropped() {
         let want = format!("Kvn {{ line: {},", n + offset);
         assert!(refusal(&lines.join("\n")).starts_with(&want), "{after} {new}");
     }
+}
+
+#[test]
+fn units_on_data_and_covariance_lines_are_refused_at_their_line() {
+    // Data lines and covariance rows are km, km/s and km^2 by the standard: a unit tag is not read as another unit.
+    let data = format!("{T0}{REST} 0.008 0.001 -0.159 [m]");
+    for (figure, key, new) in
+        [(G12, T0, data.as_str()), (G13, "3.3313494e-04", "3.3313494e-04 [m**2]")]
+    {
+        let want = format!("Kvn {{ line: {},", line_of(figure, key));
+        assert!(refusal(&edit(figure, key, new)).starts_with(&want), "{new}");
+    }
+}
+
+#[test]
+fn repeated_comments_read() {
+    let mut lines: Vec<&str> = G12.lines().collect();
+    lines.insert(line_of(G12, "ORIGINATOR"), "COMMENT again");
+    lines.insert(line_of(G12, "OBJECT_NAME") + 1, "COMMENT and again");
+    assert_eq!(ok(&lines.join("\n")), ok(G12));
 }
