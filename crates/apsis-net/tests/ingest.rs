@@ -11,11 +11,15 @@
 //! - whether `MAX_LINE` includes the `\n` (the tests stay far from the limit);
 //! - the first dial is made at once, before any backoff sleep.
 
-use apsis_io::telemetry::Counts;
+use apsis_io::scenario::{self, Format, Scenario};
+use apsis_io::{
+    session::{Frame, read},
+    telemetry::{Counts, parse},
+};
 use apsis_net::ingest::{BACKOFF_MAX, BACKOFF_MIN, Health, MAX_LINE, Transport, ingest};
-use apsis_net::session::Reply;
-use apsis_sim::{twin::Input, world::SpacecraftId};
-use std::{future::Future, io, path::PathBuf, time::Duration};
+use apsis_net::session::{Reply, spawn};
+use apsis_sim::{snapshot::digest, twin::*, world::SpacecraftId};
+use std::{fs::File, future::Future, io, path::PathBuf, time::Duration};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -162,6 +166,56 @@ fn a_missing_file_is_an_error() {
     let (out, _health) = watch::channel(Health::default());
     let ended = block_on(ingest(Transport::File(path("absent.jsonl")), STALE, to, out));
     assert_eq!(ended.expect_err("no such file").kind(), io::ErrorKind::NotFound);
+}
+
+fn scenario() -> Scenario {
+    scenario::parse(include_str!("../../../scenarios/leo-24h.toml"), Format::Toml).expect("valid")
+}
+
+/// Twenty estimates of spacecraft 0, a minute apart from `2025-06-01T12:01:00Z`, in a file.
+fn twenty() -> (PathBuf, Vec<String>) {
+    let lines: Vec<_> =
+        (0..20).map(|k| wire(k, 0, &format!("2025-06-01T12:{:02}:00Z", k + 1))).collect();
+    let file = path("twenty.jsonl");
+    std::fs::write(&file, lines.concat()).expect("writes");
+    (file, lines)
+}
+
+/// Spawns a session, feeds it `file` through `ingest`, and returns what it recorded.
+fn ingested(name: &str, file: PathBuf) -> (PathBuf, Vec<Frame>) {
+    let record = path(name);
+    let session = spawn(scenario(), File::create(&record).expect("creates"));
+    let (out, _health) = watch::channel(Health::default());
+    block_on(ingest(Transport::File(file), STALE, session.inputs, out)).expect("file read");
+    session.thread.join().expect("no panic").expect("recorded");
+    let s = scenario();
+    let frames = read(File::open(&record).expect("opens"), &s.plan, &s.physics).expect("reads");
+    (record, frames)
+}
+
+#[test]
+fn a_recorded_file_session_replays_to_its_recorded_digests() {
+    let (file, lines) = twenty();
+    let (_, frames) = ingested("replay.rec", file);
+    let inputs: Vec<_> =
+        lines.iter().zip(0..).map(|(l, k)| parse(l.as_bytes(), k).expect("valid").input).collect();
+    assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), inputs);
+    let s = scenario();
+    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
+    for (input, recorded) in &frames {
+        let folded = twin.apply(input).map(|()| digest(twin.plan(), &s.physics).expect("ok"));
+        assert_eq!(folded.ok(), *recorded);
+    }
+    assert!(frames.iter().any(|f| f.1.is_some()), "a replay of refusals only would prove nothing");
+}
+
+#[test]
+fn the_same_file_ingested_twice_gives_byte_equal_records() {
+    let (file, _) = twenty();
+    let (a, frames) = ingested("twice-a.rec", file.clone());
+    let (b, _) = ingested("twice-b.rec", file);
+    assert_eq!(frames.len(), 20);
+    assert_eq!(std::fs::read(a).expect("reads"), std::fs::read(b).expect("reads"));
 }
 
 #[test]
