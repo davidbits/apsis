@@ -1,9 +1,10 @@
 //! The Orbit Mean-Elements Message of an SGP4 TLE: TEME, EARTH, SGP/SGP4, elements in the file's units (502.0-B-3 §4).
 
 use super::{
-    CcsdsError, Header, SCALES, header, header_lines, kv, lines, need, numbers, sci, tai_label,
+    CcsdsError, Header, Line, SCALES, header, header_lines, kv, label, lines, need, numbers, sci,
 };
-use hifitime::Epoch;
+use apsis_core::time::{format_utc, parse_utc};
+use hifitime::{Epoch, TimeScale, Unit};
 use std::io::{Read, Write};
 
 /// SGP4 mean elements in TEME, in the file's units, as SGP4 takes them (ADR 0042).
@@ -27,9 +28,11 @@ pub struct MeanElements {
     pub mean_anomaly_deg: f64,
     /// `BSTAR`, 1/Earth radii.
     pub bstar_per_earth_radius: f64,
-    /// `MEAN_MOTION_DOT` as written, rev/day^2: no factor 2 (SGP4 uses neither this nor the next).
+    /// `MEAN_MOTION_DOT` as written, rev/day^2. The standard's 4.2.4.7 note 2 says 2 times the TLE's field,
+    /// `CelesTrak`'s practice the TLE's field: the file's value is kept, and SGP4 uses neither this nor the next.
     pub mean_motion_dot_rev_per_day2: f64,
-    /// `MEAN_MOTION_DDOT` as written, rev/day^3: no factor 6.
+    /// `MEAN_MOTION_DDOT` as written, rev/day^3. The standard's 4.2.4.7 note 2 says 6 times the TLE's field,
+    /// `CelesTrak`'s practice the TLE's field: the file's value is kept.
     pub mean_motion_ddot_rev_per_day3: f64,
 }
 /// An OMM: the elements of one object in TEME about the Earth.
@@ -64,20 +67,20 @@ fn is_covariance_key(key: &str) -> bool {
     let column = |row: &str| key.strip_prefix(row)?.strip_prefix('_');
     AXES.iter().enumerate().any(|(i, row)| column(row).is_some_and(|c| AXES[..=i].contains(&c)))
 }
+/// The epoch of `x`; unlike OPM and OEM, a UTC second 60 inside an inserted leap second is read, as `write_omm` prints it.
+fn epoch(x: &Line, scale: TimeScale) -> Result<Epoch, CcsdsError> {
+    let leap = match x.epoch(scale) {
+        Err(e @ CcsdsError::LeapSecond { .. }) => e,
+        other => return other,
+    };
+    let (y, mo, d, h, mi, _, ns) = label(&x.value).ok_or_else(|| x.err())?;
+    let minute = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}");
+    let at = parse_utc(&format!("{minute}:59.{ns:09}Z")).map_err(|_| x.err())? + Unit::Second;
+    if format_utc(at).starts_with(&format!("{minute}:60")) { Ok(at) } else { Err(leap) }
+}
 /// Reads an OMM in KVN, version 2.0 or 3.0.
 pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
     let l = lines(&std::io::read_to_string(input)?)?;
-    let known = |k: &str| {
-        k.starts_with("USER_DEFINED_")
-            || KEYS.split_whitespace().any(|x| x == k)
-            || ELEMENTS.iter().any(|e| e.0 == k)
-            || is_covariance_key(k)
-    };
-    for (i, x) in l.iter().enumerate() {
-        if !known(&x.key) || l[..i].iter().any(|y| y.key == x.key) {
-            return Err(x.err());
-        }
-    }
     let checks: [(&str, &[&str], Refuse); 4] = [
         ("CCSDS_OMM_VERS", &["2.0", "3.0"], CcsdsError::Version),
         ("CENTER_NAME", &["EARTH"], CcsdsError::Centre),
@@ -90,13 +93,24 @@ pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
             return Err(refuse(x.value.clone()));
         }
     }
+    let known = |k: &str| {
+        k.starts_with("USER_DEFINED_")
+            || KEYS.split_whitespace().any(|x| x == k)
+            || ELEMENTS.iter().any(|e| e.0 == k)
+            || is_covariance_key(k)
+    };
+    for (i, x) in l.iter().enumerate() {
+        if !known(&x.key) || l[..i].iter().any(|y| y.key == x.key) {
+            return Err(x.err());
+        }
+    }
     let system = need(&l, "TIME_SYSTEM")?;
     let scale = SCALES.iter().find(|s| s.0 == system.value).map(|s| s.1);
     let scale = scale.ok_or_else(|| CcsdsError::TimeSystem(system.value.clone()))?;
     let id = need(&l, "NORAD_CAT_ID")?;
     let v = numbers(&l, &ELEMENTS.map(|e| e.0), &ELEMENTS.map(|e| e.1), 0)?;
     let elements = MeanElements {
-        epoch: need(&l, "EPOCH")?.epoch(scale)?,
+        epoch: epoch(need(&l, "EPOCH")?, scale)?,
         norad_cat_id: id.value.parse().map_err(|_| id.err())?,
         mean_motion_rev_per_day: v[0],
         eccentricity: v[1],
@@ -110,7 +124,7 @@ pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
     };
     Ok(Omm { header: header(&l)?, elements })
 }
-/// Writes `m` as an OMM 3.0 in KVN: TAI epoch, TEME about the Earth, theory SGP4, elements in the file's units.
+/// Writes `m` as an OMM 3.0 in KVN: UTC epoch, TEME about the Earth, theory SGP4, elements in the file's units.
 pub fn write_omm(mut out: impl Write, m: &Omm) -> Result<(), CcsdsError> {
     let e = &m.elements;
     let mut t = vec!["CCSDS_OMM_VERS = 3.0".to_string()];
@@ -120,9 +134,9 @@ pub fn write_omm(mut out: impl Write, m: &Omm) -> Result<(), CcsdsError> {
         format!("OBJECT_ID = {}", m.header.object_id),
         "CENTER_NAME = EARTH".into(),
         "REF_FRAME = TEME".into(),
-        "TIME_SYSTEM = TAI".into(),
+        "TIME_SYSTEM = UTC".into(),
         "MEAN_ELEMENT_THEORY = SGP4".into(),
-        format!("EPOCH = {}", tai_label(e.epoch)),
+        format!("EPOCH = {}", format_utc(e.epoch).trim_end_matches('Z')),
         format!("NORAD_CAT_ID = {}", e.norad_cat_id),
     ]);
     let values = [
