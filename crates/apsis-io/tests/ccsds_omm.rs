@@ -258,19 +258,35 @@ fn written_figures_read_back_equal() {
 }
 
 #[test]
-fn write_states_version_3_tai_label_teme_earth_and_sgp4() {
+fn write_states_version_3_utc_label_teme_earth_and_sgp4() {
     let text = written(&goes());
     for (key, want) in [
         ("CCSDS_OMM_VERS", "3.0"),
-        ("TIME_SYSTEM", "TAI"),
+        ("TIME_SYSTEM", "UTC"),
         ("REF_FRAME", "TEME"),
         ("CENTER_NAME", "EARTH"),
         ("MEAN_ELEMENT_THEORY", "SGP4"),
-        // UTC 10:34:41.4264 is TAI 10:35:18.4264 in 2020 (TAI - UTC = 37 s); no `Z`, as `tai_label` writes OPM and OEM.
-        ("EPOCH", "2020-03-04T10:35:18.426400000"),
+        // 502.0-B-3 4.2.4.6: TIME_SYSTEM "shall be 'UTC'" for a TLE-based OMM; the label is the UTC one, 9 digits, no
+        // `Z` (as `tai_label`). CREATION_DATE is not pinned: it is UTC by table 4-1 and the round trip covers its value.
+        ("EPOCH", "2020-03-04T10:34:41.426400000"),
     ] {
         assert_eq!(fields(&text, key), [want], "{key}");
     }
+}
+
+#[test]
+fn an_epoch_inside_a_leap_second_is_written_with_second_60_and_reads_back_equal() {
+    // 23:59:60 UTC ends 2016 at TAI 2017-01-01T00:00:36 (TAI - UTC is 36 s before, 37 s after), so 60.5 is :36.5 TAI.
+    let epoch = Epoch::from_gregorian(2017, 1, 1, 0, 0, 36, 500_000_000, TimeScale::TAI);
+    let m = Omm { header: header(), elements: elements(epoch, 23581, GOES) };
+    assert_eq!(fields(&written(&m), "EPOCH"), ["2016-12-31T23:59:60.500000000"]);
+    assert_eq!(ok(&written(&m)), m);
+}
+
+#[test]
+fn an_sgp4_xp_file_with_bterm_is_a_theory_refusal_not_kvn() {
+    let xp = edit(G7, "MEAN_ELEMENT_THEORY", "MEAN_ELEMENT_THEORY = SGP4-XP");
+    assert_eq!(refusal(&edit(&xp, "BSTAR", "BTERM = 0.02")), "Theory(\"SGP4-XP\")");
 }
 
 #[test]
