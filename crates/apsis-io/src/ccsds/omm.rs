@@ -1,7 +1,7 @@
 //! The Orbit Mean-Elements Message of an SGP4 TLE: TEME, EARTH, SGP/SGP4, elements in the file's units (502.0-B-3 §4).
 
 use super::{
-    CcsdsError, Header, SCALES, header, header_lines, kv, lines, need, numbers, tai_label,
+    CcsdsError, Header, SCALES, header, header_lines, kv, lines, need, numbers, sci, tai_label,
 };
 use hifitime::Epoch;
 use std::io::{Read, Write};
@@ -41,27 +41,40 @@ pub struct Omm {
     pub elements: MeanElements,
 }
 type Refuse = fn(String) -> CcsdsError;
-const ELEMENTS: &str = "MEAN_MOTION:rev/day ECCENTRICITY: INCLINATION:deg RA_OF_ASC_NODE:deg \
-    ARG_OF_PERICENTER:deg MEAN_ANOMALY:deg BSTAR:1/ER MEAN_MOTION_DOT:rev/day**2 MEAN_MOTION_DDOT:rev/day**3";
+/// The keys read as numbers, each with its unit.
+const ELEMENTS: [(&str, &str); 9] = [
+    ("MEAN_MOTION", "rev/day"),
+    ("ECCENTRICITY", ""),
+    ("INCLINATION", "deg"),
+    ("RA_OF_ASC_NODE", "deg"),
+    ("ARG_OF_PERICENTER", "deg"),
+    ("MEAN_ANOMALY", "deg"),
+    ("BSTAR", "1/ER"),
+    ("MEAN_MOTION_DOT", "rev/day**2"),
+    ("MEAN_MOTION_DDOT", "rev/day**3"),
+];
+const AXES: [&str; 6] = ["X", "Y", "Z", "X_DOT", "Y_DOT", "Z_DOT"];
 const KEYS: &str = "CCSDS_OMM_VERS CREATION_DATE ORIGINATOR MESSAGE_ID OBJECT_NAME OBJECT_ID CENTER_NAME \
     REF_FRAME REF_FRAME_EPOCH TIME_SYSTEM MEAN_ELEMENT_THEORY EPOCH NORAD_CAT_ID SEMI_MAJOR_AXIS GM \
     EPHEMERIS_TYPE CLASSIFICATION CLASSIFICATION_TYPE ELEMENT_SET_NO REV_AT_EPOCH MASS SOLAR_RAD_AREA \
     SOLAR_RAD_COEFF DRAG_AREA DRAG_COEFF COV_REF_FRAME";
-fn element_table() -> (Vec<&'static str>, Vec<&'static str>) {
-    ELEMENTS.split_whitespace().filter_map(|p| p.split_once(':')).unzip()
+/// One of the covariance keys `C<row>_<column>`, column up to row, in the order of `AXES`.
+fn is_covariance_key(key: &str) -> bool {
+    let Some(key) = key.strip_prefix('C') else { return false };
+    let column = |row: &str| key.strip_prefix(row)?.strip_prefix('_');
+    AXES.iter().enumerate().any(|(i, row)| column(row).is_some_and(|c| AXES[..=i].contains(&c)))
 }
 /// Reads an OMM in KVN, version 2.0 or 3.0.
 pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
     let l = lines(&std::io::read_to_string(input)?)?;
-    let (keys, units) = element_table();
-    let axes = ["X", "Y", "Z", "X_DOT", "Y_DOT", "Z_DOT"];
-    let covariance = (0..6).flat_map(|a| (0..=a).map(move |b| format!("C{}_{}", axes[a], axes[b])));
-    let known: Vec<_> =
-        covariance.chain(KEYS.split_whitespace().chain(keys.clone()).map(String::from)).collect();
+    let known = |k: &str| {
+        k.starts_with("USER_DEFINED_")
+            || KEYS.split_whitespace().any(|x| x == k)
+            || ELEMENTS.iter().any(|e| e.0 == k)
+            || is_covariance_key(k)
+    };
     for (i, x) in l.iter().enumerate() {
-        if !(x.key.starts_with("USER_DEFINED_") || known.contains(&x.key))
-            || l[..i].iter().any(|y| y.key == x.key)
-        {
+        if !known(&x.key) || l[..i].iter().any(|y| y.key == x.key) {
             return Err(x.err());
         }
     }
@@ -73,13 +86,15 @@ pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
     ];
     for (key, allowed, refuse) in checks {
         let x = need(&l, key)?;
-        allowed.contains(&x.value.as_str()).then_some(()).ok_or_else(|| refuse(x.value.clone()))?;
+        if !allowed.contains(&x.value.as_str()) {
+            return Err(refuse(x.value.clone()));
+        }
     }
     let system = need(&l, "TIME_SYSTEM")?;
     let scale = SCALES.iter().find(|s| s.0 == system.value).map(|s| s.1);
     let scale = scale.ok_or_else(|| CcsdsError::TimeSystem(system.value.clone()))?;
     let id = need(&l, "NORAD_CAT_ID")?;
-    let v = numbers(&l, &keys, &units, 0)?;
+    let v = numbers(&l, &ELEMENTS.map(|e| e.0), &ELEMENTS.map(|e| e.1), 0)?;
     let elements = MeanElements {
         epoch: need(&l, "EPOCH")?.epoch(scale)?,
         norad_cat_id: id.value.parse().map_err(|_| id.err())?,
@@ -121,9 +136,12 @@ pub fn write_omm(mut out: impl Write, m: &Omm) -> Result<(), CcsdsError> {
         e.mean_motion_dot_rev_per_day2,
         e.mean_motion_ddot_rev_per_day3,
     ];
-    let (keys, units) = element_table();
-    for ((key, unit), x) in keys.into_iter().zip(units).zip(values) {
-        t.push(kv(key, x, unit, 0)?.replace(" []", ""));
+    for ((key, unit), x) in ELEMENTS.into_iter().zip(values) {
+        t.push(if unit.is_empty() {
+            format!("{key} = {}", sci(x, 0)?)
+        } else {
+            kv(key, x, unit, 0)?
+        });
     }
     Ok(out.write_all((t.join("\n") + "\n").as_bytes())?)
 }
