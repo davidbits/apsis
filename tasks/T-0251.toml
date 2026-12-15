@@ -1,0 +1,51 @@
+title = "Tests of telemetry ingestion over TCP and from a file"
+agent = "test-author"
+owns = ["crates/apsis-net/tests/ingest.rs", "crates/apsis-net/tests/data/ingest/*", "crates/apsis-net/Cargo.toml", "Cargo.lock"]
+max_lines = 400
+goal = """
+ADR 0044 T4 (read all of `docs/adr/0044-*.md` with its amendment: Transports, Stale, Reconnect,
+Rule 2 and the code block are the specification): the tests of `apsis_net::ingest::{ingest,
+Transport, Health, MAX_LINE, BACKOFF_MIN, BACKOFF_MAX}` before the model exists. The exact API is
+the stub `tasks/T-0252.stub/crates/apsis-net/src/ingest.rs`; your tests are linted against it and
+cannot run until T-0252. Read `crates/apsis-io/src/telemetry.rs` and its `tests/telemetry.rs`
+(how a valid line is built; `Gate`, `Counts`), `crates/apsis-net/src/session.rs` with
+`tests/session.rs` (`spawn`, `Session`, how a runtime is built without `#[tokio::test]`: the
+`macros` feature is not enabled and may not be), `crates/apsis-io/src/session.rs` (`read`, the
+record) and the `testing` skill. `Cargo.toml`: dev-dependencies only, from the workspace; the
+root `Cargo.toml` is not yours (report what is missing instead).
+
+Loopback only: a `TcpListener` on `127.0.0.1:0` in the test plays the source; files go under
+`CARGO_TARGET_TMPDIR`. The only clock the tests may use is `ingest`'s own `stale` argument, set
+small (tens of ms), and the backoff it implies: assert on counts and `Health`, never on elapsed
+time; no `sleep` to wait for a state: wait on the `watch` (`changed`) or the channel.
+
+Tests, one behaviour each:
+1. The ADR's prototype script (its Why paragraph), scaled down so it stays cheap but keeps every
+   feature: records in order with a run left out, pairs swapped, some doubled, a cut mid-line,
+   then a resend from a few before the cut on the redial. Derive the expected final `Health`
+   (every `Counts` field, `torn`, `connections`) in a comment from the script, and check each
+   distinct record sent and not left out is delivered exactly once, in arrival order.
+2. A file through `Transport::File`: every valid line delivered in order, `Ok(())` at its end,
+   `connections` 1, an unterminated last line counts `torn` (or is delivered: state which the ADR
+   implies, or report it open); a missing file is `Err`.
+3. Rule 2: twenty records from a file into `session::spawn`'s `inputs`, the recorded session
+   replayed (as `tests/session.rs` replays) gives equal digests; the same file ingested twice
+   into two sessions gives byte-equal records.
+4. Silence: a source that accepts and sends nothing: `stale` + 1 per period, the connection ends
+   and is redialled (`connections` grows), `connected` goes false then true.
+5. A line over `MAX_LINE` ends the connection, counted as the ADR says (state it: `torn`,
+   `invalid`, or open), and what follows on the redial is delivered.
+6. A closed `to` ends `ingest` with `Ok(())`, seen on a send and seen on a stale tick with no
+   data.
+7. Dial refused (nothing listening) retries: a listener bound later on the same port is reached;
+   the backoff constants have the ADR's values.
+8. An invalid line counts `invalid` and does not end the connection.
+State every behaviour the ADR leaves open; do not choose silently. If the limit binds, report the
+number: do not drop a listed test.
+"""
+accept = [
+  "the eight tests exist, one behaviour each, the script's Health derived in a comment",
+  "no test sleeps or asserts on elapsed time, none touches a non-loopback address",
+  "cargo xtask verify passes on task/T-0251 against the stub",
+  "the report lists what the ADR leaves open, each with what the tests assume",
+]

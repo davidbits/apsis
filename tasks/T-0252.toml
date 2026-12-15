@@ -1,0 +1,31 @@
+title = "Telemetry ingestion: dial, read lines, gate, reconnect"
+agent = "implementer"
+tests = "T-0251"
+owns = ["crates/apsis-net/src/ingest.rs", "crates/apsis-net/src/lib.rs"]
+max_lines = 220
+goal = """
+ADR 0044 T5 (read all of `docs/adr/0044-*.md` with its amendment): implement
+`apsis_net::ingest` with the API of the stub `tasks/T-0252.stub/crates/apsis-net/src/ingest.rs`
+(`lib.rs` gains `pub mod ingest;`). Your branch is stacked on `task/T-0251`, whose
+`tests/ingest.rs` you must pass and may not edit: a test you think is wrong goes in your report.
+Do not rebase the stack onto main yourself. The prototype
+`/home/davidyoung/claude-scratch/apsis-T-0221/proto/src/main.rs` shows the loop the ADR measured:
+read it, do not copy its test scaffolding.
+
+One `apsis_io::telemetry::Gate` for the life of the call (windows and counts survive a redial).
+A connection: read lines of at most `MAX_LINE` bytes, each read under `tokio::time::timeout` of
+`stale`; a complete line goes through `Gate::admit` and a delivered record's input is sent as
+`(input, None)`; no complete line in `stale` counts `stale`; that, a cut, EOF or an over-long
+line end the connection, a partial line counting `torn`. `Tcp`: dial (timed out at `stale`)
+after `BACKOFF_MIN`, doubling to `BACKOFF_MAX`, unlimited, back to `BACKOFF_MIN` after a
+complete line. `File`: read once to its end, then `Ok(())`; unreadable: `Err`. `Health` is sent
+on the `watch` whenever it changes. `Ok(())` when `to` is closed, seen on a send or on a stale
+tick. The wall clock appears only as `tokio::time::{timeout, sleep}`. No `unsafe`, no
+`#[allow]`, no new dependency; document every public item. If the limit binds, report the
+number: do not squeeze.
+"""
+accept = [
+  "every test of crates/apsis-net/tests/ingest.rs and tests/session.rs passes",
+  "cargo xtask mutants reports no missed mutant in ingest.rs, or each miss is explained",
+  "cargo xtask verify passes on task/T-0252",
+]

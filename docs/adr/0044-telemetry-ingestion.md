@@ -58,3 +58,9 @@ from 4995 on the redial. 10 033 lines, 1 torn: delivered 9990 (each distinct one
 - Reorder buffer (count, timestamp): holds records behind a hole, flushes by a clock. Rate gaps, `Input::Stale`: clock.
 - Postcard frames: Rust-only producers. OPM stream: no framing, sequence, `Observe`. `tokio-util`: for `take(MAX_LINE)`.
 - File tail: live data comes by TCP. Resume handshake: two-way. `macros`, `rt-multi-thread`: the binary's (ADR 0046).
+
+## Amendment (T-0251): `ingest` sends what the session takes
+`to` is `mpsc::Sender<(Input, Option<Reply>)>`, the type of `apsis_net::session::Session::inputs` (ADR 0040's
+amendment), and `ingest` sends `(input, None)`: telemetry asks for no reply, and a refused input is in the record.
+Open, found by T-0248's validation: `missing` is one counter over all sources, so a source whose first number is 100
+and whose 90 comes next takes one from another source's gaps; and a refused wire epoch reports line 0.

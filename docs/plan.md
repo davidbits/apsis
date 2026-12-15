@@ -720,10 +720,15 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0249 (merged): **`apsis catalogue fetch` and `apsis catalogue state`** (ADR 0047 T5): **ADR
   0047 is complete.** Fetching by `--group` has no test through the binary (the library tests
   its URL).
-- Open: T-0247 (telemetry tests, ADR 0044 T1, tip e39750c, 399 lines) + T-0248 (model, running).
-  Order after it, all on `apsis-net` one at a time: ADR 0044 T4/T5 (`ingest`, defines `Health`),
-  then ADR 0046 T2/T3 (service: its `Health` rpc needs ingest's type; the ADR gives no Rust API
-  for `service.rs`/`wire.rs`, the stub must fix it), then T4 (`apsis serve`). **Gap:** no wire form of `observe`
+- T-0248 + T-0247 (merged, VALID first pass): **telemetry line parser and sequence gate**
+  `apsis_io::telemetry` (ADR 0044 T1/T2): `parse`, `Gate::admit`, `Counts`. Follow-ups (in the
+  ADR's amendment): `missing` is one counter over all sources, so a late first-window number of
+  one source takes one from another's gaps; a refused wire epoch reports line 0; a trailing
+  newline is untested.
+- Open: T-0250 (Orekit second reader of CCSDS, running); T-0251 (ingest tests, ADR 0044 T4,
+  running) + T-0252 (model, stub committed; `to` is the session's `(Input, Option<Reply>)`).
+  Then, on `apsis-net` one at a time: ADR 0046 T2/T3 (service: the ADR gives no Rust API for
+  `service.rs`/`wire.rs`, the stub must fix it), then T4 (`apsis serve`). **Gap:** no wire form of `observe`
   exists (ADR 0044 says ADR 0045 adds it; it does not): telemetry carries estimates only until
   an ADR amendment (architect) decides it. Then: ADR 0044 T4/T5 (`ingest`), ADR 0046 T2/T3
   (service), T4 (`apsis serve`), the Orekit second reader for CCSDS, the Phase 5 milestone test.
