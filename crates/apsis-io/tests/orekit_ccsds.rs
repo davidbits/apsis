@@ -2,7 +2,10 @@
 //! (ADR 0041; `tests/data/orekit_ccsds.csv` by `tests/data/orekit_ccsds.py` from `tests/data/orekit_ccsds/`). A writer must
 //! reproduce its committed file byte for byte; `APSIS_WRITE_CCSDS_FIXTURES=1` recreates the files. Orekit scales after
 //! parsing, so the ADR allows 1 ulp; largest seen: OPM 1 (`opm.cov.44`), OEM 1 (`oem.s0.t0.v.z`), OMM 1 (`omm.n`).
-//! Orekit defaults what Apsis omits (`default.*` rows) and requires two TLE keys it omits (the refusal test).
+//! Orekit ignores nothing Apsis writes: header, metadata, frames and time system are in the `meta.*` rows. It defaults
+//! what Apsis omits (`default.*` rows): OPM mass NaN, OMM mu 3.986008e14 (EIGEN5C) with the semi-major axis from it,
+//! ephemeris type 0, classification U, and it requires `ELEMENT_SET_NO` and `REV_AT_EPOCH` (the refusal test). Apsis
+//! ignores Orekit's `INTERPOLATION*` lines.
 
 use apsis_core::{estimate::Covariance, frame::FrameId};
 use apsis_core::{
@@ -15,9 +18,9 @@ use hifitime::{Epoch, TimeScale, Unit};
 use nalgebra::{Matrix6, Vector3};
 use std::{collections::BTreeMap, f64::consts::PI, fs, path::PathBuf};
 const CSV: &str = include_str!("data/orekit_ccsds.csv");
-// ADR 0041 (amended) bound for the frame bias B against Orekit's EME2000. Largest seen: 4.8e-6 m and 4.0e-9 m/s. Cause:
-// Orekit's xi0 = psi_bias sin(eps0) = 0.016617141 arcsec, the reader's IERS 2010 eq. 5.21 value the printed 0.016617: the
-// matrices differ by 6.8e-13 rad (4.8e-6 m at 7e6 m); with Orekit's digits, by 2e-16.
+// ADR 0041 (amended) bound for B against Orekit's EME2000. The reader keeps the printed xi0 = 0.016617 arcsec (IERS 2010
+// eq. 5.21); Orekit carries 0.016617141: the matrices differ by 6.8e-13 rad, 4.8e-6 m and 4.0e-9 m/s measured at 7e6 m
+// and 7.5 km/s; with Orekit's digits the difference is 2e-16.
 const BIAS_POSITION_M: f64 = 1e-5;
 const BIAS_VELOCITY_MS: f64 = 1e-8;
 
@@ -138,7 +141,8 @@ fn oem_rows(m: &Oem) -> Rows {
     }
     rows
 }
-/// Orekit holds rad, rad/s, rad/s^2 and rad/s^3 for the file's degrees and revolutions per day.
+/// Orekit holds rad, rad/s, rad/s^2, rad/s^3. The factors are the unit definitions Orekit applies (2 pi / 86400 per
+/// rev/day, pi / 180 per degree); `omm_values_are_the_hand_worked_si` pins two results as literals.
 fn omm_rows(m: &Omm) -> Rows {
     let e = &m.elements;
     let rev = |x: f64, n: i32| x * 2.0 * PI / 86400.0_f64.powi(n);
@@ -183,7 +187,8 @@ fn fixture(name: &str, write: impl FnOnce(&mut Vec<u8>) -> Result<(), CcsdsError
     let mut out = vec![];
     write(&mut out).expect("writable");
     if std::env::var_os("APSIS_WRITE_CCSDS_FIXTURES").is_some() {
-        return fs::write(dir.join(name), out).expect("a writable fixture");
+        fs::write(dir.join(name), out).expect("a writable fixture");
+        panic!("fixtures rewritten; unset APSIS_WRITE_CCSDS_FIXTURES");
     }
     assert_eq!(fs::read(dir.join(name)).expect("a committed fixture"), out, "{name} changed");
 }
@@ -212,11 +217,30 @@ fn orekit_holds_the_omm_apsis_wrote_once_given_the_tle_keys_it_requires() {
     compare("omm.", &omm_rows(&omm()), 1);
 }
 #[test]
+fn omm_values_are_the_hand_worked_si() {
+    // n = 10.82419157 rev/day x 2 pi = 68.0104014347 rad/day; / 86400 s = 7.87157424013e-4 rad/s.
+    // i = 34.2682 deg x pi / 180 = 0.598092918732 rad. Digits to 12: relative 1e-11 covers their rounding.
+    let numbers = omm_rows(&omm()).numbers;
+    for (key, want) in [("omm.n", 7.87157424013e-4), ("omm.i", 0.598092918732)] {
+        let got = numbers.iter().find(|r| r.0 == key).expect("a row").1;
+        assert!((got - want).abs() <= 1e-11 * want, "{key} {got:e}");
+    }
+}
+#[test]
 fn orekit_refuses_the_omm_apsis_wrote_for_the_tle_keys_it_omits() {
     // ELEMENT_SET_NO and REV_AT_EPOCH, which ADR 0041 skips; the generator adds them in memory to read the elements.
     let message =
         "org.orekit.errors.OrekitException: value for key ELEMENT_SET_NO has not been initialized";
     assert_eq!(csv()["refusal.omm"], message);
+    let file = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/orekit_ccsds/apsis.omm"
+    ));
+    let file = file.expect("a committed fixture");
+    assert!(
+        !file.contains("ELEMENT_SET_NO") && !file.contains("REV_AT_EPOCH"),
+        "write_omm changed: rewrite this test"
+    );
 }
 #[test]
 fn orekit_holds_the_header_and_metadata_apsis_wrote() {

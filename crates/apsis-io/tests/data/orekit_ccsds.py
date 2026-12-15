@@ -13,7 +13,7 @@ Rows are `key,value`, one value per row, floats by repr (shortest round trip):
 - opm.* and oem.* and omm.*: what Orekit holds after parsing. Epochs are TAI labels YYYY-MM-DDThh:mm:ss.aaaaaaaaaaaaaaaaaa
   (18 digits: attoseconds, Orekit's resolution); numbers are SI where Orekit converts (km to m, km^2 to m^2, degrees
   to radians, rev/day to rad/s, rev/day^2 to rad/s^2, rev/day^3 to rad/s^3), as Orekit holds them: no rounding here.
-  Keys, in file order (the test relies on it): opm.epoch, opm.{r,v}.{x,y,z}, opm.cov.<i><j> (lower triangle), opm.man.epoch,
+  Keys: opm.epoch, opm.{r,v}.{x,y,z}, opm.cov.<i><j> (lower triangle), opm.man.epoch,
   opm.man.dv.{x,y,z}, opm.man.duration, opm.man.dm;
   oem.s<segment>.t<k>.{epoch,r.x..v.z}, oem.s<segment>.c<k>.{epoch,cov.<i><j>};
   omm.{epoch,n,e,i,raan,argp,m,bstar,ndot,nddot,norad}.
@@ -202,6 +202,5 @@ out = StringWriter()
 WriterBuilder().buildOemWriter().writeMessage(KvnGenerator(out, 25, "orekit.oem", Constants.JULIAN_DAY, 0), message)
 (files / "orekit.oem").write_text(str(out.toString()))
 
-header_lines = [l for l in __doc__.strip().splitlines()]
 (here / "orekit_ccsds.csv").write_text(
-    "".join(f"# {l}\n" if l else "#\n" for l in header_lines) + "\n".join(rows) + "\n")
+    "".join(f"# {l}\n" if l else "#\n" for l in __doc__.strip().splitlines()) + "\n".join(rows) + "\n")
