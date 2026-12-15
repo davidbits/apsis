@@ -61,6 +61,9 @@ pub struct Scenario {
     pub pairs: Vec<PairDetector>,
     /// The file's `[monte_carlo]` table as a campaign (ADR 0039); `None` without it.
     pub campaign: Option<Campaign>,
+    /// Process noise q of each spacecraft, m^2/s^3, in order (`process_noise[i]` is `SpacecraftId(i)`'s): the
+    /// spacecraft's `process_noise_m2_s3`, 0 without the key (ADR 0045).
+    pub process_noise: Vec<f64>,
 }
 
 /// A serialisable description of everything in a scenario that changes the physics and is not in its
@@ -78,6 +81,14 @@ pub struct Physics {
     pub detectors: Vec<DetectorTerm>,
     /// The file's `ephemeris.bodies`, in order; empty without the key (ADR 0032).
     pub bodies: Vec<Body>,
+    /// Each spacecraft's process noise q, m^2/s^3. Serialised only when some q is positive, so a file
+    /// without the key digests as it did before the field existed (ADR 0019).
+    #[serde(skip_serializing_if = "no_noise")]
+    pub process_noise: Vec<f64>,
+}
+
+fn no_noise(q: &[f64]) -> bool {
+    q.iter().all(|&q| q == 0.0)
 }
 
 /// One detector of a scenario: its place in the list is its id, its name labels its events.
@@ -447,6 +458,7 @@ struct Spacecraft {
     radiation_coefficient: Option<f64>,
     radiation_area_m2: Option<f64>,
     covariance: Option<Vec<Vec<f64>>>,
+    process_noise_m2_s3: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -712,6 +724,16 @@ fn spacecraft(
     let config =
         SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg, drag, radiation, integrator };
     Ok((config, SpacecraftState { orbit, propellant_mass, covariance }, events))
+}
+
+/// Each spacecraft's `process_noise_m2_s3`, 0 when absent.
+fn process_noise(spacecraft: &[Spacecraft]) -> Res<Vec<f64>> {
+    let q = |(n, s): (usize, &Spacecraft)| {
+        let q = s.process_noise_m2_s3.unwrap_or(0.0);
+        let key = format!("spacecraft[{n}].process_noise_m2_s3");
+        check(q.is_finite() && q >= 0.0, key, "must be finite, >= 0").map(|()| q)
+    };
+    spacecraft.iter().enumerate().map(q).collect()
 }
 
 type Field = (ForceTerm, Arc<Harmonics>, Arc<Ephemeris>);
@@ -1350,7 +1372,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let span = (start, end);
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let (forces, area, terms) = models(&f, (&profiles, &of), ephemeris.as_ref(), mu, frame, span)?;
-    let (detectors, pairs, detector_terms) = detectors(&f, ephemeris.as_ref(), frame, span)?;
+    let (detectors, pairs, watched) = detectors(&f, ephemeris.as_ref(), frame, span)?;
     let central = ephemeris.as_ref().is_none_or(|e| e.covers(frame.centre, start, end));
     check(central, "central_body.naif_id", "is not covered by the ephemeris")?;
     let field = of.iter().any(|&k| profiles[k].forces.iter().any(is_field));
@@ -1358,6 +1380,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let record = of.iter().any(|&k| terms[k].contains(&record));
     let datasets = datasets(&f, kernels, field, record);
     let integrators: Vec<_> = profiles.iter().map(|p| p.integrator.parts()).collect();
+    let process_noise = process_noise(&f.spacecraft)?;
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
     for (n, s) in f.spacecraft.into_iter().enumerate() {
         let at = (mu, frame, span, integrators[of[n]].0);
@@ -1383,8 +1406,9 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     };
     Run::new(plan.clone(), &forces, &detectors, &pairs)?;
     let terms = of.iter().map(|&k| terms[k].clone()).collect();
-    let physics = Physics { forces: terms, datasets, detectors: detector_terms, bodies };
-    Ok(Scenario { plan, forces, mu, physics, detectors, pairs, campaign })
+    let physics = Physics { forces: terms, datasets, detectors: watched, bodies, process_noise };
+    let process_noise = physics.process_noise.clone();
+    Ok(Scenario { plan, forces, mu, physics, detectors, pairs, campaign, process_noise })
 }
 
 /// Reads, parses and validates a scenario file: `.toml` or `.json`; a relative user kernel path is

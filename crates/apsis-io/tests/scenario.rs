@@ -14,6 +14,7 @@ use apsis_io::scenario::{ForceTerm, Format, Physics, Scenario, ScenarioError, lo
 use apsis_sim::campaign::{Campaign, Scale, Variation};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::snapshot::digest;
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix6, Vector3};
@@ -529,7 +530,16 @@ fn physics(s: &Scenario) -> Physics {
 fn leo_physics_is_the_point_mass_without_datasets_and_pins_its_text() {
     let leo = physics(&ok(TEXT));
     let forces = vec![vec![ForceTerm::PointMass { mu: MU }]];
-    assert_eq!(leo, Physics { forces, datasets: vec![], detectors: vec![], bodies: vec![] });
+    assert_eq!(
+        leo,
+        Physics {
+            forces,
+            datasets: vec![],
+            detectors: vec![],
+            bodies: vec![],
+            process_noise: vec![0.0]
+        }
+    );
     assert_eq!(serde_json::to_string(&leo).unwrap(), LEO_PHYSICS);
 }
 
@@ -547,7 +557,13 @@ fn geo_pair_physics_names_the_ephemeris_gms_and_manifest_hashes_in_both_formats(
     let datasets = ["de440s", "gm_de440", "pck00011"].map(|n| manifest()[n].sha256.clone());
     assert_eq!(
         toml,
-        Physics { forces, datasets: datasets.to_vec(), detectors: vec![], bodies: vec![] }
+        Physics {
+            forces,
+            datasets: datasets.to_vec(),
+            detectors: vec![],
+            bodies: vec![],
+            process_noise: vec![0.0; 2],
+        }
     );
     assert_eq!(json, toml);
     assert_eq!(serde_json::to_string(&toml).unwrap(), GEO_PHYSICS);
@@ -800,4 +816,45 @@ fn events_at_one_epoch_keep_their_declared_order_in_the_global_index() {
     assert_eq!(s.campaign, Some(Campaign { seed: 2026, variations }));
     let owners: Vec<_> = s.plan.schedule.events().iter().map(Event::spacecraft).collect();
     assert_eq!(owners, [0, 0, 1, 0, 1].map(SpacecraftId));
+}
+
+// ADR 0045: `[[spacecraft]] process_noise_m2_s3`.
+const NOISE: &str = "process_noise_m2_s3";
+
+#[test]
+fn process_noise_is_read_per_spacecraft_and_absent_is_zero() {
+    let two = TEXT.to_owned() + &TEXT[TEXT.find(TABLE).unwrap()..].replacen("\"leo\"", "\"b\"", 1);
+    let text = two.replacen(PROPELLANT, &format!("{PROPELLANT}\n{NOISE} = 2.5e-9"), 1);
+    assert_eq!(ok(&text).process_noise, [2.5e-9, 0.0]);
+    assert_eq!(ok(TEXT).process_noise, [0.0]);
+}
+
+#[test]
+fn a_process_noise_that_is_negative_or_not_finite_is_refused() {
+    for q in ["-1.0", "nan", "inf"] {
+        let text = edited(&[(PROPELLANT, &format!("{PROPELLANT}\n{NOISE} = {q}"))]);
+        assert_eq!(error_of(&text), ("invalid", format!("spacecraft[0].{NOISE}")), "{q}");
+    }
+}
+
+// SHA-256 of `snapshot::digest(plan, physics)` of leo-24h.toml, taken before `process_noise` existed.
+const LEO_DIGEST: [u8; 32] = [
+    225, 231, 21, 155, 192, 17, 134, 65, 0, 14, 198, 55, 97, 160, 201, 196, 47, 207, 97, 103, 152,
+    112, 69, 56, 107, 13, 155, 140, 137, 70, 223, 135,
+];
+
+#[test]
+fn leo_digest_is_what_it_was_before_process_noise() {
+    let s = ok(TEXT);
+    assert_eq!(digest(&s.plan, &s.physics).unwrap(), LEO_DIGEST);
+}
+
+#[test]
+fn files_differing_only_in_process_noise_digest_differently() {
+    let q = |x: &str| {
+        let s = ok(&edited(&[(PROPELLANT, &format!("{PROPELLANT}\n{NOISE} = {x}"))]));
+        digest(&s.plan, &s.physics).unwrap()
+    };
+    assert_ne!(q("1e-9"), q("2e-9"));
+    assert_ne!(q("1e-9"), LEO_DIGEST);
 }
