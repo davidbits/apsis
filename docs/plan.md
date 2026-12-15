@@ -717,8 +717,13 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0246 (merged): **catalogue download** `apsis_net::catalogue` (ADR 0047 T3 + T4 as one task):
   `fetch`, `Query`, `Group::new` (the only way to a group query: no unchecked name reaches a
   request), `FetchError`; one GET, no retry, stores only a 200 that parses; loopback tests.
-- Open: T-0247 (telemetry tests, ADR 0044 T1, running) + T-0248 (model, stub committed); T-0249
-  (`apsis catalogue fetch|state`, ADR 0047 T5, running). **Gap:** no wire form of `observe`
+- T-0249 (merged): **`apsis catalogue fetch` and `apsis catalogue state`** (ADR 0047 T5): **ADR
+  0047 is complete.** Fetching by `--group` has no test through the binary (the library tests
+  its URL).
+- Open: T-0247 (telemetry tests, ADR 0044 T1, tip e39750c, 399 lines) + T-0248 (model, running).
+  Order after it, all on `apsis-net` one at a time: ADR 0044 T4/T5 (`ingest`, defines `Health`),
+  then ADR 0046 T2/T3 (service: its `Health` rpc needs ingest's type; the ADR gives no Rust API
+  for `service.rs`/`wire.rs`, the stub must fix it), then T4 (`apsis serve`). **Gap:** no wire form of `observe`
   exists (ADR 0044 says ADR 0045 adds it; it does not): telemetry carries estimates only until
   an ADR amendment (architect) decides it. Then: ADR 0044 T4/T5 (`ingest`), ADR 0046 T2/T3
   (service), T4 (`apsis serve`), the Orekit second reader for CCSDS, the Phase 5 milestone test.
