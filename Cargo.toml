@@ -27,6 +27,8 @@ protox = "=0.10.0"
 postcard = { version = "=1.2.0", default-features = false, features = ["use-std"] }
 rand_chacha = "=0.10.0"
 rand_core = "=0.10.1"
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "=0.8.5"
 serde = { version = "=1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 sgp4 = "=2.4.0"
@@ -37,6 +39,7 @@ tonic-prost = "=0.14.10"
 tonic-prost-build = { version = "=0.14.10", default-features = false }
 toml = "=1.2.3"
 tokio = { version = "=1.54.2", default-features = false, features = ["fs", "io-util", "net", "rt", "sync", "time"] }
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "gzip"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

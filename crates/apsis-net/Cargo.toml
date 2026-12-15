@@ -11,10 +11,15 @@ workspace = true
 [dependencies]
 apsis-io = { path = "../apsis-io" }
 apsis-sim = { path = "../apsis-sim" }
+hifitime.workspace = true
 prost.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
+ureq.workspace = true
 
 [build-dependencies]
 protox.workspace = true
@@ -22,7 +27,6 @@ tonic-prost-build.workspace = true
 
 [dev-dependencies]
 apsis-core = { path = "../apsis-core" }
-hifitime.workspace = true
 nalgebra.workspace = true
 
 # The generated module uses both through `include_proto!`, which shear cannot see.

@@ -8,6 +8,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+pub mod catalogue;
 pub mod session;
 
 /// The gRPC schema `apsis.v1` (ADR 0046), generated at build time from `proto/apsis.proto`.
