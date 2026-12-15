@@ -738,9 +738,13 @@ extended-precision reference on the pinned DE440 kernel.
   `to` is the session's `(Input, Option<Reply>)`. Open in the ADR: an unterminated last line and
   an over-long line count `torn`; `connections` counts successful dials only. **ADR 0044 is
   complete but for the wire form of `observe`.**
-- Open: T-0255 (architect, running): the Rust API of `apsis_net::{service, wire}` as an ADR 0046
-  amendment and the stub `tasks/T-0257.stub/` for the pair T-0256 (tests, ADR 0046 T2) + T-0257
-  (model, T3). Then T4 (`apsis serve`), the Phase 5 milestone test. **Gap:** no wire form of `observe`
+- T-0255 (merged): **ADR 0046 amendment "the service in Rust"**: `service::server(&Session,
+  sources) -> TwinServer<Service>`, `wire::{state, cartesian, WireError}` public, the
+  `INVALID_ARGUMENT` list, a NAIF frame refused by the twin (recorded), a client deadline is
+  `CANCELLED` from its own timer and races the server's (the test frees room 100 ms later).
+- Open: T-0256 (service tests, ADR 0046 T2, running) + T-0257 (model, T3; stub merged; adds the
+  root `tokio-stream` line). Then T4 (`apsis serve`, adds `tokio` `macros`, `signal` in
+  `apps/apsis-cli`), the Phase 5 milestone test. **Gap:** no wire form of `observe`
   exists (ADR 0044 says ADR 0045 adds it; it does not): telemetry carries estimates only until
   an ADR amendment (architect) decides it. Then: ADR 0044 T4/T5 (`ingest`), ADR 0046 T2/T3
   (service), T4 (`apsis serve`), the Orekit second reader for CCSDS, the Phase 5 milestone test.

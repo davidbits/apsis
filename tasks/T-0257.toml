@@ -1,0 +1,32 @@
+title = "The gRPC Twin service and its wire conversions"
+agent = "implementer"
+tests = "T-0256"
+owns = ["crates/apsis-net/src/service.rs", "crates/apsis-net/src/wire.rs", "crates/apsis-net/src/lib.rs", "crates/apsis-net/Cargo.toml", "Cargo.toml", "Cargo.lock"]
+max_lines = 330
+goal = """
+ADR 0046 T3 (read all of `docs/adr/0046-*.md`; its amendment "the service in Rust" is the
+specification): implement `apsis_net::service` and `apsis_net::wire` with the API of the stub
+`tasks/T-0257.stub/crates/apsis-net/src/{service,wire}.rs` (`lib.rs` gains the two `pub mod`
+lines; `crates/apsis-net/Cargo.toml` as the stub has it, plus `tokio-stream.workspace = true`
+and `nalgebra` moved as the amendment says). Root `Cargo.toml`, `[workspace.dependencies]`, one
+line, exactly: `tokio-stream = { version = "=0.1.19", default-features = false, features =
+["sync"] }`; nothing else there changes, and no `tokio` feature is added (the amendment).
+Your branch is stacked on `task/T-0256`, whose `tests/service.rs` you must pass and may not
+edit: a test you think is wrong goes in your report. Do not rebase the stack onto main yourself.
+The prototype `/home/davidyoung/claude-scratch/apsis-T-0224/proto/` shows the schema served; read
+it, do not copy its scaffolding.
+
+`wire`: the twelve conversions of the amendment, each field of each message accounted for, every
+`WireError` case as listed, `From<WireError> for Status`. `service`: `Submit` converts (else the
+status, nothing sent), sends `(input, Some(reply))`, awaits the reply (`Ok`: `Outcome.plan`;
+`Err`: `Outcome.refused` as the error's text; closed: `UNAVAILABLE`); no timer of ours;
+`Health` from the `watch`es in order; `Estimates` and `Predictions` by `WatchStream`, `None`
+skipped. No `unsafe`, no `#[allow]` beyond the generated module's; document every public item.
+If the limit binds, report the number: do not squeeze.
+"""
+accept = [
+  "every test of crates/apsis-net/tests/service.rs, session.rs and ingest.rs passes",
+  "cargo deny passes with no exception; the root line equals the contract's",
+  "cargo xtask mutants reports no missed mutant in service.rs and wire.rs, or each miss is explained",
+  "cargo xtask verify passes on task/T-0257",
+]

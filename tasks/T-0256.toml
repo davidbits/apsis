@@ -1,0 +1,54 @@
+title = "Tests of the gRPC Twin service over loopback and of the wire bits"
+agent = "test-author"
+owns = ["crates/apsis-net/tests/service.rs", "Cargo.lock"]
+max_lines = 420
+goal = """
+ADR 0046 T2 (read all of `docs/adr/0046-*.md`: the schema, Bits, Submit, Deadline, Streams, and
+the amendment "the service in Rust", which is the specification of `apsis_net::{service, wire}`;
+ADR 0040 with its amendments for the session): the tests before the model exists. The exact API
+is the stub `tasks/T-0257.stub/crates/apsis-net/src/{service,wire}.rs` with its `Cargo.toml`
+(dev-dependencies `proptest` and `tonic` with `channel` are already in it; `Cargo.lock` is yours
+only for what they add); your tests are linted against it and cannot run until T-0257. Read
+`crates/apsis-net/proto/apsis.proto`, `src/session.rs`, `src/ingest.rs`, `tests/session.rs`
+(scenario, inputs, how a runtime is built by hand: no `#[tokio::test]`, the `macros` feature is
+not enabled), `tests/ingest.rs` (loopback pattern), `crates/apsis-io/src/session.rs` (`read`,
+the record and its fold), and the `testing` skill.
+
+Loopback only: `tonic::transport::Server` with `service::server(..)` on `127.0.0.1:0`, the
+generated `TwinClient` over a `Channel`. No sleep and no assertion on elapsed time, except the
+one the ADR's amendment prescribes for the deadline test (room freed 100 ms after the client's
+error; say why in a comment).
+
+Tests, one behaviour each:
+1. Outcomes equal the record's fold: a script of submits over gRPC (estimates, a schedule, a
+   cancel, an observe, and at least one the twin refuses) returns for each the `Outcome` (plan
+   digest of 32 bytes, or `refused` with the `RunError`'s text) that folding the recorded session
+   gives at the same index.
+2. State bits round trip without a socket: `proptest` over `u64` bit patterns of finite doubles
+   for r and v, epochs as `i64` ns, both frames the proto can name: `wire::cartesian(&wire::
+   state(&s)?)? == s` to the bit, -0.0 kept; NaN or infinity is `NotFinite`.
+3. Every `INVALID_ARGUMENT` case of the amendment's `WireError` list through `Submit`: each
+   `Missing` field, each `Length`, `NotFinite`, `Sigma`, `Axes`, `Covariance`: status code and a
+   message naming the field; none reaches the record (the session's frame count is unchanged).
+4. A refused NAIF frame or unknown spacecraft is not a status: `Outcome.refused`, recorded.
+5. `Estimates`: the current plan first, then a newer one after a submit, its digest equal to the
+   `Outcome.plan`; `Predictions`: a prediction of the starting plan, then of the newer plan,
+   samples ordered by epoch then id, `stop` empty when it ran to its end.
+6. `Health`: one `Source` per entry in order, the name and every counter of the `Health` sent on
+   its `watch`; none: an empty list.
+7. A full channel: with `CAPACITY` inputs queued (a `Session` built by hand, as the amendment
+   says, whose receiver the test holds), a submit waits; when room is made it is taken and
+   nothing is lost or reordered.
+8. A 50 ms deadline expiring while awaiting room is not taken: the client's error (state the
+   code tonic gives, per the amendment), then room freed 100 ms later, and the input never
+   arrives.
+9. A closed session (`inputs` receiver dropped) gives `UNAVAILABLE`.
+State every behaviour the ADR leaves open; do not choose silently. If the limit binds, report
+the number: do not drop a listed test or squeeze.
+"""
+accept = [
+  "the nine tests exist, one behaviour each; every WireError case of the amendment is exercised",
+  "no test touches a non-loopback address; the only timed wait is the deadline test's",
+  "cargo xtask verify passes on task/T-0256 against the stub",
+  "the report lists what the ADR leaves open, each with what the tests assume",
+]
