@@ -1,0 +1,43 @@
+title = "Cross-check the EKF against Orekit's KalmanEstimator"
+agent = "test-author"
+owns = ["crates/apsis-io/tests/orekit_kalman.rs", "crates/apsis-io/tests/data/orekit_kalman.*"]
+max_lines = 140
+goal = """
+ADR 0045 test (c) (read all of `docs/adr/0045-measurement-models-and-filters.md`, with its
+amendment): check the merged filter in the twin against Orekit 13.1.9's `KalmanEstimator`. Read
+`crates/apsis-sim/src/twin.rs` (`Twin::new(plan, forces, detectors, pairs, process_noise)`,
+`Input::Observe(SpacecraftId, Observation)`, `Twin::plan`), `crates/apsis-sim/tests/filter.rs` (how
+a twin is built and fed ranges: the helpers there are the pattern, test (d)),
+`crates/apsis-core/src/filter.rs`, and the merged Orekit range check
+`crates/apsis-io/tests/orekit_range.rs` with its generator `tests/data/orekit_range.py` (the
+pattern for the station, the rows and the header; reuse its set-up). Read the
+`numerics-validation` skill.
+
+Generator `tests/data/orekit_kalman.py`, CSV `tests/data/orekit_kalman.csv`. Orekit 13.1.9 venv:
+`/home/davidyoung/claude-scratch/apsis-T-0156/venv`; orekit-data:
+`/home/davidyoung/claude-scratch/apsis-T-0109/dl/orekit-data-main` (on the command line, never in a
+committed file). Case, per the ADR: Cartesian orbit estimation, point-mass gravity only (the same mu
+on both sides, stated), zero process noise, the prior of test (d) (100 m, 0.1 m/s per axis, with a
+fixed stated offset of the initial estimate from the truth, no random draw), two-way ranges from
+Orekit (generated from the truth, without noise added, sigma 5 m as the weight) at the station and
+epochs of `orekit_range.py`, no troposphere, biases or clock offsets. Per measurement write: the
+reception epoch, the station [s; w] at reception in the inertial frame of the orbit (as
+`orekit_range.py` does), the range value, and Orekit's corrected (posterior) state and the six
+posterior sigmas after that measurement. Write floats with `repr`. Keep the generator small and run
+it early: get one measurement through Orekit's filter first, then the loop.
+
+Test: the same prior and ranges through `Input::Observe` on a `Twin` (point mass, the integrator
+at 1e-12 as test (d)); after each measurement the twin's posterior position within 0.1 m and
+velocity within 1e-4 m/s of Orekit's, each posterior sigma within 1e-3 relative (the ADR's bounds:
+H's 2.2e-5 on 1.4 km first corrections; propagation 0.01 m, ADR 0043). State the largest
+differences measured and where. If a bound is missed, do not loosen it: report the residual, how it
+grows over the measurements, and what you ruled out (Orekit's outlier handling: make sure neither
+side rejects a measurement, and say how you checked; Orekit's covariance scaling and its
+`ConstantProcessNoise`; the frame of the station and of the state).
+"""
+accept = [
+  "the generator reruns to a byte-identical CSV, and no host path is in a committed file",
+  "posteriors within 0.1 m and 1e-4 m/s and sigmas within 1e-3 relative after every measurement, with the largest differences stated",
+  "the report says that no measurement was rejected on either side and how that was checked",
+  "cargo xtask verify passes on task/T-0233",
+]
