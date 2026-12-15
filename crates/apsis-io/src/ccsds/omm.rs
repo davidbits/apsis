@@ -14,6 +14,10 @@ pub struct MeanElements {
     pub epoch: Epoch,
     /// `NORAD_CAT_ID`.
     pub norad_cat_id: u32,
+    /// `ELEMENT_SET_NO`, when the file has it.
+    pub element_set_no: Option<u32>,
+    /// `REV_AT_EPOCH`, when the file has it.
+    pub rev_at_epoch: Option<u32>,
     /// `MEAN_MOTION`, rev/day.
     pub mean_motion_rev_per_day: f64,
     /// `ECCENTRICITY`.
@@ -136,10 +140,15 @@ pub fn read_omm(input: impl Read) -> Result<Omm, CcsdsError> {
     let scale = SCALES.iter().find(|s| s.0 == system.value).map(|s| s.1);
     let scale = scale.ok_or_else(|| CcsdsError::TimeSystem(system.value.clone()))?;
     let id = need(&l, "NORAD_CAT_ID")?;
+    let optional = |key| {
+        l.iter().find(|x| x.key == key).map(|x| x.value.parse().map_err(|_| x.err())).transpose()
+    };
     let v = numbers(&l, &ELEMENTS.map(|e| e.0), &ELEMENTS.map(|e| e.1), 0)?;
     let elements = MeanElements {
         epoch: epoch(need(&l, "EPOCH")?, scale)?,
         norad_cat_id: id.value.parse().map_err(|_| id.err())?,
+        element_set_no: optional("ELEMENT_SET_NO")?,
+        rev_at_epoch: optional("REV_AT_EPOCH")?,
         mean_motion_rev_per_day: v[0],
         eccentricity: v[1],
         inclination_deg: v[2],
@@ -181,6 +190,8 @@ pub fn write_omm(mut out: impl Write, m: &Omm) -> Result<(), CcsdsError> {
         // The standard's order (7.4.8, table 4-3): the catalogue number follows the six elements.
         if key == "BSTAR" {
             t.push(format!("NORAD_CAT_ID = {}", e.norad_cat_id));
+            let optional = [("ELEMENT_SET_NO", e.element_set_no), ("REV_AT_EPOCH", e.rev_at_epoch)];
+            t.extend(optional.into_iter().filter_map(|(k, v)| Some(format!("{k} = {}", v?))));
         }
         t.push(if unit.is_empty() {
             format!("{key} = {}", sci(x, 0)?)
