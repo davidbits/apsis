@@ -1,4 +1,5 @@
-//! `apsis.v1` messages and domain types (ADR 0046): doubles keep their bits, a covariance is the lower triangle by rows.
+//! Conversions between the `apsis.v1` messages and the domain types (ADR 0046). Doubles keep their bits; an epoch is
+//! ET nanoseconds past J2000; a covariance is the lower triangle by rows (ADR 0044).
 
 use crate::ingest::Health;
 use crate::proto::{self, event::Event as Ev, input::Input as Msg, observe::Measurement as Meas};
@@ -115,7 +116,9 @@ fn estimate(e: &proto::Estimate) -> Result<Input, WireError> {
 
 fn observe(o: &proto::Observe) -> Result<Input, WireError> {
     let sigma = finite("Observe.sigma", o.sigma.ok_or(WireError::Missing("Observe.sigma"))?)?;
-    (sigma > 0.0).then_some(()).ok_or(WireError::Sigma)?;
+    if sigma <= 0.0 {
+        return Err(WireError::Sigma);
+    }
     let frame = frame(o.frame.as_ref(), "Observe.frame")?;
     let measurement = match o
         .measurement
@@ -232,12 +235,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_crossing_keeps_its_ids_direction_and_partner() {
+    fn a_crossing_keeps_its_ids_direction_state_and_partner() {
         let state = CartesianState {
             epoch: epoch(5),
             frame: FrameId::EARTH_J2000,
-            position: [1.0; 3].into(),
-            velocity: [2.0; 3].into(),
+            position: [1.0, 2.0, 3.0].into(),
+            velocity: [4.0, 5.0, 6.0].into(),
         };
         let event = StateEvent {
             spacecraft: SpacecraftId(2),
@@ -246,7 +249,13 @@ mod tests {
             state,
             other: Some(SpacecraftId(3)),
         };
-        let c = crossing(&event).unwrap();
-        assert_eq!((c.spacecraft, c.detector, c.rising, c.other), (2, 7, true, Some(3)));
+        let want = proto::Crossing {
+            spacecraft: 2,
+            detector: 7,
+            rising: true,
+            state: Some(super::state(&state).unwrap()),
+            other: Some(3),
+        };
+        assert_eq!(crossing(&event), Ok(want));
     }
 }
