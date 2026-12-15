@@ -21,6 +21,7 @@ pub mod elements;
 pub mod ephemeris;
 pub mod estimate;
 pub mod event;
+pub mod filter;
 pub mod force;
 pub mod frame;
 pub mod gravity;

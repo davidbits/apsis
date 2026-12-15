@@ -4,8 +4,9 @@
 //! centre in J2000, all at t: rho = R r - p, elevation asin(up . rho / |rho|), azimuth atan2(e . rho, n . rho)
 //! with n and e the local north and east. Checked against CSPICE `gfposc`, behind a mask against `gfuds`.
 
+use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::propagator::EventFunction;
-use crate::{ephemeris::Ephemeris, force::Segment, frame::FrameId, frame::Geodetic};
+use crate::{force::Segment, frame::FrameId, frame::Geodetic};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Vector3, Vector6};
 use serde::Serialize;
@@ -43,6 +44,25 @@ impl Station {
                 low + (high - low) * (azimuth - a).rem_euclid(TAU) / (b - a).rem_euclid(TAU)
             }
         }
+    }
+
+    /// [s; w], m and m/s: the station at `epoch` in `frame`, whose axes must be J2000 (ADR 0045). With R
+    /// from J2000 to ITRF93 and omega from [`Ephemeris::rotation`] and p the station in ITRF93, s = R^T p
+    /// (ITRF93 to J2000) and w = omega x s, plus the Earth's state when `frame` is not Earth-centred.
+    pub fn inertial(
+        &self,
+        ephemeris: &Ephemeris,
+        frame: FrameId,
+        epoch: Epoch,
+    ) -> Result<Vector6<f64>, EphemerisError> {
+        let FrameId { centre: earth, orientation: itrf93 } = FrameId::EARTH_ITRF93;
+        let (r, omega) = ephemeris.rotation(itrf93, epoch)?;
+        let s = r.transpose() * self.location.itrf93();
+        let mut station = Vector6::from_iterator(s.iter().chain(&omega.cross(&s)).copied());
+        if frame.centre != earth {
+            station += ephemeris.state(earth, frame, epoch)?.to_vector();
+        }
+        Ok(station)
     }
 }
 
