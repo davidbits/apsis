@@ -1,7 +1,7 @@
 title = "Reference tests for the CCSDS OMM reader and writer"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_omm.rs", "crates/apsis-io/tests/data/ccsds/omm_*"]
-max_lines = 362
+max_lines = 400
 goal = """
 Write the reference tests of `apsis_io::ccsds::{read_omm, write_omm}` before the model exists (ADR
 0041: read all of `docs/adr/0041-*.md`; ADR 0042 for what SGP4 takes). The exact API is the stub
