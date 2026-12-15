@@ -1,6 +1,7 @@
 //! CCSDS Orbit Data Messages in KVN (502.0-B-3, ADR 0041): SI numbers rounded once, TAI epoch labels.
 
 mod oem;
+mod omm;
 mod opm;
 
 use apsis_core::estimate::{Covariance, CovarianceError};
@@ -10,6 +11,7 @@ use hifitime::{Epoch, TimeScale};
 use nalgebra::{Matrix2, Matrix3, Matrix6, Rotation3, Vector3};
 
 pub use oem::{Oem, OemSegment, read_oem, write_oem};
+pub use omm::{MeanElements, Omm, read_omm, write_omm};
 pub use opm::{Opm, OpmManeuver, read_opm, write_opm};
 
 /// Message header.
