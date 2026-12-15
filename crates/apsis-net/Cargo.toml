@@ -11,9 +11,20 @@ workspace = true
 [dependencies]
 apsis-io = { path = "../apsis-io" }
 apsis-sim = { path = "../apsis-sim" }
+prost.workspace = true
 tokio.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[build-dependencies]
+protox.workspace = true
+tonic-prost-build.workspace = true
 
 [dev-dependencies]
 apsis-core = { path = "../apsis-core" }
 hifitime.workspace = true
 nalgebra.workspace = true
+
+# The generated module uses both through `include_proto!`, which shear cannot see.
+[package.metadata.cargo-shear]
+ignored = ["prost", "tonic-prost"]

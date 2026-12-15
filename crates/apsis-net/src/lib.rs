@@ -9,3 +9,10 @@
 //! ```
 
 pub mod session;
+
+/// The gRPC schema `apsis.v1` (ADR 0046), generated at build time from `proto/apsis.proto`.
+// Generated code is not written to this workspace's pedantic standard, and has no docs.
+#[allow(missing_docs, clippy::pedantic)]
+pub mod proto {
+    tonic::include_proto!("apsis.v1");
+}

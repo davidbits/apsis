@@ -1,0 +1,22 @@
+syntax = "proto3"; package apsis.v1; // SI; epoch: sfixed64 ns past J2000 in ET; duration: sfixed64 ns
+service Twin { rpc Submit(Input) returns (Outcome); rpc Health(Empty) returns (Sources); // one Source per --telemetry
+  rpc Estimates(Empty) returns (stream Plan); rpc Predictions(Empty) returns (stream Prediction); } // latest, newer
+message Empty {} message Frame { sint32 centre = 1; sint32 orientation = 2; }
+message State { sfixed64 epoch = 1; Frame frame = 2; repeated double r = 3; repeated double v = 4; } // 3 each, m, m/s
+message Estimate { uint32 spacecraft = 1; State state = 2; repeated double covariance = 3; } // 21, or 0: none
+message Observe { uint32 spacecraft = 1; sfixed64 epoch = 2; Frame frame = 3; optional double sigma = 4;
+  oneof measurement { Position position = 5; Range range = 6; } } message Position { repeated double r = 1; }
+message Range { repeated double station = 1; optional double range = 2; } // [s; w] at reception; two-way
+enum Axes { INERTIAL = 0; RTN = 1; } message Maneuver { sfixed64 epoch = 1; repeated double delta_v = 2; }
+message Burn { sfixed64 start = 1; sfixed64 duration = 2; repeated double force = 3; optional double isp = 4; }
+message Event { uint32 spacecraft = 1; Axes axes = 2; oneof event { Maneuver maneuver = 3; Burn burn = 4; } }
+message Input { oneof input { Estimate estimate = 1; Observe observe = 2; Event schedule = 3; Event cancel = 4; } }
+message Outcome { oneof outcome { bytes plan = 1; string refused = 2; } } // the new plan's digest, or why not
+message Plan { bytes digest = 1; repeated Estimate spacecraft = 2; } // each at the plan start
+message Prediction { bytes plan = 1; optional sfixed64 fork = 2; optional sfixed64 until = 3; string stop = 4;
+  repeated Estimate samples = 5; repeated Crossing events = 6; } // samples by epoch, then id; stop "": ran to its end
+message Crossing { uint32 spacecraft = 1; uint32 detector = 2; bool rising = 3; State state = 4;
+  optional uint32 other = 5; } message Sources { repeated Source sources = 1; } // one per --telemetry, in order
+message Source { string transport = 1; bool connected = 2; uint64 connections = 3; uint64 torn = 4; uint64 stale = 5;
+  uint64 lines = 6; uint64 delivered = 7; uint64 late = 8; uint64 duplicate = 9; uint64 expired = 10;
+  uint64 missing = 11; uint64 invalid = 12; } // ADR 0044's Health
