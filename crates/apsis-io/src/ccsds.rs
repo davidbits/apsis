@@ -3,11 +3,9 @@
 mod oem;
 mod opm;
 
+use apsis_core::estimate::{Covariance, CovarianceError};
+use apsis_core::frame::FrameId;
 use apsis_core::time::{TimeError, format_utc, parse_utc};
-use apsis_core::{
-    estimate::{Covariance, CovarianceError},
-    frame::FrameId,
-};
 use hifitime::{Epoch, TimeScale};
 use nalgebra::{Matrix2, Matrix3, Matrix6, Rotation3, Vector3};
 
@@ -125,9 +123,7 @@ fn lines(text: &str) -> Result<Vec<Line>, CcsdsError> {
     rows.filter(|(_, l)| !l.is_empty() && !l.starts_with("COMMENT"))
         .map(|(n, text)| {
             // A line without `=` (a data line or keyword of an OEM) has an empty key and the whole line as value.
-            let Some((key, rest)) = text.split_once('=') else {
-                return Ok(Line { n, key: String::new(), value: text.into(), unit: None });
-            };
+            let (key, rest) = text.split_once('=').unwrap_or(("", text));
             let (value, unit) = match rest.trim().strip_suffix(']').and_then(|r| r.split_once('['))
             {
                 Some((v, u)) => (v.trim(), Some(u.trim().into())),
