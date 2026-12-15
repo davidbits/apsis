@@ -1,7 +1,7 @@
 title = "Reference tests for the CCSDS OEM reader and writer"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_oem.rs", "crates/apsis-io/tests/data/ccsds/oem_*"]
-max_lines = 360
+max_lines = 395
 goal = """
 Write the reference tests of `apsis_io::ccsds::{read_oem, write_oem}` before the model exists (ADR
 0041: read all of `docs/adr/0041-*.md`). The exact API is the stub
@@ -40,6 +40,17 @@ Tests:
 6. Follow-up from the OPM validation, shared code in `ccsds.rs` `label`: for TAI, TT, GPS and TDB
    an epoch label with hour 24, or with second 60, is `Kvn` with the line (those scales have no
    leap second; today it is read as the next minute or day). For UTC, hour 24 is `Kvn` too.
+Lead decisions on what the ADR and the standard leave open (the OEM figures are G-11, G-12, G-13;
+the ADR's "G-7 to G-9" are OMMs): a data line has 6 or 9 numbers after its epoch, any other count is
+`Kvn` with its line; a state epoch outside START_TIME..=STOP_TIME, or not after the previous one in
+its segment, is `Kvn` with the data line; a missing `CCSDS_OEM_VERS` is refused as the OPM reader
+refuses a missing `CCSDS_OPM_VERS`; a later segment whose OBJECT_NAME or OBJECT_ID differs from the
+first is `Kvn` with that line (`Header` holds one of each); segments may overlap in time and differ
+in TIME_SYSTEM and REF_FRAME; covariance epochs are read as given, unchecked; `COV_REF_FRAME` is
+absent or textually equal to `REF_FRAME`, else `CovarianceFrame`. The writer takes START_TIME and
+STOP_TIME from the segment's first and last state; a segment without states is
+`Missing("START_TIME")`; a segment whose states are not all in one frame is `Unwritable` with the
+first differing state's frame.
 A rotation names its direction and carries a literal from an independent tool. State every place
 the ADR leaves a behaviour open; do not choose silently.
 """

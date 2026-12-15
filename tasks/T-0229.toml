@@ -16,6 +16,17 @@ changing what the OPM tests pin. Your branch is stacked on `task/T-0228`, whose
 Fixed: the frame bias is applied transposed on read (B takes GCRS to mean J2000), as the OPM does;
 numbers enter SI by moving the exponent; epochs are written as TAI labels. In `label`, for TAI, TT,
 GPS and TDB an hour 24 or a second 60 is `Kvn` (the tests say so); UTC keeps `parse_utc`'s rules.
+Lead decisions on what the ADR and the standard leave open (the OEM figures are G-11, G-12, G-13;
+the ADR's "G-7 to G-9" are OMMs): a data line has 6 or 9 numbers after its epoch, any other count is
+`Kvn` with its line; a state epoch outside START_TIME..=STOP_TIME, or not after the previous one in
+its segment, is `Kvn` with the data line; a missing `CCSDS_OEM_VERS` is refused as the OPM reader
+refuses a missing `CCSDS_OPM_VERS`; a later segment whose OBJECT_NAME or OBJECT_ID differs from the
+first is `Kvn` with that line (`Header` holds one of each); segments may overlap in time and differ
+in TIME_SYSTEM and REF_FRAME; covariance epochs are read as given, unchecked; `COV_REF_FRAME` is
+absent or textually equal to `REF_FRAME`, else `CovarianceFrame`. The writer takes START_TIME and
+STOP_TIME from the segment's first and last state; a segment without states is
+`Missing("START_TIME")`; a segment whose states are not all in one frame is `Unwritable` with the
+first differing state's frame.
 Document every public item; no `#[allow]`, no `#[rustfmt::skip]`, no `Result` alias. If the limit
 binds, report it: do not trade clarity or checks for lines.
 """
