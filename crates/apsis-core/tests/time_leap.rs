@@ -5,9 +5,8 @@
 //! A label's TAI instant is its calendar reading as if TAI, plus the table offset in force at that label.
 //! Expectations are exact to 1 ns, the resolution of `Epoch`.
 
-use approx::assert_abs_diff_eq;
 use apsis_core::time::{format_utc, parse_utc, utc_day};
-use hifitime::{Duration, Epoch, TimeScale, TimeUnits};
+use hifitime::{Epoch, TimeScale, TimeUnits};
 use proptest::prelude::*;
 
 type Date = (i32, u8, u8);
@@ -79,8 +78,7 @@ fn each_point(check: impl Fn(&Midnight, Point)) {
 fn parse_gives_the_table_tai_instant() {
     each_point(|_, (label, expected, _, _, inserted)| {
         if !inserted {
-            let error: Duration =
-                parse_utc(&label).unwrap().to_time_scale(TimeScale::TAI) - expected;
+            let error = parse_utc(&label).unwrap().to_time_scale(TimeScale::TAI) - expected;
             assert!(error.abs() <= 1.nanoseconds(), "{label}: {error}");
         }
     });
@@ -96,14 +94,13 @@ fn utc_day_follows_the_label() {
     each_point(|c, (label, instant, day, seconds, _)| {
         let (m, d, s) = utc_day(instant);
         assert_eq!((m, d), (c.mjd[day], c.doy[day]), "{label}");
-        assert_abs_diff_eq!(s, seconds, epsilon = 5e-10);
+        assert!((s - seconds).abs() < 5e-10, "{label}");
     });
 }
 
 proptest! {
-    // Parse and format agree only to 1 ns (ET resolution), so a label may come back one ns off, and across
-    // a second at .0 and .999999999. The instants must agree to 1 ns; the seconds field, where no carry
-    // can occur. A whole-second error fails the first check.
+    // ET resolves 1 ns, so a label may come back 1 ns off, across a second at .0 and .999999999: compare
+    // instants, and the seconds field where no carry can occur. A whole-second error fails the first.
     #[test]
     fn format_inverts_parse_outside_the_inserted_second(
         case in 0..=LEAPS.len(), after in any::<bool>(), k in 0u32..2_000_000_000,
