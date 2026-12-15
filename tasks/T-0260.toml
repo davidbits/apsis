@@ -2,7 +2,7 @@ title = "Read observations from telemetry lines; count missing numbers exactly"
 agent = "implementer"
 tests = "T-0259"
 owns = ["crates/apsis-io/src/telemetry.rs"]
-max_lines = 110
+max_lines = 130
 goal = """
 ADR 0044's last amendment ("the wire form of `observe`, and `missing`") is the specification;
 read the whole ADR. In `apsis_io::telemetry`: `parse` also reads `{"observe": ...}` into
