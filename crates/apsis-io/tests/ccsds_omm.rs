@@ -9,6 +9,11 @@ use proptest::prelude::*;
 const G7: &str = include_str!("data/ccsds/omm_g7.kvn");
 const G8: &str = include_str!("data/ccsds/omm_g8.kvn");
 const G9: &str = include_str!("data/ccsds/omm_g9.kvn");
+/// The keys read or written, in the order of tables 4-1 to 4-3.
+const KEYS: &str = "CCSDS_OMM_VERS CREATION_DATE ORIGINATOR OBJECT_NAME OBJECT_ID CENTER_NAME REF_FRAME TIME_SYSTEM \
+        MEAN_ELEMENT_THEORY EPOCH MEAN_MOTION ECCENTRICITY INCLINATION RA_OF_ASC_NODE ARG_OF_PERICENTER \
+        MEAN_ANOMALY NORAD_CAT_ID BSTAR MEAN_MOTION_DOT MEAN_MOTION_DDOT";
+
 fn read(text: &str) -> Result<Omm, CcsdsError> {
     read_omm(text.as_bytes())
 }
@@ -164,10 +169,7 @@ fn mandatory_keys_are_named_when_missing() {
     // Table 4-2 and 4-3 (M): all but NORAD_CAT_ID, BSTAR, MEAN_MOTION_DOT and MEAN_MOTION_DDOT. Those are O or C in
     // table 4-3 (BSTAR required for SGP4; DOT and DDOT "required when SGP or PPT3", not SGP4): open. `MeanElements`
     // has no `Option`, so ADR 0041's struct needs them: assumed mandatory, as is NORAD_CAT_ID (4.2.4.1 table text).
-    let keys = "CCSDS_OMM_VERS CREATION_DATE ORIGINATOR OBJECT_NAME OBJECT_ID CENTER_NAME REF_FRAME TIME_SYSTEM \
-        MEAN_ELEMENT_THEORY EPOCH MEAN_MOTION ECCENTRICITY INCLINATION RA_OF_ASC_NODE ARG_OF_PERICENTER \
-        MEAN_ANOMALY NORAD_CAT_ID BSTAR MEAN_MOTION_DOT MEAN_MOTION_DDOT";
-    for key in keys.split_whitespace() {
+    for key in KEYS.split_whitespace() {
         assert_eq!(refusal(&edit(G7, key, "")), format!("Missing(\"{key}\")"));
     }
 }
@@ -275,12 +277,28 @@ fn write_states_version_3_utc_label_teme_earth_and_sgp4() {
 }
 
 #[test]
-fn an_epoch_inside_a_leap_second_is_written_with_second_60_and_reads_back_equal() {
-    // 23:59:60 UTC ends 2016 at TAI 2017-01-01T00:00:36 (TAI - UTC is 36 s before, 37 s after), so 60.5 is :36.5 TAI.
-    let epoch = Epoch::from_gregorian(2017, 1, 1, 0, 0, 36, 500_000_000, TimeScale::TAI);
-    let m = Omm { header: header(), elements: elements(epoch, 23581, GOES) };
-    assert_eq!(fields(&written(&m), "EPOCH"), ["2016-12-31T23:59:60.500000000"]);
-    assert_eq!(ok(&written(&m)), m);
+fn epochs_inside_a_leap_second_are_written_with_second_60_and_read_back_equal() {
+    // TAI - UTC before each leap second: 36 s (2016), 30 s (1997; 31 s from 1997-07-01), 34 s (2012; 35 s from
+    // 2012-07-01), so second 60 is that many s after TAI midnight. Built in TAI; June checks TAI, not ET, adds it.
+    let cases = [
+        ((2017, 1, 1, 0, 0, 36, 500_000_000), "2016-12-31T23:59:60.500000000"),
+        ((1997, 7, 1, 0, 0, 30, 500_000_000), "1997-06-30T23:59:60.500000000"),
+        ((2012, 7, 1, 0, 0, 34, 690_086_198), "2012-06-30T23:59:60.690086198"),
+    ];
+    for ((y, mo, d, h, mi, sec, ns), label) in cases {
+        let epoch = Epoch::from_gregorian(y, mo, d, h, mi, sec, ns, TimeScale::TAI);
+        let m = Omm { header: header(), elements: elements(epoch, 23581, GOES) };
+        assert_eq!(fields(&written(&m), "EPOCH"), [label]);
+        assert_eq!(ok(&written(&m)), m, "{label}");
+    }
+}
+
+#[test]
+fn written_keys_follow_the_order_of_tables_4_1_to_4_3() {
+    // 502.0-B-3 7.4.8: the order is that of tables 4-1 to 4-3 (NORAD_CAT_ID after the six elements, before BSTAR).
+    let text = written(&goes());
+    let keys = text.lines().filter_map(|l| l.split_once('=')).map(|(k, _)| k.trim());
+    assert!(keys.eq(KEYS.split_whitespace()), "{text}");
 }
 
 #[test]
