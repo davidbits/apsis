@@ -45,6 +45,11 @@ and writes the EME2000 OEM checking B (1e-7 m, 1e-10 m/s). Tasks (Rust lines, `c
 (230), `tests/data/ccsds/*`, `tests/data/orekit_ccsds.py`, CSV; T2 `src/ccsds.rs` (200), `src/ccsds/opm.rs` (100),
 `src/ccsds/oem.rs` (110), `src/lib.rs`; T3 `tests/ccsds_omm.rs` (90); T4 `src/ccsds/omm.rs` (80).
 
+**Amendment: the OMM is written in UTC.** 502.0-B-3 4.2.4.6: for a TLE-based OMM `TIME_SYSTEM` "shall be 'UTC'", and
+readers of SGP4 files may assume it without reading the key (37 s, about 280 km along-track in LEO). `write_omm` writes
+`TIME_SYSTEM = UTC` and UTC labels with 9 digits, second 60 inside a leap second; OPM and OEM keep TAI labels. A real
+SGP4-XP file (`BTERM`, `AGOM`) is refused as `Theory`, not `Kvn`: the theory is checked before the keys.
+
 ## Why
 Rule 2. Prototypes `<scratch>/apsis-T-0209/`, annex G-2, G-4 (OPM), G-7 (OMM), G-13 (OEM, 2 covariances): `ccsds-ndm`
 0.0.9 read all four right; KVN and XML written back re-read equal to the bit, but G-4 lost its covariance units and text

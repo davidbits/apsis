@@ -1,7 +1,7 @@
 title = "Reference tests for the CCSDS OMM reader and writer"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_omm.rs", "crates/apsis-io/tests/data/ccsds/omm_*"]
-max_lines = 312
+max_lines = 326
 goal = """
 Write the reference tests of `apsis_io::ccsds::{read_omm, write_omm}` before the model exists (ADR
 0041: read all of `docs/adr/0041-*.md`; ADR 0042 for what SGP4 takes). The exact API is the stub
@@ -46,6 +46,10 @@ Tests:
    occurrence in the file (a case that overwrites an earlier line with a key that comes later
    expects the later line). A skipped covariance key is one of the 21 names of the standard
    (`CX_X` to `CZ_DOT_Z_DOT`): a key such as `CX_BOGUS` is `Kvn` with its line.
+8. ADR 0041's amendment (validator's findings): `write_omm` writes `TIME_SYSTEM = UTC` and UTC
+   labels with 9 digits (this replaces the TAI label of item 4 for the OMM only); an epoch inside
+   a leap second (2016-12-31T23:59:60.5 UTC) is written with second 60 and reads back equal. A
+   file with `MEAN_ELEMENT_THEORY = SGP4-XP` and a `BTERM` line is `Theory("SGP4-XP")`, not `Kvn`.
 State every place the ADR or the standard leaves a behaviour open; do not choose silently.
 """
 accept = [
