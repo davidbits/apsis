@@ -41,8 +41,8 @@ the rate as first written / with the epoch converted once and `sin_cos`: `dop853
 280 more for the rate, nearly all `tt_rate`'s sine and two cosines. The two reductions together saved 57 (the epoch
 conversion alone cost 59 in a variant with the rate held at 1, so `sin_cos` saved nothing measurable). Accepted. With
 Phi (same orbit, the matrix from the identity), main / rate computed twice an evaluation / once: RK4 35.22M / 55.59M /
-46.59M, 1019, 1608 and 1348 instructions an evaluation with the step's share (the rate 589, then 329); DOP853 29.59M /
-36.19M / 33.25M.
+48.11M, 1019, 1608 and 1392 instructions an evaluation with the step's share (the rate 589, then 373); DOP853 29.59M /
+36.19M / 33.75M.
 
 ## Prediction
 
