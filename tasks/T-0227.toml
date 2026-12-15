@@ -15,7 +15,12 @@ Fixed by the ADR: static `nalgebra` matrices only, fixed operation order, no FMA
 light-time steps each from 0; S by `Cholesky`; gates 9.0 (range) and 14.156 (fix); Joseph form,
 stored as `Covariance::new(&((P+ + P+^T) * 0.5))`; H = [g^T, -tau_d g^T]. `Station::inertial`
 takes R and omega from `Ephemeris::rotation` (R is J2000 to ITRF93: the station in J2000 is
-R^T p; say the direction in the doc comment). Document every public item (`docs` skill); no
+R^T p; say the direction in the doc comment). Lead decisions on what the ADR left open: if S is not finite or its Cholesky fails (a
+non-finite sigma, a prior that is not positive definite in the measured directions), `update`
+returns `Covariance(NotPositiveDefinite)`, checked before the gate, never `Outlier` with a NaN; a
+prior that fails only at the posterior is whatever `Covariance::new` returns. A sigma that is zero
+or negative, and a `p` that is not symmetric, are preconditions: untested, and said so in a comment.
+Document every public item (`docs` skill); no
 `#[allow]`, no `#[rustfmt::skip]`, no type alias for `Result` (cargo-mutants cannot build its
 mutants through one). If the limit binds, report it: do not trade clarity or checks for lines.
 """

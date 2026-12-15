@@ -1,7 +1,7 @@
 title = "Reference tests for the EKF update, the range model and the station's inertial state"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/filter.rs", "crates/apsis-core/tests/data/filter_*"]
-max_lines = 230
+max_lines = 255
 goal = """
 Write the reference tests of `apsis_core::filter` and `Station::inertial` before the model exists
 (ADR 0045, test set (a): read all of `docs/adr/0045-measurement-models-and-filters.md`). The exact
@@ -35,6 +35,13 @@ the header, deterministic, no host path:
    at 3 epochs, Earth-centred J2000: position within 1e-6 m, velocity within 1e-9 m/s (state what
    the residual is if larger, do not loosen silently); and for a Sun-centred frame the Earth's state
    is added.
+Lead decisions on what the ADR left open: if S is not finite or its Cholesky fails (a
+non-finite sigma, a prior that is not positive definite in the measured directions), `update`
+returns `Covariance(NotPositiveDefinite)`, checked before the gate, never `Outlier` with a NaN; a
+prior that fails only at the posterior is whatever `Covariance::new` returns. A sigma that is zero
+or negative, and a `p` that is not symmetric, are preconditions: untested, and said so in a comment.
+The range gate: 9 + 1 ulp cannot be reached by a scalar innovation alone; reach it by varying sigma
+or P so that S moves the NIS by single ulps, or, if that is shown impossible, say so in the report.
 A rotation or sign names its direction and carries one literal from the independent tool.
 """
 accept = [
