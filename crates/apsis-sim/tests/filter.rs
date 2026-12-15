@@ -170,14 +170,18 @@ fn fifty_branches_of_observed_ranges_are_consistent_with_the_filters_own_covaria
 
 #[test]
 fn an_observation_is_the_estimate_of_the_update_of_the_prior_bit_for_bit() {
-    let (mut a, mut b) = (fresh(true), fresh(true));
-    let o = near(&a, 300.0, 3.0);
-    a.apply(&Input::Observe(ID, o)).expect("accepted");
-    let u = updated(&b, &o).expect("accepted");
-    let e =
-        EstimatedState { state: u.state, covariance: u.covariance, provenance: Provenance::Given };
-    b.apply(&Input::Estimate(ID, e)).expect("inside the plan");
-    assert_eq!(id(&a), id(&b));
+    let range = near(&fresh(true), 300.0, 3.0);
+    let r = fresh(true).prior(ID, range.epoch).expect("inside").0.state().spacecraft[0].orbit;
+    let fix = Measurement::Position { r: r.position + Vector3::new(4.0, -6.0, 8.0), sigma: 10.0 };
+    for o in [range, Observation { measurement: fix, ..range }] {
+        let (mut a, mut b) = (fresh(true), fresh(true));
+        a.apply(&Input::Observe(ID, o)).expect("accepted");
+        let u = updated(&b, &o).expect("accepted");
+        let (state, covariance) = (u.state, u.covariance);
+        let e = EstimatedState { state, covariance, provenance: Provenance::Given };
+        b.apply(&Input::Estimate(ID, e)).expect("inside the plan");
+        assert_eq!(id(&a), id(&b), "{:?}", o.measurement);
+    }
 }
 
 #[test]
@@ -186,16 +190,32 @@ fn a_refused_observation_changes_nothing_and_names_why() {
     let (good, wild) = (near(&t, 300.0, 3.0), near(&t, 300.0, 1e6));
     let itrf = Observation { frame: FrameId::EARTH_ITRF93, ..good };
     let cases = [
-        (true, itrf, RunError::Branch(Spacecraft)),
-        (false, good, RunError::Branch(Spacecraft)),
-        (true, wild, RunError::Update(updated(&t, &wild).expect_err("gated"))),
-        (true, Observation { epoch: at(-1.0), ..good }, RunError::Branch(Outside)),
+        (true, ID, itrf, RunError::Branch(Spacecraft)),
+        (false, ID, good, RunError::Branch(Spacecraft)),
+        (true, SpacecraftId(1), good, RunError::Branch(Spacecraft)),
+        (true, ID, wild, RunError::Update(updated(&t, &wild).expect_err("gated"))),
+        (true, ID, Observation { epoch: at(-1.0), ..good }, RunError::Branch(Outside)),
     ];
-    for (known, o, error) in cases {
+    for (known, who, o, error) in cases {
         let mut twin = fresh(known);
         let before = id(&twin);
-        assert_eq!(twin.apply(&Input::Observe(ID, o)), Err(error), "{o:?}");
+        assert_eq!(twin.apply(&Input::Observe(who, o)), Err(error), "{o:?}");
         assert_eq!(id(&twin), before);
+    }
+}
+
+#[test]
+fn a_prior_of_an_unknown_or_uncertain_spacecraft_or_outside_the_plan_is_refused() {
+    let end = SPAN + 1e-3;
+    let cases = [
+        (true, SpacecraftId(1), 300.0, Spacecraft),
+        (false, ID, 300.0, Spacecraft),
+        (true, ID, -1.0, Outside),
+        (true, ID, end, Outside),
+    ];
+    for (known, who, t, error) in cases {
+        let refused = fresh(known).prior(who, at(t)).map(|_| ());
+        assert_eq!(refused, Err(RunError::Branch(error)), "{who:?} at {t}");
     }
 }
 
