@@ -157,6 +157,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sgp4",
  "sha2",
  "thiserror",
  "toml",
