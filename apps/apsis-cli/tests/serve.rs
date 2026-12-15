@@ -172,21 +172,29 @@ fn an_unreadable_telemetry_file_is_an_error_naming_it() {
     assert!(code == 1 && err.contains(&missing), "{err}");
 }
 
+/// A usage error exits 2 before printing anything; a server that starts instead is killed by its guard.
 #[test]
 fn malformed_options_are_usage_errors() {
+    let listen = ["--listen", "127.0.0.1:0"];
     let cases = [
-        ["--telemetry", "ftp:x"],
-        ["--telemetry", "tcp:nohost"],
-        ["--telemetry", "file:"],
-        ["--listen", "nowhere"],
-        ["--stale-s", "0"],
+        vec!["--telemetry", "ftp:x"],
+        vec!["--telemetry", "tcp:nohost"],
+        vec!["--telemetry", "tcp::80"],
+        vec!["--telemetry", "file:"],
+        vec!["--stale-s", "0"],
+        vec!["--listen", "nowhere"],
     ];
     for extra in cases {
         let record = fresh("usage");
-        assert_eq!(
-            exit(&[&["serve", LEO, "--record", &record], &extra[..]].concat()).0,
-            2,
-            "{extra:?}"
-        );
+        let more: &[&str] = if extra[0] == "--listen" { &[] } else { &listen };
+        let mut child = apsis(&[&["serve", LEO, "--record", &record], more, &extra[..]].concat())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawns");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().expect("piped")).read_line(&mut line).expect("reads");
+        let mut served = Served(child, line);
+        assert!(served.1.is_empty(), "{extra:?} started: {}", served.1);
+        assert_eq!(served.0.wait().expect("exits").code(), Some(2), "{extra:?}");
     }
 }
