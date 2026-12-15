@@ -2,7 +2,7 @@ title = "Observations in the twin: Observe, the Phi-mapped prior, process noise"
 agent = "numerics-engineer"
 tests = "T-0231"
 owns = ["crates/apsis-sim/src/twin.rs", "crates/apsis-sim/src/run.rs"]
-max_lines = 125
+max_lines = 140
 goal = """
 Implement ADR 0045's twin part (read all of `docs/adr/0045-measurement-models-and-filters.md`, and
 ADR 0040) with the API of the stub `tasks/T-0232.stub/crates/apsis-sim/src/{twin.rs,run.rs}`:
@@ -25,6 +25,9 @@ noise-free. Lead decisions on what the ADR leaves open: an `Observe` or a `prior
 world, or one without a covariance, is `Branch(Spacecraft)`; `prior` at a t before the plan start or
 after its end is `Branch(Outside)`, as `Observe` is; the `Estimate` an `Observe` equals carries
 `Provenance::Given` (the twin ignores it). (e) holds for a position fix as well as a range.
+ADR 0045's amendment (read it): at a restart at t, by `Observe` or by `Estimate`, every other
+spacecraft with a covariance and q > 0 takes its own `prior(j, t)` as its covariance; with q = 0 or
+no entry it keeps the cut run's, bit for bit.
 No `#[allow]`, no `#[rustfmt::skip]`. If the limit binds, report it: do not trade
 clarity or checks for lines.
 """

@@ -65,6 +65,12 @@ orekit_range.rs`, `data/orekit_range.*` (90); 4 tests (d)-(f) `apsis-sim/tests/f
 `data/lyapunov.{py,csv}` (230); 5 model `apsis-sim/src/twin.rs`, `run.rs` (110); 6 (c) `apsis-io/tests/
 orekit_kalman.rs`, `data/orekit_kalman.*` (130). Order: 1-2 (a pair), 3, 4-5 (a pair), 6.
 
+**Amendment: the other spacecraft at a restart** (T-0232's validation). The plan restarts at every accepted `Observe`
+or `Estimate`, and a cut run's covariances are noise-free, so the spacecraft that were not updated would lose the noise
+they had gathered since the old start: observing A every 30 s would cap B's noise at 30 s of it. At a restart at t every
+other spacecraft with a covariance and q > 0 therefore takes its own `prior(j, t)` as its covariance; with q = 0 or no
+entry its covariance is the cut run's, bit for bit as before.
+
 ## Why
 Prototype `<scratch>/apsis-T-0222/proto/`, this update between `Twin::apply(Estimate)`s: 6878 km at 1.0005 circular
 speed, 51.6 deg, point mass and J2 (truth = model, q = 0), DOP853 1e-12, 6 h; 45 N 7.5 E 300 m, uniform Earth spin, 5
