@@ -1,7 +1,7 @@
 title = "Orekit as the second reader of Apsis-written CCSDS messages"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/orekit_ccsds.rs", "crates/apsis-io/tests/data/orekit_ccsds*", "crates/apsis-io/tests/data/orekit_ccsds/*"]
-max_lines = 270
+max_lines = 290
 goal = """
 ADR 0041's interoperability check (read all of `docs/adr/0041-*.md`, with its amendment: the OMM
 is written in UTC): Orekit 13.1.9 reads what Apsis writes, and Apsis reads what Orekit writes.
