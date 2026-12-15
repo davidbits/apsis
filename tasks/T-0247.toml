@@ -1,7 +1,7 @@
 title = "Reference tests for the telemetry line parser and its sequence gate"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/telemetry.rs", "crates/apsis-io/tests/data/telemetry/*"]
-max_lines = 330
+max_lines = 380
 goal = """
 ADR 0044 T1 (read all of `docs/adr/0044-*.md`: Wire, Order, Gaps and the code block are the
 specification; ADR 0041 for what "as in an OPM" means; RFC 4303 section 3.4.3 for the anti-replay
