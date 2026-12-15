@@ -14,7 +14,10 @@ use apsis_sim::{twin::Input, world::SpacecraftId};
 use hifitime::Epoch;
 use nalgebra::{Matrix6, Vector6};
 use serde::{Deserialize, de::Error as _};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    mem::take,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,23 +117,18 @@ fn estimate(e: &WireEstimate, meta: &Meta, epoch: Epoch) -> Result<Input, Teleme
 
 /// Parses one line: an estimate or an observation in SI, epoch in ET, as `read_opm` reads the same labels and vectors.
 pub fn parse(line: &[u8], received: u64) -> Result<Record, TelemetryError> {
-    let Wire { source, sequence, time_system, epoch, input } = serde_json::from_slice(line)?;
-    let (centre, frame) = match &input {
-        WireInput::Estimate(e) => (&e.center_name, &e.ref_frame),
-        WireInput::Observe(o) => (&o.center_name, &o.ref_frame),
+    let Wire { source, sequence, time_system, epoch, mut input } = serde_json::from_slice(line)?;
+    let (centre, frame) = match &mut input {
+        WireInput::Estimate(e) => (take(&mut e.center_name), take(&mut e.ref_frame)),
+        WireInput::Observe(o) => (take(&mut o.center_name), take(&mut o.ref_frame)),
     };
-    let label = |key: &str, value: &String| Line {
-        n: 0,
-        key: key.into(),
-        value: value.clone(),
-        unit: None,
-    };
+    let label = |key: &str, value| Line { n: 0, key: key.into(), value, unit: None };
     let meta = meta(&[
-        label("TIME_SYSTEM", &time_system),
+        label("TIME_SYSTEM", time_system),
         label("CENTER_NAME", centre),
         label("REF_FRAME", frame),
     ])?;
-    let epoch = label("EPOCH", &epoch).epoch(meta.scale)?;
+    let epoch = label("EPOCH", epoch).epoch(meta.scale)?;
     let input = match input {
         WireInput::Estimate(e) => estimate(&e, &meta, epoch)?,
         WireInput::Observe(o) => {
@@ -219,7 +217,8 @@ impl Gate {
                     } else {
                         *seen |= 1 << (*high - n);
                         c.late += 1;
-                        // Below the first, `n` was never counted missing; above it, it was, or the count saturated at u64::MAX: no underflow.
+                        // Every subtraction is for a number an earlier jump counted, and marks it seen; a saturated sum
+                        // would take more than u64::MAX further lines to reach zero.
                         c.missing -= u64::from(n > *first);
                     }
                 }
