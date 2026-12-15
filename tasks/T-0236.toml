@@ -1,7 +1,7 @@
 title = "Reference tests for the CCSDS OMM reader and writer"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_omm.rs", "crates/apsis-io/tests/data/ccsds/omm_*"]
-max_lines = 348
+max_lines = 362
 goal = """
 Write the reference tests of `apsis_io::ccsds::{read_omm, write_omm}` before the model exists (ADR
 0041: read all of `docs/adr/0041-*.md`; ADR 0042 for what SGP4 takes). The exact API is the stub
@@ -55,6 +55,10 @@ Tests:
    `2012-06-30T23:59:60.690086198` is TAI 2012-07-01T00:00:34.690086198, to the ns. The written
    keys are in the order of the standard's tables 4-1 to 4-3 (7.4.8): pin the whole key sequence
    of a written OMM (`NORAD_CAT_ID` after the six elements, before `BSTAR`).
+10. Validator's fourth finding (7.7.1.1: a unit shown must match the tables exactly): a unit on a
+   key that has none is `Kvn` at its line, for read keys (`NORAD_CAT_ID = 23581 [km]`, `EPOCH =
+   ... [s]`, `MEAN_ELEMENT_THEORY = SGP4 [deg]`, `TIME_SYSTEM = UTC [s]`) and a wrong unit on a
+   skipped key is `Kvn` too (`GM = 398600.8 [deg]`; its own `[km**3/s**2]`, as G-9 has it, reads).
 State every place the ADR or the standard leaves a behaviour open; do not choose silently.
 """
 accept = [

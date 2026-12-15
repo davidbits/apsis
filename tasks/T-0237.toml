@@ -2,7 +2,7 @@ title = "CCSDS OMM reader and writer"
 agent = "implementer"
 tests = "T-0236"
 owns = ["crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/omm.rs"]
-max_lines = 170
+max_lines = 185
 goal = """
 Implement `apsis_io::ccsds::{MeanElements, Omm, read_omm, write_omm}` as ADR 0041 decides (read all
 of `docs/adr/0041-*.md`) with the API of the stub `tasks/T-0237.stub/crates/apsis-io/src/`
@@ -29,6 +29,11 @@ SGP4-XP file with `BTERM` is `Theory`. The docs of the two mean-motion derivativ
 Validator's second findings: the leap second of a `:60` label is one second of TAI, not of ET
 (`to_time_scale(TimeScale::TAI)` before adding); keys are written in the order of the standard's
 tables 4-1 to 4-3 (7.4.8), `NORAD_CAT_ID` after the six elements and before `BSTAR`.
+
+Validator's fourth finding (7.7.1.1): a unit on a key that has none (header, metadata, `EPOCH`,
+`NORAD_CAT_ID`, every text key) is `Kvn` at its line; a skipped key with a unit in the tables
+(`GM` `km**3/s**2`, the covariance keys, `SEMI_MAJOR_AXIS` `km` and the rest of tables 4-2 and
+4-3) accepts no unit or exactly its own. Take the units from the tables, not from memory.
 
 Lead decisions (the tests of T-0236 assume them): `NORAD_CAT_ID`, `BSTAR`, `MEAN_MOTION_DOT` and
 `MEAN_MOTION_DDOT` are mandatory here (`Missing(name)`), though the standard's table 4-3 makes
