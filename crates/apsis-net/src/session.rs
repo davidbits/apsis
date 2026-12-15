@@ -1,17 +1,18 @@
-//! A twin session (ADR 0040, 0046): a std twin thread owns the scenario and its [`Twin`]; a predictor thread
-//! scoped on it drains one fork at a time. Inputs arrive on a bounded channel and are recorded, with the digest
-//! of the plan they made, before anything is published; the latest estimate and prediction go out on `watch`.
+//! A twin session (ADR 0040): a std twin thread owns the scenario and its [`Twin`], a predictor thread scoped on it
+//! drains one fork at a time; each input is recorded with its plan's digest before anything is published.
 
-use apsis_io::scenario::Scenario;
-use apsis_io::session::Recorder;
+use apsis_io::{scenario::Scenario, session::Recorder};
 use apsis_sim::branch::{Branch, Provenance};
 use apsis_sim::run::{Plan, RunError, StateEvent};
 use apsis_sim::snapshot::{SnapshotError, digest};
-use apsis_sim::twin::{Input, Twin};
-use apsis_sim::world::WorldState;
+use apsis_sim::{
+    twin::{Input, Twin},
+    world::WorldState,
+};
 use std::fs::File;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::channel;
 use std::thread::{self, JoinHandle};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -45,108 +46,62 @@ pub struct Session {
     pub thread: JoinHandle<Result<(), SnapshotError>>,
 }
 
-/// The newest fork not yet taken, and whether the twin is done.
-struct Mail<'a> {
-    fork: Option<Branch<'a>>,
-    closed: bool,
-}
-
-type Mailbox<'a> = (Mutex<Mail<'a>>, Condvar);
-
-fn locked<'m, 'a>(mail: &'m Mailbox<'a>) -> MutexGuard<'m, Mail<'a>> {
-    mail.0.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Closes the mailbox when dropped, so the predictor ends even if the twin panics.
-struct Close<'m, 'a>(&'m Mailbox<'a>);
-
-impl Drop for Close<'_, '_> {
-    fn drop(&mut self) {
-        locked(self.0).closed = true;
-        self.0.1.notify_all();
-    }
-}
-
 /// Starts a session on `scenario`, recording to `record`.
 ///
 /// # Panics
-/// If the scenario's plan does not serialise.
+/// If a plan does not serialise.
 #[must_use]
 pub fn spawn(scenario: Scenario, record: File) -> Session {
-    let (inputs, taken) = mpsc::channel(CAPACITY);
+    let (inputs, mut taken) = mpsc::channel::<(Input, Option<Reply>)>(CAPACITY);
     let first = digest(&scenario.plan, &scenario.physics).expect("a plan serialises");
     let (estimate_out, estimate) = watch::channel(Arc::new((scenario.plan.clone(), first)));
     let (prediction_out, prediction) = watch::channel(None);
     let thread = thread::spawn(move || {
-        let mail = (Mutex::new(Mail { fork: None, closed: false }), Condvar::new());
-        let cancel = AtomicBool::new(false);
-        thread::scope(|scope| {
-            scope.spawn(|| predict(&mail, &cancel, &prediction_out));
-            let _close = Close(&mail);
-            serve(&scenario, record, taken, (&mail, &cancel), &estimate_out)
+        let (forks, drained) = channel::<(Branch, Arc<AtomicBool>)>();
+        let s = &scenario;
+        thread::scope(move |scope| {
+            scope.spawn(move || {
+                for (branch, cancel) in drained {
+                    let (provenance, mut samples, mut events) =
+                        (branch.provenance(), vec![], vec![]);
+                    let stop = (|| {
+                        let mut run = branch.start()?;
+                        run.cancel_on(&cancel);
+                        while let Some(world) = run.next_sample()? {
+                            samples.push(world.clone());
+                            events.extend_from_slice(run.events());
+                        }
+                        Ok(())
+                    })();
+                    if !matches!(stop, Err(RunError::Cancelled)) {
+                        let published = Prediction { provenance, samples, events, stop };
+                        prediction_out.send_replace(Some(Arc::new(published)));
+                    }
+                }
+            });
+            let mut record = Recorder::new(record, &s.plan, &s.physics)?;
+            let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+            let mut running = Arc::<AtomicBool>::default();
+            while let Some((input, reply)) = taken.blocking_recv() {
+                let outcome = twin
+                    .apply(&input)
+                    .map(|()| digest(twin.plan(), &s.physics).expect("a plan serialises"));
+                let accepted = outcome.as_ref().ok().copied();
+                record.append(&input, accepted)?;
+                if let Some(reply) = reply {
+                    let _ = reply.send(outcome);
+                }
+                if let Some(plan) = accepted {
+                    estimate_out.send_replace(Arc::new((twin.plan().clone(), plan)));
+                    if let Ok(fork) = twin.fork() {
+                        running.store(true, Relaxed);
+                        running = Arc::default();
+                        let _ = forks.send((fork, running.clone()));
+                    }
+                }
+            }
+            Ok(())
         })
     });
     Session { inputs, estimate, prediction, thread }
-}
-
-fn serve<'a>(
-    s: &'a Scenario,
-    record: File,
-    mut taken: mpsc::Receiver<(Input, Option<Reply>)>,
-    (mail, cancel): (&Mailbox<'a>, &AtomicBool),
-    estimate: &watch::Sender<Arc<(Plan, [u8; 32])>>,
-) -> Result<(), SnapshotError> {
-    let mut record = Recorder::new(record, &s.plan, &s.physics)?;
-    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
-    // Under the lock, so the predictor never takes a fork and misses the flag that retires its predecessor.
-    let post = |twin: &Twin<'a>| {
-        if let Ok(fork) = twin.fork() {
-            locked(mail).fork = Some(fork);
-            cancel.store(true, Relaxed);
-            mail.1.notify_one();
-        }
-    };
-    post(&twin);
-    while let Some((input, reply)) = taken.blocking_recv() {
-        let outcome = match twin.apply(&input) {
-            Ok(()) => Ok(digest(twin.plan(), &s.physics)?),
-            Err(refused) => Err(refused),
-        };
-        let accepted = outcome.as_ref().ok().copied();
-        record.append(&input, accepted)?;
-        if let Some(reply) = reply {
-            let _ = reply.send(outcome);
-        }
-        if let Some(plan) = accepted {
-            estimate.send_replace(Arc::new((twin.plan().clone(), plan)));
-            post(&twin);
-        }
-    }
-    Ok(())
-}
-
-/// Drains the newest fork until the mailbox is closed and empty, publishing each unless it was cancelled.
-fn predict(mail: &Mailbox, cancel: &AtomicBool, out: &watch::Sender<Option<Arc<Prediction>>>) {
-    loop {
-        let branch = {
-            let waited = mail.1.wait_while(locked(mail), |m| m.fork.is_none() && !m.closed);
-            let mut m = waited.unwrap_or_else(PoisonError::into_inner);
-            let Some(branch) = m.fork.take() else { return };
-            cancel.store(false, Relaxed);
-            branch
-        };
-        let (provenance, mut samples, mut events) = (branch.provenance(), vec![], vec![]);
-        let stop = (|| {
-            let mut run = branch.start()?;
-            run.cancel_on(cancel);
-            while let Some(world) = run.next_sample()? {
-                samples.push(world.clone());
-                events.extend_from_slice(run.events());
-            }
-            Ok(())
-        })();
-        if !matches!(stop, Err(RunError::Cancelled)) {
-            out.send_replace(Some(Arc::new(Prediction { provenance, samples, events, stop })));
-        }
-    }
 }
