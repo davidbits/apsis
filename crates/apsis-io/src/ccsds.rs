@@ -1,4 +1,4 @@
-//! CCSDS Orbit Data Messages in KVN (502.0-B-3, ADR 0041): SI numbers rounded once, TAI epoch labels.
+//! CCSDS Orbit Data Messages in KVN (502.0-B-3, ADR 0041): SI numbers rounded once (OMM elements stay in the file's units); OPM and OEM epochs are TAI labels, OMM epochs UTC labels (second 60 inside a leap second).
 
 mod oem;
 mod omm;
@@ -50,7 +50,7 @@ pub enum CcsdsError {
     /// A required key is absent.
     #[error("missing {0}")]
     Missing(&'static str),
-    /// A UTC epoch with second 60, at 1-based `line`.
+    /// A UTC epoch with second 60 at 1-based `line`: any in an OPM or OEM, one outside an inserted leap second in an OMM.
     #[error("leap second at line {line}")]
     LeapSecond {
         /// 1-based line number.
@@ -59,7 +59,7 @@ pub enum CcsdsError {
     /// A `TIME_SYSTEM` other than UTC, TAI, TT, GPS or TDB.
     #[error("time system {0}")]
     TimeSystem(String),
-    /// A `REF_FRAME` other than ICRF, GCRF or EME2000.
+    /// A `REF_FRAME` other than ICRF, GCRF or EME2000; in an OMM, other than TEME.
     #[error("frame {0}")]
     Frame(String),
     /// A `COV_REF_FRAME` other than `REF_FRAME`.
@@ -68,10 +68,10 @@ pub enum CcsdsError {
     /// A `MAN_REF_FRAME` that is neither RTN nor `REF_FRAME`.
     #[error("maneuver frame {0}")]
     ManeuverFrame(String),
-    /// A `CENTER_NAME` that is not a NAIF body name of `de440s`.
+    /// A `CENTER_NAME` that is not a NAIF body name of `de440s`; in an OMM, anything but EARTH.
     #[error("centre {0}")]
     Centre(String),
-    /// An OMM `MEAN_ELEMENT_THEORY` other than SGP/SGP4.
+    /// An OMM `MEAN_ELEMENT_THEORY` other than SGP/SGP4, SGP4 or SGP.
     #[error("theory {0}")]
     Theory(String),
     /// The matrix is not a covariance.
