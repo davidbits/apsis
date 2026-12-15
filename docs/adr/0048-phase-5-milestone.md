@@ -16,7 +16,7 @@ Sentinel_Data_Legal_Notice): "users shall have a free, full and open access ... 
 adapted or modified, the user shall provide the following notice: 'Contains modified Copernicus Sentinel data
 [Year]'": every fixture file and the generator carry "Contains modified Copernicus Sentinel data 2026".
 **Committed fixture, not `datasets.toml`**: the bucket keeps "RESORB products from the last 90 days" (README), so the
-URLs will die; a converted fixture under 300 kB (cadence below) is committed. **Arc**: RESORB 2026-06-27T03:27:17 to
+URLs will die; a converted fixture of 270 kB is committed. **Arc**: RESORB 2026-06-27T03:27:17 to
 06-29T08:07:04 UTC with its own gaps (98.7, 98.7 and 395 min: no RESORB was issued), POEORB to 06-30T00:59:42; inside
 `earth_bpc`'s measured EOP (to 2026-08-06) and `space_weather` (to 2026-10-26). **Manoeuvre-free**: CPOD flags each
 OSV from 300 s before to 5 min after a manoeuvre `DEGRADED-MANOEUVRE` (handbook table 2-1); of 54 175 OSVs in these
@@ -27,7 +27,7 @@ radiation 41.25 m^2 = solar array 34.456 + side 6.79, Cr 1.2 (1 + rho_s + 2/3 rh
 Process noise absorbs what this cannonball misses (box-wing, HWM14, tides, relativity, albedo: handbook 3.2).
 **Observations**: `tests/data/s1c/s1c.py` (Python, Orekit 13.1.9, orekit-data zip SHA-256 192d2981...0b1ec78 with
 finals2000A observed to 2026-11-26) reads RESORB files in creation order, from each the OSVs past the last delivered one
-at the cadence, converts ITRF2020 to GCRF (`getITRF(ITRF_2020, IERS_2010, false)`) and writes ADR 0044 lines
+every 300 s (516 fixes), converts ITRF2020 to GCRF (`getITRF(ITRF_2020, IERS_2010, false)`) and writes ADR 0044 lines
 (`"observe"` position, `"time_system":"UTC"`, `"ref_frame":"GCRF"`, `sigma_m` 0.1, source `s1c`, sequence from 0);
 the first fix's r, v is the scenario's initial state. Apsis converts neither frame nor time scale of the data, so an
 Apsis error in either shows against the truth. **Truth**: `truth.csv`, POEORB in GCRF, its TDB seconds by Orekit,
@@ -35,30 +35,44 @@ Hermite (8 points, PV) at every fix epoch and every 300 s to the end; written af
 test's comparisons, never by the scenario or the lines. **Scenario** `scenarios/s1c-twin.toml`: point mass, EGM2008
 40 x 40, Sun, Moon, NRLMSISE-00 on the record, radiation; DOP853 1e-12; duration 86 400 s (the prediction span);
 P0 1 m, 1 mm/s per axis (above the 1.4 cm the first fix is off, measured); q = 1e-10 m^2/s^3.
-**Assertions** (bounds are the measured value plus the margin stated): (1) synchronised: no fix refused; after the
-first 20 fixes every posterior within 0.3 m of truth (measured max 0.119 m) and e^T P^-1 e under 14.16 (3 dof, 0.9973;
-measured max 5.51); (2) gaps: the first fix after each gap accepted, its NIS under 14.156, the posterior back under
-0.3 m within 3 fixes; (3) predictions by `Twin::prior` from the last fix before each gap and the last fix, to truth
-epochs >= 1, 3, 6 h on, within the bounds of the table; (4) the lines through `apsis serve --telemetry file:` give a
-record that `apsis replay --session` folds to equal digests, and the final estimate digest equals the library fold's.
+**Assertions**, each bound the prototype's value times about 2 (margin in brackets): (1) synchronised: no fix refused;
+from fix 4 on every posterior within 0.25 m of truth (max 0.117 m, 2.1x) and e^T P^-1 e under 14.16 (3 dof, 0.9973;
+max 2.18, 6.5x). (2) gaps (98.7, 101.2, 395.5 min at this cadence): the first fix after each accepted, NIS under 14.156
+(0.92, 0.60, 3.95), its posterior under 0.25 m (0.025, 0.007, 0.024 m). (3) predictions by `Twin::prior` (noise
+mapped) from every 24th fix and the last before each gap (42), to the first truth epoch >= h on: position error and e^T
+P^-1 e (3 dof) under the table's bounds. (4) the lines through `apsis serve --telemetry file:` give a record that
+`apsis replay --session` folds with 516 inputs, 0 refused, and its last digest equals the library fold's.
+
+| h | RMS, max (m) | max \|R\|, \|T\|, \|N\| (m) | median sigma T (m) | e^T P^-1 e mean, max | bounds |
+|---|---|---|---|---|---|
+| 1 h | 0.683, 1.526 | 0.290, 1.498, 0.764 | 5.05 | 0.62, 3.42 | 3 m (2.0x), 14.16 |
+| 3 h | 1.079, 2.193 | 0.528, 2.078, 1.236 | 21.7 | 0.58, 2.92 | 4.5 m (2.1x), 14.16 |
+| 6 h | 2.072, 3.756 | 0.565, 3.555, 2.193 | 57.1 | 2.28, 4.99 | 7.5 m (2.0x), 14.16 |
+| 12 h | 5.755, 12.300 | 1.035, 12.274, 3.792 | 158 | 1.85, 7.37 | 25 m (2.0x), 14.16 |
 
 ## Why
 BRIEF's Phase 5 milestone needs a real object and truth the twin never sees. Prototype `<scratch>/apsis-T-0261/`
-(`scripts/convert.py`, `proto/`, Apsis at 624ced3). RESORB minus POEORB at the 2568 fixes of a 60 s cadence (RTN):
-RMS 0.67, 2.57, 2.10 cm, max 2.84, 9.58, 5.80 cm: sigma 0.1 m covers it. 60 s cadence, first 1086 fixes (to
-06-28T03:00, past both short gaps): none refused, posterior RMS 4.17 cm, max 11.9 cm, mean e^T P^-1 e 0.68 (3 dof),
-1.29 (6 dof), max 5.51; NIS mean 0.032 (the fixes are a smoothed orbit, not white noise: sigma is conservative).
-Cost: 120 fixes at 60 s, with `prior` taken twice, 14.6 s; one `apply` about 60 ms. EGM2008 20 x 20 at 300 s fails:
-47 of the first 121 fixes refused (NIS to 80; prior error 0.7 m against sigma 0.23 m), so 40 x 40 is the floor.
+(`scripts/convert.py`, `proto/`, Apsis at 624ced3; runs `run_300_d40.csv`, `run_b.csv`, `replay_300.txt`). RESORB
+minus POEORB at 2568 fixes (60 s, RTN): RMS 0.67, 2.57, 2.10 cm, max 2.84, 9.58, 5.80 cm: sigma 0.1 m covers it. 300 s,
+the scenario: 516 fixes, none refused, posterior RMS 4.04 cm; NIS mean 0.114 (the fixes are a smoothed orbit, not
+white noise: sigma 0.1 m is conservative, reported as it is). 60 s gives the same picture (2568 fixes, none refused, RMS
+3.77 cm, max 11.9 cm; 12 h max 13.1 m) for 5 times the lines. **The twin stays inside its covariance, too widely**:
+along-track sigma at 12 h is 158 m against 12.3 m worst error, so q = 1e-10 overstates the model error about tenfold
+there, while 0.1 m fixes leave no room below it. EGM2008 20 x 20 fails: 47 of the first 121 fixes refused (NIS to 80,
+prior error 0.7 m against sigma 0.23 m) and the filter locks out for 10 fixes at a time; 40 x 40 holds (30 untried). Cost:
+one fold, `apply` only, 28.8 s (57.6 s with a second job running), twice to equal digests at all 516 inputs.
 
 ## Rejected
-- `datasets.toml` pins: RESORB leaves the bucket; CDSE, which keeps it, needs an account.
+- `datasets.toml` pins: RESORB leaves the bucket; CDSE, which keeps it, needs an account. 60 s cadence: 660 kB.
 - IGS final SP3 (the BKG mirror, no login): 15 min samples, and GPS radiation pressure needs ECOM, not a cannonball.
 - Swarm (swarm-diss.eo.esa.int): its TLS chain fails verification against OS roots. LAGEOS ranges: troposphere and
   station tides, models Apsis lacks. GRACE Follow-On: not checked.
 
-## Open (to measure before the tasks)
-Prediction errors and their e^T P^-1 e at 1, 3, 6, 12, 24 h; the 300 s cadence at 40 x 40 (refusals, fixture size,
-time of one fold, which bounds the gate cost); the 395 min gap. Tasks (owned, Rust lines): T1 `apps/apsis-cli/tests/
-data/s1c/{s1c.py,observations.jsonl,truth.csv}`, `scenarios/s1c-twin.toml` (0); T2 after T-0258 and T-0260
-`apps/apsis-cli/tests/twin_milestone.rs` (220; milestone.rs 81, session.rs 113). No engine change found missing.
+## Open
+A 24 h horizon (the plan ends 86 400 s after each fix: a longer `duration_s`, not measured); a q that makes the 12 h
+sigma fit (a sweep); the gate cost of three folds (library, serve, replay), about 90 s from one fold's 28.8 s, not run.
+**Tasks** (owned, Rust lines): T1 `apps/apsis-cli/tests/data/s1c/{s1c.py,observations.jsonl,truth.csv}`,
+`scenarios/s1c-twin.toml`: the generator is `convert.py` with the hashes checked (0 Rust). T2, after T-0258 and T-0260,
+`apps/apsis-cli/tests/twin_milestone.rs` (220; milestone.rs is 81, session.rs 113): parses the lines with
+`telemetry::parse`, folds them, the four assertions. Existing code lacks nothing; `Twin::apply` hides the NIS, so (2)
+takes `prior` and `filter::update` at the three gap fixes only.
