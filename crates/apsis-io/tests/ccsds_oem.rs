@@ -139,11 +139,12 @@ fn covariance_frame_absent_reads_as_the_reference_frame() {
 
 #[test]
 fn covariance_frame_other_than_the_reference_frame_is_refused_in_any_block() {
+    let (rtn, other) = ("RTN", "GCRF");
+    let line = |name: &str| format!("COV_REF_FRAME = {name}");
     let last = G13.rfind(COV_FRAME).expect("reference input");
-    let second = format!("{}COV_REF_FRAME = RTN{}", &G13[..last], &G13[last + COV_FRAME.len()..]);
-    let first = G13.replacen(COV_FRAME, "COV_REF_FRAME = RTN", 1);
-    for (text, name) in
-        [(first, "RTN"), (second, "RTN"), (G13.replace(COV_FRAME, "COV_REF_FRAME = GCRF"), "GCRF")]
+    let second = format!("{}{}{}", &G13[..last], line(rtn), &G13[last + COV_FRAME.len()..]);
+    let first = G13.replacen(COV_FRAME, &line(rtn), 1);
+    for (text, name) in [(first, rtn), (second, rtn), (G13.replace(COV_FRAME, &line(other)), other)]
     {
         assert_eq!(refusal(&text), format!("CovarianceFrame(\"{name}\")"));
     }
@@ -196,6 +197,7 @@ fn eme2000_state_matches_orekit() {
 
 #[test]
 fn eme2000_covariances_are_rotated_by_the_bias_in_all_blocks() {
+    // Checked against `bias()`, the reader's formula; its direction (B^T) rests on the Orekit position literal above.
     let b = Matrix6::from_fn(|i, j| if i / 3 == j / 3 { bias()[(i % 3, j % 3)] } else { 0.0 });
     for ((_, got), (_, plain)) in ok(G13).segments[0].covariances.iter().zip(g13_covariances()) {
         let (got, want) = (got.matrix(), b.transpose() * plain.matrix() * b);
@@ -215,13 +217,14 @@ fn rows() -> impl Strategy<Value = BTreeMap<i64, [f64; 6]>> {
     let ns = -800_000_000_000_000_000..1_200_000_000_000_000_000_i64;
     prop::collection::btree_map(ns, prop::array::uniform6(finite()), 1..6)
 }
-/// Diagonal covariances at the epochs of the first states; the off-diagonals are G-13's (`written_figures`).
+/// Covariances at the epochs of the first states: diagonal `d` with one off-diagonal, half the smaller of d0, d1 (positive definite).
 fn segment(frame: FrameId, rows: &BTreeMap<i64, [f64; 6]>, diagonals: &[[f64; 6]]) -> OemSegment {
     let epoch = |ns: &i64| Epoch::from_et_duration(Duration::from_truncated_nanoseconds(*ns));
     let states: Vec<_> =
         rows.iter().map(|(ns, v)| CartesianState { frame, ..at(epoch(ns), *v) }).collect();
     let covariances = diagonals.iter().zip(&states).map(|(d, s)| {
-        let p = Matrix6::from_diagonal(&Vector6::from_column_slice(d));
+        let mut p = Matrix6::from_diagonal(&Vector6::from_column_slice(d));
+        (p[(0, 1)], p[(1, 0)]) = (0.5 * d[0].min(d[1]), 0.5 * d[0].min(d[1]));
         (s.epoch, Covariance::new(&p).expect("reference input"))
     });
     let covariances = covariances.collect();
@@ -232,7 +235,7 @@ proptest! {
     fn written_oem_reads_back_equal_to_the_bit_and_repeats(
         a in rows(),
         b in rows(),
-        d in prop::collection::vec(prop::array::uniform6(finite().prop_map(f64::abs).prop_filter("> 0", |x| *x > 0.0)), 0..3),
+        d in prop::collection::vec(prop::array::uniform6(finite().prop_map(f64::abs).prop_filter("> 0", |x| *x > 0.0)), 1..3),
     ) {
         let segments = vec![segment(MARS, &a, &[]), segment(FrameId::EARTH_J2000, &b, &d)];
         let m = Oem { header: header(utc(2019, 11, 4, 17, 22, 31, 0), "1996-062A"), segments };
@@ -399,4 +402,38 @@ fn write_takes_start_and_stop_time_from_the_first_and_last_state() {
         ["2019-12-18T12:00:37.331000000", "2019-12-28T21:29:44.267000000"]
     );
     assert_eq!(at("STOP_TIME"), ["2019-12-28T21:28:37.331000000", "2019-12-30T01:28:39.267000000"]);
+}
+
+#[test]
+fn overlapping_segments_with_other_time_systems_and_frames_read_by_their_own_block() {
+    // Block 2 of G-11 starts at 21:00:00.267 (inside block 1's span), in TAI and ICRF (no rotation).
+    let (head, block) = G11.rsplit_once("META_START").expect("reference input");
+    let block = block.replace("= UTC", "= TAI").replace("= EME2000", "= ICRF");
+    let block = block.replace("2019-12-28T21:29:07.267", "2019-12-28T21:00:00.267");
+    let got = ok(&format!("{head}META_START{block}"));
+    let tai =
+        |d, h, mi, s| Epoch::from_gregorian(2019, 12, d, h, mi, s, 267_000_000, TimeScale::TAI);
+    let [first, last] = tcm3();
+    let want = [
+        CartesianState { epoch: tai(28, 21, 0, 0), ..first },
+        CartesianState { epoch: tai(30, 1, 28, 2), ..last },
+    ];
+    assert_eq!(ends(&got.segments[1]), (4, want, 0));
+    assert_eq!(got.segments[0], ok(G11).segments[0]);
+}
+
+#[test]
+fn covariance_epochs_outside_the_segment_span_are_read_as_given() {
+    let (late, early) = (utc(2020, 1, 5, 0, 0, 0, 0), utc(2019, 12, 1, 0, 0, 0, 0));
+    for (new, want) in [("2020-01-05T00:00:00", late), ("2019-12-01T00:00:00", early)] {
+        let text = G13.replace("EPOCH = 2019-12-29T21:00:00", &format!("EPOCH = {new}"));
+        assert_eq!(ok(&gcrf(&text)).segments[0].covariances[1].0, want, "{new}");
+    }
+}
+
+#[test]
+fn covariance_epochs_out_of_order_are_read_as_given() {
+    let text = G13.replace("EPOCH = 2019-12-28T21:29:07.267", "EPOCH = 2019-12-29T22:00:00");
+    let epochs = ok(&gcrf(&text)).segments[0].covariances.iter().map(|c| c.0).collect::<Vec<_>>();
+    assert_eq!(epochs, [utc(2019, 12, 29, 22, 0, 0, 0), utc(2019, 12, 29, 21, 0, 0, 0)]);
 }
