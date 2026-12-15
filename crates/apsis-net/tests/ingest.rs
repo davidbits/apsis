@@ -21,7 +21,7 @@ use apsis_net::session::{Reply, spawn};
 use apsis_sim::{snapshot::digest, twin::*, world::SpacecraftId};
 use std::{fs::File, future::Future, io, path::PathBuf, time::Duration};
 use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -282,15 +282,19 @@ fn a_closed_to_ends_ingest_ok_at_a_stale_tick_without_data() {
 
 #[test]
 fn a_refused_dial_is_retried_until_a_listener_appears() {
-    // ASSUMES: `Health` cannot show a refused dial, so the test cannot await one. The sleep gives the first dial time
-    // to be refused before the listener is bound; nothing is asserted on elapsed time, and a stalled machine only
-    // weakens the test (the first dial then finds the listener), it never fails it.
+    // ASSUMES: `Health` cannot show a refused dial, so the test cannot await one. The socket is bound for the whole
+    // test and listens only after the sleep, so every earlier dial is refused and no other process can take the port.
+    // The sleep gives the first dial time to be refused; nothing is asserted on elapsed time, and a stalled machine
+    // only weakens the test (the first dial then finds the listener), it never fails it.
     block_on(async {
-        let (free, addr) = listen().await;
-        drop(free);
-        let (task, mut taken, _health) = start(Transport::Tcp(addr.clone()), STALE);
+        let socket = TcpSocket::new_v4().expect("socket");
+        socket.bind("127.0.0.1:0".parse().expect("address")).expect("binds");
+        let addr = socket.local_addr().expect("bound");
+        let refused = TcpStream::connect(addr).await.expect_err("bound, not listening");
+        assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+        let (task, mut taken, _health) = start(Transport::Tcp(addr.to_string()), STALE);
         tokio::time::sleep(2 * BACKOFF_MIN).await;
-        let listener = TcpListener::bind(&addr).await.expect("rebinds");
+        let listener = socket.listen(1).expect("listens");
         let (mut source, _) = listener.accept().await.expect("dials again");
         source.write_all(line(7).as_bytes()).await.expect("writes");
         assert_eq!(take(&mut taken, 1).await, [7]);
