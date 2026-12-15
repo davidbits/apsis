@@ -695,12 +695,17 @@ extended-precision reference on the pinned DE440 kernel.
   >= 0, absent 0), `Scenario::process_noise`, carried in `Physics` and serialised only when some
   q is positive, so old digests hold (pinned for `leo-24h`); `replay --session` passes it to the
   twin. A noisy record against a scenario without the key fails at the header ("another plan").
-- **Found by T-0237's validator, on `main` since the time module:** `apsis_core::time` is off by a
-  whole second for labels and instants in about the last 240 ns before a leap second ends
-  (`parse_utc`, `format_utc`, `utc_day`). Pair T-0241 (tests, reviewed, tip 65e98c0; three of
-  four fail today, the round trip passes because both directions are wrong alike) + T-0242
-  (numerics-engineer, running). Follow-up not done: OPM, OEM and `parse_utc` refuse every second
-  60, also inside a real leap second; the OMM reader has its own retry for it.
+- T-0241 + T-0242 (merged): **UTC labels beside a leap second fixed.** Cause: hifitime 4.3.2
+  `Epoch::leap_seconds_with` compares an f64 of seconds (steps of 4.77e-7 s), so the last 238 ns
+  before a table key took the next offset: `parse_utc`, `format_utc`, `utc_day` were 1 s off
+  there. `time.rs` now looks the offset up in hifitime's table against the exact `Duration`
+  (`leap_offset`, to remove when upstream is fixed; **not reported upstream: the user's call**,
+  reproduction in the session scratchpad `repro/`). Validator VALID: 3e6 random labels and 3e6
+  instants bit-identical, differences only within 1 s of a leap second, none against the IERS
+  table. Residue: the 238 ns before 1972-01-01 still read 10 s off (pre-1972 is documented as
+  not true UTC). Follow-up not done: OPM, OEM and `parse_utc` refuse every second 60, also
+  inside a real leap second; the OMM reader has its own retry for it.
+- Open: T-0243 (catalogue cache tests, ADR 0047 T1, reviewed) + T-0244 (model, running).
 - T-0240 (merged): **`crates/apsis-net`**, `session::spawn` (ADR 0040 task 4, ADR 0044 T3), `tokio`
   1.54.2 in this crate only; ADR 0040 amended (mailbox is a channel of `(Branch, flag)`, a failed
   fork still cancels, the starting plan is predicted, a record error cancels the running fork);
