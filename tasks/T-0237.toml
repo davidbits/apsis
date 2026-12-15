@@ -16,7 +16,16 @@ onto main yourself: if the contract changes, the lead has the test branch rebase
 Fixed: the elements stay in the file's units (rev/day, deg, 1/Earth radii), no conversion;
 `MEAN_ELEMENT_THEORY` SGP or SGP4, `REF_FRAME` TEME, `CENTER_NAME` EARTH, else the ADR's variants;
 every line is accounted for (a keyless line, a repeated key other than `COMMENT`, a wrong unit are
-`Kvn`); epochs are written as TAI labels. Document every public item; no `#[allow]`, no
+`Kvn`); epochs are written as TAI labels.
+
+Lead decisions (the tests of T-0236 assume them): `NORAD_CAT_ID`, `BSTAR`, `MEAN_MOTION_DOT` and
+`MEAN_MOTION_DDOT` are mandatory here (`Missing(name)`), though the standard's table 4-3 makes
+them optional or conditional: `MeanElements` has no `Option`. `SEMI_MAJOR_AXIS` in place of
+`MEAN_MOTION` is `Missing("MEAN_MOTION")`. `GM`, `MESSAGE_ID`, `CLASSIFICATION` and
+`REF_FRAME_EPOCH` are skipped like the other TLE fields. `MEAN_ELEMENT_THEORY` reads `SGP/SGP4`,
+`SGP4` and `SGP`; the writer writes `SGP4`. The file's `MEAN_MOTION_DOT` and `MEAN_MOTION_DDOT`
+are kept as written, no factor of 2 or 6 (the standard's 4.2.4.7 note 2 and CelesTrak's practice
+differ; SGP4 uses neither value; say so in the fields' docs). Document every public item; no `#[allow]`, no
 `#[rustfmt::skip]`, no `Result` alias. If the limit binds, report it: do not trade clarity or
 checks for lines.
 """
