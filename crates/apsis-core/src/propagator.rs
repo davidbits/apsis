@@ -133,7 +133,7 @@ struct Rhs<'a> {
     forces: &'a [Box<dyn ForceModel>],
     segment: Segment,
     /// The segment epoch, s past J2000 ET, iff the segment is Earth-centred and so advances in TT; any other
-    /// centre advances in ET (ADR 0043). Converted once: at every evaluation it cost 57 instructions.
+    /// centre advances in ET (ADR 0043). Converted once, not at every evaluation.
     tt_epoch: Option<f64>,
 }
 
@@ -141,6 +141,20 @@ impl Rhs<'_> {
     /// dTT/dET at `t` s past the segment epoch; 1 for a segment advancing in ET.
     fn rate(&self, t: f64) -> f64 {
         self.tt_epoch.map_or(1.0, |et| tt_rate(et + t))
+    }
+
+    /// dy/dET with the rate left out.
+    fn unscaled(&self, t: f64, y: &Vector6<f64>, dydt: &mut Vector6<f64>) {
+        let mut a = Vector3::zeros();
+        for f in self.forces {
+            f.accelerate(&self.segment, t, y, &mut a);
+        }
+        // Tested here as well, so a coast makes no call at every stage.
+        if self.segment.thrust.is_some() {
+            Engine.accelerate(&self.segment, t, y, &mut a);
+        }
+        dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
+        dydt.fixed_rows_mut::<3>(3).copy_from(&a);
     }
 }
 
@@ -164,24 +178,15 @@ impl ForceModel for Engine {
 
 impl ODE<f64, Vector6<f64>> for Rhs<'_> {
     fn diff(&self, t: f64, y: &Vector6<f64>, dydt: &mut Vector6<f64>) {
-        let mut a = Vector3::zeros();
-        for f in self.forces {
-            f.accelerate(&self.segment, t, y, &mut a);
-        }
-        // Tested here as well, so a coast makes no call at every stage.
-        if self.segment.thrust.is_some() {
-            Engine.accelerate(&self.segment, t, y, &mut a);
-        }
-        dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
-        dydt.fixed_rows_mut::<3>(3).copy_from(&a);
+        self.unscaled(t, y, dydt);
         *dydt *= self.rate(t);
     }
 }
 
 impl ODE<f64, Variational> for Rhs<'_> {
     fn diff(&self, t: f64, x: &Variational, dxdt: &mut Variational) {
-        self.diff(t, &x.y, &mut dxdt.y);
-        let (s, mut jac) = (&self.segment, Matrix3x6::zeros());
+        self.unscaled(t, &x.y, &mut dxdt.y);
+        let (s, mut jac, rate) = (&self.segment, Matrix3x6::zeros(), self.rate(t));
         for f in self.forces {
             f.partials(s, t, &x.y, &mut jac);
         }
@@ -191,7 +196,8 @@ impl ODE<f64, Variational> for Rhs<'_> {
         }
         dxdt.phi.fixed_rows_mut::<3>(0).copy_from(&x.phi.fixed_rows::<3>(3));
         dxdt.phi.fixed_rows_mut::<3>(3).copy_from(&(jac * x.phi));
-        dxdt.phi *= self.rate(t);
+        dxdt.y *= rate;
+        dxdt.phi *= rate;
     }
 }
 
