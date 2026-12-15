@@ -742,12 +742,13 @@ extended-precision reference on the pinned DE440 kernel.
   sources) -> TwinServer<Service>`, `wire::{state, cartesian, WireError}` public, the
   `INVALID_ARGUMENT` list, a NAIF frame refused by the twin (recorded), a client deadline is
   `CANCELLED` from its own timer and races the server's (the test frees room 100 ms later).
-- Open: T-0256 (service tests, ADR 0046 T2, running) + T-0257 (model, T3; stub merged; adds the
-  root `tokio-stream` line). Then T4 (`apsis serve`, adds `tokio` `macros`, `signal` in
-  `apps/apsis-cli`), the Phase 5 milestone test. **Gap:** no wire form of `observe`
+- T-0257 + T-0256 (merged, VALID): **gRPC service** `apsis_net::{service, wire}` (ADR 0046
+  T2/T3), 13 tests over loopback. `Prediction.until` is mapped but untested: every published
+  prediction has none (only `branch::predict` sets it). An input estimate without a covariance
+  is `INVALID_ARGUMENT`.
+- Open: T-0258 (`apsis serve`, ADR 0046 T4, running). Then the Phase 5 milestone test. **Gap:** no wire form of `observe`
   exists (ADR 0044 says ADR 0045 adds it; it does not): telemetry carries estimates only until
-  an ADR amendment (architect) decides it. Then: ADR 0044 T4/T5 (`ingest`), ADR 0046 T2/T3
-  (service), T4 (`apsis serve`), the Orekit second reader for CCSDS, the Phase 5 milestone test.
+  an ADR amendment (architect) decides it.
 - T-0240 (merged): **`crates/apsis-net`**, `session::spawn` (ADR 0040 task 4, ADR 0044 T3), `tokio`
   1.54.2 in this crate only; ADR 0040 amended (mailbox is a channel of `(Branch, flag)`, a failed
   fork still cancels, the starting plan is predicted, a record error cancels the running fork);
