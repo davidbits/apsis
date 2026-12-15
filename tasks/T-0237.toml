@@ -2,7 +2,7 @@ title = "CCSDS OMM reader and writer"
 agent = "implementer"
 tests = "T-0236"
 owns = ["crates/apsis-io/src/ccsds.rs", "crates/apsis-io/src/ccsds/omm.rs"]
-max_lines = 165
+max_lines = 170
 goal = """
 Implement `apsis_io::ccsds::{MeanElements, Omm, read_omm, write_omm}` as ADR 0041 decides (read all
 of `docs/adr/0041-*.md`) with the API of the stub `tasks/T-0237.stub/crates/apsis-io/src/`
