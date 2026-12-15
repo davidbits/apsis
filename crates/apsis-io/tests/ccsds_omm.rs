@@ -227,9 +227,13 @@ fn covariance_keys_read_with_their_own_unit_and_are_refused_with_another() {
     // km**2/s**2. Each covariance key keeps its figure value and gains a unit; a unit of another kind is `Kvn`.
     let cases = [
         ("CX_X", "km**2", "km"),
+        ("CZ_Z", "km**2", "km**2/s"),
+        ("CY_X", "km**2", "km**2/s**2"),
         ("CX_DOT_Y", "km**2/s", "km**2"),
         ("CX_DOT_X", "km**2/s", "km**2/s**2"),
+        ("CZ_DOT_Z", "km**2/s", "km"),
         ("CZ_DOT_Z_DOT", "km**2/s**2", "km**2/s"),
+        ("CY_DOT_Y_DOT", "km**2/s**2", "km**2"),
     ];
     for (key, own, other) in cases {
         let line = |unit| format!("{key} = {} [{unit}]", fields(G8, key)[0]);
@@ -241,11 +245,12 @@ fn covariance_keys_read_with_their_own_unit_and_are_refused_with_another() {
 
 #[test]
 fn spacecraft_keys_read_with_their_table_unit_and_not_another() {
-    // Table 4-3: MASS kg, SOLAR_RAD_AREA m**2 (both skipped).
+    // Table 4-3: MASS kg, SOLAR_RAD_AREA and DRAG_AREA m**2 (all skipped).
     let base = without(G7, &["GM"]);
     for (line, wrong) in [
         ("MASS = 1500.0 [kg]", "MASS = 1500.0 [m**2]"),
         ("SOLAR_RAD_AREA = 20.0 [m**2]", "SOLAR_RAD_AREA = 20.0 [kg]"),
+        ("DRAG_AREA = 10.0 [m**2]", "DRAG_AREA = 10.0 [km**2]"),
     ] {
         let at =
             |new: &str| edit(&base, "MEAN_ANOMALY", &format!("MEAN_ANOMALY = 150.1602\n{new}"));
