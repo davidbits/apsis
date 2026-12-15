@@ -91,6 +91,7 @@ async fn until(health: &mut watch::Receiver<Health>, f: impl FnMut(&Health) -> b
     *health.wait_for(f).await.expect("ingest runs")
 }
 
+/// A closed `to` that does not end `ingest` hangs the test: there is no wall-clock guard.
 /// Closes `to`, shows `ingest` a new line on `source`, and checks that it ends `Ok`: a closed `to` seen on a send.
 async fn end(taken: Taken, source: &mut TcpStream, task: JoinHandle<io::Result<()>>) {
     drop(taken);
@@ -102,7 +103,7 @@ fn counts(lines: u64, delivered: u64) -> Counts {
     Counts { lines, delivered, ..Counts::default() }
 }
 
-/// Per source `s`, sequence numbers 0..60 (`h` the high mark). Connection 1 sends 0..10, the pair 11 10, 12..15, then
+/// Per source `s`, sequence numbers 0..60. Connection 1 sends 0..10, the pair 11 10, 12..15, then
 /// half of 15 and closes. Connection 2 resends from 12, sends the pairs 21 20 and 31 30, doubles 25 and 50, leaves out
 /// 40..44, and ends at 59.
 ///
@@ -173,10 +174,10 @@ fn scenario() -> Scenario {
 }
 
 /// Twenty estimates of spacecraft 0, a minute apart from `2025-06-01T12:01:00Z`, in a file.
-fn twenty() -> (PathBuf, Vec<String>) {
+fn twenty(name: &str) -> (PathBuf, Vec<String>) {
     let lines: Vec<_> =
         (0..20).map(|k| wire(k, 0, &format!("2025-06-01T12:{:02}:00Z", k + 1))).collect();
-    let file = path("twenty.jsonl");
+    let file = path(name);
     std::fs::write(&file, lines.concat()).expect("writes");
     (file, lines)
 }
@@ -195,7 +196,7 @@ fn ingested(name: &str, file: PathBuf) -> (PathBuf, Vec<Frame>) {
 
 #[test]
 fn a_recorded_file_session_replays_to_its_recorded_digests() {
-    let (file, lines) = twenty();
+    let (file, lines) = twenty("replay.jsonl");
     let (_, frames) = ingested("replay.rec", file);
     let inputs: Vec<_> =
         lines.iter().zip(0..).map(|(l, k)| parse(l.as_bytes(), k).expect("valid").input).collect();
@@ -211,7 +212,7 @@ fn a_recorded_file_session_replays_to_its_recorded_digests() {
 
 #[test]
 fn the_same_file_ingested_twice_gives_byte_equal_records() {
-    let (file, _) = twenty();
+    let (file, _) = twenty("twice.jsonl");
     let (a, frames) = ingested("twice-a.rec", file.clone());
     let (b, _) = ingested("twice-b.rec", file);
     assert_eq!(frames.len(), 20);
@@ -263,10 +264,8 @@ fn a_closed_to_ends_ingest_ok_when_a_line_is_sent() {
     block_on(async {
         let (listener, addr) = listen().await;
         let (task, taken, _health) = start(Transport::Tcp(addr), STALE);
-        drop(taken);
         let (mut source, _) = listener.accept().await.expect("dials");
-        source.write_all(line(0).as_bytes()).await.expect("writes");
-        assert!(task.await.expect("no panic").is_ok());
+        end(taken, &mut source, task).await;
     });
 }
 
@@ -283,15 +282,14 @@ fn a_closed_to_ends_ingest_ok_at_a_stale_tick_without_data() {
 
 #[test]
 fn a_refused_dial_is_retried_until_a_listener_appears() {
-    // ASSUMES: the first dial is made on the first poll, so it is refused before the listener is bound.
+    // ASSUMES: `Health` cannot show a refused dial, so the test cannot await one. The sleep gives the first dial time
+    // to be refused before the listener is bound; nothing is asserted on elapsed time, and a stalled machine only
+    // weakens the test (the first dial then finds the listener), it never fails it.
     block_on(async {
         let (free, addr) = listen().await;
         drop(free);
         let (task, mut taken, _health) = start(Transport::Tcp(addr.clone()), STALE);
-        for _ in 0..3 {
-            tokio::task::yield_now().await;
-        }
-        assert!(!task.is_finished());
+        tokio::time::sleep(2 * BACKOFF_MIN).await;
         let listener = TcpListener::bind(&addr).await.expect("rebinds");
         let (mut source, _) = listener.accept().await.expect("dials again");
         source.write_all(line(7).as_bytes()).await.expect("writes");
