@@ -688,8 +688,10 @@ extended-precision reference on the pinned DE440 kernel.
   both), ADR 0019's digest, `u32`-prefixed postcard frames; 67 lines of model, 6 tests.
   **Open decision taken:** process noise q will live in the scenario's physics, so the digest
   covers it; no task yet, replay and the record's tests use none.
-- Open: T-0236 (OMM tests, reviewed, tip 9b69883) + T-0237 (OMM model, running); T-0238
-  (`apsis replay --session`, ADR 0040 task 3, running). OMM decisions are in T-0237's contract;
+- T-0238 (merged): **`apsis replay <scenario> --session <file>`** (ADR 0040 task 3): folds the
+  record through a new twin, fails at the first input whose digest differs; exactly one of
+  `--record` and `--session`. ADR 0040 tasks 1 to 3 are done; task 4 is `apsis-net`.
+- Open: T-0236 (OMM tests, tip d230825) + T-0237 (OMM model, in review rounds). OMM decisions are in T-0237's contract;
   the standard's 4.2.4.7 note 2 (OMM derivatives are 2 and 6 times the TLE's) is not applied,
   as CelesTrak's OMMs carry the TLE values; SGP4 uses neither.
 - T-0222 (merged): ADR 0045 measurement models and filters. EKF only, on the 6 orbit components, own
