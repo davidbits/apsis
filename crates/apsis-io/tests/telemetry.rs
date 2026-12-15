@@ -1,7 +1,8 @@
 //! `apsis_io::telemetry` against ADR 0044 and ADR 0041's `read_opm`. Window rule of every expectation (RFC 4303
 //! section 3.4.3, `WINDOW` = 128 per source), `h` the high mark, `n` a new number: `n > h` is delivered and its
 //! `n - h - 1` skipped numbers add to `missing` (a move of 128 or more forgets all seen, 127 keeps `h`);
-//! `h - n < 128` is delivered `late` (`missing` - 1) if unseen, else `duplicate`; `h - n >= 128` is `expired`.
+//! `h - n < 128` is delivered `late` if unseen, else `duplicate`; a late `n` above its source's first number takes 1
+//! from `missing`, one at or below it (ADR 0044, T-0259) leaves `missing` as it is; `h - n >= 128` is `expired`.
 
 use apsis_core::estimate::Provenance;
 use apsis_io::{
@@ -122,9 +123,9 @@ fn json_that_is_not_an_object_of_the_wire_is_refused_as_json() {
 
 #[test]
 fn an_unknown_field_at_each_level_is_refused_as_json() {
-    // `observe`, `schedule` and `cancel` have no wire form yet, so they are unknown fields too.
+    // `schedule` and `cancel` have no wire form (ADR 0044: commands come by gRPC), so they are unknown fields too.
     for parent in ["", "/input", "/input/estimate"] {
-        for key in ["extra", "observe", "schedule", "cancel"] {
+        for key in ["extra", "schedule", "cancel"] {
             let line = edited(|v| {
                 let at = v.pointer_mut(parent).and_then(Value::as_object_mut).expect("reference");
                 at.insert(key.into(), json!({}));
@@ -244,7 +245,7 @@ fn run(rule: &str, script: &str) {
 }
 
 /// (derivation from the ADR's rule, script).
-const SCRIPTS: [(&str, &str); 15] = [
+const SCRIPTS: [(&str, &str); 19] = [
     ("in order: no number skipped, missing 0", "A1=d0 A2=d0 A3=d0"),
     ("4 - 1 - 1 = 2 skipped (2, 3)", "A1=d0 A4=d2"),
     (
@@ -294,8 +295,30 @@ const SCRIPTS: [(&str, &str); 15] = [
         "0 first, then MAX skips 1..MAX-1 = MAX - 1 = 18446744073709551614 (far over the window)",
         "A0=d0 AM-0=d18446744073709551614",
     ),
-    // OPEN: a first number has nothing before it to be missing; assumed `late`, missing stays 0.
-    ("100 first; 90 is 10 below, unseen -> late; missing 0 - 1 stays 0", "A100=d0 A90=l0"),
+    (
+        "100 first; 90 is 10 below, unseen, below the first: late, missing unchanged (0)",
+        "A100=d0 A90=l0",
+    ),
+    // OPEN (ADR 0044): a late number below the first is assumed seen once delivered, so a resend is `duplicate`.
+    (
+        "90 below A's first 100 is delivered once; the resend is seen",
+        "A100=d0 A90=l0 A90=u0 A100=u0",
+    ),
+    (
+        "A: 4 - 1 - 1 = 2 skipped. B's first is 100: its late 90 and its resend must not take A's 2 (the old \
+         rule took 1); 100 - 90 = 10 and 300 - 90 = 210 >= 128, so B 95 expired. B 300 skips 101..299 = 199, \
+         2 + 199 = 201; A's late 3 is above A's first: 200",
+        "A1=d0 A4=d2 B100=d2 B90=l2 B90=u2 B300=d201 B95=e201 A3=l200",
+    ),
+    (
+        "B's first is 200; 50 is 150 >= 128 below it, expired: A's 2 skipped numbers (2, 3) stay 2",
+        "A1=d0 A4=d2 B200=d2 B50=e2 A2=l1",
+    ),
+    (
+        "late numbers at the first (seen, duplicate) and 1 above it (unseen, late): 5 first, 8 skips 6, 7 (2); \
+         5 seen; 6 above the first takes 1 (1); 4 below it takes none",
+        "A5=d0 A8=d2 A5=u2 A6=l1 A4=l1",
+    ),
 ];
 
 #[test]
@@ -332,10 +355,10 @@ fn script() -> impl Strategy<Value = Vec<(usize, u8, u64)>> {
     prop::collection::vec((0..3_usize, 0..10_u8, 0..400_u64), 0..200)
 }
 
-/// The ADR's rule with a set of delivered numbers per source instead of a bitmap; `missing` stops at 0.
+/// The ADR's rule with a set of delivered numbers per source instead of a bitmap, and each source's first number.
 #[derive(Default)]
 struct Model {
-    sources: BTreeMap<usize, (u64, BTreeSet<u64>)>,
+    sources: BTreeMap<usize, (u64, u64, BTreeSet<u64>)>,
     counts: Counts,
 }
 impl Model {
@@ -346,7 +369,7 @@ impl Model {
             c.invalid += 1;
         } else if kind == 6 {
             c.delivered += 1;
-        } else if let Some((high, set)) = self.sources.get_mut(&source) {
+        } else if let Some((high, first, set)) = self.sources.get_mut(&source) {
             if n > *high {
                 c.missing += n - *high - 1;
                 if n - *high >= WINDOW {
@@ -359,12 +382,12 @@ impl Model {
             } else if set.insert(n) {
                 c.delivered += 1;
                 c.late += 1;
-                c.missing = c.missing.saturating_sub(1);
+                c.missing -= u64::from(n > *first);
             } else {
                 c.duplicate += 1;
             }
         } else {
-            self.sources.insert(source, (n, BTreeSet::from([n])));
+            self.sources.insert(source, (n, n, BTreeSet::from([n])));
             c.delivered += 1;
         }
     }
