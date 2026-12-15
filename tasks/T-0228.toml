@@ -1,7 +1,7 @@
 title = "Reference tests for the CCSDS OEM reader and writer"
 agent = "test-author"
 owns = ["crates/apsis-io/tests/ccsds_oem.rs", "crates/apsis-io/tests/data/ccsds/oem_*"]
-max_lines = 395
+max_lines = 410
 goal = """
 Write the reference tests of `apsis_io::ccsds::{read_oem, write_oem}` before the model exists (ADR
 0041: read all of `docs/adr/0041-*.md`). The exact API is the stub
