@@ -2,7 +2,7 @@
 
 mod oem;
 mod omm;
-mod opm;
+pub(crate) mod opm;
 
 use apsis_core::estimate::{Covariance, CovarianceError};
 use apsis_core::frame::FrameId;
@@ -111,11 +111,11 @@ const CENTRES: [(&str, i32); 15] = [
 ];
 
 #[derive(Clone)]
-struct Line {
-    n: usize,
-    key: String,
-    value: String,
-    unit: Option<String>,
+pub(crate) struct Line {
+    pub(crate) n: usize,
+    pub(crate) key: String,
+    pub(crate) value: String,
+    pub(crate) unit: Option<String>,
 }
 fn lines(text: &str) -> Result<Vec<Line>, CcsdsError> {
     if text.trim_start().starts_with('<') {
@@ -168,7 +168,7 @@ impl Line {
             .ok_or_else(|| self.err())
     }
     /// The epoch as an ET epoch; a UTC label is read by `parse_utc`.
-    fn epoch(&self, scale: TimeScale) -> Result<Epoch, CcsdsError> {
+    pub(crate) fn epoch(&self, scale: TimeScale) -> Result<Epoch, CcsdsError> {
         let (y, mo, d, h, mi, s, ns) =
             label(&self.value).filter(|l| l.3 < 24).ok_or_else(|| self.err())?;
         if scale == TimeScale::UTC {
@@ -211,25 +211,25 @@ fn label(text: &str) -> Option<(i32, u8, u8, u8, u8, u8, u32)> {
     Some((i32::try_from(y).ok()?, mo?, day?, h?, mi?, s?, ns))
 }
 
-struct Meta {
-    scale: TimeScale,
-    frame: FrameId,
+pub(crate) struct Meta {
+    pub(crate) scale: TimeScale,
+    pub(crate) frame: FrameId,
     /// `REF_FRAME` as written.
     name: String,
     /// B transposed, GCRS from mean J2000, when the file says EME2000.
     bias: Option<Matrix3<f64>>,
 }
 impl Meta {
-    fn rotate(&self, v: Vector3<f64>) -> Vector3<f64> {
+    pub(crate) fn rotate(&self, v: Vector3<f64>) -> Vector3<f64> {
         self.bias.map_or(v, |b| b * v)
     }
     /// The covariance of `p` (SI) rotated like `rotate`.
-    fn covariance(&self, p: &Matrix6<f64>) -> Result<Covariance, CcsdsError> {
+    pub(crate) fn covariance(&self, p: &Matrix6<f64>) -> Result<Covariance, CovarianceError> {
         let cov = Covariance::new(p)?;
         Ok(self.bias.map_or(cov, |b| cov.propagate(&Matrix2::identity().kronecker(&b))))
     }
 }
-fn meta(l: &[Line]) -> Result<Meta, CcsdsError> {
+pub(crate) fn meta(l: &[Line]) -> Result<Meta, CcsdsError> {
     let system = need(l, "TIME_SYSTEM")?;
     let scale = SCALES.iter().find(|s| s.0 == system.value);
     let scale = scale.ok_or_else(|| CcsdsError::TimeSystem(system.value.clone()))?.1;

@@ -44,7 +44,7 @@ const KEYS: &str = "CREATION_DATE ORIGINATOR MESSAGE_ID OBJECT_NAME OBJECT_ID CE
     TIME_SYSTEM CCSDS_OPM_VERS EPOCH COV_REF_FRAME MAN_EPOCH_IGNITION MAN_DURATION MAN_DELTA_MASS \
     MAN_REF_FRAME SEMI_MAJOR_AXIS ECCENTRICITY INCLINATION RA_OF_ASC_NODE ARG_OF_PERICENTER \
     TRUE_ANOMALY MEAN_ANOMALY GM MASS SOLAR_RAD_AREA SOLAR_RAD_COEFF DRAG_AREA DRAG_COEFF";
-fn lower() -> impl Iterator<Item = (usize, usize)> {
+pub(crate) fn lower() -> impl Iterator<Item = (usize, usize)> {
     (0..6).flat_map(|i| (0..=i).map(move |j| (i, j)))
 }
 fn covariance(l: &[Line], meta: &Meta) -> Result<Covariance, CcsdsError> {
@@ -53,7 +53,7 @@ fn covariance(l: &[Line], meta: &Meta) -> Result<Covariance, CcsdsError> {
         p[(i, j)] = need(l, key)?.number(COV_UNITS[i / 3 + j / 3], 6)?;
         p[(j, i)] = p[(i, j)];
     }
-    meta.covariance(&p)
+    Ok(meta.covariance(&p)?)
 }
 fn maneuver(m: &[Line], meta: &Meta) -> Result<OpmManeuver, CcsdsError> {
     let mass = need(m, "MAN_DELTA_MASS")?;

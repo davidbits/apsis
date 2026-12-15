@@ -10,4 +10,5 @@ pub mod ccsds;
 pub mod dataset;
 pub mod scenario;
 pub mod session;
+pub mod telemetry;
 pub mod trajectory;
