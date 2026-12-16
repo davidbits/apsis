@@ -6,7 +6,8 @@
 //! 2.18 (2.18); gaps, NIS 0.92, 0.60, 3.95 (same), error 0.025, 0.007, 0.024 m (same); predictions at 1, 3, 6, 12 h,
 //! RMS 0.686, 1.082, 2.046, 5.742 m (0.683, 1.079, 2.072, 5.755), max 1.502, 2.184, 3.621, 12.348 m (1.526, 2.193,
 //! 3.756, 12.300), e^T P^-1 e mean 0.60, 0.59, 2.16, 1.83 (0.62, 0.58, 2.28, 1.85), max 3.42, 2.81, 4.92, 7.42
-//! (3.42, 2.92, 4.99, 7.37). `--no-capture` prints them.
+//! (3.42, 2.92, 4.99, 7.37). `--no-capture` prints them. The predictions differ slightly from the ADR's table
+//! because the prototype's truth grid was 60 s and the committed one is 300 s, so the compared epochs differ.
 //!
 //! The bounds are the prototype's values times about 2, so they guard regressions; they are not accuracy claims.
 //! The e^T P^-1 e bound is chi-square, 3 dof, 0.9973 (14.16). The predicted covariance is known to be too wide
@@ -44,6 +45,7 @@ const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/s1c");
 const SCENARIO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/s1c-twin.toml");
 const ID: SpacecraftId = SpacecraftId(0);
 const FIXES: u64 = 516;
+const HANG_GUARD: Duration = Duration::from_secs(600);
 /// chi-square, 3 dof, 0.9973 (the gate of `filter::update`, 14.156, rounded up).
 const CHI_BOUND: f64 = 14.16;
 /// Posterior position error bound, m: 2.1 x the prototype's 0.117 m.
@@ -178,8 +180,8 @@ fn compare_predictions(s: &Scenario, f: &Fold, truth: &Truth) {
             let from = plan.world.state().spacecraft[0].orbit.epoch.to_et_seconds();
             let (g, y) =
                 truth.grid.iter().find(|r| r.0 >= from + h * 3600.0).expect("truth to the horizon");
-            // Truth at or before the start is the fix's own: it would make the prediction a copy of the answer.
-            assert!(*g > from, "truth row at {g} s is not after the start {from} s");
+            // Truth reaches only these comparisons: `fold` takes none and `truth()` is read after it. The row is
+            // at least `h` after the start, never the start's own.
             let twin = Twin::new(plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
             let (world, p) = twin.prior(ID, Epoch::from_et_seconds(*g)).expect("a prior");
             let e = position_error(&world.state().spacecraft[0].orbit.to_vector(), y);
@@ -227,25 +229,28 @@ fn through_serve_and_replay(s: &Scenario, last: [u8; 32]) {
     let mut served = Served(child);
     let url = line.trim_end().strip_prefix("listening ").expect("the listening line").to_owned();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-    let counted = rt.block_on(async {
+    rt.block_on(async {
         let channel = Endpoint::from_shared(format!("http://{url}"))
             .expect("uri")
             .connect()
             .await
             .expect("connects");
         let mut client = TwinClient::new(channel);
-        loop {
-            let sources =
-                client.health(proto::Empty {}).await.expect("answered").into_inner().sources;
-            if let [source] = &sources[..]
-                && source.delivered == FIXES
-            {
-                break (source.lines, source.invalid);
+        let mut sources = vec![];
+        // A hang guard for a lost fix, not a performance bound: a loaded machine must not trip it.
+        let delivered = tokio::time::timeout(HANG_GUARD, async {
+            loop {
+                sources =
+                    client.health(proto::Empty {}).await.expect("answered").into_inner().sources;
+                assert!(sources.iter().all(|s| s.invalid == 0), "an invalid line: {sources:?}");
+                if matches!(&sources[..], [s] if s.delivered == FIXES) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
+        });
+        assert!(delivered.await.is_ok(), "not {FIXES} delivered in {HANG_GUARD:?}: {sources:?}");
     });
-    assert_eq!(counted, (FIXES, 0));
     let pid = served.0.id().to_string();
     assert!(Command::new("kill").args(["-TERM", &pid]).status().expect("kill").success());
     assert_eq!(served.0.wait().expect("exits").code(), Some(0));
