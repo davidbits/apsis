@@ -753,13 +753,16 @@ extended-precision reference on the pinned DE440 kernel.
   the covariance checks pass easily; RESORB is a smoothed product from the same tracking as the
   truth; bounds are 2x the prototype's values. T-0262 (its T1, merged): the
   fixture `apps/apsis-cli/tests/data/s1c/` (275 kB, equal to the prototype's data) and
-  `scenarios/s1c-twin.toml`. T-0264 (its T2, the test; running).
+  `scenarios/s1c-twin.toml`. T-0264 (its T2, the test, merged).
 - T-0258 (merged): **`apsis serve`** (ADR 0046 T4): `apps/apsis-cli/src/serve.rs`, 8 tests through
   the binary. **ADR 0046 is complete.** Mutants: 15 tested, 10 caught, 5 unviable.
 - `xtask` (lead): a mutation run kills the tests still running at the first failure (nextest
   `--max-fail=1:immediate`). Before, caught mutants waited for slow tests and read as timeouts: 9 of
   16 on T-0258, none after the change. Earlier "timeout" counts may have been plain catches.
-- Open: T-0264 (the Phase 5 milestone test, running).
+- T-0264 (merged, VALID): **Phase 5 milestone test** `apps/apsis-cli/tests/twin_milestone.rs` on
+  Sentinel-1C: 516 fixes, none refused; posterior max 0.117 m, predictions max 1.50, 2.18, 3.62,
+  12.35 m at 1, 3, 6, 12 h; the served and replayed twin ends at the library fold's digest. Adds
+  125 s to the gate. No task is open.
 - T-0263 (merged): the refused-dial test of `apsis-net/tests/ingest.rs` had failed once in a gate
   (log lost, never reproduced; suspected: it freed a port and bound it again). It now holds the
   port with a bound, not listening socket. If it fails again, the cause is another.
@@ -1473,20 +1476,25 @@ Phase 4 is complete (2026-12-12).
 
 ### Phase 5 - Real-time digital twin
 
-- [ ] ADR: service boundary: modular monolith first; what justifies a separate worker or server.
-- [ ] CCSDS Orbit Data Messages: OPM, OMM, OEM read and write. Reference: CCSDS example messages.
-- [ ] SGP4 propagation with explicit TEME handling. Reference: Vallado SGP4 verification vectors.
-- [ ] Public catalogue ingestion from Space-Track or CelesTrak (GP/OMM); never treated as precise ephemerides.
-- [ ] Telemetry ingestion on `tokio`: timestamped, out-of-order, missing and stale data, provenance, connection
+- [x] ADR: service boundary: modular monolith first; what justifies a separate worker or server.
+- [x] CCSDS Orbit Data Messages: OPM, OMM, OEM read and write. Reference: CCSDS example messages.
+- [x] SGP4 propagation with explicit TEME handling. Reference: Vallado SGP4 verification vectors.
+- [x] Public catalogue ingestion from Space-Track or CelesTrak (GP/OMM); never treated as precise ephemerides.
+- [x] Telemetry ingestion on `tokio`: timestamped, out-of-order, missing and stale data, provenance, connection
       recovery, historical replay. The physics engine never depends on the network.
-- [ ] Measurement models and updates; extended and unscented Kalman filters. Reference: Orekit orbit
-      determination; filter consistency tests.
-- [ ] Orbit determination and state reconciliation into the current best estimate.
-- [ ] Continuous predictive execution from the live estimate.
-- [ ] Remote service API: Protobuf and gRPC (`prost`, `tonic`); `apsis serve`.
+- [x] Measurement models and updates; extended and unscented Kalman filters. Reference: Orekit orbit
+      determination; filter consistency tests. The extended filter only: ADR 0045 rejected the unscented.
+- [x] Orbit determination and state reconciliation into the current best estimate. Sequential only: batch
+      orbit determination has no ADR and is not built.
+- [x] Continuous predictive execution from the live estimate.
+- [x] Remote service API: Protobuf and gRPC (`prost`, `tonic`); `apsis serve`.
 
 **Milestone:** a digital twin stays synchronised with a real orbital object from available observations and
 continuously predicts its future state.
+
+Met (T-0264): the twin of Sentinel-1C, ADR 0048. Its limits: the fixes are a smoothed orbit product from the same
+tracking as the truth, the bounds are 2x the prototype's values, and the predicted covariance is about tenfold too
+wide. Phase 5 is complete (2026-12-16).
 
 ### Phase 6 - Vehicle dynamics and launch
 
