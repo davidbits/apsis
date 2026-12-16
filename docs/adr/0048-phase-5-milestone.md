@@ -76,3 +76,9 @@ sigma fit (a sweep); the gate cost of three folds (library, serve, replay), abou
 `apps/apsis-cli/tests/twin_milestone.rs` (220; milestone.rs is 81, session.rs 113): parses the lines with
 `telemetry::parse`, folds them, the four assertions. Existing code lacks nothing; `Twin::apply` hides the NIS, so (2)
 takes `prior` and `filter::update` at the three gap fixes only.
+
+## Amendment (T-0264): measured by the committed test
+The test reproduces the posterior and gap values exactly. Its prediction maxima are 1.50, 2.18, 3.62, 12.35 m (the
+table: 1.53, 2.19, 3.76, 12.30): the prototype's truth grid was 60 s, the fixture's is 300 s, so the epochs compared
+differ. Bounds unchanged. Cost: 125 s in the gate (three folds and 168 predictions), as one test, since each nextest
+test is a process and would fold again. That the truth reaches only the comparisons is by construction, not asserted.
