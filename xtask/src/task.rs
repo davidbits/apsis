@@ -167,8 +167,12 @@ pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
     // default 5 times the baseline, one mutant at a time.
     let mutants = ["cargo", "mutants", "--no-shuffle", "--jobs", "4", "--timeout-multiplier", "3"];
     let mutants = [&mutants[..], &["--in-diff", &diff, "--output", &output]].concat();
-    let ignored: &[&str] =
-        if all { &["--test-tool", "nextest", "--", "--run-ignored", "all"] } else { &[] };
+    // The first failure kills the tests still running: waiting for a slow one turned caught mutants into timeouts.
+    let ignored: &[&str] = if all {
+        &["--test-tool", "nextest", "--", "--run-ignored", "all", "--max-fail=1:immediate"]
+    } else {
+        &[]
+    };
     check::step(dir, "mutants", &[&["env"], &data[..], &mutants, ignored].concat())?;
     // The counts are the evidence a worker reports: `N mutants tested: ... caught, ... unviable`.
     let log = fs::read_to_string(out.join("mutants.log"))?;
