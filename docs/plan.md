@@ -753,15 +753,12 @@ extended-precision reference on the pinned DE440 kernel.
   the covariance checks pass easily; RESORB is a smoothed product from the same tracking as the
   truth; bounds are 2x the prototype's values. T-0262 (its T1, merged): the
   fixture `apps/apsis-cli/tests/data/s1c/` (275 kB, equal to the prototype's data) and
-  `scenarios/s1c-twin.toml`. T-0264 (its T2, the test; contract written, dispatch after T-0258).
-- **Paused (user, 2026-12-15).** To resume: (1) T-0258 (`apsis serve`) is in its review-fix round on
-  `task/T-0258`, worktree `.claude/worktrees/agent-af47ba61d6abfbc9c`: parse `--telemetry` once, and
-  assert a down TCP source through `Health`. Review it, then `cargo xtask merge T-0258`. (2) Dispatch
-  T-0264 (milestone test, contract on `main`). (3) Unproven `xtask` change, patch at
-  `/home/davidyoung/claude-scratch/apsis-mutants-failfast.patch` (nextest `--max-fail=1:immediate`):
-  on T-0258, 9 of 16 mutants timed out, 3 of them checked by hand as caught. Apply it on `main` after
-  that merge and run `cargo xtask mutants <commit before the merge>`; commit only if they are caught.
-  (4) Tick the Phase 5 roadmap items.
+  `scenarios/s1c-twin.toml`. T-0264 (its T2, the test; running).
+- T-0258 (merged): **`apsis serve`** (ADR 0046 T4): `apps/apsis-cli/src/serve.rs`, 8 tests through
+  the binary. **ADR 0046 is complete.** A mutation run had 9 of 16 time out: see the `xtask` patch.
+- Open: T-0264 (the Phase 5 milestone test, running). Unproven `xtask` change, patch at
+  `/home/davidyoung/claude-scratch/apsis-mutants-failfast.patch` (nextest `--max-fail=1:immediate`),
+  being run on T-0258's commits: `cargo xtask mutants 3d89ae2`; commit only if they are caught.
 - T-0263 (merged): the refused-dial test of `apsis-net/tests/ingest.rs` had failed once in a gate
   (log lost, never reproduced; suspected: it freed a port and bound it again). It now holds the
   port with a bound, not listening socket. If it fails again, the cause is another.
