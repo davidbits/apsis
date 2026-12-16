@@ -61,7 +61,7 @@ pub(crate) fn serve(
 }
 
 /// Starts everything and waits for the first stop; returns the twin's thread with why it stopped,
-/// after dropping the tasks, the server and every sender but the runtime's own.
+/// after dropping the tasks, the server and every sender.
 async fn run(
     scenario: Scenario,
     record: &Path,
@@ -72,6 +72,9 @@ async fn run(
 ) -> anyhow::Result<(JoinHandle<Result<(), SnapshotError>>, anyhow::Result<()>)> {
     let incoming =
         TcpIncoming::bind(listen).with_context(|| listen.to_string())?.with_nodelay(Some(true));
+    let (mut interrupt, mut terminate) =
+        (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
+    let listening = format!("listening {}", incoming.local_addr()?);
     let file = OpenOptions::new().write(true).create_new(true).open(record);
     let session = session::spawn(scenario, file.with_context(|| record.display().to_string())?);
     let (mut tasks, mut healths) = (JoinSet::new(), vec![]);
@@ -82,22 +85,23 @@ async fn run(
         let inputs = session.inputs.clone();
         tasks.spawn(async move { ingest(from, stale, inputs, tx).await.with_context(|| name) });
     }
-    let (mut interrupt, mut terminate) =
-        (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
-    writeln!(stdout, "listening {}", incoming.local_addr()?)?;
-    stdout.flush()?;
+    let announced = writeln!(stdout, "{listening}").and_then(|()| stdout.flush());
     let mut server = pin!(
         Server::builder()
             .add_service(service::server(&session, healths))
             .serve_with_incoming(incoming)
     );
-    let stopped = loop {
-        select! {
-            _ = interrupt.recv() => break Ok(()),
-            _ = terminate.recv() => break Ok(()),
-            () = session.inputs.closed() => break Ok(()),
-            served = &mut server => break served.context("serving"),
-            Some(done) = tasks.join_next() => if let Err(e) = done.map_err(anyhow::Error::from).and_then(|r| r) { break Err(e) },
+    let stopped = if let Err(e) = announced {
+        Err(e.into())
+    } else {
+        loop {
+            select! {
+                _ = interrupt.recv() => break Ok(()),
+                _ = terminate.recv() => break Ok(()),
+                () = session.inputs.closed() => break Ok(()),
+                served = &mut server => break served.context("serving"),
+                Some(done) = tasks.join_next() => if let Err(e) = done.map_err(anyhow::Error::from).and_then(|r| r) { break Err(e) },
+            }
         }
     };
     Ok((session.thread, stopped))

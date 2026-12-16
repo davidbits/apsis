@@ -192,6 +192,8 @@ fn malformed_options_are_usage_errors() {
         vec!["--telemetry", "ftp:x"],
         vec!["--telemetry", "tcp:nohost"],
         vec!["--telemetry", "tcp::80"],
+        vec!["--telemetry", "tcp:host:notaport"],
+        vec!["--telemetry", "tcp:host:99999"],
         vec!["--telemetry", "file:"],
         vec!["--stale-s", "0"],
         vec!["--listen", "nowhere"],
