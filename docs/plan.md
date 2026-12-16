@@ -755,10 +755,11 @@ extended-precision reference on the pinned DE440 kernel.
   fixture `apps/apsis-cli/tests/data/s1c/` (275 kB, equal to the prototype's data) and
   `scenarios/s1c-twin.toml`. T-0264 (its T2, the test; running).
 - T-0258 (merged): **`apsis serve`** (ADR 0046 T4): `apps/apsis-cli/src/serve.rs`, 8 tests through
-  the binary. **ADR 0046 is complete.** A mutation run had 9 of 16 time out: see the `xtask` patch.
-- Open: T-0264 (the Phase 5 milestone test, running). Unproven `xtask` change, patch at
-  `/home/davidyoung/claude-scratch/apsis-mutants-failfast.patch` (nextest `--max-fail=1:immediate`),
-  being run on T-0258's commits: `cargo xtask mutants 3d89ae2`; commit only if they are caught.
+  the binary. **ADR 0046 is complete.** Mutants: 15 tested, 10 caught, 5 unviable.
+- `xtask` (lead): a mutation run kills the tests still running at the first failure (nextest
+  `--max-fail=1:immediate`). Before, caught mutants waited for slow tests and read as timeouts: 9 of
+  16 on T-0258, none after the change. Earlier "timeout" counts may have been plain catches.
+- Open: T-0264 (the Phase 5 milestone test, running).
 - T-0263 (merged): the refused-dial test of `apsis-net/tests/ingest.rs` had failed once in a gate
   (log lost, never reproduced; suspected: it freed a port and bound it again). It now holds the
   port with a bound, not listening socket. If it fails again, the cause is another.
