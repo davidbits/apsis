@@ -1,7 +1,7 @@
 title = "Attitude state and mass properties"
 agent = "implementer"
 owns = ["crates/apsis-core/src/attitude.rs"]
-max_lines = 190
+max_lines = 250
 goal = """
 Fill `crates/apsis-core/src/attitude.rs` (declared, empty) with the plain data types of ADR 0049, its task T1.
 Read all of `docs/adr/0049-rigid-body-attitude.md`; its Rust block is the API: `Attitude`,
@@ -19,7 +19,9 @@ floating point needs a slack on the smallest eigenvalue: use 1e-12 of the trace,
 Eigenvalues by `nalgebra`'s `symmetric_eigenvalues`. Document every public item with its units and axes
 (`docs` skill). No `#[allow]`, no alias for `Result`.
 
-Unit tests in the file, one behaviour each, values worked by hand.
+Unit tests in the file, one behaviour each, values worked by hand. cargo-mutants never mutates a function named
+`new`, so its result says nothing about the checks: every comparison, cutoff and slack in `new` needs a test that
+fails without it, shown by perturbing it by hand.
 """
 accept = [
   "unit test: q = [0, 0, 0.7071067811865476, 0.7071067811865476] (x, y, z, w) maps body (1, 0, 0) to frame (0, 1, 0) within 1e-15",

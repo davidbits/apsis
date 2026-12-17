@@ -2,7 +2,7 @@ title = "Targeting: evaluation, parallel Jacobian and damped Newton"
 agent = "numerics-engineer"
 tests = "T-0275"
 owns = ["crates/apsis-sim/src/optimise.rs", "crates/apsis-sim/src/lib.rs", "crates/apsis-sim/src/campaign.rs"]
-max_lines = 290
+max_lines = 690
 goal = """
 Implement `apsis_sim::optimise` for targeting (ADR 0052, its task T2: read all of
 `docs/adr/0052-maneuver-optimisation.md`) with the API of the stub
@@ -22,7 +22,11 @@ shifts a maneuver and `Start` a burn, each to the nanosecond.
 
 Conventions to hold: same bits on any thread count (results by slot, algebra serial); a trial that fails or is
 not finite is rejected, a failure at the first guess or in a Jacobian is the error; `evaluations` counts every
-branch run and never passes `max_evaluations`; `DeltaV` and `Duration` are
+branch run and never passes `max_evaluations`; A control its event lacks is
+refused with `BranchError::NoSuchEvent` (ADR 0052): `DeltaV` and `Epoch` are a maneuver's, `Start` and `Duration`
+a burn's, `Pointing` either's. A variable at an edge of its box whose step points out of it leaves the step: its
+column is dropped and the least-norm step solved again, until none does, so that the others make up for it.
+`DeltaV` and `Duration` are
 absolute values, `Epoch`, `Start` and `Pointing` shifts from 0. A cancel flag already set returns `Ok` with
 `Cancelled`, x the guess and empty `values`. A value that is not finite at the first guess or in a Jacobian is
 `OptimiseError::NotFinite(condition)` (added to the ADR's enum by the lead); an element without `mu` is one.
