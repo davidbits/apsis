@@ -191,10 +191,9 @@ pub fn optimise(
     let edits = search.edits(&x)?;
     let events: Vec<_> =
         s.events().iter().enumerate().map(|(i, e)| *edits.get(&i).unwrap_or(e)).collect();
-    let miss = scaled(p, &values);
     Ok(Solution {
         status,
-        violated: (0..values.len()).filter(|&i| miss[i].abs() > 1.0).collect(),
+        violated: violated(p, &values),
         delta_v: delta_v(&events, &fork.plan.world),
         evaluations: search.evaluations,
         events,
@@ -264,6 +263,12 @@ fn scaled(p: &Problem, values: &[f64]) -> DVector<f64> {
     };
     let rows = p.conditions.iter().zip(values).map(|(c, v)| miss(c, *v) / c.tolerance);
     DVector::from_iterator(values.len(), rows)
+}
+
+/// The conditions whose miss is over their tolerance; one equal to it is met.
+fn violated(p: &Problem, values: &[f64]) -> Vec<usize> {
+    let miss = scaled(p, values);
+    (0..values.len()).filter(|&i| miss[i].abs() > 1.0).collect()
 }
 
 /// -J+ r, the least-norm step that best cancels `r`; singular values under 1e-12 of the largest are dropped.
@@ -393,7 +398,7 @@ impl<'a> Search<'a> {
         loop {
             let Some(jac) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
             let r = scaled(p, values);
-            if r.amax() <= 1.0 {
+            if violated(p, values).is_empty() {
                 return Ok(Status::Converged);
             }
             let held = |i: usize, k| {
@@ -423,7 +428,7 @@ impl<'a> Search<'a> {
             }
             let Some((y, v)) = taken else { return Ok(Status::Stalled) };
             (*x, *values) = (y, v);
-            if scaled(p, values).amax() <= 1.0 {
+            if violated(p, values).is_empty() {
                 return Ok(Status::Converged);
             }
         }
@@ -618,6 +623,16 @@ mod tests {
         for c in wrong {
             assert_eq!(solve(&[c]), Err(OptimiseError::Branch(BranchError::NoSuchEvent)), "{c:?}");
         }
+    }
+
+    // A miss of 0.5 against a tolerance of 0.5 is met, exactly in f64; 0.75 is not.
+    #[test]
+    fn a_miss_equal_to_its_tolerance_is_met() {
+        let mut p = problem(1.0, &[], &[(0, Bound::Equal(1.0)); 4], 1);
+        for c in &mut p.conditions {
+            c.tolerance = 0.5;
+        }
+        assert_eq!(violated(&p, &[1.5, 1.75, 0.5, 0.25]), [1, 3]);
     }
 
     // The guess is the plan as written, a 60 s burn; 2 runs are its value and its Jacobian, and no trial.
