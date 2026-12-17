@@ -544,8 +544,8 @@ extended-precision reference on the pinned DE440 kernel.
   - Tooling, to check on resuming: `cargo xtask mutants` made no mutant in `MassProperties::new`; the validator
     suspects cargo-mutants skips functions named `new`. If so, "no missed mutant" says nothing about any
     validating constructor in the workspace: confirm, then a `retro` item.
-  - T-0273 (subsystem tests): adding two Sunlight tests (another centre gives `None`; the Sun as centre gives
-    -r, 1 and no edges), contract amended in 43fbdfd. Then review the addition.
+  - T-0273 (subsystem tests): done, with the two Sunlight tests added (another centre gives `None`; the Sun as
+    centre gives -r, 1 and no edges). Only that addition is unreviewed.
   - T-0274 (subsystem models, 7d3a82f): stopped on its line limit, now 290. Next, after T-0273: rebase onto
     `task/T-0273`, revert the trim commit 7d3a82f, do the two centre cases, rerun mutants; then reviewer and
     validator. Its one missed mutant (`<` to `<=` in `Battery::rate` at 0) is equivalent.
