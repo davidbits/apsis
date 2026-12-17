@@ -35,6 +35,13 @@ fn array_power_is_efficiency_area_flux_over_distance_squared_times_cosine_and_li
         (x(1.0), x(AU), 0.25, 0.25),
         (x(1.0), x(AU), 0.0, 0.0),
         (-x(1.0), x(AU), 1.0, 0.0),
+        // n = (1, 2, 2) / 3, sun along (2, 3, 6) / 7: cos = (2 + 6 + 12) / 21.
+        (
+            Vector3::new(1.0, 2.0, 2.0) / 3.0,
+            Vector3::new(2.0, 3.0, 6.0) * AU / 7.0,
+            1.0,
+            20.0 / 21.0,
+        ),
     ] {
         let got = a.power(&normal, &sun, lit);
         assert_relative_eq!(got, ratio * face, max_relative = TIGHT, epsilon = 0.0);
@@ -44,15 +51,11 @@ fn array_power_is_efficiency_area_flux_over_distance_squared_times_cosine_and_li
 
 #[test]
 fn battery_rate_scales_charge_by_the_charge_efficiency_and_discharge_by_the_inverse_discharge() {
-    for (c, d) in [(0.9, 0.8), (1.0, 0.5)] {
-        let b = Battery { capacity: 1e6, charge: c, discharge: d };
-        assert_relative_eq!(b.rate(100.0), 100.0 * c, max_relative = TIGHT);
-        assert_relative_eq!(b.rate(-100.0), -100.0 / d, max_relative = TIGHT);
-        assert_eq!(b.rate(0.0), 0.0);
-        // 100 W stored at c, drawn at the power that empties it: the round trip returns c d.
-        let stored = b.rate(100.0);
-        assert_relative_eq!(b.rate(-stored * d), -stored, max_relative = TIGHT);
-        assert_relative_eq!(stored * d / 100.0, c * d, max_relative = TIGHT);
+    let b = Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 };
+    // Hand-worked: 100 W in stores 90 W; 100 W out costs 100 / 0.8 = 125 W; a net of -72 W draws 72 / 0.8 = 90 W,
+    // so 72 of the 100 W come back (0.9 * 0.8).
+    for (net, want) in [(100.0, 90.0), (-100.0, -125.0), (-72.0, -90.0), (0.0, 0.0)] {
+        assert_relative_eq!(b.rate(net), want, max_relative = TIGHT, epsilon = 0.0);
     }
 }
 
@@ -110,29 +113,51 @@ fn sunlight() -> Sunlight {
 
 #[test]
 #[ignore = "dataset: de440s, gm_de440, pck00011"]
-fn sun_and_lit_match_cspice_and_mpmath_and_the_edges_change_sign_where_lit_leaves_zero_and_one() {
+fn the_sun_from_the_spacecraft_matches_cspice_lt_s_less_the_position() {
     let light = sunlight();
-    let [umbra, penumbra] = light.edges() else { panic!("{} edges", light.edges().len()) };
     for r in rows() {
         // Read through `t`: the epoch is the segment's plus 1000 s.
         let (s, y) = setup(&r, 1000.0);
-        let (sun, lit) = light.at(&s, 1000.0, &y).expect("covered");
+        let sun = light.at(&s, 1000.0, &y).expect("covered").0;
         let want = Vector3::new(r[5], r[6], r[7]);
         // The apparent Sun is good to 1.7e-10 rad (reference script, ADR 0018); 1e-9 relative is six times that
         // and 1e5 below the 1e-4 rad of a geometric Sun.
         assert!((sun - want).norm() < 1e-9 * want.norm(), "at {}: {sun} against {want}", r[0]);
-        // 1e-9 rad of the Sun moves the fraction by at most 1.4e-7 (reference script): 3e-7 holds twice that
-        // for the 1.7e-10 rad above. Light and umbra are exact: the fraction is 0 or 1 there.
-        let tolerance = if (0.5..1.5).contains(&r[1]) { 3e-7 } else { 0.0 };
-        assert!(
-            (lit - r[8]).abs() <= tolerance,
-            "region {} at {}: {lit} against {}",
-            r[1],
-            r[0],
-            r[8]
-        );
-        assert_eq!(umbra.value(&s, 1000.0, &y) < 0.0, r[1] < 0.5, "umbra at {}", r[0]);
-        assert_eq!(penumbra.value(&s, 1000.0, &y) < 0.0, r[1] < 1.5, "penumbra at {}", r[0]);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn lit_is_one_in_light_zero_in_the_umbra_and_one_minus_the_disc_fraction_between() {
+    let light = sunlight();
+    for r in rows() {
+        let (s, y) = setup(&r, 0.0);
+        let lit = light.at(&s, 0.0, &y).expect("covered").1;
+        // 1e-9 rad of the Sun moves the fraction by at most 1.4e-7 (reference script), so the Sun's 1.7e-10 rad
+        // moves it by 1.4e-7 * 0.17 = 2.4e-8: 5e-8 is twice that. A geometric Sun (1e-4 rad) is 1e4 times
+        // outside. Light and umbra are exact: the fraction is 1 or 0 there.
+        let tolerance = if (0.5..1.5).contains(&r[1]) { 5e-8 } else { 0.0 };
+        assert!((lit - r[8]).abs() <= tolerance, "region {} at {}: {lit} vs {}", r[1], r[0], r[8]);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn the_umbra_edge_changes_sign_where_lit_leaves_zero() {
+    let light = sunlight();
+    for r in rows() {
+        let (s, y) = setup(&r, 0.0);
+        assert_eq!(light.edges()[0].value(&s, 0.0, &y) < 0.0, r[1] < 0.5, "at {}", r[0]);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn the_penumbra_edge_changes_sign_where_lit_leaves_one() {
+    let light = sunlight();
+    for r in rows() {
+        let (s, y) = setup(&r, 0.0);
+        assert_eq!(light.edges()[1].value(&s, 0.0, &y) < 0.0, r[1] < 1.5, "at {}", r[0]);
     }
 }
 
