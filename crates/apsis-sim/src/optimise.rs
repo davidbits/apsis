@@ -427,12 +427,115 @@ impl<'a> Search<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run::Plan;
+    use crate::world::{SpacecraftConfig, SpacecraftState};
     use approx::assert_relative_eq;
+    use apsis_core::force::{ForceModel, PointMass};
+    use apsis_core::maneuver::{Axes, Thrust};
+    use apsis_core::propagator::{Integrator, Method};
+    use apsis_core::{frame::FrameId, state::CartesianState};
+    use std::sync::LazyLock;
+
+    static FORCES: LazyLock<[Vec<Box<dyn ForceModel>>; 1]> =
+        LazyLock::new(|| [vec![Box::new(PointMass { mu: 3.986004418e14 }) as _]]);
+
+    /// A 7000 km circle at 0.5 rad of inclination, 10 kg dry and 50 kg of propellant, running `events`.
+    fn plan(events: Vec<Event>) -> Plan {
+        let (epoch, frame, v) = (Epoch::from_et_seconds(0.0), FrameId::EARTH_J2000, 7546.0);
+        let (position, velocity) =
+            ([7e6, 0.0, 0.0].into(), [0.0, v * 0.5_f64.cos(), v * 0.5_f64.sin()].into());
+        let orbit = CartesianState { epoch, frame, position, velocity };
+        let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
+        let integrator = Integrator { method, max_steps: 100_000 };
+        let c = SpacecraftConfig {
+            name: "s".into(),
+            dry_mass: 10.0,
+            drag: None,
+            radiation: None,
+            integrator,
+        };
+        let state = SpacecraftState { orbit, propellant_mass: 50.0, covariance: None };
+        let world = World::new(vec![c].into(), WorldState { spacecraft: vec![state] }).unwrap();
+        let end = epoch + Unit::Second * 2000;
+        Plan { world, end, output: end - epoch, schedule: Schedule::new(events) }
+    }
+
+    fn maneuver(t: f64, dv: [f64; 3]) -> Event {
+        let (epoch, delta_v, axes) = (Epoch::from_et_seconds(t), dv.into(), Axes::Inertial);
+        Event::Maneuver(SpacecraftId(0), ImpulsiveManeuver { epoch, delta_v, axes })
+    }
+
+    // The ADR 0052 prototype puts a forward step of 1e-3 m/s within 1.3e-7 of a central one of 1e-2 m/s.
+    #[test]
+    fn forward_jacobian_of_delta_v_matches_central_differences() {
+        let plan = plan(vec![maneuver(600.0, [10.0, 20.0, 5.0])]);
+        let s = plan.schedule.clone();
+        let mut run = Run::new(plan, &*FORCES, &[], &[]).unwrap();
+        run.next_sample().unwrap();
+        let (fork, cancel) = (run.fork().unwrap(), AtomicBool::new(false));
+        let state = |k| Condition {
+            spacecraft: SpacecraftId(0),
+            quantity: Quantity::State(k),
+            bound: Bound::Equal(0.0),
+            tolerance: 1.0,
+        };
+        let variables =
+            (0..3).map(|a| Variable { control: Control::DeltaV(0, a), min: -1e3, max: 1e3 });
+        let p = Problem {
+            epoch: Epoch::from_et_seconds(2000.0),
+            variables: variables.collect(),
+            conditions: (0..6).map(state).collect(),
+            delta_v: false,
+            max_evaluations: 100,
+        };
+        let threads = NonZeroUsize::MIN;
+        let mut search = Search {
+            p: &p,
+            mu: None,
+            s: &s,
+            fork: &fork,
+            threads,
+            cancel: &cancel,
+            evaluations: 0,
+        };
+        let x = [10.0, 20.0, 5.0];
+        let forward = search.jacobian(&x, &mut vec![]).unwrap().unwrap();
+        let xs: Vec<_> = (0..6)
+            .map(|k| {
+                let mut y = x.to_vec();
+                y[k / 2] += if k % 2 == 0 { 1e-2 } else { -1e-2 };
+                y
+            })
+            .collect();
+        let f: Vec<_> = search.batch(&xs).unwrap().into_iter().map(Result::unwrap).collect();
+        let central = DMatrix::from_fn(6, 3, |i, j| (f[2 * j][i] - f[2 * j + 1][i]) / 2e-2);
+        let eps = 1e-5 * central.amax();
+        assert_relative_eq!(forward, central, epsilon = eps, max_relative = 1e-5);
+    }
 
     // [1 2] dx = -5 at least norm: dx = -[1 2]^T 5 / (1 + 4).
     #[test]
     fn least_norm_step_of_a_1_by_2_system() {
         let dx = step(DMatrix::from_row_slice(1, 2, &[1.0, 2.0]), &DVector::from_element(1, 5.0));
         assert_relative_eq!(dx, DVector::from_column_slice(&[-1.0, -2.0]), max_relative = 1e-15);
+    }
+
+    // Tsiolkovsky, g0 isp ln(m0 / m1): 10 N at isp 100 s for 1000 s spends s = 1e4 / (100 g0) of 60 kg, then
+    // isp 200 s runs dry to the 10 kg dry mass; the stop at depletion truncates to the ns, 1e-12 kg.
+    #[test]
+    fn delta_v_adds_impulses_and_burns_in_time_order() {
+        let burn = |t, isp, seconds: i64| {
+            let thrust = Thrust { force: [10.0, 0.0, 0.0].into(), isp, axes: Axes::Inertial };
+            let (start, duration) = (Epoch::from_et_seconds(t), Unit::Second * seconds);
+            Event::Burn(SpacecraftId(0), FiniteBurn { start, duration, thrust })
+        };
+        let events = [
+            burn(6000.0, 200.0, 100_000),
+            maneuver(10.0, [3.0, 4.0, 0.0]),
+            burn(100.0, 100.0, 1000),
+        ];
+        let m: f64 = 60.0 - 1e4 / 980.665;
+        let want = 5.0 + 980.665 * (60.0 / m).ln() + 1961.33 * (m / 10.0).ln();
+        assert_relative_eq!(delta_v(&events, &plan(vec![]).world), want, max_relative = 1e-9);
     }
 }
