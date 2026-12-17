@@ -543,7 +543,11 @@ extended-precision reference on the pinned DE440 kernel.
     reviewer and validator for both (the two centre tests of T-0273 are unreviewed), and merge.
   - T-0275 + T-0276 (targeting): the solver refuses controls an event lacks and holds a variable at its box edge
     out of the step (068a1b1), final checks running. Then simplifier, reviewer, validator, and merge.
-  - T-0277 (ADR 0053, attitude control) and T-0278 (ADR 0054, constraints): architects drafting. Read, merge.
+  - T-0277 (ADR 0053, attitude control): architect drafting. Read, then merge.
+  - T-0278 (ADR 0054, constraints): DONE on its branch, unread by the lead. Read, then merge. To decide first:
+    it measures altitude from a sphere of the equatorial radius, up to 21.4 km off WGS 84 at a pole, while
+    `frame::geodetic` gives the true height where the Earth's orientation is loaded. Its tasks T5, T8 and T14
+    wait for ADR 0052 T2, ADR 0050 T5 and ADR 0052 T4.
   - Next new task once T-0270 is merged: `Segment::inertia` and `Segment::flight` in one change. Then the
     attitude, subsystem and launch tracks in the order below; ADR 0055 (milestone) last.
 - Tooling: cargo-mutants never mutates a function named `new` (confirmed with `--list`), so no earlier mutation
