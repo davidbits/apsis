@@ -447,17 +447,39 @@ mod tests {
         let orbit = CartesianState { epoch, frame, position, velocity };
         let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
         let integrator = Integrator { method, max_steps: 100_000 };
-        let c = SpacecraftConfig {
-            name: "s".into(),
-            dry_mass: 10.0,
-            drag: None,
-            radiation: None,
-            integrator,
-        };
+        let (drag, radiation) = (None, None);
+        let c = SpacecraftConfig { name: "s".into(), dry_mass: 10.0, drag, radiation, integrator };
         let state = SpacecraftState { orbit, propellant_mass: 50.0, covariance: None };
         let world = World::new(vec![c].into(), WorldState { spacecraft: vec![state] }).unwrap();
-        let end = epoch + Unit::Second * 2000;
+        let end = epoch + Unit::Second * 20_000;
         Plan { world, end, output: end - epoch, schedule: Schedule::new(events) }
+    }
+
+    /// The nominal schedule of `events` and a branch forked at the start.
+    fn fork(events: Vec<Event>) -> (Schedule, Branch<'static>) {
+        let plan = plan(events);
+        let s = plan.schedule.clone();
+        let mut run = Run::new(plan, &*FORCES, &[], &[]).unwrap();
+        run.next_sample().unwrap();
+        (s, run.fork().unwrap())
+    }
+
+    /// Conditions on the components `bounds` of the state, at `t` s, to 1e-3, over `controls`.
+    fn problem(t: f64, controls: &[Control], bounds: &[(usize, Bound)], most: u64) -> Problem {
+        let state = |&(k, bound)| Condition {
+            spacecraft: SpacecraftId(0),
+            quantity: Quantity::State(k),
+            bound,
+            tolerance: 1e-3,
+        };
+        let variable = |&control| Variable { control, min: -1e4, max: 1e4 };
+        Problem {
+            epoch: Epoch::from_et_seconds(t),
+            variables: controls.iter().map(variable).collect(),
+            conditions: bounds.iter().map(state).collect(),
+            delta_v: false,
+            max_evaluations: most,
+        }
     }
 
     fn maneuver(t: f64, dv: [f64; 3]) -> Event {
@@ -465,30 +487,23 @@ mod tests {
         Event::Maneuver(SpacecraftId(0), ImpulsiveManeuver { epoch, delta_v, axes })
     }
 
-    // The ADR 0052 prototype puts a forward step of 1e-3 m/s within 1.3e-7 of a central one of 1e-2 m/s.
+    fn burn(t: f64, isp: f64, seconds: i64) -> Event {
+        let thrust = Thrust { force: [10.0, 0.0, 0.0].into(), isp, axes: Axes::Inertial };
+        let (start, duration) = (Epoch::from_et_seconds(t), Unit::Second * seconds);
+        Event::Burn(SpacecraftId(0), FiniteBurn { start, duration, thrust })
+    }
+
+    // Three periods after the impulse. The ADR 0052 prototype puts a forward step of 1e-3 m/s within 1.3e-7 of a
+    // central one of 1e-2 m/s. A pointing column errs h / 2 = 5e-5 at a = 0, where unit(F^ + a u1)'' is -F^;
+    // a central step of 1e-3 errs 2e-7.
     #[test]
-    fn forward_jacobian_of_delta_v_matches_central_differences() {
-        let plan = plan(vec![maneuver(600.0, [10.0, 20.0, 5.0])]);
-        let s = plan.schedule.clone();
-        let mut run = Run::new(plan, &*FORCES, &[], &[]).unwrap();
-        run.next_sample().unwrap();
-        let (fork, cancel) = (run.fork().unwrap(), AtomicBool::new(false));
-        let state = |k| Condition {
-            spacecraft: SpacecraftId(0),
-            quantity: Quantity::State(k),
-            bound: Bound::Equal(0.0),
-            tolerance: 1.0,
-        };
-        let variables =
-            (0..3).map(|a| Variable { control: Control::DeltaV(0, a), min: -1e3, max: 1e3 });
-        let p = Problem {
-            epoch: Epoch::from_et_seconds(2000.0),
-            variables: variables.collect(),
-            conditions: (0..6).map(state).collect(),
-            delta_v: false,
-            max_evaluations: 100,
-        };
-        let threads = NonZeroUsize::MIN;
+    fn forward_jacobian_matches_central_differences() {
+        let (s, fork) = fork(vec![maneuver(600.0, [10.0, 20.0, 5.0])]);
+        let controls = [0, 1, 2].map(|a| Control::DeltaV(0, a));
+        let controls = [&controls[..], &[Control::Pointing(0, 0)]].concat();
+        let p =
+            problem(20_000.0, &controls, &[0, 1, 2, 3, 4, 5].map(|k| (k, Bound::Equal(0.0))), 100);
+        let (threads, cancel) = (NonZeroUsize::MIN, AtomicBool::new(false));
         let mut search = Search {
             p: &p,
             mu: None,
@@ -498,19 +513,21 @@ mod tests {
             cancel: &cancel,
             evaluations: 0,
         };
-        let x = [10.0, 20.0, 5.0];
+        let (x, h) = ([10.0, 20.0, 5.0, 0.0], [1e-2, 1e-2, 1e-2, 1e-3]);
         let forward = search.jacobian(&x, &mut vec![]).unwrap().unwrap();
-        let xs: Vec<_> = (0..6)
+        let xs: Vec<_> = (0..8)
             .map(|k| {
                 let mut y = x.to_vec();
-                y[k / 2] += if k % 2 == 0 { 1e-2 } else { -1e-2 };
+                y[k / 2] += if k % 2 == 0 { h[k / 2] } else { -h[k / 2] };
                 y
             })
             .collect();
         let f: Vec<_> = search.batch(&xs).unwrap().into_iter().map(Result::unwrap).collect();
-        let central = DMatrix::from_fn(6, 3, |i, j| (f[2 * j][i] - f[2 * j + 1][i]) / 2e-2);
-        let eps = 1e-5 * central.amax();
-        assert_relative_eq!(forward, central, epsilon = eps, max_relative = 1e-5);
+        let central = DMatrix::from_fn(6, 4, |i, j| (f[2 * j][i] - f[2 * j + 1][i]) / (2.0 * h[j]));
+        for (j, tol) in [1e-5, 1e-5, 1e-5, 1e-4].into_iter().enumerate() {
+            let (a, b) = (forward.column(j), central.column(j));
+            assert_relative_eq!(a, b, epsilon = tol * b.amax(), max_relative = tol);
+        }
     }
 
     // [1 2] dx = -5 at least norm: dx = -[1 2]^T 5 / (1 + 4).
@@ -520,15 +537,73 @@ mod tests {
         assert_relative_eq!(dx, DVector::from_column_slice(&[-1.0, -2.0]), max_relative = 1e-15);
     }
 
+    // diag(1e6, 1e-7): 1e-7 is under 1e-12 of 1e6, so its row is dropped, not inverted to a step of 1e7.
+    #[test]
+    fn a_singular_value_under_1e_12_of_the_largest_is_dropped() {
+        let j = DMatrix::from_diagonal(&DVector::from_column_slice(&[1e6, 1e-7]));
+        let dx = step(j, &DVector::from_column_slice(&[1e6, 1.0]));
+        assert_relative_eq!(dx, DVector::from_column_slice(&[-1.0, 0.0]), max_relative = 1e-15);
+    }
+
+    // Misses over a tolerance of 2: raan 0.1 against 2 pi - 0.1 misses by 0.2 (wrapped), 3 against -3 by
+    // 6 - 2 pi, a semi-major axis is not wrapped; an inequality misses only past its bound.
+    #[test]
+    fn misses_wrap_angles_and_vanish_inside_inequalities() {
+        let (a, raan) =
+            (Quantity::Element(Element::SemiMajorAxis), Quantity::Element(Element::Raan));
+        let cases = [
+            (raan, Bound::Equal(TAU - 0.1), 0.1, 0.2),
+            (raan, Bound::Equal(-3.0), 3.0, 6.0 - TAU),
+            (a, Bound::Equal(TAU - 0.1), 0.1, 0.2 - TAU),
+            (a, Bound::AtLeast(5.0), 3.0, -2.0),
+            (a, Bound::AtLeast(5.0), 7.0, 0.0),
+            (a, Bound::AtMost(5.0), 7.0, 2.0),
+            (a, Bound::AtMost(5.0), 3.0, 0.0),
+        ];
+        let condition = |&(quantity, bound, ..): &(Quantity, Bound, f64, f64)| Condition {
+            spacecraft: SpacecraftId(0),
+            quantity,
+            bound,
+            tolerance: 2.0,
+        };
+        let p = Problem {
+            conditions: cases.iter().map(condition).collect(),
+            ..problem(1.0, &[], &[], 1)
+        };
+        let miss = scaled(&p, &cases.map(|c| c.2));
+        let want = DVector::from_iterator(cases.len(), cases.iter().map(|c| c.3 / 2.0));
+        assert_relative_eq!(miss, want, epsilon = 1e-15);
+    }
+
+    // v_x just after an impulse at the epoch is linear in the impulse: one step meets it, 3 runs, as long as
+    // the inequality that holds is left free (kept, least squares would halve the step).
+    #[test]
+    fn a_linear_condition_is_met_in_one_step_beside_an_inequality_that_holds() {
+        let (s, fork) = fork(vec![maneuver(600.0, [0.0; 3])]);
+        let bounds = [(3, Bound::Equal(0.0)), (3, Bound::AtLeast(-1e9))];
+        let p = problem(600.0, &[Control::DeltaV(0, 0)], &bounds, 3);
+        let sol =
+            optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false)).unwrap();
+        assert_eq!((sol.status, sol.evaluations), (Status::Converged, 3));
+    }
+
+    // The guess is the plan as written, a 60 s burn; 2 runs are its value and its Jacobian, and no trial.
+    #[test]
+    fn a_budget_of_n_plus_1_runs_the_guess_and_its_jacobian_only() {
+        let (s, fork) = fork(vec![burn(600.0, 100.0, 60)]);
+        let p = problem(700.0, &[Control::Duration(0)], &[(3, Bound::Equal(0.0))], 2);
+        let sol =
+            optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            (sol.status, sol.evaluations, sol.x, sol.values.len()),
+            (Status::Budget, 2, vec![60.0], 1)
+        );
+    }
+
     // Tsiolkovsky, g0 isp ln(m0 / m1): 10 N at isp 100 s for 1000 s spends s = 1e4 / (100 g0) of 60 kg, then
     // isp 200 s runs dry to the 10 kg dry mass; the stop at depletion truncates to the ns, 1e-12 kg.
     #[test]
     fn delta_v_adds_impulses_and_burns_in_time_order() {
-        let burn = |t, isp, seconds: i64| {
-            let thrust = Thrust { force: [10.0, 0.0, 0.0].into(), isp, axes: Axes::Inertial };
-            let (start, duration) = (Epoch::from_et_seconds(t), Unit::Second * seconds);
-            Event::Burn(SpacecraftId(0), FiniteBurn { start, duration, thrust })
-        };
         let events = [
             burn(6000.0, 200.0, 100_000),
             maneuver(10.0, [3.0, 4.0, 0.0]),
