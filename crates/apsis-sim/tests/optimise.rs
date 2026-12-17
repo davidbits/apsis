@@ -73,12 +73,21 @@ fn forces(n: usize) -> &'static [Vec<Box<dyn ForceModel>>] {
 
 /// Forked at sample 0 (the start); `cancel` is the flag's value beforehand.
 fn solve(c: &Case, threads: usize, cancel: bool) -> Result<Solution, OptimiseError> {
+    solve_mu(c, Some(MU), threads, cancel)
+}
+
+fn solve_mu(
+    c: &Case,
+    mu: Option<f64>,
+    threads: usize,
+    cancel: bool,
+) -> Result<Solution, OptimiseError> {
     let (s, n) = (c.0.schedule.clone(), c.0.world.state().spacecraft.len());
     let mut run = Run::new(c.0.clone(), forces(n), &[], &[]).expect("valid plan");
     run.next_sample().expect("propagates");
     let (fork, threads) =
         (run.fork().expect("after a sample"), NonZeroUsize::new(threads).expect("one"));
-    optimise(&c.1, Some(MU), &s, &fork, threads, &AtomicBool::new(cancel))
+    optimise(&c.1, mu, &s, &fork, threads, &AtomicBool::new(cancel))
 }
 
 fn go(c: &Case) -> Solution {
@@ -175,10 +184,17 @@ fn hohmann_burns_match_vallado_algorithm_36() {
 }
 
 #[test]
-#[rustfmt::skip]
 fn bi_elliptic_burns_match_vallado_algorithm_37() {
-    let (dv, times) = (["bielliptic_dv1", "bielliptic_dv2", "bielliptic_dv3"].map(d), ["bielliptic_et1", "bielliptic_et2", "bielliptic_et3"].map(d));
-    let vars = [(0, 1, dv[0] + 10.0, dv[0]), (1, 1, dv[1] - 10.0, dv[1]), (2, 1, dv[2] + 10.0, dv[2]), (2, 0, 5.0, 0.0)];
+    let (dv, times) = (
+        ["bielliptic_dv1", "bielliptic_dv2", "bielliptic_dv3"].map(d),
+        ["bielliptic_et1", "bielliptic_et2", "bielliptic_et3"].map(d),
+    );
+    let vars = [
+        (0, 1, dv[0] + 10.0, dv[0]),
+        (1, 1, dv[1] - 10.0, dv[1]),
+        (2, 1, dv[2] + 10.0, dv[2]),
+        (2, 0, 5.0, 0.0),
+    ];
     transfer("bielliptic", &times, &vars, 1e-2);
 }
 
@@ -201,22 +217,58 @@ fn rendezvous_impulses_from_zero_match_lambert() {
 // (Hill coupling over the longest coast, mass loss), which a plain run of
 // the cases puts under 1 %. s0: 100 m/s along x at 600 s read at 610 s: 10 m per m/s
 // of delta-v and 100 m per s of epoch; a 60 s burn at 600 s read at 720 s: a d = 10 m/s per s of start,
-// a (coast) = 10 per s of duration, a d (coast + d / 2) = 900 m per rad of a turn toward z (the u1 of x, ADR 0039).
+// a (coast) = 10 per s of duration, a d (coast + d / 2) / (1 + a^2)^1.5 = 886.7 m per rad of a turn toward z (the u1 of x, ADR 0039)
+// at a = 0.1, where unit(F + a u1) and a rotation by a differ by a^3/3 = 3e-4 rad, 25 times the bound 1.2e-5.
 #[test]
-#[rustfmt::skip]
 fn each_control_is_recovered_from_a_displaced_guess() {
     let (dv, shift) = (|x| impulse(600.0, [x, 0.0, 0.0], I), |t| impulse(t, [100.0, 0.0, 0.0], I));
     let b = |t, s, z| burn(t, s, 10.0, [1.0, 0.0, z]);
     let cases = [
         (Control::DeltaV(0, 0), (0.0, 200.0), dv(100.0), dv(90.0), 100.0, 0, 610.0, 10.0, 1e-3),
         (Control::Epoch(0), (-5.0, 5.0), shift(600.5), shift(600.0), 0.5, 0, 610.0, 100.0, 1e-3),
-        (Control::Start(0), (-5.0, 5.0), b(601.0, 60.0, 0.0), b(600.0, 60.0, 0.0), 1.0, 0, 720.0, 10.0, 1e-3),
-        (Control::Duration(0), (10.0, 100.0), b(600.0, 60.0, 0.0), b(600.0, 50.0, 0.0), 60.0, 0, 720.0, 10.0, 1e-3),
-        (Control::Pointing(0, 0), (-0.1, 0.1), b(600.0, 60.0, 0.02), b(600.0, 60.0, 0.0), 0.02, 2, 720.0, 900.0, 1e-2),
+        (
+            Control::Start(0),
+            (-5.0, 5.0),
+            b(601.0, 60.0, 0.0),
+            b(600.0, 60.0, 0.0),
+            1.0,
+            0,
+            720.0,
+            10.0,
+            1e-3,
+        ),
+        (
+            Control::Duration(0),
+            (10.0, 100.0),
+            b(600.0, 60.0, 0.0),
+            b(600.0, 50.0, 0.0),
+            60.0,
+            0,
+            720.0,
+            10.0,
+            1e-3,
+        ),
+        (
+            Control::Pointing(0, 0),
+            (-0.3, 0.3),
+            b(600.0, 60.0, 0.1),
+            b(600.0, 60.0, 0.0),
+            0.1,
+            2,
+            720.0,
+            886.7,
+            1e-2,
+        ),
     ];
     for (control, (min, max), truth, guess, x, q, t, s0, tol) in cases {
         let target = reached(plan(&["rv_c0"], vec![truth], at(t)))[0][q];
-        let s = go(&case(&["rv_c0"], vec![guess], t, &[(control, min, max)], &[(0, Quantity::State(q), target, tol)]));
+        let s = go(&case(
+            &["rv_c0"],
+            vec![guess],
+            t,
+            &[(control, min, max)],
+            &[(0, Quantity::State(q), target, tol)],
+        ));
         assert_eq!(s.status, Status::Converged, "{control:?}");
         assert_abs_diff_eq!(s.x[0], x, epsilon = 1.05 * tol / s0);
     }
@@ -226,15 +278,19 @@ fn each_control_is_recovered_from_a_displaced_guess() {
 // (a moves 2 a^2 v dv / mu = 1e-5 m for 3e-9 m/s) times 10; the angles and e, with a = 8e6 m,
 // 1e-9. A tolerance of 1e9 leaves every row met at x0.
 #[test]
-#[rustfmt::skip]
 fn each_quantity_is_read_at_a_known_state() {
     let q = |e| Quantity::Element(e);
     let wanted = [
-        (Quantity::State(0), "q0_x", 1e-4), (Quantity::State(4), "q0_vy", 1e-7),
-        (Quantity::Relative(SC1, 1), "q_rel_y", 1e-4), (Quantity::Relative(SC1, 5), "q_rel_vz", 1e-7),
-        (Quantity::Range(SC1), "q_range", 1e-4), (q(Element::SemiMajorAxis), "q_a", 1e-3),
-        (q(Element::Eccentricity), "q_e", 1e-9), (q(Element::Inclination), "q_i", 1e-9),
-        (q(Element::Raan), "q_raan", 1e-9), (q(Element::ArgPeriapsis), "q_argp", 1e-9),
+        (Quantity::State(0), "q0_x", 1e-4),
+        (Quantity::State(4), "q0_vy", 1e-7),
+        (Quantity::Relative(SC1, 1), "q_rel_y", 1e-4),
+        (Quantity::Relative(SC1, 5), "q_rel_vz", 1e-7),
+        (Quantity::Range(SC1), "q_range", 1e-4),
+        (q(Element::SemiMajorAxis), "q_a", 1e-3),
+        (q(Element::Eccentricity), "q_e", 1e-9),
+        (q(Element::Inclination), "q_i", 1e-9),
+        (q(Element::Raan), "q_raan", 1e-9),
+        (q(Element::ArgPeriapsis), "q_argp", 1e-9),
         (q(Element::TrueAnomaly), "q_nu", 1e-9),
     ];
     let conds: Vec<_> = wanted.iter().map(|&(q, key, _)| (0, q, d(key), 1e9)).collect();
@@ -281,11 +337,17 @@ fn more_variables_than_conditions_take_the_minimum_norm_step() {
 // starts 260 s after A. The first Newton step, to about 287 s, overlaps B and fails; its half converges.
 // v_x at 380 s moves F / m = 122.6 / (60 - 0.125 x 240) = 4.1 m/s per s of A, so the value errs 1.05 tol / 4.1.
 #[test]
-#[rustfmt::skip]
 fn a_trial_whose_run_fails_is_rejected_and_the_search_goes_on() {
-    let events = |s| vec![burn(100.0, s, 122.6, [1.0, 0.0, 0.0]), burn(360.0, 10.0, 10.0, [1.0, 0.0, 0.0])];
+    let events =
+        |s| vec![burn(100.0, s, 122.6, [1.0, 0.0, 0.0]), burn(360.0, 10.0, 10.0, [1.0, 0.0, 0.0])];
     let target = reached(plan(&["rv_c0"], events(240.0), at(380.0)))[0][3];
-    let s = go(&case(&["rv_c0"], events(40.0), 380.0, &[(Control::Duration(0), 1.0, 380.0)], &[(0, Quantity::State(3), target, 1e-3)]));
+    let s = go(&case(
+        &["rv_c0"],
+        events(40.0),
+        380.0,
+        &[(Control::Duration(0), 1.0, 380.0)],
+        &[(0, Quantity::State(3), target, 1e-3)],
+    ));
     assert_eq!(s.status, Status::Converged);
     assert_abs_diff_eq!(s.x[0], 240.0, epsilon = 1.05e-3 / 4.1);
 }
@@ -324,4 +386,13 @@ fn the_solved_events_run_from_the_start_meet_the_conditions() {
         let miss = (end[0] - end[1])[k];
         assert!(miss.abs() <= condition.tolerance, "component {k} misses by {miss}");
     }
+}
+
+#[test]
+fn an_element_condition_without_mu_is_not_finite_at_the_first_guess() {
+    let state = (0, Quantity::State(0), 0.0, 1.0);
+    let element = (0, Quantity::Element(Element::SemiMajorAxis), 7e6, 1.0);
+    let free = [(Control::DeltaV(0, 0), -1.0, 1.0)];
+    let c = case(&["rv_c0"], vec![impulse(600.0, [0.0; 3], I)], 1200.0, &free, &[state, element]);
+    assert_eq!(solve_mu(&c, None, 1, false), Err(OptimiseError::NotFinite(1)));
 }
