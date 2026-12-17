@@ -404,7 +404,23 @@ impl<'a> Search<'a> {
             let held = |i: usize, k| {
                 if r[i].abs() > 0.0 { jac[(i, k)] / p.conditions[i].tolerance } else { 0.0 }
             };
-            let dx = step(DMatrix::from_fn(r.len(), x.len(), held), &r);
+            let mut j = DMatrix::from_fn(r.len(), x.len(), held);
+            // A variable at an edge whose step leaves the box is held there; the others make up for it.
+            let dx = loop {
+                let dx = step(j.clone(), &r);
+                let out = |&k: &usize| {
+                    let v = &p.variables[k];
+                    j.column(k).amax() > 0.0
+                        && (x[k] <= v.min && dx[k] < 0.0 || x[k] >= v.max && dx[k] > 0.0)
+                };
+                let held: Vec<_> = (0..x.len()).filter(out).collect();
+                if held.is_empty() {
+                    break dx;
+                }
+                for k in held {
+                    j.column_mut(k).fill(0.0);
+                }
+            };
             let mut taken = None;
             for a in (0..11).map(|k| 0.5_f64.powi(k)) {
                 let y: Vec<_> = p
@@ -622,6 +638,23 @@ mod tests {
         ];
         for c in wrong {
             assert_eq!(solve(&[c]), Err(OptimiseError::Branch(BranchError::NoSuchEvent)), "{c:?}");
+        }
+    }
+
+    // v_x just after two impulses at the epoch is v_x0 + a + b, v_x0 = -4550 m/s. To 0 or -9100 m/s, the
+    // least-norm step splits 4550 evenly; a stops at its upper or lower edge, and b must take the rest. Clamped
+    // instead of held, a keeps half of each step and the miss only halves: 22 steps of 4 runs to 1e-3, past
+    // the 20 allowed (Budget).
+    #[test]
+    fn a_variable_held_at_its_edge_leaves_the_step_to_the_others() {
+        let (s, fork) = fork(vec![maneuver(600.0, [0.0; 3]), maneuver(600.0, [0.0, 0.0, 1.0])]);
+        let both = [Control::DeltaV(0, 0), Control::DeltaV(1, 0)];
+        for (min, max, target, edge) in [(0.0, 100.0, 0.0, 100.0), (-100.0, 0.0, -9100.0, -100.0)] {
+            let mut p = problem(600.0, &both, &[(3, Bound::Equal(target))], 20);
+            (p.variables[0].min, p.variables[0].max) = (min, max);
+            let sol =
+                optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false)).unwrap();
+            assert_eq!((sol.status, sol.x[0]), (Status::Converged, edge));
         }
     }
 
