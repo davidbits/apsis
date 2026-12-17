@@ -559,7 +559,7 @@ extended-precision reference on the pinned DE440 kernel.
   `Segment::inertia` (0049 T3) and `Segment::flight` (0051 task 3) together, as both touch every `Segment`
   literal. `propagator.rs`, `world.rs`, `run.rs` and `scenario.rs` take one open task at a time: attitude,
   then subsystems, then launch.
-- Open: T-0269 (module declarations, first), T-0270 (attitude types), T-0271 + T-0272 (engine, tables, US76),
+- T-0269 (module declarations) merged. Open: T-0270 (attitude types), T-0271 + T-0272 (engine, tables, US76),
   T-0273 + T-0274 (subsystem models), T-0275 + T-0276 (targeting).
 - **Phase 5 started (user, 2026-12-12: "continue with plan").** Decisions first, four ADR tasks open,
   each owning only its ADR file: T-0208 (ADR 0040, service boundary: who owns the live `Run`, how
@@ -1385,6 +1385,13 @@ extended-precision reference on the pinned DE440 kernel.
 - Tests build at opt-level 2 (`[profile.dev]`, 6cc8479): unoptimised, the gate's test step took 548 s and a
   hung mutant 1646 s; optimised, 18 s after a 42 s build, all tests unchanged. When a run is slow, measure
   where the time goes before tuning its flags.
+- Size a test contract by its behaviours, about 15 lines each plus 40 for helpers, not by a round number: the
+  first four Phase 6 contracts (T-0270, T-0271, T-0273, T-0275) were all too tight. Workers then merged
+  behaviours into one test, skipped rustfmt, or dropped a test (T-0270). Ask in review what was trimmed to fit.
+- A tolerance of "the last printed digit" is checked against the reference's own equations before dispatch: the
+  US76 table misses its equations by up to 0.99 of a digit, and the chosen crate then missed the table by 1.004.
+- "Reuse function X" in a contract is checked at the first input the caller gives it: `campaign::turn` is NaN at
+  a zero angle, where every search of ADR 0052 starts.
 
 ## Roadmap
 
