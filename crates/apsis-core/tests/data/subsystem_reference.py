@@ -78,14 +78,15 @@ def main():
         rows.append((et, region, *r, *sun, mp.nstr(f, 30)))
     print(f"LT+S against s(t - tau): {worst_lt:.2e} rad; lit changes {worst_df:.2e} for 1e-9 rad of separation")
     with open(os.path.join(HERE, "subsystem_sunlight.csv"), "w") as f:
-        f.write("# Spacecraft 6878 km from the Earth (J2000, m) at ET et_s, the apparent Sun from it (m) and the lit fraction of "
+        f.write("# Spacecraft 6878 km from the Earth (J2000, m) at ET et_s, region 0 umbra 1 penumbra 2 light, the apparent Sun from it (m) and the lit fraction of "
                 "the Sun's disc, exact doubles; CSPICE spkezr LT+S direction, NONE length; fraction by mpmath 30 digits\n"
                 f"# tools: spiceypy {sp.__version__} (CSPICE {sp.tkvrsn('TOOLKIT')}), mpmath {mp.__version__}, numpy {np.__version__}; "
                 "command: python subsystem_reference.py; retrieved 2026-12-17\n"
                 f"# de440s.bsp sha256 {sha(SPK)}\n# pck00011.tpc sha256 {sha(PCK)}\n# naif0012.tls sha256 {sha(LSK)}\n"
                 "et_s,region,rx,ry,rz,sx,sy,sz,lit\n")
         for et, region, *rest in rows:
-            f.write(f"{et!r},{region}," + ",".join(repr(float(x)) if not isinstance(x, str) else x for x in rest) + "\n")
+            code = ["umbra", "penumbra", "light"].index(region)
+            f.write(f"{et!r},{code}," + ",".join(repr(float(x)) for x in rest) + "\n")
 
 
 if __name__ == "__main__":
