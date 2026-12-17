@@ -64,7 +64,7 @@ pub enum CampaignError {
 }
 
 /// `f` of the event's vector: a maneuver's delta-v or a burn's thrust force.
-fn with_vector(e: Event, f: impl FnOnce(Vector3<f64>) -> Vector3<f64>) -> Event {
+pub(crate) fn with_vector(e: Event, f: impl FnOnce(Vector3<f64>) -> Vector3<f64>) -> Event {
     match e {
         Event::Maneuver(id, m) => {
             Event::Maneuver(id, ImpulsiveManeuver { delta_v: f(m.delta_v), ..m })
@@ -76,24 +76,29 @@ fn with_vector(e: Event, f: impl FnOnce(Vector3<f64>) -> Vector3<f64>) -> Event 
     }
 }
 
-/// `d` turned by hypot(a, b) toward a u1 + b u2 (ADR 0039), keeping its length.
-fn turn(d: Vector3<f64>, a: f64, b: f64) -> Vector3<f64> {
+/// u1 = unit(d x e), e the axis least along `d` (first on ties), and u2 = unit(d x u1) (ADR 0039).
+pub(crate) fn tangents(d: Vector3<f64>) -> (Vector3<f64>, Vector3<f64>) {
     let e = (0..3).min_by(|&i, &j| d[i].abs().total_cmp(&d[j].abs())).unwrap_or(0);
     let u1 = d.cross(&Vector3::ith(e, 1.0)).normalize();
-    let u2 = d.cross(&u1).normalize();
+    (u1, d.cross(&u1).normalize())
+}
+
+/// `d` turned by hypot(a, b) toward a u1 + b u2 (ADR 0039), keeping its length.
+fn turn(d: Vector3<f64>, a: f64, b: f64) -> Vector3<f64> {
+    let (u1, u2) = tangents(d);
     let t = a.hypot(b);
     d.norm() * (libm::cos(t) * d.normalize() + libm::sin(t) * (a * u1 + b * u2).normalize())
 }
 
 /// The burn `e` starting `shift` s later, to the nanosecond; a maneuver has no start.
-fn shifted(e: Event, shift: f64) -> Result<Event, BranchError> {
+pub(crate) fn shifted(e: Event, shift: f64) -> Result<Event, BranchError> {
     let Event::Burn(id, u) = e else { return Err(BranchError::NoSuchEvent) };
     let start = u.start + (shift * 1e9).round() * Unit::Nanosecond;
     Ok(Event::Burn(id, FiniteBurn { start, ..u }))
 }
 
 /// Replaces event `i` (as already edited, else the nominal one) by `f` of it.
-fn stage(
+pub(crate) fn stage(
     events: &mut BTreeMap<usize, Event>,
     nominal: &Schedule,
     i: usize,
