@@ -15,7 +15,9 @@
 //! ```
 
 pub mod access;
+pub mod ascent;
 pub mod atmosphere;
+pub mod attitude;
 pub mod catalogue;
 pub mod elements;
 pub mod ephemeris;
@@ -33,4 +35,5 @@ pub mod radiation;
 pub mod sight;
 pub mod space_weather;
 pub mod state;
+pub mod subsystem;
 pub mod time;
