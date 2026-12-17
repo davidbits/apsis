@@ -531,6 +531,22 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+- **Paused by the user (2026-12-17).** No new task is dispatched until the user says so; workers already running
+  finish and report. Every branch is local, in `.claude/worktrees/`. Nothing of T-0270 to T-0276 is on `main`
+  but the contracts. To resume, by branch (check `git log` and `git status` of each worktree first):
+  - T-0270 (attitude types, d35c298): reviewer APPROVE; the numerics-validator was running. If VALID, merge.
+  - T-0273 (subsystem tests): adding two Sunlight tests (another centre gives `None`; the Sun as centre gives
+    -r, 1 and no edges), contract amended in 43fbdfd. Then review the addition.
+  - T-0274 (subsystem models, 7d3a82f): stopped on its line limit, now 290. Next, after T-0273: rebase onto
+    `task/T-0273`, revert the trim commit 7d3a82f, do the two centre cases, rerun mutants; then reviewer and
+    validator. Its one missed mutant (`<` to `<=` in `Battery::rate` at 0) is equivalent.
+  - T-0271 (engine, tables and US76 tests, 980c469): approved, merges with T-0272.
+  - T-0272 (their model, 2aa9eca): model committed, no report yet. In review, check that 2aa9eca edits no file
+    of T-0271.
+  - T-0275 (targeting tests, 96c4a3b): approved, merges with T-0276.
+  - T-0276 (targeting solver, f12982d): model committed, no report yet. Then simplifier, reviewer, validator.
+  - After these: the `Segment` fields task, then the attitude, subsystem and launch tracks in the order below;
+    the ADRs 0053 (attitude control) and 0054 (constraints) can start at any time, 0055 (milestone) last.
 - **Phase 6 started (user, 2026-12-17: "continue the plan (phase 6)").** Decisions first, four ADR tasks
   open, each owning only its ADR file: T-0265 (ADR 0049, rigid-body attitude), T-0266 (ADR 0050, subsystems,
   modes, commands, failures), T-0267 (ADR 0051, launch vehicles and ascent: translational, thrust direction
