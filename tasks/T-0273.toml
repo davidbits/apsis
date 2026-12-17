@@ -1,7 +1,7 @@
 title = "Reference tests for the array, battery, thermal node and sunlight"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/subsystem.rs", "crates/apsis-core/tests/data/subsystem_*"]
-max_lines = 150
+max_lines = 190
 goal = """
 Write the reference tests of `apsis_core::subsystem` before the model exists (ADR 0050, its task T1: read all
 of `docs/adr/0050-subsystems-modes-commands-failures.md`). The exact API is the stub
