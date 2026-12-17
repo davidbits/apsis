@@ -18,7 +18,7 @@ pub struct Attitude {
 /// Why a [`MassProperties`] tensor is not physical.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InertiaError {
-    /// A tensor has a non-finite entry or is not equal to its transpose bit for bit.
+    /// A tensor has a non-finite entry or is not equal to its transpose.
     #[error("tensor is not finite and symmetric")]
     NotSymmetric,
     /// The dry tensor is not positive definite, or the per-kg tensor is not positive semidefinite.
@@ -57,10 +57,7 @@ impl MassProperties {
     /// Checks both tensors, body axes: `dry` in kg m^2 (positive definite), `per_kg` in m^2 (positive semidefinite).
     pub fn new(dry: Matrix3<f64>, per_kg: Matrix3<f64>) -> Result<Self, InertiaError> {
         let tensors = [dry, per_kg];
-        let symmetric = |m: &Matrix3<f64>| {
-            m.iter().all(|x| x.is_finite())
-                && m.iter().zip(m.transpose().iter()).all(|(a, b)| a.to_bits() == b.to_bits())
-        };
+        let symmetric = |m: &Matrix3<f64>| m.iter().all(|x| x.is_finite()) && *m == m.transpose();
         if !tensors.iter().all(symmetric) {
             return Err(InertiaError::NotSymmetric);
         }
@@ -116,10 +113,17 @@ mod tests {
         asymmetric[(0, 1)] = 0.1;
         let mut nan = ok;
         nan[(2, 2)] = f64::NAN;
+        let mut inf = ok;
+        inf[(2, 2)] = f64::INFINITY;
+        let mut ulp = ok;
+        ulp[(0, 1)] = 0.5;
+        ulp[(1, 0)] = 0.5 + f64::EPSILON;
         let cases = [
             (asymmetric, ok, InertiaError::NotSymmetric),
             (ok, asymmetric, InertiaError::NotSymmetric),
             (nan, ok, InertiaError::NotSymmetric),
+            (ok, inf, InertiaError::NotSymmetric),
+            (ulp, ok, InertiaError::NotSymmetric),
             (diag(1.0, 1.0, 0.0), ok, InertiaError::NotPositiveDefinite),
             (ok, diag(1.0, 1.0, -1e-6), InertiaError::NotPositiveDefinite),
             (diag(1.0, 1.0, 2.001), ok, InertiaError::Triangle),
@@ -136,6 +140,10 @@ mod tests {
         assert!(MassProperties::new(diag(1.0, 1.0, 2.0), diag(1.0, 1.0, 2.0)).is_ok());
         assert!(MassProperties::new(diag(2.0, 3.0, 4.0), Matrix3::zeros()).is_ok());
         assert!(MassProperties::new(rotated, rotated).is_ok());
+        let mut signed_zero = diag(2.0, 3.0, 4.0);
+        signed_zero[(0, 1)] = 0.0;
+        signed_zero[(1, 0)] = -0.0;
+        assert!(MassProperties::new(signed_zero, signed_zero).is_ok());
     }
 
     #[test]
