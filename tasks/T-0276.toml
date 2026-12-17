@@ -14,14 +14,19 @@ report. The prototype the ADR measured is in
 In this task: the types, the evaluation of a plan as a branch, forward differences as n + 1 branches of one
 `predict`, and phase 1, the damped minimum-norm Newton (`nalgebra` SVD) with the box. `delta_v: true` runs
 phase 1 only for now and returns its feasible plan: the reduced-gradient phase is the next task in this file,
-so leave no placeholder for it. `events[..]` edits reuse `stage`, `with_vector`, `turn` and the u1, u2 of
-`campaign.rs`: raise them to `pub(crate)` and change no behaviour there (its tests pin the bits). `Epoch`
+so leave no placeholder for it. Edits of events reuse `stage` and `with_vector` of
+`campaign.rs`: raise them to `pub(crate)` and change no behaviour there (its tests pin the bits). `Pointing` is
+|F| unit(F^ + a u1 + b u2), the ADR's formula, not `turn`, which rotates by the angle and is NaN at a = b = 0;
+share only u1 and u2 with `turn`, by a helper split out of it if its bits stay the same. `Epoch`
 shifts a maneuver and `Start` a burn, each to the nanosecond.
 
 Conventions to hold: same bits on any thread count (results by slot, algebra serial); a trial that fails or is
 not finite is rejected, a failure at the first guess or in a Jacobian is the error; `evaluations` counts every
-branch run and never passes `max_evaluations`; elements without `mu` are the caller's error: say on
-`optimise` what happens. Private unit tests: the forward Jacobian against central differences, 1e-5 relative;
+branch run and never passes `max_evaluations`; `DeltaV` and `Duration` are
+absolute values, `Epoch`, `Start` and `Pointing` shifts from 0. A cancel flag already set returns `Ok` with
+`Cancelled`, x the guess and empty `values`. A value that is not finite at the first guess or in a Jacobian is
+`OptimiseError::NotFinite(condition)` (added to the ADR's enum by the lead); an element without `mu` is one.
+Private unit tests: the forward Jacobian against central differences, 1e-5 relative;
 the minimum-norm step on a hand-worked 1 x 2 system. Document every public item with units (`docs`
 skill). No `#[allow]`, no alias for `Result`.
 """

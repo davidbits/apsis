@@ -146,6 +146,9 @@ pub enum OptimiseError {
     /// A run failed.
     #[error(transparent)]
     Run(#[from] RunError),
+    /// The value of the condition of this index is not finite, as an element's is without `mu`.
+    #[error("condition {0}: the value is not finite")]
+    NotFinite(usize),
 }
 
 /// Solves `p` by changing the events of `s`, the nominal schedule of the run `fork` was forked from, with

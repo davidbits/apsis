@@ -30,7 +30,8 @@ pub enum Quantity { State(usize), Relative(SpacecraftId, usize), Element(Element
 pub enum Bound { Equal(f64), AtLeast(f64), AtMost(f64) }  pub enum Status { Converged, Stalled, Budget, Cancelled }
 pub struct Condition { pub spacecraft: SpacecraftId, pub quantity: Quantity, pub bound: Bound, pub tolerance: f64 }
 pub struct Problem { pub epoch: Epoch, pub variables: Vec<Variable>, pub conditions: Vec<Condition>,
-    pub delta_v: bool, pub max_evaluations: u64 }  pub enum OptimiseError { Branch(BranchError), Run(RunError) }
+    pub delta_v: bool, pub max_evaluations: u64 }
+pub enum OptimiseError { Branch(BranchError), Run(RunError), NotFinite(usize) } // the condition, no mu included
 pub struct Solution { pub status: Status, pub x: Vec<f64>, pub values: Vec<f64>, pub violated: Vec<usize>,
     pub delta_v: f64, pub evaluations: u64, pub events: Vec<Event> } // values per condition; the solved schedule
 pub fn optimise(p: &Problem, mu: Option<f64>, s: &Schedule, fork: &Branch<'_>, threads: NonZeroUsize,
