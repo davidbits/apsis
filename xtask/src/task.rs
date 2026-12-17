@@ -158,6 +158,7 @@ pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
     fs::create_dir_all(&out)?;
     let diff = out.join("branch.diff");
     let range = since.map_or_else(|| "main...HEAD".to_owned(), |rev| format!("{rev}..HEAD"));
+    let changes = git(dir, &["diff", "--function-context", &range, "--", "*.rs"])?;
     fs::write(&diff, git(dir, &["diff", &range])? + "\n")?;
     let (diff, output) = (diff.to_string_lossy(), out.to_string_lossy());
     // Data tests are ignored tests fed by the environment (ADR 0007); without them their mutants look missed.
@@ -177,7 +178,30 @@ pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
     // The counts are the evidence a worker reports: `N mutants tested: ... caught, ... unviable`.
     let log = fs::read_to_string(out.join("mutants.log"))?;
     println!("{}", log.lines().last().unwrap_or_default());
+    // A clean run once hid that no test needed a slack in a validating constructor (T-0270).
+    for file in constructors(&changes) {
+        println!(
+            "not mutated: `fn new` in {file}. cargo-mutants skips every function of that name: \
+             perturb each check in it by hand and report which test fails."
+        );
+    }
     Ok(())
+}
+
+/// The files of `diff`, taken with whole functions, that add or change a function named `new`, once each.
+fn constructors(diff: &str) -> Vec<&str> {
+    let (mut file, mut inside, mut found) = ("", false, vec![]);
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            (file, inside) = (path, false);
+        } else if line.contains("fn ") {
+            inside = line.contains("fn new(") || line.contains("fn new<");
+        }
+        if inside && line.starts_with('+') && !found.contains(&file) {
+            found.push(file);
+        }
+    }
+    found
 }
 
 /// Lands `id` on `main`, after the test task it is stacked on, if any.
@@ -243,4 +267,14 @@ fn worktree_of(root: &Path, branch: &str) -> Result<PathBuf> {
         .and_then(|entry| entry.lines().next()?.strip_prefix("worktree "))
         .map(PathBuf::from)
         .with_context(|| format!("no worktree has {branch} checked out"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn constructors_names_each_file_that_changes_a_new() {
+        let diff = "+++ b/a.rs\n impl A {\n pub fn new(\n+  x: f64,\n fn old() {\n\
+                    +++ b/b.rs\n fn new() {\n fn other() {\n+ 1\n+++ b/c.rs\n+fn new<T>() {\n+}";
+        assert_eq!(super::constructors(diff), ["a.rs", "c.rs"]);
+    }
 }
