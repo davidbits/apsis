@@ -550,8 +550,9 @@ extended-precision reference on the pinned DE440 kernel.
     `task/T-0273`, revert the trim commit 7d3a82f, do the two centre cases, rerun mutants; then reviewer and
     validator. Its one missed mutant (`<` to `<=` in `Battery::rate` at 0) is equivalent.
   - T-0271 (engine, tables and US76 tests, 980c469): approved, merges with T-0272.
-  - T-0272 (their model, 2aa9eca): model committed, no report yet. In review, check that 2aa9eca edits no file
-    of T-0271.
+  - T-0272 (their model, 2aa9eca): worker DONE, every T-0271 test passes, verify passed. Next: reviewer and
+    validator, then merge (lands T-0271 too). The mutant that survived (`+` to `-` in the index of
+    `Aero::coefficients`) got a new unit test but was not run again: rerun the mutants of `ascent.rs`.
   - T-0275 (targeting tests, 96c4a3b): approved, merges with T-0276.
   - T-0276 (targeting solver, f12982d): model committed, no report yet. Then simplifier, reviewer, validator.
   - After these: the `Segment` fields task, then the attitude, subsystem and launch tracks in the order below;
