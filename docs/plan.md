@@ -543,7 +543,11 @@ extended-precision reference on the pinned DE440 kernel.
     reviewer and validator for both (the two centre tests of T-0273 are unreviewed), and merge.
   - T-0275 + T-0276 (targeting): the solver refuses controls an event lacks and holds a variable at its box edge
     out of the step (068a1b1), final checks running. Then simplifier, reviewer, validator, and merge.
-  - T-0277 (ADR 0053, attitude control): architect drafting. Read, then merge.
+  - T-0277 (ADR 0053, attitude control): DONE on its branch, unread by the lead. Read, then merge. It amends ADR
+    0050 (`Failure::Wheel` and `Couple`, `Array::normal_body`, `Environment::controller`) and ADR 0039 (branch k
+    sets the sensor stream), so settle it before the subsystem types grow. Check when reading: thrusters fire
+    as pure couples from their own tank, so that tank's mass must not reach drag or radiation unnoticed; its
+    cost (0.1 s a day at 1 Hz) and its Basilisk bounds are estimates, not measured.
   - T-0278 (ADR 0054, constraints): DONE on its branch, unread by the lead. Read, then merge. To decide first:
     it measures altitude from a sphere of the equatorial radius, up to 21.4 km off WGS 84 at a pole, while
     `frame::geodetic` gives the true height where the Earth's orientation is loaded. Its tasks T5, T8 and T14
