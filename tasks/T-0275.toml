@@ -1,7 +1,7 @@
 title = "Reference tests for targeting"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/optimise.rs", "crates/apsis-sim/tests/data/optimise_*"]
-max_lines = 220
+max_lines = 340
 goal = """
 Write the reference tests of targeting in `apsis_sim::optimise` before it exists (ADR 0052, the targeting half
 of its task T1: read all of `docs/adr/0052-maneuver-optimisation.md`). The exact API is the stub
