@@ -81,12 +81,12 @@ impl MassProperties {
     }
 }
 
-/// Inertia tensor of a segment's start and its change per kg of propellant burned off.
+/// Inertia tensor of a segment's start and its change per kg of propellant aboard.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Inertia {
     /// Inertia tensor at segment start, body axes, kg m^2.
     pub start: Matrix3<f64>,
-    /// Inertia tensor per kg of propellant, body axes, m^2.
+    /// Change of the inertia tensor per kg of propellant aboard, body axes, m^2.
     pub per_kg: Matrix3<f64>,
 }
 
@@ -94,6 +94,7 @@ pub struct Inertia {
 mod tests {
     use super::*;
     use approx::assert_abs_diff_eq;
+    use serde::de::value::SeqDeserializer;
 
     fn diag(a: f64, b: f64, c: f64) -> Matrix3<f64> {
         Matrix3::from_diagonal(&Vector3::new(a, b, c))
@@ -165,15 +166,51 @@ mod tests {
         assert_eq!(inertia.per_kg, diag(0.5, 0.5, 1.0));
     }
 
-    // apsis-core has no serde format among its dev-dependencies: deserialisation is tested through `TryFrom`.
     #[test]
-    fn raw_mass_properties_are_checked_on_reading() {
-        let raw = |dry, per_kg| RawMassProperties { dry, per_kg };
-        let good = MassProperties::try_from(raw(diag(2.0, 3.0, 4.0), diag(0.5, 0.5, 1.0))).unwrap();
-        assert_eq!(good, MassProperties::new(diag(2.0, 3.0, 4.0), diag(0.5, 0.5, 1.0)).unwrap());
-        assert_eq!(
-            MassProperties::try_from(raw(diag(1.0, 1.0, 2.001), Matrix3::zeros())).unwrap_err(),
-            InertiaError::Triangle
-        );
+    fn deserialising_checks_the_tensors() {
+        let read = |dry: Matrix3<f64>, per_kg: Matrix3<f64>| {
+            let seq = [dry, per_kg].map(|m| m.as_slice().to_vec());
+            MassProperties::deserialize(SeqDeserializer::<_, serde::de::value::Error>::new(
+                seq.into_iter(),
+            ))
+        };
+        let (dry, per_kg) = (diag(2.0, 3.0, 4.0), diag(0.5, 0.5, 1.0));
+        assert_eq!(read(dry, per_kg).unwrap(), MassProperties::new(dry, per_kg).unwrap());
+        let error = read(diag(1.0, 1.0, 2.001), per_kg).unwrap_err();
+        assert_eq!(error.to_string(), InertiaError::Triangle.to_string());
+    }
+
+    /// The first generic rotation of `principal` whose exactly symmetrised eigenvalues satisfy `crosses`.
+    fn rotated_where(
+        principal: Matrix3<f64>,
+        crosses: impl Fn(&Matrix3<f64>, &Vector3<f64>) -> bool,
+    ) -> Matrix3<f64> {
+        (1..500)
+            .map(|i| {
+                let r = UnitQuaternion::from_euler_angles(
+                    0.1 * f64::from(i),
+                    0.37 * f64::from(i),
+                    0.71 * f64::from(i),
+                );
+                let m = r.to_rotation_matrix().into_inner()
+                    * principal
+                    * r.to_rotation_matrix().into_inner().transpose();
+                (m + m.transpose()) / 2.0
+            })
+            .find(|m| crosses(m, &m.symmetric_eigenvalues()))
+            .expect("some rotation rounds across the bound")
+    }
+
+    #[test]
+    fn rounding_across_the_bounds_is_within_the_slack() {
+        let lamina = rotated_where(diag(1.0, 3.0, 4.0), |m, e| e.max() > m.trace() / 2.0);
+        let rod = rotated_where(diag(0.0, 3.0, 3.0), |_, e| e.min() < 0.0);
+        assert!(MassProperties::new(lamina, Matrix3::zeros()).is_ok());
+        assert!(MassProperties::new(diag(2.0, 3.0, 4.0), rod).is_ok());
+    }
+
+    #[test]
+    fn dry_cutoff_is_zero() {
+        assert!(MassProperties::new(diag(1e-6, 1.0, 1.0), Matrix3::zeros()).is_ok());
     }
 }
