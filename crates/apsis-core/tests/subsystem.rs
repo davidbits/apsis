@@ -184,7 +184,7 @@ fn there_is_no_sun_in_a_frame_centred_off_the_shadowing_body() {
     let (light, row) = (sunlight(), rows().remove(0));
     let (s, y) = setup(&row, 0.0);
     for centre in [10, 301] {
-        let s = Segment { frame: FrameId { centre, orientation: 1 }, ..s.clone() };
+        let s = Segment { frame: FrameId { centre, orientation: 1 }, ..s };
         assert_eq!(light.at(&s, 0.0, &y), None, "centre {centre}");
     }
 }
