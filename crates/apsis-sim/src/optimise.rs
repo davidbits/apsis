@@ -1,10 +1,18 @@
 //! Maneuvers that meet conditions, at the least delta-v when asked (ADR 0052).
 
-use crate::branch::BranchError;
-use crate::run::RunError;
-use crate::schedule::Event;
-use crate::world::SpacecraftId;
-use hifitime::Epoch;
+use crate::branch::{Branch, BranchError, predict};
+use crate::campaign::{shifted, stage, tangents, with_vector};
+use crate::run::{Run, RunError};
+use crate::schedule::{Event, Schedule};
+use crate::world::{SpacecraftId, World, WorldState};
+use apsis_core::elements::to_keplerian;
+use apsis_core::maneuver::{FiniteBurn, G0, ImpulsiveManeuver};
+use hifitime::{Epoch, Unit};
+use nalgebra::{DMatrix, DVector, Vector3};
+use std::collections::BTreeMap;
+use std::f64::consts::{PI, TAU};
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// What a variable changes; the first index is the event's in the nominal `Schedule::events()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,4 +154,285 @@ pub enum OptimiseError {
     /// The value of the condition of this index is not finite, as an element's is without `mu`.
     #[error("condition {0}: the value is not finite")]
     NotFinite(usize),
+}
+
+/// Solves `p` by changing the events of `s`, the nominal schedule of the run `fork` was forked from, with
+/// up to `threads` branches at once; `mu`, m^3/s^2, is needed by [`Quantity::Element`]. `cancel` ends it early.
+pub fn optimise(
+    p: &Problem,
+    mu: Option<f64>,
+    s: &Schedule,
+    fork: &Branch<'_>,
+    threads: NonZeroUsize,
+    cancel: &AtomicBool,
+) -> Result<Solution, OptimiseError> {
+    let nominal = |i: usize| s.events().get(i).copied().ok_or(BranchError::NoSuchEvent);
+    let guess = |v: &Variable| match v.control {
+        Control::DeltaV(i, a) => {
+            vector(nominal(i)?).get(a).copied().ok_or(BranchError::NoSuchEvent)
+        }
+        Control::Duration(i) => match nominal(i)? {
+            Event::Burn(_, u) => Ok(u.duration.to_seconds()),
+            Event::Maneuver(..) => Err(BranchError::NoSuchEvent),
+        },
+        _ => Ok(0.0),
+    };
+    let mut x = p.variables.iter().map(guess).collect::<Result<Vec<_>, _>>()?;
+    let mut search = Search { p, mu, s, fork, threads, cancel, evaluations: 0 };
+    let mut values = vec![];
+    let status = search.newton(&mut x, &mut values)?;
+    let edits = search.edits(&x)?;
+    let events: Vec<_> =
+        s.events().iter().enumerate().map(|(i, e)| *edits.get(&i).unwrap_or(e)).collect();
+    let miss = scaled(p, &values);
+    Ok(Solution {
+        status,
+        violated: (0..values.len()).filter(|&i| miss[i].abs() > 1.0).collect(),
+        delta_v: delta_v(&events, &fork.plan.world),
+        evaluations: search.evaluations,
+        events,
+        x,
+        values,
+    })
+}
+
+/// A maneuver's delta-v, m/s, or a burn's force, N.
+fn vector(e: Event) -> Vector3<f64> {
+    match e {
+        Event::Maneuver(_, m) => m.delta_v,
+        Event::Burn(_, u) => u.thrust.force,
+    }
+}
+
+/// Total delta-v of `events`, m/s: |dv| of a maneuver, g0 isp ln(m0 / m1) of a burn (ADR 0016), with the
+/// propellant of `w`, the world at their start, spent burn by burn.
+fn delta_v(events: &[Event], w: &World) -> f64 {
+    let mut propellant: Vec<f64> = w.state().spacecraft.iter().map(|s| s.propellant_mass).collect();
+    let dv = |e: &Event| match e {
+        Event::Maneuver(_, m) => m.delta_v.norm(),
+        Event::Burn(id, u) => {
+            let i = id.0 as usize;
+            let m0 = w.config()[i].dry_mass + propellant[i];
+            let spent = u.thrust.mass_flow() * (u.stop(propellant[i]) - u.start).to_seconds();
+            propellant[i] -= spent;
+            G0 * u.thrust.isp * (m0 / (m0 - spent)).ln()
+        }
+    };
+    Schedule::new(events.to_vec()).events().iter().map(dv).sum()
+}
+
+/// What `c` reads of `w`; NaN for a spacecraft or component that does not exist, or an element without `mu`.
+fn value(c: &Condition, w: &WorldState, mu: Option<f64>) -> f64 {
+    let orbit = |id: SpacecraftId| w.spacecraft.get(id.0 as usize).map(|s| s.orbit);
+    let less = |id| orbit(c.spacecraft).zip(orbit(id)).map(|(a, b)| a.to_vector() - b.to_vector());
+    match c.quantity {
+        Quantity::State(k) => orbit(c.spacecraft).and_then(|o| o.to_vector().get(k).copied()),
+        Quantity::Relative(id, k) => less(id).and_then(|d| d.get(k).copied()),
+        Quantity::Range(id) => less(id).map(|d| d.fixed_rows::<3>(0).norm()),
+        Quantity::Element(e) => orbit(c.spacecraft).zip(mu).map(|(o, mu)| {
+            let k = to_keplerian(&o, mu);
+            match e {
+                Element::SemiMajorAxis => k.semi_major_axis,
+                Element::Eccentricity => k.eccentricity,
+                Element::Inclination => k.inclination,
+                Element::Raan => k.raan,
+                Element::ArgPeriapsis => k.arg_periapsis,
+                Element::TrueAnomaly => k.true_anomaly,
+            }
+        }),
+    }
+    .unwrap_or(f64::NAN)
+}
+
+/// The misses of `values` over their tolerances: 0 for an inequality that holds, an angle's in (-pi, pi].
+fn scaled(p: &Problem, values: &[f64]) -> DVector<f64> {
+    let angle = |q| {
+        matches!(q, Quantity::Element(Element::Raan | Element::ArgPeriapsis | Element::TrueAnomaly))
+    };
+    let miss = |c: &Condition, v: f64| match c.bound {
+        Bound::Equal(b) if angle(c.quantity) => PI - (PI - (v - b)).rem_euclid(TAU),
+        Bound::Equal(b) => v - b,
+        Bound::AtLeast(b) => (v - b).min(0.0),
+        Bound::AtMost(b) => (v - b).max(0.0),
+    };
+    let rows = p.conditions.iter().zip(values).map(|(c, v)| miss(c, *v) / c.tolerance);
+    DVector::from_iterator(values.len(), rows)
+}
+
+/// -J+ r, the least-norm step that best cancels `r`; singular values under 1e-12 of the largest are dropped.
+fn step(j: DMatrix<f64>, r: &DVector<f64>) -> DVector<f64> {
+    let svd = j.svd(true, true);
+    let eps = 1e-12 * svd.singular_values.max();
+    -svd.solve(r, eps).expect("U and V computed")
+}
+
+/// A run's errors as the search's; a value that is not finite is the error of its condition.
+fn checked(r: Result<Vec<f64>, RunError>) -> Result<Vec<f64>, OptimiseError> {
+    let v = r.map_err(|e| match e {
+        RunError::Branch(b) => OptimiseError::Branch(b),
+        e => OptimiseError::Run(e),
+    })?;
+    v.iter().position(|v| !v.is_finite()).map_or(Ok(v), |i| Err(OptimiseError::NotFinite(i)))
+}
+
+struct Search<'a> {
+    p: &'a Problem,
+    mu: Option<f64>,
+    s: &'a Schedule,
+    fork: &'a Branch<'a>,
+    threads: NonZeroUsize,
+    cancel: &'a AtomicBool,
+    evaluations: u64,
+}
+
+impl<'a> Search<'a> {
+    /// The events `x` changes, by index in the nominal schedule.
+    fn edits(&self, x: &[f64]) -> Result<BTreeMap<usize, Event>, BranchError> {
+        let (mut events, mut tilt) = (BTreeMap::new(), BTreeMap::new());
+        for (v, &x) in self.p.variables.iter().zip(x) {
+            let ns = (x * 1e9).round() * Unit::Nanosecond;
+            let set = |d: Vector3<f64>, a| Vector3::from_fn(|k, _| if k == a { x } else { d[k] });
+            match v.control {
+                Control::DeltaV(i, a) => {
+                    stage(&mut events, self.s, i, |e| Ok(with_vector(e, |d| set(d, a))))?;
+                }
+                Control::Epoch(i) | Control::Start(i) => {
+                    stage(&mut events, self.s, i, |e| match e {
+                        Event::Maneuver(id, m) => {
+                            Ok(Event::Maneuver(id, ImpulsiveManeuver { epoch: m.epoch + ns, ..m }))
+                        }
+                        burn @ Event::Burn(..) => shifted(burn, x),
+                    })?;
+                }
+                Control::Duration(i) => stage(&mut events, self.s, i, |e| match e {
+                    Event::Burn(id, u) => Ok(Event::Burn(id, FiniteBurn { duration: ns, ..u })),
+                    Event::Maneuver(..) => Err(BranchError::NoSuchEvent),
+                })?,
+                Control::Pointing(i, k) => {
+                    let e = self.s.events().get(i).ok_or(BranchError::NoSuchEvent)?;
+                    let (u1, u2) = tangents(vector(*e));
+                    *tilt.entry(i).or_insert_with(Vector3::zeros) +=
+                        x * if k == 0 { u1 } else { u2 };
+                }
+            }
+        }
+        for (i, t) in tilt {
+            let point = |f: Vector3<f64>| f.norm() * (f.normalize() + t).normalize();
+            stage(&mut events, self.s, i, |e| Ok(with_vector(e, point)))?;
+        }
+        Ok(events)
+    }
+
+    /// The fork with `x` applied, ending at the problem's epoch.
+    fn branch(&self, x: &[f64]) -> Result<Branch<'a>, BranchError> {
+        let mut b = self.fork.clone();
+        let late: Vec<_> =
+            b.plan.schedule.events().iter().filter(|e| e.epoch() > self.p.epoch).copied().collect();
+        for e in &late {
+            b.cancel(e)?;
+        }
+        b.set_end(self.p.epoch)?;
+        for (i, e) in self.edits(x)? {
+            b.cancel(&self.s.events()[i])?;
+            b.schedule(e)?;
+        }
+        Ok(b)
+    }
+
+    /// The values at each of `xs`, by slot; `None` if they would pass the budget or the search is cancelled.
+    fn batch(&mut self, xs: &[Vec<f64>]) -> Option<Vec<Result<Vec<f64>, RunError>>> {
+        let n = xs.len() as u64;
+        if self.cancel.load(Relaxed) || self.evaluations + n > self.p.max_evaluations {
+            return None;
+        }
+        self.evaluations += n;
+        let read = |_, run: Run<'a>| {
+            let w = run.finish()?;
+            Ok(self.p.conditions.iter().map(|c| value(c, w.state(), self.mu)).collect())
+        };
+        let out = predict(self.threads, xs.len(), self.cancel, |k| self.branch(&xs[k]), read);
+        (!self.cancel.load(Relaxed)).then_some(out)
+    }
+
+    fn stopped(&self) -> Status {
+        if self.cancel.load(Relaxed) { Status::Cancelled } else { Status::Budget }
+    }
+
+    /// The forward-difference Jacobian at `x`, with the `values` there, as n + 1 branches; h is 1e-3 m/s, 1e-4 or
+    /// 0.1 s (ADR 0052).
+    fn jacobian(
+        &mut self,
+        x: &[f64],
+        values: &mut Vec<f64>,
+    ) -> Result<Option<DMatrix<f64>>, OptimiseError> {
+        let h = |j: usize| match self.p.variables[j].control {
+            Control::DeltaV(..) => 1e-3,
+            Control::Pointing(..) => 1e-4,
+            _ => 0.1,
+        };
+        let xs: Vec<_> = (0..=x.len())
+            .map(|k| (0..x.len()).map(|j| x[j] + if j + 1 == k { h(j) } else { 0.0 }).collect())
+            .collect();
+        let Some(out) = self.batch(&xs) else { return Ok(None) };
+        let f = out.into_iter().map(checked).collect::<Result<Vec<_>, _>>()?;
+        let d = DMatrix::from_fn(f[0].len(), x.len(), |i, j| (f[j + 1][i] - f[0][i]) / h(j));
+        values.clone_from(&f[0]);
+        Ok(Some(d))
+    }
+
+    /// Phase 1 (ADR 0052): damped least-norm Newton steps on the misses over their tolerances, a violated
+    /// inequality held at its bound, each trial clamped to the box.
+    fn newton(&mut self, x: &mut Vec<f64>, values: &mut Vec<f64>) -> Result<Status, OptimiseError> {
+        let p = self.p;
+        loop {
+            let Some(jac) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
+            let r = scaled(p, values);
+            if r.amax() <= 1.0 {
+                return Ok(Status::Converged);
+            }
+            let held = |i: usize, k| {
+                if r[i].abs() > 0.0 { jac[(i, k)] / p.conditions[i].tolerance } else { 0.0 }
+            };
+            let dx = step(DMatrix::from_fn(r.len(), x.len(), held), &r);
+            let mut taken = None;
+            for a in (0..11).map(|k| 0.5_f64.powi(k)) {
+                let y: Vec<_> = p
+                    .variables
+                    .iter()
+                    .enumerate()
+                    .map(|(k, v)| (x[k] + a * dx[k]).max(v.min).min(v.max))
+                    .collect();
+                let Some(out) = self.batch(std::slice::from_ref(&y)) else {
+                    return Ok(self.stopped());
+                };
+                taken = out
+                    .into_iter()
+                    .next()
+                    .and_then(|r| checked(r).ok())
+                    .filter(|v| scaled(p, v).norm() < r.norm())
+                    .map(|v| (y, v));
+                if taken.is_some() {
+                    break;
+                }
+            }
+            let Some((y, v)) = taken else { return Ok(Status::Stalled) };
+            (*x, *values) = (y, v);
+            if scaled(p, values).amax() <= 1.0 {
+                return Ok(Status::Converged);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_relative_eq;
+
+    // [1 2] dx = -5 at least norm: dx = -[1 2]^T 5 / (1 + 4).
+    #[test]
+    fn least_norm_step_of_a_1_by_2_system() {
+        let dx = step(DMatrix::from_row_slice(1, 2, &[1.0, 2.0]), &DVector::from_element(1, 5.0));
+        assert_relative_eq!(dx, DVector::from_column_slice(&[-1.0, -2.0]), max_relative = 1e-15);
+    }
 }
