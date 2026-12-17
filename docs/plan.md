@@ -700,7 +700,8 @@ extended-precision reference on the pinned DE440 kernel.
   before a table key took the next offset: `parse_utc`, `format_utc`, `utc_day` were 1 s off
   there. `time.rs` now looks the offset up in hifitime's table against the exact `Duration`
   (`leap_offset`, to remove when upstream is fixed; **not reported upstream: the user's call**,
-  reproduction in the session scratchpad `repro/`). Validator VALID: 3e6 random labels and 3e6
+  reproduction in
+  `/home/davidyoung/claude-scratch/apsis-hifitime-repro/`). Validator VALID: 3e6 random labels and 3e6
   instants bit-identical, differences only within 1 s of a leap second, none against the IERS
   table. Residue: the 238 ns before 1972-01-01 still read 10 s off (pre-1972 is documented as
   not true UTC). Follow-up not done: OPM, OEM and `parse_utc` refuse every second 60, also
@@ -1552,7 +1553,7 @@ wide. Phase 5 is complete (2026-12-16).
 | `differential-equations` | Chosen in ADR 0002, pinned =0.7.1, Apache-2.0. Built-in events are too coarse. |
 | `ode_solvers` | Rejected: DOP853 is first order on time-dependent equations (issue #44); no events. |
 | `anise` | Chosen in ADR 0003, pinned =0.10.6, MPL-2.0, no default features. Re-evaluate 1.0 on release. |
-| `hifitime` | Chosen in ADR 0003, pinned =4.3.2, MPL-2.0. Defect: TAI to UTC applies each leap second about 36 s early; worked around in `time::format_utc`. Re-check on upgrade. |
+| `hifitime` | Chosen in ADR 0003, pinned =4.3.2, MPL-2.0. Defect: TAI to UTC applies each leap second about 36 s early; worked around in `time::format_utc`. Second defect: the leap table is compared in f64 seconds, so the last 238 ns before a leap second take the next offset; worked around in `time::leap_offset` (T-0242). Neither is reported upstream. Re-check both on upgrade. |
 | `satkit` | Rejected as an owner in ADR 0003 (own time type, implicit downloads). Still a candidate for
   NRLMSISE-00 and SGP4; gravity to degree and order 70 only. |
 | `nyx-space` | AGPL-3.0: banned in `deny.toml`. |
