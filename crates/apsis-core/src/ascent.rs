@@ -181,3 +181,21 @@ pub fn air(height: f64) -> Option<Air> {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Aero;
+
+    #[test]
+    fn the_second_alpha_cell_reads_its_own_columns() {
+        // Mach [0, 1] x alpha [0, 1, 2]; at (0, 1.5) the row 0 nodes 1 and 2 are 20 and 30: 25.
+        let aero = Aero {
+            area: 1.0,
+            mach: vec![0.0, 1.0],
+            alpha: vec![0.0, 1.0, 2.0],
+            drag: vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
+            lift: vec![],
+        };
+        assert!((aero.coefficients(0.0, 1.5).0 - 25.0).abs() < 1e-12);
+    }
+}
