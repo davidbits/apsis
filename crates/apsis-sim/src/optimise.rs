@@ -167,15 +167,22 @@ pub fn optimise(
     cancel: &AtomicBool,
 ) -> Result<Solution, OptimiseError> {
     let nominal = |i: usize| s.events().get(i).copied().ok_or(BranchError::NoSuchEvent);
-    let guess = |v: &Variable| match v.control {
-        Control::DeltaV(i, a) => {
-            vector(nominal(i)?).get(a).copied().ok_or(BranchError::NoSuchEvent)
+    // The plan as written; a control its event lacks is refused here, before any run.
+    let guess = |v: &Variable| {
+        let (Control::DeltaV(i, _)
+        | Control::Epoch(i)
+        | Control::Start(i)
+        | Control::Duration(i)
+        | Control::Pointing(i, _)) = v.control;
+        match (v.control, nominal(i)?) {
+            (Control::DeltaV(_, a), Event::Maneuver(_, m)) => m.delta_v.get(a).copied(),
+            (Control::Duration(_), Event::Burn(_, u)) => Some(u.duration.to_seconds()),
+            (Control::Epoch(_), Event::Maneuver(..))
+            | (Control::Start(_), Event::Burn(..))
+            | (Control::Pointing(_, 0 | 1), _) => Some(0.0),
+            _ => None,
         }
-        Control::Duration(i) => match nominal(i)? {
-            Event::Burn(_, u) => Ok(u.duration.to_seconds()),
-            Event::Maneuver(..) => Err(BranchError::NoSuchEvent),
-        },
-        _ => Ok(0.0),
+        .ok_or(BranchError::NoSuchEvent)
     };
     let mut x = p.variables.iter().map(guess).collect::<Result<Vec<_>, _>>()?;
     let mut search = Search { p, mu, s, fork, threads, cancel, evaluations: 0 };
@@ -296,14 +303,13 @@ impl<'a> Search<'a> {
                 Control::DeltaV(i, a) => {
                     stage(&mut events, self.s, i, |e| Ok(with_vector(e, |d| set(d, a))))?;
                 }
-                Control::Epoch(i) | Control::Start(i) => {
-                    stage(&mut events, self.s, i, |e| match e {
-                        Event::Maneuver(id, m) => {
-                            Ok(Event::Maneuver(id, ImpulsiveManeuver { epoch: m.epoch + ns, ..m }))
-                        }
-                        burn @ Event::Burn(..) => shifted(burn, x),
-                    })?;
-                }
+                Control::Epoch(i) => stage(&mut events, self.s, i, |e| match e {
+                    Event::Maneuver(id, m) => {
+                        Ok(Event::Maneuver(id, ImpulsiveManeuver { epoch: m.epoch + ns, ..m }))
+                    }
+                    Event::Burn(..) => Err(BranchError::NoSuchEvent),
+                })?,
+                Control::Start(i) => stage(&mut events, self.s, i, |e| shifted(e, x))?,
                 Control::Duration(i) => stage(&mut events, self.s, i, |e| match e {
                     Event::Burn(id, u) => Ok(Event::Burn(id, FiniteBurn { duration: ns, ..u })),
                     Event::Maneuver(..) => Err(BranchError::NoSuchEvent),
@@ -585,6 +591,33 @@ mod tests {
         let sol =
             optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false)).unwrap();
         assert_eq!((sol.status, sol.evaluations), (Status::Converged, 3));
+    }
+
+    // DeltaV and Epoch are a maneuver's, Start and Duration a burn's, Pointing a (0) or b (1) of either. With no
+    // run allowed, a refusal at a guess is the error and an accepted guess ends at the budget.
+    #[test]
+    fn a_control_its_event_lacks_is_refused_at_the_guess() {
+        let (s, fork) = fork(vec![maneuver(600.0, [1.0, 0.0, 0.0]), burn(700.0, 100.0, 60)]);
+        let solve = |controls: &[Control]| {
+            let p = problem(800.0, controls, &[(0, Bound::Equal(0.0))], 0);
+            optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false))
+                .map(|s| s.status)
+        };
+        let (c0, c1) = (Control::DeltaV(0, 0), Control::Epoch(0));
+        let right = [c0, c1, Control::Start(1), Control::Duration(1), Control::Pointing(1, 1)];
+        assert_eq!(solve(&right), Ok(Status::Budget));
+        let wrong = [
+            Control::DeltaV(1, 0),
+            Control::DeltaV(0, 3),
+            Control::Epoch(1),
+            Control::Start(0),
+            Control::Duration(0),
+            Control::Pointing(0, 2),
+            Control::Pointing(2, 0),
+        ];
+        for c in wrong {
+            assert_eq!(solve(&[c]), Err(OptimiseError::Branch(BranchError::NoSuchEvent)), "{c:?}");
+        }
     }
 
     // The guess is the plan as written, a 60 s burn; 2 runs are its value and its Jacobian, and no trial.
