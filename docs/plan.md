@@ -539,7 +539,7 @@ extended-precision reference on the pinned DE440 kernel.
   agents below finish and report. To resume, by branch (check `git log` and `git status` of each worktree):
   - T-0270 (attitude types): physics validated; its worker is adding the tests the validator asked for (slack,
     `dry` cutoff, the real `Deserialize`). Then the validator again, and merge.
-  - T-0273 + T-0274 (subsystems): the model has the Sunlight centre cases (9f19571), final checks running. Then
+  - T-0273 + T-0274 (subsystems): worker DONE (9f19571), data tests and verify pass, the scope failure cleared. Then
     reviewer and validator for both (the two centre tests of T-0273 are unreviewed), and merge.
   - T-0275 + T-0276 (targeting): the solver refuses controls an event lacks and holds a variable at its box edge
     out of the step (068a1b1), final checks running. Then simplifier, reviewer, validator, and merge.
