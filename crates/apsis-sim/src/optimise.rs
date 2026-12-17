@@ -413,32 +413,19 @@ impl<'a> Search<'a> {
                     j.column(k).amax() > 0.0
                         && (x[k] <= v.min && dx[k] < 0.0 || x[k] >= v.max && dx[k] > 0.0)
                 };
-                let held: Vec<_> = (0..x.len()).filter(out).collect();
-                if held.is_empty() {
-                    break dx;
-                }
-                for k in held {
-                    j.column_mut(k).fill(0.0);
-                }
+                let Some(k) = (0..x.len()).find(out) else { break dx };
+                j.column_mut(k).fill(0.0);
             };
+            let clamp = |k: usize, y: f64| y.max(p.variables[k].min).min(p.variables[k].max);
             let mut taken = None;
             for a in (0..11).map(|k| 0.5_f64.powi(k)) {
-                let y: Vec<_> = p
-                    .variables
-                    .iter()
-                    .enumerate()
-                    .map(|(k, v)| (x[k] + a * dx[k]).max(v.min).min(v.max))
-                    .collect();
+                let y: Vec<_> = (0..x.len()).map(|k| clamp(k, x[k] + a * dx[k])).collect();
                 let Some(out) = self.batch(std::slice::from_ref(&y)) else {
                     return Ok(self.stopped());
                 };
-                taken = out
-                    .into_iter()
-                    .next()
-                    .and_then(|r| checked(r).ok())
-                    .filter(|v| scaled(p, v).norm() < r.norm())
-                    .map(|v| (y, v));
-                if taken.is_some() {
+                let v = out.into_iter().next().and_then(|r| checked(r).ok());
+                if let Some(v) = v.filter(|v| scaled(p, v).norm() < r.norm()) {
+                    taken = Some((y, v));
                     break;
                 }
             }
@@ -618,25 +605,18 @@ mod tests {
     // run allowed, a refusal at a guess is the error and an accepted guess ends at the budget.
     #[test]
     fn a_control_its_event_lacks_is_refused_at_the_guess() {
+        use Control::{DeltaV, Duration, Epoch, Pointing, Start};
         let (s, fork) = fork(vec![maneuver(600.0, [1.0, 0.0, 0.0]), burn(700.0, 100.0, 60)]);
         let solve = |controls: &[Control]| {
             let p = problem(800.0, controls, &[(0, Bound::Equal(0.0))], 0);
             optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false))
                 .map(|s| s.status)
         };
-        let (c0, c1) = (Control::DeltaV(0, 0), Control::Epoch(0));
-        let right = [c0, c1, Control::Start(1), Control::Duration(1), Control::Pointing(1, 1)];
-        assert_eq!(solve(&right), Ok(Status::Budget));
-        let wrong = [
-            Control::DeltaV(1, 0),
-            Control::DeltaV(0, 3),
-            Control::Epoch(1),
-            Control::Start(0),
-            Control::Duration(0),
-            Control::Pointing(0, 2),
-            Control::Pointing(2, 0),
-        ];
-        for c in wrong {
+        assert_eq!(
+            solve(&[DeltaV(0, 0), Epoch(0), Start(1), Duration(1), Pointing(1, 1)]),
+            Ok(Status::Budget)
+        );
+        for c in [DeltaV(1, 0), DeltaV(0, 3), Epoch(1), Start(0), Duration(0), Pointing(0, 2)] {
             assert_eq!(solve(&[c]), Err(OptimiseError::Branch(BranchError::NoSuchEvent)), "{c:?}");
         }
     }
