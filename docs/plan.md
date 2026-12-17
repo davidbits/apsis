@@ -531,38 +531,18 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- **Paused by the user (2026-12-17).** No new task is dispatched until the user says so. Every branch is local, in `.claude/worktrees/`. Nothing of T-0270 to T-0276 is on `main`
-  but the contracts. To resume, by branch (check `git log` and `git status` of each worktree first):
-  - T-0270 (attitude types, d35c298): reviewer APPROVE, validator **INVALID** on the tests; the physics is right.
-    Not merged. Back to its worker (or a new one): (1) no test needs the 1e-12 slack, though about half of
-    generically rotated laminae diag(1, 3, 4) and a fifth of rotated rods diag(0, 3, 3) are refused without it:
-    add one of each, as `dry` and `per_kg`, that crosses the bound by rounding; (2) pin the `dry` cutoff at 0
-    with a small positive moment accepted (anything under 0.5 passes today); (3) the doc of `Inertia::per_kg`
-    says "burned off", the sign is per kg aboard; (4) drive the real `Deserialize` through
-    `serde::de::value::SeqDeserializer`, so that losing `try_from` fails a test. Raise `max_lines` for these.
-  - Tooling, to check on resuming: `cargo xtask mutants` made no mutant in `MassProperties::new`; the validator
-    suspects cargo-mutants skips functions named `new`. If so, "no missed mutant" says nothing about any
-    validating constructor in the workspace: confirm, then a `retro` item.
-  - T-0273 (subsystem tests): done, with the two Sunlight tests added (another centre gives `None`; the Sun as
-    centre gives -r, 1 and no edges). Only that addition is unreviewed.
-  - T-0274 (subsystem models, 7d3a82f): stopped on its line limit, now 290. Next, after T-0273: rebase onto
-    `task/T-0273`, revert the trim commit 7d3a82f, do the two centre cases, rerun mutants; then reviewer and
-    validator. Its one missed mutant (`<` to `<=` in `Battery::rate` at 0) is equivalent.
-  - T-0271 (engine, tables and US76 tests, 980c469): approved, merges with T-0272.
-  - T-0272 (their model, 2aa9eca): worker DONE, every T-0271 test passes, verify passed. Next: reviewer and
-    validator, then merge (lands T-0271 too). The mutant that survived (`+` to `-` in the index of
-    `Aero::coefficients`) got a new unit test but was not run again: rerun the mutants of `ascent.rs`.
-  - T-0275 (targeting tests, 96c4a3b): approved, merges with T-0276.
-  - T-0276 (targeting solver): worker stopped on its line limit only: 628 lines (stub 160, code 266, unit tests
-    190) against 290. All 17 targeting tests pass; the rendezvous takes 32 evaluations, 2.3 to 2.5 ms on 8
-    threads, same bits as 1. Next: raise `max_lines` to 640, then simplifier (over 150 lines), reviewer,
-    validator, merge (lands T-0275 too). Settle first: the code lets `DeltaV` set a burn's thrust component and
-    `Epoch` and `Start` shift either kind of event, while ADR 0052 refuses a control its event lacks; the
-    "equivalent" mutant (`>` to `>=` in `violated`) is a boundary case, a miss equal to the tolerance: test it.
-  - T-0274's scope check counted T-0273's commits: expected to clear with the rebase; if not, look at `verify`.
-  - All workers have stopped (checked at the pause).
+- **Resumed by the user (2026-12-17).** Where the first batch stands:
+  - T-0270 (attitude types): physics validated, with its worker for stronger tests (slack, `dry` cutoff, the
+    real `Deserialize`). T-0273 + T-0274 (subsystems): tests done, the two Sunlight centre tests unreviewed;
+    the model is adding the centre cases. T-0271 + T-0272 (engine, tables, US76): in review and validation.
+    T-0275 + T-0276 (targeting): `max_lines` 690; the solver is refusing controls an event lacks (ADR 0052)
+    and dropping a variable pinned at its box from the step; then simplifier, reviewer, validator.
   - After these: the `Segment` fields task, then the attitude, subsystem and launch tracks in the order below;
     the ADRs 0053 (attitude control) and 0054 (constraints) can start at any time, 0055 (milestone) last.
+- Tooling: cargo-mutants never mutates a function named `new` (confirmed with `--list`), so no earlier mutation
+  run tested a constructor's checks. `cargo xtask mutants` now names each file whose `new` changed, to be
+  perturbed by hand. Open: do that once for the constructors already on `main` that refuse input:
+  `estimate.rs` (`Covariance`), `world.rs`, `sight.rs`, `catalogue.rs`, `run.rs`.
 - **Phase 6 started (user, 2026-12-17: "continue the plan (phase 6)").** Decisions first, four ADR tasks
   open, each owning only its ADR file: T-0265 (ADR 0049, rigid-body attitude), T-0266 (ADR 0050, subsystems,
   modes, commands, failures), T-0267 (ADR 0051, launch vehicles and ascent: translational, thrust direction
