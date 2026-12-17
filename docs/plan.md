@@ -535,14 +535,17 @@ extended-precision reference on the pinned DE440 kernel.
   `air` (US Standard Atmosphere 1976 to 86 km) and the plain types of ADR 0051; `standard-atmosphere` =0.1.0.
   Validator VALID; every table value recomputed independently. The table's tolerance is one printed digit plus
   2e-7 relative (the standard misses its own equations by 0.99 of a digit).
-- **Paused by the user again (2026-12-17).** Nothing new is dispatched or merged until the user says so; the
-  agents below finish and report. To resume, by branch (check `git log` and `git status` of each worktree):
+- **Paused by the user again (2026-12-17).** Nothing new is dispatched or merged until the user says so.
+  Every agent has stopped. To resume, by branch (check `git log` and `git status` of each worktree):
   - T-0270 (attitude types): worker DONE, verify passes. The tests the validator asked for are in, and 13 hand
     perturbations of `MassProperties::new` each fail a named test. Next: the validator again, and merge.
   - T-0273 + T-0274 (subsystems): worker DONE (9f19571), data tests and verify pass, the scope failure cleared. Then
     reviewer and validator for both (the two centre tests of T-0273 are unreviewed), and merge.
-  - T-0275 + T-0276 (targeting): the solver refuses controls an event lacks and holds a variable at its box edge
-    out of the step (068a1b1), final checks running. Then simplifier, reviewer, validator, and merge.
+  - T-0275 + T-0276 (targeting): code done, all 912 tests pass, mutants clean (two equivalent). `verify` fails
+    only because `task/T-0275` still points at its old tip 96c4a3b, while T-0276 is stacked on the rebased copy
+    bb3bb42. First step: in the T-0275 worktree (clean), `git reset --hard bb3bb42`, then `cargo xtask verify`
+    in T-0276's. Then simplifier, reviewer, validator, and merge. Lesson: a stacked worker cannot rebase the
+    test branch under it; the lead rebases `task/<tests>` before asking for it.
   - T-0277 (ADR 0053, attitude control): DONE on its branch, unread by the lead. Read, then merge. It amends ADR
     0050 (`Failure::Wheel` and `Couple`, `Array::normal_body`, `Environment::controller`) and ADR 0039 (branch k
     sets the sensor stream), so settle it before the subsystem types grow. Check when reading: thrusters fire
