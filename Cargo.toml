@@ -33,6 +33,7 @@ serde = { version = "=1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 sgp4 = "=2.4.0"
 sha2 = "=0.10.9"
+standard-atmosphere = "=0.1.0"
 thiserror = "=2.0.21"
 tonic = { version = "=0.14.10", default-features = false, features = ["codegen", "router", "server"] }
 tonic-prost = "=0.14.10"

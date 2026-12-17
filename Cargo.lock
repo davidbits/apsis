@@ -150,6 +150,7 @@ dependencies = [
  "proptest",
  "serde",
  "sgp4",
+ "standard-atmosphere",
  "thiserror",
 ]
 
@@ -2189,6 +2190,12 @@ name = "sofars"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d22c969bc4a6b2f5049b8dec2ead6e608b7edd62f0d8e709a1846680a294ae7a"
+
+[[package]]
+name = "standard-atmosphere"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d685443cca0b4b7e0de00b33ebf1527979a41e2439e17f4f2e359f3941a62ce5"
 
 [[package]]
 name = "strsim"
