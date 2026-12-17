@@ -1,0 +1,244 @@
+//! Targeting (ADR 0052): two-body, DOP853 1e-13, against `optimise_reference.csv` (`optimise_reference.py`, mpmath)
+//! and `lambert::solve`. Closed-form times are TT seconds (ADR 0043): the CSV's `*_et` rows place the events at
+//! the ET that elapses them. A condition met to its tolerance errs a delta-v by about tolerance / sensitivity:
+//! 1e-3 m (1e-2 m over the bi-elliptic 5e5 s) at 1e3 s or more, 1e-7 m/s at 1, under the 1e-6 m/s asked. Plain
+//! runs of the closed forms miss by 4e-5 m, 3e-9 m/s (Hohmann), 2e-3 m, 2e-8 m/s (bi-elliptic), 3e-6 m, 4e-9 m/s
+//! (rendezvous) and 5e-6 m, 3e-9 m/s after a period, so every tolerance sits 5 to 30 times above the noise.
+
+use approx::assert_abs_diff_eq;
+use apsis_core::force::{ForceModel, PointMass};
+use apsis_core::lambert::{Motion, Revolutions, solve as lambert};
+use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver as Maneuver, Thrust};
+use apsis_core::propagator::{Integrator, Method};
+use apsis_core::{frame::FrameId, state::CartesianState as State};
+use apsis_sim::optimise::{Bound, Condition, Control, Element, OptimiseError, Problem, Quantity};
+use apsis_sim::optimise::{Solution, Status, Variable, optimise};
+use apsis_sim::run::{Plan, Run};
+use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use hifitime::{Duration, Epoch};
+use nalgebra::{Vector3, Vector6};
+use std::{collections::HashMap, num::NonZeroUsize, sync::LazyLock, sync::atomic::AtomicBool};
+
+type Case = (Plan, Problem);
+
+const MU: f64 = 3.986004418e14;
+const SC0: SpacecraftId = SpacecraftId(0);
+const SC1: SpacecraftId = SpacecraftId(1);
+const I: Axes = Axes::Inertial;
+const AXES: [&str; 6] = ["x", "y", "z", "vx", "vy", "vz"];
+
+fn start() -> Epoch {
+    Epoch::from_et_seconds(1e8)
+}
+
+fn at(t: f64) -> Epoch {
+    start() + Duration::from_seconds(t)
+}
+
+static DATA: LazyLock<HashMap<&str, f64>> = LazyLock::new(|| {
+    let rows = include_str!("data/optimise_reference.csv").lines();
+    rows.filter_map(|l| l.split_once(',')).filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect()
+});
+
+fn d(key: &str) -> f64 {
+    *DATA.get(key).expect("a row of the CSV")
+}
+
+/// The state of the CSV rows `<prefix>_x` to `<prefix>_vz`, at the start.
+fn orbit(prefix: &str) -> State {
+    let [x, y, z, vx, vy, vz] = AXES.map(|k| d(&format!("{prefix}_{k}")));
+    let frame = FrameId::EARTH_J2000;
+    State { epoch: start(), frame, position: [x, y, z].into(), velocity: [vx, vy, vz].into() }
+}
+
+/// Spacecraft starting at the CSV rows `orbits`, one 10 kg-dry, 50 kg-propellant craft each.
+fn plan(orbits: &[&str], events: Vec<Event>, end: Epoch) -> Plan {
+    let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
+    let integrator = Integrator { method, max_steps: 1_000_000 };
+    let (drag, radiation) = (None, None);
+    let c = SpacecraftConfig { name: "s".into(), dry_mass: 10.0, drag, radiation, integrator };
+    let state = |k| SpacecraftState { orbit: orbit(k), propellant_mass: 50.0, covariance: None };
+    let spacecraft = orbits.iter().copied().map(state).collect();
+    let world =
+        World::new(vec![c; orbits.len()].into(), WorldState { spacecraft }).expect("lengths");
+    Plan { world, end, output: end - start(), schedule: Schedule::new(events) }
+}
+
+fn forces(n: usize) -> &'static [Vec<Box<dyn ForceModel>>] {
+    static FORCES: LazyLock<Vec<Vec<Box<dyn ForceModel>>>> =
+        LazyLock::new(|| (0..2).map(|_| vec![Box::new(PointMass { mu: MU }) as _]).collect());
+    &FORCES[..n]
+}
+
+/// Forked at sample 0 (the start); `cancel` is the flag's value beforehand.
+fn solve(c: &Case, threads: usize, cancel: bool) -> Result<Solution, OptimiseError> {
+    let (s, n) = (c.0.schedule.clone(), c.0.world.state().spacecraft.len());
+    let mut run = Run::new(c.0.clone(), forces(n), &[], &[]).expect("valid plan");
+    run.next_sample().expect("propagates");
+    let (fork, threads) =
+        (run.fork().expect("after a sample"), NonZeroUsize::new(threads).expect("one"));
+    optimise(&c.1, Some(MU), &s, &fork, threads, &AtomicBool::new(cancel))
+}
+
+fn go(c: &Case) -> Solution {
+    solve(c, 1, false).expect("evaluates")
+}
+
+/// The states `[r; v]` at the end of a plain run of `plan`.
+fn reached(plan: Plan) -> Vec<Vector6<f64>> {
+    let n = plan.world.state().spacecraft.len();
+    let mut run = Run::new(plan, forces(n), &[], &[]).expect("valid plan");
+    while run.next_sample().expect("propagates").is_some() {}
+    run.finish()
+        .expect("propagates")
+        .state()
+        .spacecraft
+        .iter()
+        .map(|s| s.orbit.to_vector())
+        .collect()
+}
+
+/// The craft `orbits` run `events` to `t` s, where `conds` (spacecraft, quantity, value, tolerance) are read and
+/// `vars` (control, min, max) are free.
+fn case(
+    orbits: &[&str],
+    events: Vec<Event>,
+    t: f64,
+    vars: &[(Control, f64, f64)],
+    conds: &[(u32, Quantity, f64, f64)],
+) -> Case {
+    let variables =
+        vars.iter().map(|&(control, min, max)| Variable { control, min, max }).collect();
+    let condition = |&(s, quantity, v, tolerance)| Condition {
+        spacecraft: SpacecraftId(s),
+        quantity,
+        bound: Bound::Equal(v),
+        tolerance,
+    };
+    let p = Problem {
+        epoch: at(t),
+        variables,
+        conditions: conds.iter().map(condition).collect(),
+        delta_v: false,
+        max_evaluations: 500,
+    };
+    (plan(orbits, events, at(t)), p)
+}
+
+fn impulse(t: f64, dv: [f64; 3], axes: Axes) -> Event {
+    Event::Maneuver(SC0, Maneuver { epoch: at(t), delta_v: dv.into(), axes })
+}
+
+/// A burn of `f` N along `dir`, isp 100 s.
+fn burn(t: f64, seconds: f64, f: f64, dir: [f64; 3]) -> Event {
+    let thrust = Thrust { force: Vector3::from(dir).normalize() * f, isp: 100.0, axes: I };
+    Event::Burn(SC0, FiniteBurn { start: at(t), duration: Duration::from_seconds(seconds), thrust })
+}
+
+/// The chaser's impulses at 600 s and 2600 s (and at 1400 s with `extra`), from zero, to the target's state.
+fn rendezvous(extra: bool) -> Case {
+    let (t1, t2) = (d("rv_et1"), d("rv_et2"));
+    let times = if extra { vec![t1, 1400.0, t2] } else { vec![t1, t2] };
+    let free =
+        (0..times.len()).flat_map(|k| (0..3).map(move |a| (Control::DeltaV(k, a), -5e3, 5e3)));
+    let miss =
+        (0..6).map(|k| (0, Quantity::Relative(SC1, k), 0.0, if k < 3 { 1e-4 } else { 1e-7 }));
+    let events = times.iter().map(|&t| impulse(t, [0.0; 3], I)).collect();
+    case(&["rv_c0", "rv_t0"], events, t2, &free.collect::<Vec<_>>(), &miss.collect::<Vec<_>>())
+}
+
+/// RTN impulses at `times` from the circle `key`_c0 to its `key`_final state; each variable is (event, axis,
+/// guess, solution), 4 for the 4 conditions on the plane's state.
+fn transfer(key: &str, times: &[f64], vars: &[(usize, usize, f64, f64)], tol: f64) {
+    let mut dv = vec![[0.0; 3]; times.len()];
+    for &(k, a, guess, _) in vars {
+        dv[k][a] = guess;
+    }
+    let events = times.iter().zip(dv).map(|(&t, v)| impulse(t, v, Axes::Rtn)).collect();
+    let free: Vec<_> = vars.iter().map(|&(k, a, ..)| (Control::DeltaV(k, a), -5e3, 5e3)).collect();
+    let goal = |k: usize| d(&format!("{key}_final_{}", AXES[k]));
+    let miss =
+        [0, 1, 3, 4].map(|k| (0, Quantity::State(k), goal(k), if k < 2 { tol } else { 1e-7 }));
+    let s = go(&case(&[&format!("{key}_c0")], events, times[times.len() - 1], &free, &miss));
+    assert_eq!(s.status, Status::Converged);
+    let want: Vec<_> = vars.iter().map(|v| v.3).collect();
+    assert!(s.x.iter().zip(&want).all(|(x, w)| (x - w).abs() <= 1e-6), "{:?} vs {want:?}", s.x);
+}
+
+#[test]
+fn hohmann_burns_match_vallado_algorithm_36() {
+    let (dv1, dv2) = (d("hohmann_dv1"), d("hohmann_dv2"));
+    let vars =
+        [(0, 0, 5.0, 0.0), (0, 1, dv1 + 20.0, dv1), (1, 0, -5.0, 0.0), (1, 1, dv2 - 15.0, dv2)];
+    transfer("hohmann", &[d("hohmann_et1"), d("hohmann_et2")], &vars, 1e-3);
+}
+
+#[test]
+#[rustfmt::skip]
+fn bi_elliptic_burns_match_vallado_algorithm_37() {
+    let (dv, times) = (["bielliptic_dv1", "bielliptic_dv2", "bielliptic_dv3"].map(d), ["bielliptic_et1", "bielliptic_et2", "bielliptic_et3"].map(d));
+    let vars = [(0, 1, dv[0] + 10.0, dv[0]), (1, 1, dv[1] - 10.0, dv[1]), (2, 1, dv[2] + 10.0, dv[2]), (2, 0, 5.0, 0.0)];
+    transfer("bielliptic", &times, &vars, 1e-2);
+}
+
+#[test]
+fn rendezvous_impulses_from_zero_match_lambert() {
+    let (c, t) = (orbit("rv_c1"), orbit("rv_t2"));
+    let l = lambert(c.position, t.position, d("rv_tof"), MU, Motion::Prograde, Revolutions::Zero);
+    let l = l.expect("a transfer");
+    let s = go(&rendezvous(false));
+    assert_eq!(s.status, Status::Converged);
+    let want = [l.v1 - c.velocity, t.velocity - l.v2];
+    s.x.iter()
+        .zip(want.iter().flatten())
+        .for_each(|(x, w)| assert_abs_diff_eq!(*x, *w, epsilon = 1e-6));
+}
+
+// 10 N on 60 kg is 1/6 m/s^2 along x. A case is the control, its box, the truth's event, the guess's, the value, the
+// component read, when, its sensitivity s0 to the control and the tolerance. Converged within tol the condition
+// errs at most tol, so the value by tol / s0, and 5 % more allows what s0 neglects (Hill coupling over the longest coast, mass loss), which a plain run of
+// the cases puts under 1 %. s0: 100 m/s along x at 600 s read at 610 s: 10 m per m/s
+// of delta-v and 100 m per s of epoch; a 60 s burn at 600 s read at 720 s: a d = 10 m/s per s of start,
+// a (coast) = 10 per s of duration, a d (coast + d / 2) = 900 m per rad of a turn toward z (the u1 of x, ADR 0039).
+#[test]
+#[rustfmt::skip]
+fn each_control_is_recovered_from_a_displaced_guess() {
+    let (dv, shift) = (|x| impulse(600.0, [x, 0.0, 0.0], I), |t| impulse(t, [100.0, 0.0, 0.0], I));
+    let b = |t, s, z| burn(t, s, 10.0, [1.0, 0.0, z]);
+    let cases = [
+        (Control::DeltaV(0, 0), (0.0, 200.0), dv(100.0), dv(90.0), 100.0, 0, 610.0, 10.0, 1e-3),
+        (Control::Epoch(0), (-5.0, 5.0), shift(600.5), shift(600.0), 0.5, 0, 610.0, 100.0, 1e-3),
+        (Control::Start(0), (-5.0, 5.0), b(601.0, 60.0, 0.0), b(600.0, 60.0, 0.0), 1.0, 0, 720.0, 10.0, 1e-3),
+        (Control::Duration(0), (10.0, 100.0), b(600.0, 60.0, 0.0), b(600.0, 50.0, 0.0), 60.0, 0, 720.0, 10.0, 1e-3),
+        (Control::Pointing(0, 0), (-0.1, 0.1), b(600.0, 60.0, 0.02), b(600.0, 60.0, 0.0), 0.02, 2, 720.0, 900.0, 1e-2),
+    ];
+    for (control, (min, max), truth, guess, x, q, t, s0, tol) in cases {
+        let target = reached(plan(&["rv_c0"], vec![truth], at(t)))[0][q];
+        let s = go(&case(&["rv_c0"], vec![guess], t, &[(control, min, max)], &[(0, Quantity::State(q), target, tol)]));
+        assert_eq!(s.status, Status::Converged, "{control:?}");
+        assert_abs_diff_eq!(s.x[0], x, epsilon = 1.05 * tol / s0);
+    }
+}
+
+// One period of the same semi-major axis returns both spacecraft to their initial states, within the noise above
+// (a moves 2 a^2 v dv / mu = 1e-5 m for 3e-9 m/s) times 10; the angles and e, with a = 8e6 m, 1e-9. A tolerance of 1e9 leaves every row met at x0.
+#[test]
+#[rustfmt::skip]
+fn each_quantity_is_read_at_a_known_state() {
+    let q = |e| Quantity::Element(e);
+    let wanted = [
+        (Quantity::State(0), "q0_x", 1e-4), (Quantity::State(4), "q0_vy", 1e-7),
+        (Quantity::Relative(SC1, 1), "q_rel_y", 1e-4), (Quantity::Relative(SC1, 5), "q_rel_vz", 1e-7),
+        (Quantity::Range(SC1), "q_range", 1e-4), (q(Element::SemiMajorAxis), "q_a", 1e-3),
+        (q(Element::Eccentricity), "q_e", 1e-9), (q(Element::Inclination), "q_i", 1e-9),
+        (q(Element::Raan), "q_raan", 1e-9), (q(Element::ArgPeriapsis), "q_argp", 1e-9),
+        (q(Element::TrueAnomaly), "q_nu", 1e-9),
+    ];
+    let conds: Vec<_> = wanted.iter().map(|&(q, key, _)| (0, q, d(key), 1e9)).collect();
+    let free = [(Control::DeltaV(0, 0), -1.0, 1.0)];
+    let s = go(&case(&["q0", "q1"], vec![impulse(60.0, [0.0; 3], I)], d("q_et"), &free, &conds));
+    for (value, (_, key, eps)) in s.values.iter().zip(wanted) {
+        assert_abs_diff_eq!(*value, d(key), epsilon = eps);
+    }
+}
