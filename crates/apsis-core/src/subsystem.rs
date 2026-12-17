@@ -184,26 +184,33 @@ pub struct Sunlight {
     ephemeris: Arc<Ephemeris>,
     body: i32,
     radii: [f64; 2],
-    edges: [Eclipse; 2],
+    edges: Vec<Eclipse>,
 }
 
 impl Sunlight {
-    /// Shadowed by NAIF `centre`.
+    /// Shadowed by NAIF `centre`; the Sun, which shadows nothing, has no edges.
     pub fn new(ephemeris: Arc<Ephemeris>, centre: i32) -> Result<Self, EphemerisError> {
         let radii = [ephemeris.radius(centre)?, ephemeris.radius(SUN)?];
-        let edges = [
-            Eclipse::new(ephemeris.clone(), centre, Shadow::Umbra)?,
-            Eclipse::new(ephemeris.clone(), centre, Shadow::Penumbra)?,
-        ];
+        let shadows = if centre == SUN { vec![] } else { vec![Shadow::Umbra, Shadow::Penumbra] };
+        let edges = shadows.into_iter().map(|s| Eclipse::new(ephemeris.clone(), centre, s));
+        let edges = edges.collect::<Result<_, _>>()?;
         Ok(Self { ephemeris, body: centre, radii, edges })
     }
 
-    /// The apparent Sun from the spacecraft, m in `s.frame` (centred on the shadowing body), and the visible fraction of its disc, at
-    /// `s.epoch + t` s for y = [r; v]; `None` when `t` is not finite or a lookup fails.
+    /// The apparent Sun from the spacecraft, m in `s.frame`, and the visible fraction of its disc, at
+    /// `s.epoch + t` s for y = [r; v]; `None` when `s.frame` is not centred on the body given to
+    /// [`Sunlight::new`], `t` is not finite or a lookup fails. From the Sun it is (-r, 1).
     #[must_use]
     pub fn at(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> Option<(Vector3<f64>, f64)> {
+        let r = y.fixed_rows::<3>(0);
+        if s.frame.centre != self.body {
+            return None;
+        }
+        if self.body == SUN {
+            return Some((-r, 1.0));
+        }
         let (sun, discs) = shadow(&self.ephemeris, self.body, self.radii, s, t, y)?;
-        Some((sun - y.fixed_rows::<3>(0), 1.0 - discs.shadow_fraction()))
+        Some((sun - r, 1.0 - discs.shadow_fraction()))
     }
 
     /// The boundaries of the umbra and the penumbra, in that order.
