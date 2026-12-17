@@ -13,7 +13,7 @@ use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState as State};
 use apsis_sim::optimise::{Bound, Condition, Control, Element, OptimiseError, Problem, Quantity};
 use apsis_sim::optimise::{Solution, Status, Variable, optimise};
-use apsis_sim::run::{Plan, Run};
+use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
@@ -240,5 +240,86 @@ fn each_quantity_is_read_at_a_known_state() {
     let s = go(&case(&["q0", "q1"], vec![impulse(60.0, [0.0; 3], I)], d("q_et"), &free, &conds));
     for (value, (_, key, eps)) in s.values.iter().zip(wanted) {
         assert_abs_diff_eq!(*value, d(key), epsilon = eps);
+    }
+}
+
+#[test]
+fn budget_at_ten_evaluations_stops_within_them() {
+    let mut c = rendezvous(false);
+    c.1.max_evaluations = 10;
+    let s = go(&c);
+    assert_eq!(s.status, Status::Budget);
+    assert!(s.evaluations <= 10, "{} evaluations", s.evaluations);
+}
+
+#[test]
+fn a_cancel_flag_set_beforehand_gives_cancelled_at_the_guess() {
+    let s = solve(&rendezvous(false), 1, true).expect("a status");
+    assert_eq!((s.status, s.x, s.values.len()), (Status::Cancelled, vec![0.0; 6], 0));
+}
+
+#[test]
+fn an_unreachable_target_ends_stalled_inside_its_box() {
+    let mut c = rendezvous(false);
+    for v in &mut c.1.variables {
+        (v.min, v.max) = (-1.0, 1.0);
+    }
+    let s = go(&c);
+    assert_eq!((s.status, s.violated), (Status::Stalled, (0..6).collect::<Vec<_>>()));
+    assert!(s.x.iter().all(|x| x.abs() <= 1.0), "{:?}", s.x);
+}
+
+#[test]
+fn more_variables_than_conditions_take_the_minimum_norm_step() {
+    let s = go(&rendezvous(true));
+    assert_eq!((s.status, s.violated.len(), s.x.len()), (Status::Converged, 0, 9));
+}
+
+// Burn A (122.6 N at isp 100 s burns 0.125 kg/s of 50 kg) lasts 40 s as written and should last 240 s; burn B
+// starts 260 s after A. The first Newton step, to about 287 s, overlaps B and fails; its half converges.
+// v_x at 380 s moves F / m = 122.6 / (60 - 0.125 x 240) = 4.1 m/s per s of A, so the value errs 1.05 tol / 4.1.
+#[test]
+#[rustfmt::skip]
+fn a_trial_whose_run_fails_is_rejected_and_the_search_goes_on() {
+    let events = |s| vec![burn(100.0, s, 122.6, [1.0, 0.0, 0.0]), burn(360.0, 10.0, 10.0, [1.0, 0.0, 0.0])];
+    let target = reached(plan(&["rv_c0"], events(240.0), at(380.0)))[0][3];
+    let s = go(&case(&["rv_c0"], events(40.0), 380.0, &[(Control::Duration(0), 1.0, 380.0)], &[(0, Quantity::State(3), target, 1e-3)]));
+    assert_eq!(s.status, Status::Converged);
+    assert_abs_diff_eq!(s.x[0], 240.0, epsilon = 1.05e-3 / 4.1);
+}
+
+// The plan ends at 100 s and the condition is read at 7200 s: 10 steps cannot reach it, at the guess.
+#[test]
+fn a_first_guess_whose_run_fails_is_the_error() {
+    let mut c = case(
+        &["rv_c0"],
+        vec![],
+        7200.0,
+        &[(Control::DeltaV(0, 0), -1.0, 1.0)],
+        &[(0, Quantity::State(0), 0.0, 1.0)],
+    );
+    c.0 = plan(&["rv_c0"], vec![impulse(50.0, [0.0; 3], I)], at(100.0));
+    let mut config = c.0.world.config().to_vec();
+    config[0].integrator.max_steps = 10;
+    c.0.world = World::new(config.into(), c.0.world.state().clone()).expect("lengths");
+    assert!(matches!(solve(&c, 1, false), Err(OptimiseError::Run(RunError::Propagation(_)))));
+}
+
+#[test]
+fn one_thread_eight_threads_and_a_repeat_give_the_same_bits() {
+    let c = rendezvous(false);
+    let bits = |t| format!("{:?}", solve(&c, t, false).map(|s| (s.x, s.values, s.events)));
+    let one = bits(1);
+    assert_eq!((bits(8), bits(1)), (one.clone(), one));
+}
+
+#[test]
+fn the_solved_events_run_from_the_start_meet_the_conditions() {
+    let c = rendezvous(false);
+    let schedule = Schedule::new(go(&c).events);
+    let end = reached(Plan { schedule, ..c.0 });
+    for (k, condition) in c.1.conditions.iter().enumerate() {
+        let miss = (end[0] - end[1])[k];
+        assert!(miss.abs() <= condition.tolerance, "component {k} misses by {miss}");
     }
 }
