@@ -531,14 +531,21 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- **Resumed by the user (2026-12-17).** Where the first batch stands:
-  - T-0270 (attitude types): physics validated, with its worker for stronger tests (slack, `dry` cutoff, the
-    real `Deserialize`). T-0273 + T-0274 (subsystems): tests done, the two Sunlight centre tests unreviewed;
-    the model is adding the centre cases. T-0271 + T-0272 (engine, tables, US76): in review and validation.
-    T-0275 + T-0276 (targeting): `max_lines` 690; the solver is refusing controls an event lacks (ADR 0052)
-    and dropping a variable pinned at its box from the step; then simplifier, reviewer, validator.
-  - After these: the `Segment` fields task, then the attitude, subsystem and launch tracks in the order below;
-    the ADRs 0053 (attitude control) and 0054 (constraints) can start at any time, 0055 (milestone) last.
+- T-0271 + T-0272 (merged): `apsis_core::ascent`: `Engine::firings`, `Firing::consumed`, `Aero::coefficients`,
+  `air` (US Standard Atmosphere 1976 to 86 km) and the plain types of ADR 0051; `standard-atmosphere` =0.1.0.
+  Validator VALID; every table value recomputed independently. The table's tolerance is one printed digit plus
+  2e-7 relative (the standard misses its own equations by 0.99 of a digit).
+- **Paused by the user again (2026-12-17).** Nothing new is dispatched or merged until the user says so; the
+  agents below finish and report. To resume, by branch (check `git log` and `git status` of each worktree):
+  - T-0270 (attitude types): physics validated; its worker is adding the tests the validator asked for (slack,
+    `dry` cutoff, the real `Deserialize`). Then the validator again, and merge.
+  - T-0273 + T-0274 (subsystems): the model has the Sunlight centre cases (9f19571), final checks running. Then
+    reviewer and validator for both (the two centre tests of T-0273 are unreviewed), and merge.
+  - T-0275 + T-0276 (targeting): the solver refuses controls an event lacks and holds a variable at its box edge
+    out of the step (068a1b1), final checks running. Then simplifier, reviewer, validator, and merge.
+  - T-0277 (ADR 0053, attitude control) and T-0278 (ADR 0054, constraints): architects drafting. Read, merge.
+  - Next new task once T-0270 is merged: `Segment::inertia` and `Segment::flight` in one change. Then the
+    attitude, subsystem and launch tracks in the order below; ADR 0055 (milestone) last.
 - Tooling: cargo-mutants never mutates a function named `new` (confirmed with `--list`), so no earlier mutation
   run tested a constructor's checks. `cargo xtask mutants` now names each file whose `new` changed, to be
   perturbed by hand. Open: do that once for the constructors already on `main` that refuse input:
