@@ -9,13 +9,13 @@ use crate::propagator::EventFunction;
 use crate::{force::Segment, frame::FrameId, frame::Geodetic};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Vector3, Vector6};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 use std::ops::Range;
 use std::sync::Arc;
 
 /// A point on the Earth that sees spacecraft above its mask, while it is available.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Station {
     /// Where the station is on WGS 84.
     pub location: Geodetic,

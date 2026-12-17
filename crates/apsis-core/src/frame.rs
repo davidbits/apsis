@@ -33,7 +33,7 @@ pub const WGS84_RADIUS: f64 = 6_378_137.0;
 pub const WGS84_INVERSE_FLATTENING: f64 = 298.257_223_563;
 
 /// A position relative to the WGS 84 ellipsoid.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Geodetic {
     /// Geodetic latitude, rad.
     pub latitude: f64,
