@@ -1,0 +1,17 @@
+title = "Declare the Phase 6 modules of apsis-core"
+agent = "mechanic"
+owns = ["crates/apsis-core/src/lib.rs", "crates/apsis-core/src/attitude.rs", "crates/apsis-core/src/subsystem.rs", "crates/apsis-core/src/ascent.rs"]
+max_lines = 10
+goal = """
+Three parallel tasks each fill one new module; this one declares them so that nobody shares `lib.rs`.
+Add `pub mod ascent;`, `pub mod attitude;` and `pub mod subsystem;` to `crates/apsis-core/src/lib.rs` in
+alphabetical order, and create the three files, each with only its `//!` line:
+- `ascent.rs`: `//! Launch vehicles and ascent (ADR 0051).`
+- `attitude.rs`: `//! Rigid-body attitude and mass properties (ADR 0049).`
+- `subsystem.rs`: `//! Spacecraft subsystems: power, storage, thermal and modes (ADR 0050).`
+Nothing else. One commit: `feat(apsis-core): declare the attitude, subsystem and ascent modules`.
+"""
+accept = [
+  "the three modules are public and empty but for their doc line",
+  "cargo xtask verify passes on task/T-0269",
+]

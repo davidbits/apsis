@@ -1,0 +1,23 @@
+title = "Array, battery, thermal node and sunlight models with the subsystem types"
+agent = "implementer"
+tests = "T-0273"
+owns = ["crates/apsis-core/src/subsystem.rs", "crates/apsis-core/src/access.rs", "crates/apsis-core/src/frame.rs", "crates/apsis-core/src/event.rs", "crates/apsis-core/src/radiation.rs"]
+max_lines = 190
+goal = """
+Implement `apsis_core::subsystem` (ADR 0050, its task T2: read all of
+`docs/adr/0050-subsystems-modes-commands-failures.md`) with the API of the stub
+`tasks/T-0274.stub/crates/apsis-core/src/subsystem.rs`. Your branch is stacked on `task/T-0273`, whose
+`crates/apsis-core/tests/subsystem.rs` you must pass and may not edit: a test you think is wrong goes in your
+report. Types and instantaneous rates only: no integration, no clamping at full or empty, no mode logic.
+
+`Station` (`access.rs`) and `Geodetic` (`frame.rs`) gain `Deserialize`, nothing else. Reuse what exists: the
+solar luminosity of `radiation.rs` and the apparent Sun and discs of `event.rs`; raise an item there to
+`pub(crate)` if you need it, change no behaviour in either file. `Sunlight::at` returns the apparent Sun from
+the spacecraft, s = sun_from_centre - r, and lit = 1 - `shadow_fraction`. The Stefan-Boltzmann constant is
+5.670374419e-8. Document every public item with its units (`docs` skill). No `#[allow]`, no alias for `Result`.
+"""
+accept = [
+  "every test of crates/apsis-core/tests/subsystem.rs passes, data tests included",
+  "cargo xtask mutants reports no missed mutant in subsystem.rs, or each miss is explained",
+  "cargo xtask verify passes on task/T-0274",
+]

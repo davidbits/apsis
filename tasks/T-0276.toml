@@ -1,0 +1,33 @@
+title = "Targeting: evaluation, parallel Jacobian and damped Newton"
+agent = "numerics-engineer"
+tests = "T-0275"
+owns = ["crates/apsis-sim/src/optimise.rs", "crates/apsis-sim/src/lib.rs", "crates/apsis-sim/src/campaign.rs"]
+max_lines = 290
+goal = """
+Implement `apsis_sim::optimise` for targeting (ADR 0052, its task T2: read all of
+`docs/adr/0052-maneuver-optimisation.md`) with the API of the stub
+`tasks/T-0276.stub/crates/apsis-sim/src/optimise.rs`. Your branch is stacked on `task/T-0275`, whose
+`crates/apsis-sim/tests/optimise.rs` you must pass and may not edit: a test you think is wrong goes in your
+report. The prototype the ADR measured is in
+`/home/davidyoung/claude-scratch/apsis-T-0268/proto/`: read it, copy what is right.
+
+In this task: the types, the evaluation of a plan as a branch, forward differences as n + 1 branches of one
+`predict`, and phase 1, the damped minimum-norm Newton (`nalgebra` SVD) with the box. `delta_v: true` runs
+phase 1 only for now and returns its feasible plan: the reduced-gradient phase is the next task in this file,
+so leave no placeholder for it. `events[..]` edits reuse `stage`, `with_vector`, `turn` and the u1, u2 of
+`campaign.rs`: raise them to `pub(crate)` and change no behaviour there (its tests pin the bits). `Epoch`
+shifts a maneuver and `Start` a burn, each to the nanosecond.
+
+Conventions to hold: same bits on any thread count (results by slot, algebra serial); a trial that fails or is
+not finite is rejected, a failure at the first guess or in a Jacobian is the error; `evaluations` counts every
+branch run and never passes `max_evaluations`; elements without `mu` are the caller's error: say on
+`optimise` what happens. Private unit tests: the forward Jacobian against central differences, 1e-5 relative;
+the minimum-norm step on a hand-worked 1 x 2 system. Document every public item with units (`docs`
+skill). No `#[allow]`, no alias for `Result`.
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/optimise.rs passes, and the campaign tests are unchanged",
+  "the report gives evaluations and wall time of the rendezvous case",
+  "cargo xtask mutants reports no missed mutant in optimise.rs, or each miss is explained",
+  "cargo xtask verify passes on task/T-0276",
+]

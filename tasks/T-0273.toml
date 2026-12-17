@@ -1,0 +1,34 @@
+title = "Reference tests for the array, battery, thermal node and sunlight"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/subsystem.rs", "crates/apsis-core/tests/data/subsystem_*"]
+max_lines = 150
+goal = """
+Write the reference tests of `apsis_core::subsystem` before the model exists (ADR 0050, its task T1: read all
+of `docs/adr/0050-subsystems-modes-commands-failures.md`). The exact API is the stub
+`tasks/T-0274.stub/crates/apsis-core/src/subsystem.rs`; your tests are linted against it and cannot run until
+T-0274. These are the instantaneous models only: states over time, modes and thresholds are later tasks in
+`apsis-sim`, and so is the comparison with Basilisk. Read `tests/eclipse.rs` and `tests/radiation.rs` (how data
+tests load kernels and are marked `#[ignore = "dataset: ..."]`; the discs of `eclipse_discs.csv`; the solar
+luminosity the radiation model uses), and the `testing` and `numerics-validation` skills. One behaviour per
+test; every expected number is worked by hand in the test or comes from a committed reference.
+
+1. `Array::power`: face on at 1 au (149 597 870 700 m); at 2 au a quarter; at 60 degrees half; from behind zero,
+   never negative; `lit` scales it; the normal is a unit vector and the Sun's length matters.
+2. `Battery::rate`: charging times the charge efficiency, discharging divided by the discharge efficiency, zero
+   at zero, and the round trip loses the product.
+3. `Thermal::rate`: at the closed-form equilibrium temperature the rate is zero within 1e-12 of the absorbed
+   term divided by the heat capacity; unlit and unheated it is -eps sigma A T^4 / C, sigma =
+   5.670374419e-8 W m^-2 K^-4 (CODATA 2018, exact); heat adds heat / C; the Sun's direction does not matter,
+   its distance does.
+4. `Sunlight::at` (data tests): the Sun's vector from the spacecraft against CSPICE as ADR 0018 defines the
+   apparent Sun (reuse a committed reference if one holds it; otherwise a generator beside its CSV under
+   `tests/data/subsystem_*`, deterministic, no host path); lit is 1 in sunlight, 0 in the umbra and equal
+   to one minus the published disc fraction in the penumbra; `None` where the ephemeris has no coverage and for a
+   `t` that is not finite. `edges` has the umbra and the penumbra of the centre: each changes sign where `lit`
+   leaves 0 and 1.
+"""
+accept = [
+  "each of the four groups is tested with its tolerance justified in a comment",
+  "cargo xtask verify passes on task/T-0273 against the stub",
+  "the report lists any place where the ADR or the stub left a behaviour open",
+]

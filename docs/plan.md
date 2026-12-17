@@ -537,6 +537,30 @@ extended-precision reference on the pinned DE440 kernel.
   from guidance), T-0268 (ADR 0052, optimisation). To write after them: attitude control (0053, needs
   0049), constraint evaluation (0054, needs 0050), the milestone (0055, needs all). Basilisk is `bsk`
   2.12.2 on PyPI. Lead decision for all: a spacecraft without the new parts keeps today's bits and cost.
+- **The four Phase 6 decisions are merged (T-0265 to T-0268).**
+  - ADR 0049 attitude: q maps body to frame, scalar last in files. Attitude takes its own steps on the orbit's
+    dense output after each orbit step, so a coasting orbit keeps its bits; a body-axes burn's segment is one
+    joint 13-state system, refused with a covariance. Torque is a default method of `ForceModel`. Against
+    Basilisk 7e-9. Tasks T1 to T8.
+  - ADR 0050 subsystems: array, battery, storage with downlink, one thermal node, modes, rules, failures;
+    integrated beside the orbit, only thrust feeds back; new `Run::with_subsystems`. Tasks T1 to T7. Campaign
+    draws of failures wait. T4 reads Basilisk's solar flux from the installed 2.12.2, not from its develop
+    branch; the ADR's thermal TOML line writes whole numbers for decimal keys: T6 accepts them or changes it.
+  - ADR 0051 launch: every stage, fairing and payload is a spacecraft declared up front, `Attached` until its
+    `Separate`; open-loop guidance only; mass stays closed form; one engine group fires at a time (no
+    strap-on boosters); branches refuse vehicle parts. Reference: NASA NESC check case 17, 25 m and 0.5 m/s
+    (prototype 4.0 m). Dependency `standard-atmosphere` =0.1.0. Tasks 1 to 11.
+  - ADR 0052 optimisation: own Newton and reduced-gradient SQP over parallel branches, about 300 lines, no
+    crate. A local optimum only: a poor guess gave 5491 against 4231 m/s; the command's help must say so.
+    T1 is split into targeting and least delta-v, one test file each.
+  - Lead additions to the ADRs' API: `ascent::air(height) -> Option<Air>` and `Aero::coefficients` are public
+    so that they can be tested.
+- Order of the shared files: `apsis-core` modules first, in parallel (T-0269 declares them). Then one task adds
+  `Segment::inertia` (0049 T3) and `Segment::flight` (0051 task 3) together, as both touch every `Segment`
+  literal. `propagator.rs`, `world.rs`, `run.rs` and `scenario.rs` take one open task at a time: attitude,
+  then subsystems, then launch.
+- Open: T-0269 (module declarations, first), T-0270 (attitude types), T-0271 + T-0272 (engine, tables, US76),
+  T-0273 + T-0274 (subsystem models), T-0275 + T-0276 (targeting).
 - **Phase 5 started (user, 2026-12-12: "continue with plan").** Decisions first, four ADR tasks open,
   each owning only its ADR file: T-0208 (ADR 0040, service boundary: who owns the live `Run`, how
   updates enter it, what a live session records), T-0209 (ADR 0041, CCSDS OPM, OMM, OEM), T-0210
