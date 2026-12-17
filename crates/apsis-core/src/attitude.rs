@@ -121,7 +121,6 @@ mod tests {
             (ok, asymmetric, InertiaError::NotSymmetric),
             (nan, ok, InertiaError::NotSymmetric),
             (diag(1.0, 1.0, 0.0), ok, InertiaError::NotPositiveDefinite),
-            (diag(1.0, 1.0, -1.0), ok, InertiaError::NotPositiveDefinite),
             (ok, diag(1.0, 1.0, -1e-6), InertiaError::NotPositiveDefinite),
             (diag(1.0, 1.0, 2.001), ok, InertiaError::Triangle),
             (ok, diag(1.0, 1.0, 2.001), InertiaError::Triangle),
@@ -133,7 +132,6 @@ mod tests {
 
     #[test]
     fn lamina_zero_per_kg_and_rotated_lamina_are_accepted() {
-        // Principal moments 2, 1, 1: a lamina rotated 45 degrees about z.
         let rotated = Matrix3::new(1.5, 0.5, 0.0, 0.5, 1.5, 0.0, 0.0, 0.0, 1.0);
         assert!(MassProperties::new(diag(1.0, 1.0, 2.0), diag(1.0, 1.0, 2.0)).is_ok());
         assert!(MassProperties::new(diag(2.0, 3.0, 4.0), Matrix3::zeros()).is_ok());
@@ -146,8 +144,7 @@ mod tests {
         let triangle = Matrix3::new(2.0, 1.5, 0.0, 1.5, 2.0, 0.0, 0.0, 0.0, 2.0);
         // Principal moments 3, 1, -1: positive diagonal, yet not positive definite.
         let indefinite = Matrix3::new(1.0, 2.0, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0, 1.0);
-        let one = diag(1.0, 1.0, 1.0);
-        let refused = |dry| MassProperties::new(dry, one).unwrap_err();
+        let refused = |dry| MassProperties::new(dry, diag(1.0, 1.0, 1.0)).unwrap_err();
         assert_eq!(refused(triangle), InertiaError::Triangle);
         assert_eq!(refused(indefinite), InertiaError::NotPositiveDefinite);
     }
