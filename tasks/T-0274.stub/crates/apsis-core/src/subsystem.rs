@@ -173,23 +173,23 @@ pub struct SubsystemState {
 /// The Sun seen from a spacecraft around one body.
 pub struct Sunlight {
     ephemeris: Arc<Ephemeris>,
-    edges: [Eclipse; 2],
+    edges: Vec<Eclipse>,
 }
 
 impl Sunlight {
-    /// Shadowed by NAIF `centre`.
+    /// Shadowed by NAIF `centre`, the centre of the segments it is asked about; nothing shadows the Sun (10).
     pub fn new(ephemeris: Arc<Ephemeris>, centre: i32) -> Result<Self, EphemerisError> {
         unimplemented!()
     }
 
     /// The apparent Sun from the spacecraft, m in `s.frame`, and the visible fraction of its disc, at
-    /// `s.epoch + t` s for y = [r; v]; `None` when `t` is not finite or a lookup fails.
+    /// `s.epoch + t` s for y = [r; v]; `None` when `t` is not finite, a lookup fails or `s` has another centre.
     #[must_use]
     pub fn at(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> Option<(Vector3<f64>, f64)> {
         unimplemented!()
     }
 
-    /// The boundaries of the umbra and the penumbra, in that order.
+    /// The boundaries of the umbra and the penumbra, in that order; empty for the Sun.
     #[must_use]
     pub fn edges(&self) -> &[Eclipse] {
         unimplemented!()

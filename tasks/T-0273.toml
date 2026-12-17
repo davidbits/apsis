@@ -1,7 +1,7 @@
 title = "Reference tests for the array, battery, thermal node and sunlight"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/subsystem.rs", "crates/apsis-core/tests/data/subsystem_*"]
-max_lines = 190
+max_lines = 230
 goal = """
 Write the reference tests of `apsis_core::subsystem` before the model exists (ADR 0050, its task T1: read all
 of `docs/adr/0050-subsystems-modes-commands-failures.md`). The exact API is the stub
@@ -26,6 +26,8 @@ test; every expected number is worked by hand in the test or comes from a commit
    to one minus the published disc fraction in the penumbra; `None` where the ephemeris has no coverage and for a
    `t` that is not finite. `edges` has the umbra and the penumbra of the centre: each changes sign where `lit`
    leaves 0 and 1.
+   `None` when `s.frame.centre` is not the centre given to `new`, never a wrong Sun. Built for the Sun itself (10,
+   a heliocentric cruise): the Sun is -r, lit is 1 and `edges` is empty, as `radiation.rs` treats that centre.
 """
 accept = [
   "each of the four groups is tested with its tolerance justified in a comment",
