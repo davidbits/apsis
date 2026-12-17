@@ -123,7 +123,7 @@ fn sun_and_lit_match_cspice_and_mpmath_and_the_edges_change_sign_where_lit_leave
         assert!((sun - want).norm() < 1e-9 * want.norm(), "at {}: {sun} against {want}", r[0]);
         // 1e-9 rad of the Sun moves the fraction by at most 1.4e-7 (reference script): 3e-7 holds twice that
         // for the 1.7e-10 rad above. Light and umbra are exact: the fraction is 0 or 1 there.
-        let tolerance = if r[1] == 1.0 { 3e-7 } else { 0.0 };
+        let tolerance = if (0.5..1.5).contains(&r[1]) { 3e-7 } else { 0.0 };
         assert!(
             (lit - r[8]).abs() <= tolerance,
             "region {} at {}: {lit} against {}",
@@ -131,8 +131,8 @@ fn sun_and_lit_match_cspice_and_mpmath_and_the_edges_change_sign_where_lit_leave
             r[0],
             r[8]
         );
-        assert_eq!(umbra.value(&s, 1000.0, &y) < 0.0, r[1] == 0.0, "umbra at {}", r[0]);
-        assert_eq!(penumbra.value(&s, 1000.0, &y) < 0.0, r[1] < 2.0, "penumbra at {}", r[0]);
+        assert_eq!(umbra.value(&s, 1000.0, &y) < 0.0, r[1] < 0.5, "umbra at {}", r[0]);
+        assert_eq!(penumbra.value(&s, 1000.0, &y) < 0.0, r[1] < 1.5, "penumbra at {}", r[0]);
     }
 }
 
