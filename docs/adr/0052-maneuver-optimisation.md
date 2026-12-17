@@ -1,0 +1,80 @@
+# 0052. Maneuver and mission-plan optimisation
+
+Status: accepted
+Date: 2026-12-17
+
+## Decision
+New `apsis_sim::optimise`, no crate. Closed list: **targeting** (`delta_v: false`, `Equal` only, conditions <=
+variables) and **least delta-v** (`Equal`, `AtLeast`, `AtMost`); discrete plans are candidates run by `predict` and
+sorted: no type. **Evaluation**: a branch from the fork, x applied as ADR 0039's `stage`, events after `epoch`
+cancelled, `set_end(epoch)`, conditions from `finish` (after the events at `epoch`), always the scenario's forces.
+**Derivatives**: forward differences, x and x + h e_j as n + 1 branches of one `predict`; h = 1e-3 m/s, 0.1 s, 1e-4. Not
+Phi (ADR 0036): dv columns only; epochs need Phi at events and f(x-) - f(x+), burns switching terms, parameter
+sensitivities and later mass, elements and range partials. **Targeting, phase 1**: damped minimum-norm Newton, rows over
+tolerance, step -J+ r (nalgebra SVD) halved to 1/1024 until the residual norm drops, violated inequalities held at their
+bound. **Least delta-v**: feasible reduced-gradient SQP from there: KKT [B J^T; J 0], J the equalities, inequalities at
+bound and box edges the step crosses (added singly, rebuilt each iteration), B damped BFGS (Powell 0.2, Shanno-Phua
+after step 1); the largest step in the box up to 1, halved to 1e-6, restored by <= 10 chord-Newton steps on free
+columns, taken if within tolerance, in the box and lower. **Stop**: `Converged` (all within tolerance; SQP also max|d|
+<= 1e-6), `Stalled` (none taken), `Budget`, `Cancelled` (`predict`'s flag; last x kept). A failing trial (`RunError`,
+`BranchError`, non-finite) is rejected; at x0 or in a Jacobian it is the error. **Guess**: the plan as written.
+**Bits**: slot order, serial algebra. Delta-v: |dv|; burns g0 isp ln(m0/m1) (ADR 0016).
+```rust
+pub enum Control { DeltaV(usize, usize), Epoch(usize), Start(usize), Duration(usize), Pointing(usize, usize) }
+// event index in the nominal events() (ADR 0039). m/s, axis 0..3 in its axes; shift s, to the ns; shift s; s; tangent
+// a (0) or b (1): F -> |F| unit(F^ + a u1 + b u2), ADR 0039's u1, u2. Clone, Debug, PartialEq; thiserror #[from].
+pub struct Variable { pub control: Control, pub min: f64, pub max: f64 } // its unit; x0 inside
+pub enum Element { SemiMajorAxis, Eccentricity, Inclination, Raan, ArgPeriapsis, TrueAnomaly } // m, -, rad
+pub enum Quantity { State(usize), Relative(SpacecraftId, usize), Element(Element), Range(SpacecraftId) } // [r; v] m,
+// m/s, plan frame; minus the other's; to_keplerian(mu), angles in (-pi, pi]; m. Power, access, thermal: new variants
+pub enum Bound { Equal(f64), AtLeast(f64), AtMost(f64) }  pub enum Status { Converged, Stalled, Budget, Cancelled }
+pub struct Condition { pub spacecraft: SpacecraftId, pub quantity: Quantity, pub bound: Bound, pub tolerance: f64 }
+pub struct Problem { pub epoch: Epoch, pub variables: Vec<Variable>, pub conditions: Vec<Condition>,
+    pub delta_v: bool, pub max_evaluations: u64 }  pub enum OptimiseError { Branch(BranchError), Run(RunError) }
+pub struct Solution { pub status: Status, pub x: Vec<f64>, pub values: Vec<f64>, pub violated: Vec<usize>,
+    pub delta_v: f64, pub evaluations: u64, pub events: Vec<Event> } // values per condition; the solved schedule
+pub fn optimise(p: &Problem, mu: Option<f64>, s: &Schedule, fork: &Branch<'_>, threads: NonZeroUsize,
+    cancel: &AtomicBool) -> Result<Solution, OptimiseError>; // apsis_io::scenario: Scenario.optimise: Option<Problem>
+pub fn rewrite(text: &str, format: Format, solution: &Solution) -> Result<String, ScenarioError>; // toml::Table
+```
+```toml
+[optimise]                          # optional, SCHEMA 2; `apsis optimise` refuses a file without it
+epoch_utc = "2025-06-01T12:34:20Z"  # conditions read here, in (start, end]; refused: a controlled event after it
+objective = "delta_v"               # or "none" (targeting); max_evaluations = 500 by default, refused 0
+variables = [{ spacecraft = "chaser", maneuver = 0, control = "delta_v", axis = 0, min = -1e3, max = 1e3 },
+  { spacecraft = "chaser", maneuver = 0, control = "epoch", min = -50.0, max = 1500.0 }] # burn = i: start,
+conditions = [{ spacecraft = "chaser", relative_to = "target", quantity = "x_m", equal = 0.0, tolerance = 1e-3 },
+  { spacecraft = "chaser", quantity = "inclination_deg", at_least = 51.0, tolerance = 1e-4 }] # y_m..vz_m_s, range_m
+# duration, pointing_a, pointing_b; range_m takes to = "<name>". Refused: unknown name or event; a control its event
+# lacks; axis not 0..2; min >= max, x0 outside; a repeat; more `equal` than variables; not one bound; tolerance not
+# finite > 0; `to` itself; elements without mu; an eccentricity bound < 1e-4 or an angle e or i leaves undefined.
+# apsis optimise <scenario> --out <solved.toml|.json> [--threads <t>]: forks at sample 0 without covariance, writes
+# rewrite() (no comments, no [optimise]), reloaded to its bits; prints status, violations; exit 1 unless Converged
+```
+**Tests** (`apsis-sim/tests/optimise.rs`, two-body unless named; `tests/data/optimise_reference.py`, 40-digit `mpmath`):
+Hohmann 6678.137 to 42164.17 km, bi-elliptic 7000 to 105000 via 210000 km (Vallado 4e Alg. 36, 37), 1e-6 m/s; OpenMDAO's
+plane change (mu 398600.4418 km^3/s^2, 6778 to 42164 km, 28.5 deg): split 0 its 4221.581425832 m/s, optimum the script's
+4196.3437702 m/s at 2.2310898 deg (OpenMDAO: 4196.344172), 1e-6 m/s, 1e-4 deg; rendezvous from 0 vs `lambert::solve`,
+1e-6 m/s; forward vs central Jacobian, 1e-5; `leo-gravity` rendezvous converges, `apsis run` of its file meets them; 1,
+8 threads, a repeat: same bits; a trial leaving the run rejected; cancel; `Budget` at 10; refusals. No primer vector.
+**Tasks** (owned, lines, after): T1 `apsis-sim/tests/optimise.rs`, `tests/data/optimise_*`, 200; T2 `src/optimise.rs`
+(types, evaluation, Jacobian, Newton), `src/lib.rs`, `src/campaign.rs` (`stage`, u1, u2), 180, T1; T3 SQP, 150, T2; T4
+`apsis-io` `src/scenario.rs`, `tests/scenario.rs`, 200, T2; T5 `apsis-cli` `src/lib.rs`, `tests/optimise.rs`, 150, T3-4.
+
+## Why
+BRIEF 3, 12, 16; rule 2. Prototype `<scratch>/apsis-T-0268/proto/`, release, 8 threads, tolerances 1 mm, 1e-6 m/s.
+**Plane change**, two-body, 6678.137 km at 28.5 deg to equatorial 42164.17 km, 6 RTN controls, 5 equalities, analytic
+4231.307146776 m/s: own 103 evaluations (Newton 39), -1.7e-9 m/s, 9 ms; `slsqp` 157, -1.4e-6 (tolerance edge), 8 ms;
+`cobyla` 156, +7.1e-10, 26 ms. From x = 0: own a feasible local optimum, 5491 m/s; both crates infeasible (3.5e10 tol).
+**LEO**, `leo-gravity` (20 x 20, Sun, Moon, DOP853 1e-12), dv at 60 and 2060 s to a target 20 km up, 10 deg ahead
+(Lambert misses by 20.5 km): own Newton 3 iterations, 31 evaluations, 33-60 ms; from 0: 4, 39, same 990.320441 m/s;
+`slsqp` 214, 0.45 s, `RoundoffLimited`, from 0 570 `MaxEvalReached`; `cobyla` 157, 0.81 s, from 0 3149, 14.6 s,
+infeasible. First epoch free: own 70, 956.322864913 m/s, epoch at its bound, 0.10 s (1 thread 0.29 s, same bits);
+`slsqp` 520 on the edge; `cobyla` 234, 1.0 s, +7e-8. Forward step on a dv column vs central 1e-2: 1e-1 1.6e-5, 1e-2
+1.5e-6, **1e-3 1.3e-7**, 1e-4 4.3e-6, 1e-6 1.7e-4 (integrator noise). Own code ~300 lines (Newton 30, SQP 95).
+
+## Rejected
+- `slsqp` 1.0.2, `cobyla` 1.0.4 (MIT by `license-file`: `deny.toml` needs a clarify): c2rust NLopt, 4088 and 3046
+  `unsafe` lines, inequalities only (an equality is two), no Newton phase: the failures above; `cobyla` is serial.
+- `argmin` 0.11.0 (MIT OR Apache-2.0, not prototyped): no constrained solver; its Gauss-Newton is singular at m < n.
+- Phi: see Decision; n parallel branches cost one evaluation of wall time. Lambert guess: `Collinear` at 180 deg.
