@@ -197,7 +197,8 @@ fn rendezvous_impulses_from_zero_match_lambert() {
 
 // 10 N on 60 kg is 1/6 m/s^2 along x. A case is the control, its box, the truth's event, the guess's, the value, the
 // component read, when, its sensitivity s0 to the control and the tolerance. Converged within tol the condition
-// errs at most tol, so the value by tol / s0, and 5 % more allows what s0 neglects (Hill coupling over the longest coast, mass loss), which a plain run of
+// errs at most tol, so the value by tol / s0, and 5 % more allows what s0 neglects
+// (Hill coupling over the longest coast, mass loss), which a plain run of
 // the cases puts under 1 %. s0: 100 m/s along x at 600 s read at 610 s: 10 m per m/s
 // of delta-v and 100 m per s of epoch; a 60 s burn at 600 s read at 720 s: a d = 10 m/s per s of start,
 // a (coast) = 10 per s of duration, a d (coast + d / 2) = 900 m per rad of a turn toward z (the u1 of x, ADR 0039).
@@ -222,7 +223,8 @@ fn each_control_is_recovered_from_a_displaced_guess() {
 }
 
 // One period of the same semi-major axis returns both spacecraft to their initial states, within the noise above
-// (a moves 2 a^2 v dv / mu = 1e-5 m for 3e-9 m/s) times 10; the angles and e, with a = 8e6 m, 1e-9. A tolerance of 1e9 leaves every row met at x0.
+// (a moves 2 a^2 v dv / mu = 1e-5 m for 3e-9 m/s) times 10; the angles and e, with a = 8e6 m,
+// 1e-9. A tolerance of 1e9 leaves every row met at x0.
 #[test]
 #[rustfmt::skip]
 fn each_quantity_is_read_at_a_known_state() {
