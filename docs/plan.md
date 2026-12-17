@@ -537,8 +537,8 @@ extended-precision reference on the pinned DE440 kernel.
   2e-7 relative (the standard misses its own equations by 0.99 of a digit).
 - **Paused by the user again (2026-12-17).** Nothing new is dispatched or merged until the user says so; the
   agents below finish and report. To resume, by branch (check `git log` and `git status` of each worktree):
-  - T-0270 (attitude types): physics validated; its worker is adding the tests the validator asked for (slack,
-    `dry` cutoff, the real `Deserialize`). Then the validator again, and merge.
+  - T-0270 (attitude types): worker DONE, verify passes. The tests the validator asked for are in, and 13 hand
+    perturbations of `MassProperties::new` each fail a named test. Next: the validator again, and merge.
   - T-0273 + T-0274 (subsystems): worker DONE (9f19571), data tests and verify pass, the scope failure cleared. Then
     reviewer and validator for both (the two centre tests of T-0273 are unreviewed), and merge.
   - T-0275 + T-0276 (targeting): the solver refuses controls an event lacks and holds a variable at its box edge
