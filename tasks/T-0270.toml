@@ -1,7 +1,7 @@
 title = "Attitude state and mass properties"
 agent = "implementer"
 owns = ["crates/apsis-core/src/attitude.rs"]
-max_lines = 170
+max_lines = 190
 goal = """
 Fill `crates/apsis-core/src/attitude.rs` (declared, empty) with the plain data types of ADR 0049, its task T1.
 Read all of `docs/adr/0049-rigid-body-attitude.md`; its Rust block is the API: `Attitude`,
@@ -11,7 +11,7 @@ Read all of `docs/adr/0049-rigid-body-attitude.md`; its Rust block is the API: `
 Decided: `Attitude::orientation` rotates body axes into frame axes, v_frame = q * v_body: say so on the
 field. `MassProperties` deserialises through `new` (`#[serde(try_from = ...)]`), so a bad tensor in a file
 cannot be built; serialising and reading back gives the same bits. `new` refuses, in this order: a tensor
-(either) with a non-finite entry or not equal to its transpose bit for bit: `NotSymmetric`; `dry` not
+(either) with a non-finite entry or not equal (`==`) to its transpose: `NotSymmetric`; `dry` not
 positive definite or `per_kg` not positive semidefinite: `NotPositiveDefinite`; a largest principal moment
 above half the trace by more than 1e-12 of the trace: `Triangle`. `per_kg` all zero is valid. Semidefinite in
 floating point needs a slack on the smallest eigenvalue: use 1e-12 of the trace, stated once as a constant.
