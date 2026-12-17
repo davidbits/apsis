@@ -13,7 +13,9 @@ run and impact are later tasks.
    (NOAA-S/T 76-1562, NASA-TM-X-74335, US Government work), Table I at geometric heights: 0, 5, 11, 20, 32,
    47, 51, 71, 80 and 85 km and one negative height of the table. Commit them as `tests/data/us76.csv` with the
    source, table and page in the header. Transcribe the values from the document itself (NTRS 19770009539),
-   never from memory or from a program. The tolerance is the table's last printed digit, plus, above 80 km, the
+   never from memory or from a program. The tolerance is the table's last printed digit (the standard's equations, solved
+   exactly, miss its print by up to 0.99 of one: density at 85 km), plus 2e-7 relative for layer base pressures
+   given to seven digits, as the standard tabulates them and `standard-atmosphere` takes them, plus, above 80 km, the
    difference between molecular-scale and kinetic temperature if it shows: state which. `None` above 86 000 m,
    `Some` at 86 000 m, and continuous across every layer boundary to 1e-6 relative.
 2. `Engine::firings` and `Firing::consumed`, worked by hand: constant throttle to cutoff; to depletion (thrust
