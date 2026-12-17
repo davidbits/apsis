@@ -104,11 +104,15 @@ fn setup(r: &[f64], back: f64) -> (Segment, Vector6<f64>) {
 }
 
 fn sunlight() -> Sunlight {
+    sunlight_for(399)
+}
+
+fn sunlight_for(centre: i32) -> Sunlight {
     let var =
         |d| env::var(format!("APSIS_DATASET_{d}")).expect("dataset unset: run through the gate");
     let [spk, gm, pck] = ["DE440S", "GM_DE440", "PCK00011"].map(var);
     let kernels = Ephemeris::load(&[Path::new(&spk)], Path::new(&gm), Path::new(&pck));
-    Sunlight::new(Arc::new(kernels.expect("kernels")), 399).expect("radii")
+    Sunlight::new(Arc::new(kernels.expect("kernels")), centre).expect("radii")
 }
 
 #[test]
@@ -172,4 +176,27 @@ fn there_is_no_sun_without_coverage_or_for_a_t_that_is_not_finite() {
     }
     let (far, y) = setup(&[1e10, 0.0, row[2], row[3], row[4]], 0.0);
     assert_eq!(light.at(&far, 0.0, &y), None);
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn there_is_no_sun_in_a_frame_centred_off_the_shadowing_body() {
+    let (light, row) = (sunlight(), rows().remove(0));
+    let (s, y) = setup(&row, 0.0);
+    for centre in [10, 301] {
+        let s = Segment { frame: FrameId { centre, orientation: 1 }, ..s.clone() };
+        assert_eq!(light.at(&s, 0.0, &y), None, "centre {centre}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn the_sun_shadows_nothing_so_it_is_minus_the_position_fully_lit_with_no_edges() {
+    let light = sunlight_for(10);
+    let (s, y) = setup(&rows().remove(0), 0.0);
+    let s = Segment { frame: FrameId { centre: 10, orientation: 1 }, ..s };
+    // From the Sun's centre the Sun is at the origin: from the spacecraft it is -r, with no lookup error.
+    let (sun, lit) = light.at(&s, 0.0, &y).expect("covered");
+    assert_eq!((sun, lit), (-y.fixed_rows::<3>(0).into_owned(), 1.0));
+    assert!(light.edges().is_empty());
 }
