@@ -1,12 +1,11 @@
 # U.S. Standard Atmosphere, 1976, NOAA-S/T 76-1562 = NASA-TM-X-74335 (US Government work), NTRS 19770009539.
-# Transcribed by eye from the scanned document, not from a program. Never edited by hand after creation.
+# Transcribed by eye from the scanned document, not from a program.
 # Source: https://ntrs.nasa.gov/api/citations/19770009539/downloads/19770009539.pdf, retrieved 2026-12-17.
 # sha256 of that PDF: 23eb6b68346d4abc6071fc598872d51c40cf8c613d1a5d1006c6261bcd09dcea
 # Pressure and density: Table I "Geometric Altitude, Metric Units", columns P (mb) and rho (kg/m^3), printed page p_page.
 # Sound speed: Table III "Geometric Altitude, Metric Units", column C_s (m/s), printed page c_page.
 # Pressure is the printed mb mantissa and exponent times 100, so Pa. Every value keeps the digits printed, none more:
 # the tolerance columns are one unit of the last printed digit of each value, in the same units.
-# At Z = 47000 m the scan of the Table I row is smudged (row of p. 65); its digits agree with the neighbouring rows' trend.
 z_m,p_pa,rho_kg_m3,c_m_s,p_page,c_page,p_tol,rho_tol,c_tol
 -1000,1.1393e5,1.3470e0,3.4411e2,53,101,1e1,1e-4,1e-2
 0,1.01325e5,1.2250e0,3.4029e2,53,101,1e0,1e-4,1e-2
@@ -14,7 +13,7 @@ z_m,p_pa,rho_kg_m3,c_m_s,p_page,c_page,p_tol,rho_tol,c_tol
 11000,2.2699e4,3.6480e-1,2.9515e2,59,107,1e0,1e-5,1e-2
 20000,5.5293e3,8.8910e-2,2.9507e2,61,109,1e-1,1e-6,1e-2
 32000,8.8906e2,1.3555e-2,3.0302e2,63,111,1e-2,1e-6,1e-2
-47000,1.1585e2,1.4965e-3,3.2921e2,65,113,1e-2,1e-7,1e-2
+48000,1.0229e2,1.3167e-3,3.2980e2,65,113,1e-2,1e-7,1e-2
 51000,7.0458e1,9.0690e-4,3.2980e2,65,113,1e-3,1e-8,1e-2
 71000,4.4795e0,7.1966e-5,2.9520e2,67,115,1e-4,1e-9,1e-2
 80000,1.0524e0,1.8458e-5,2.8254e2,67,115,1e-4,1e-9,1e-2

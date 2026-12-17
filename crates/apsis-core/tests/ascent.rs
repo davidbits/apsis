@@ -20,10 +20,12 @@ fn air_matches_the_us76_tables() {
     for line in US76.lines().filter(|l| !l.starts_with('#')).skip(1) {
         let r: Vec<f64> = line.split(',').map(|v| v.parse().expect("number")).collect();
         let a = air(r[0]).expect("below 86 km");
-        // One unit of the last printed digit (the tolerance columns): the table is rounded to it. At 80 and 85 km
-        // the table prints molecular-scale and kinetic temperature equal: no allowance for their difference.
+        // One unit of the last printed digit (the tolerance columns) plus 2e-7 relative: the standard's equations
+        // solved exactly miss its print by 0.99 of a digit (density at 85 km), and the layer base pressures it
+        // tabulates to seven digits add 0.4 % of a digit. At 80 and 85 km the table prints molecular-scale and
+        // kinetic temperature equal: no allowance for their difference.
         for (got, col) in [(a.pressure, 1), (a.density, 2), (a.sound_speed, 3)] {
-            assert_abs_diff_eq!(got, r[col], epsilon = r[col + 5]);
+            assert_abs_diff_eq!(got, r[col], epsilon = r[col + 5] + 2e-7 * r[col]);
         }
     }
 }
@@ -54,7 +56,8 @@ fn check(throttle: &[(f64, f64)], propellant: f64, cutoff: f64, want: &[f64]) {
         .flat_map(|&(t, f)| f.map_or([t, 0.0, 0.0], |f| [t, f.thrust, f.slope]))
         .collect();
     assert_eq!(flat.len(), want.len(), "{flat:?}");
-    assert_relative_eq!(flat[..], want[..], epsilon = 1e-9, max_relative = TOL);
+    // Slopes are exact quotients, rounding 1e-14 N/s at most: an absolute 1e-12 for the zeros and slopes.
+    assert_relative_eq!(flat[..], want[..], epsilon = TOL, max_relative = TOL);
     assert!(
         got.iter()
             .filter_map(|p| p.1)
@@ -67,10 +70,28 @@ fn check(throttle: &[(f64, f64)], propellant: f64, cutoff: f64, want: &[f64]) {
 const RAMP: [(f64, f64); 2] = [(0.0, 1.0), (10.0, 0.5)];
 
 #[test]
-fn constant_or_empty_throttle_runs_to_cutoff() {
+fn a_constant_fraction_runs_to_cutoff_at_that_thrust() {
     check(&[(0.0, 0.5)], 100.0, 5.0, &[0.0, 500.0, 0.0, 5.0, 0.0, 0.0]);
+}
+
+#[test]
+fn an_empty_table_is_full_throttle() {
     check(&[], 100.0, 5.0, &[0.0, 1000.0, 0.0, 5.0, 0.0, 0.0]);
-    check(&[(0.0, 1.0)], 100.0, 5.0, &[0.0, 1000.0, 0.0, 5.0, 0.0, 0.0]);
+}
+
+#[test]
+fn the_first_ramp_piece_consumes_its_integral() {
+    // (1000 * 10 - 25 * 10^2) / (100 G0) = 7500 / (100 G0) kg by the knot.
+    let piece = engine(&RAMP).firings(100.0, 100.0)[0].1.expect("a firing");
+    assert_relative_eq!(piece.consumed(10.0), 7500.0 / (100.0 * G0), max_relative = TOL);
+}
+
+#[test]
+fn consumed_masses_of_the_pieces_sum_to_the_propellant_at_depletion() {
+    let got = engine(&RAMP).firings(10.0, 100.0);
+    let total: f64 =
+        got.windows(2).map(|w| w[0].1.expect("a firing").consumed(w[1].0 - w[0].0)).sum();
+    assert_relative_eq!(total, 10.0, max_relative = TOL);
 }
 
 #[test]
@@ -149,11 +170,7 @@ fn a_one_point_axis_interpolates_the_other() {
 
 #[test]
 fn an_empty_lift_is_zero() {
-    assert_abs_diff_eq!(
-        Aero { lift: vec![], ..table() }.coefficients(2.0, 0.25).1,
-        0.0,
-        epsilon = 0.0
-    );
+    assert_eq!(Aero { lift: vec![], ..table() }.coefficients(2.0, 0.25).1, 0.0);
 }
 
 proptest! {
@@ -182,18 +199,19 @@ proptest! {
         };
         for w in pieces.windows(3) {
             let (a, b) = (w[0].1.expect("a firing"), w[1].1.expect("a firing"));
-            // Thrust is continuous at a knot, so the flow has no step...
-            prop_assert!((a.thrust + a.slope * (w[1].0 - w[0].0) - b.thrust).abs() <= 1e-9 * thrust);
-            // ...and the consumed mass moves by at most flow * 2 eps across it.
+            // Thrust is continuous at a knot, so the flow has no step; a few ulp (4e-16) of thrust, 1e-12 leaves 2000.
+            prop_assert!((a.thrust + a.slope * (w[1].0 - w[0].0) - b.thrust).abs() <= 1e-12 * thrust);
+            // ...and the consumed mass moves by at most flow * 2 eps across it. eps is far below the 0.05 s between
+            // knots yet its step (2e-7 kg at least) is far above the 1e-10 kg slack for rounding of sums to 2e4 kg.
             let eps = 1e-6;
             let step = (used(w[1].0 + eps) - used(w[1].0 - eps)).abs();
-            prop_assert!(step <= 2.0 * eps * thrust / (isp * G0) * (1.0 + 1e-9));
+            prop_assert!(step <= 2.0 * eps * thrust / (isp * G0) + 1e-10);
         }
         for k in 0..=50 {
-            prop_assert!(used(end * f64::from(k) / 50.0) <= propellant * (1.0 + 1e-12));
+            prop_assert!(used(end * f64::from(k) / 50.0) <= propellant * (1.0 + TOL));
         }
         if end < cutoff {
-            prop_assert!((used(end) - propellant).abs() <= 1e-12 * propellant);
+            prop_assert!((used(end) - propellant).abs() <= TOL * propellant);
         }
     }
 }
