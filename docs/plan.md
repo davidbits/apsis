@@ -531,8 +531,7 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-- **Paused by the user (2026-12-17).** No new task is dispatched until the user says so; workers already running
-  finish and report. Every branch is local, in `.claude/worktrees/`. Nothing of T-0270 to T-0276 is on `main`
+- **Paused by the user (2026-12-17).** No new task is dispatched until the user says so. Every branch is local, in `.claude/worktrees/`. Nothing of T-0270 to T-0276 is on `main`
   but the contracts. To resume, by branch (check `git log` and `git status` of each worktree first):
   - T-0270 (attitude types, d35c298): reviewer APPROVE, validator **INVALID** on the tests; the physics is right.
     Not merged. Back to its worker (or a new one): (1) no test needs the 1e-12 slack, though about half of
@@ -554,7 +553,14 @@ extended-precision reference on the pinned DE440 kernel.
     validator, then merge (lands T-0271 too). The mutant that survived (`+` to `-` in the index of
     `Aero::coefficients`) got a new unit test but was not run again: rerun the mutants of `ascent.rs`.
   - T-0275 (targeting tests, 96c4a3b): approved, merges with T-0276.
-  - T-0276 (targeting solver, f12982d): model committed, no report yet. Then simplifier, reviewer, validator.
+  - T-0276 (targeting solver): worker stopped on its line limit only: 628 lines (stub 160, code 266, unit tests
+    190) against 290. All 17 targeting tests pass; the rendezvous takes 32 evaluations, 2.3 to 2.5 ms on 8
+    threads, same bits as 1. Next: raise `max_lines` to 640, then simplifier (over 150 lines), reviewer,
+    validator, merge (lands T-0275 too). Settle first: the code lets `DeltaV` set a burn's thrust component and
+    `Epoch` and `Start` shift either kind of event, while ADR 0052 refuses a control its event lacks; the
+    "equivalent" mutant (`>` to `>=` in `violated`) is a boundary case, a miss equal to the tolerance: test it.
+  - T-0274's scope check counted T-0273's commits: expected to clear with the rebase; if not, look at `verify`.
+  - All workers have stopped (checked at the pause).
   - After these: the `Segment` fields task, then the attitude, subsystem and launch tracks in the order below;
     the ADRs 0053 (attitude control) and 0054 (constraints) can start at any time, 0055 (milestone) last.
 - **Phase 6 started (user, 2026-12-17: "continue the plan (phase 6)").** Decisions first, four ADR tasks
