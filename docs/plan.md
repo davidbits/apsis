@@ -531,6 +531,12 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+- **Phase 6 started (user, 2026-12-17: "continue the plan (phase 6)").** Decisions first, four ADR tasks
+  open, each owning only its ADR file: T-0265 (ADR 0049, rigid-body attitude), T-0266 (ADR 0050, subsystems,
+  modes, commands, failures), T-0267 (ADR 0051, launch vehicles and ascent: translational, thrust direction
+  from guidance), T-0268 (ADR 0052, optimisation). To write after them: attitude control (0053, needs
+  0049), constraint evaluation (0054, needs 0050), the milestone (0055, needs all). Basilisk is `bsk`
+  2.12.2 on PyPI. Lead decision for all: a spacecraft without the new parts keeps today's bits and cost.
 - **Phase 5 started (user, 2026-12-12: "continue with plan").** Decisions first, four ADR tasks open,
   each owning only its ADR file: T-0208 (ADR 0040, service boundary: who owns the live `Run`, how
   updates enter it, what a live session records), T-0209 (ADR 0041, CCSDS OPM, OMM, OEM), T-0210

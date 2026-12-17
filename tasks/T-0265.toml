@@ -1,0 +1,52 @@
+title = "ADR 0049: rigid-body attitude dynamics"
+agent = "architect"
+owns = ["docs/adr/0049-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how a spacecraft's attitude is represented, integrated and tested (`BRIEF.md` section 6;
+`docs/plan.md`, Phase 6: "Six-degree-of-freedom dynamics with quaternion attitude. Reference: Basilisk;
+torque-free motion and momentum conservation"). Actuators, sensors and control laws are a later ADR (0053)
+that builds on this one; launch vehicles are ADR 0051, written now by someone else. Read ADR 0002, 0004,
+0006, 0011, 0013, 0016, 0035, 0036, 0043 and `crates/apsis-core/src/{propagator,force,maneuver,state}.rs`,
+`crates/apsis-sim/src/{world,run}.rs`.
+
+Fixed by the lead: a spacecraft without attitude keeps today's path and today's bits, and pays nothing
+measurable. Attitude is an `Option` on the config and state (ADR 0013). The covariance and Phi stay 6 x 6
+orbit only. Restore stays bit-identical (binding rule 2).
+
+Decide, with exact Rust for every new or changed public type and function:
+1. The state: `nalgebra` unit quaternion and body rate. State the direction of the rotation (body to
+   inertial or the reverse), the order of components in files, the frame of the rate, and one literal
+   example (a quaternion, a body vector, its inertial image) that a test can pin.
+2. The integration: one joint system with the orbit, or attitude on its own steps against the orbit's dense
+   output. Torques may depend on the orbit (gravity gradient) and forces on the attitude (body-fixed
+   thrust): say what order each coupling has and which direction is lagged, if any. Attitude can be a
+   hundred times faster than the orbit: say what that costs the orbit's steps. The tolerance and error norm
+   of the attitude part, where the quaternion is normalised (and why that keeps dense output, resume and
+   replay exact), and the time scale (ADR 0043).
+3. Mass properties: the inertia tensor and centre of mass, how they change with propellant (ADR 0016's
+   closed-form mass), whether the rate-of-inertia and jet-damping terms are modelled, and what a
+   non-physical tensor (not positive definite, triangle inequality broken) does.
+4. The torque interface: a trait beside `ForceModel` or an extension of it, and the torques to build in
+   this phase (gravity gradient first; say which others and which wait).
+5. `Axes::Body` for maneuvers and burns: yes or no, and what it changes in `Thrust`.
+6. Output and scenario: new sample columns and the keys of `[[spacecraft]]`, with refusals; version bumps.
+7. The tests, each with its bound and its source: torque-free motion of an asymmetric body against the
+   analytic solution (Jacobi elliptic functions) over many periods, including near the separatrix; momentum
+   in the inertial frame and energy; a gravity-gradient case against Basilisk (`bsk`, 2.12.2 on PyPI:
+   pin it, state its licence, run it in a venv under /home/davidyoung/claude-scratch); whether the NASA NESC
+   6-DOF check cases (NASA/TM-2015-218675) add an independent reference: look, and cite the case or drop it.
+8. The tasks in build order, each with the files it owns and its size in lines (near 200, a model split into
+   tests first and model second).
+Prototype (not merged, under your scratch directory) only the integration choice of point 2, two candidates
+at most, on one LEO spacecraft tumbling at 1 deg/s for 24 h with gravity gradient: error, steps, time, and
+the bit-identity of a resume. The machine is a desktop in use: give the spread of two runs. At most 60 tool
+calls before writing. ADR from the `library-first` template, at most 80 lines.
+"""
+accept = [
+  "docs/adr/0049-*.md exists, follows the template and is at most 80 lines",
+  "the rotation's direction is stated with one literal example, and exact Rust is given for every new or changed public item",
+  "the integration choice is backed by the prototype's numbers, and the resume result is stated",
+  "every test is named with its reference and bound, and the tasks with owned files and sizes in build order",
+  "cargo xtask verify passes on task/T-0265",
+]

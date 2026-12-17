@@ -1,0 +1,54 @@
+title = "ADR 0050: spacecraft subsystems, modes, commands and failures"
+agent = "architect"
+owns = ["docs/adr/0050-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how subsystems and flight-software modes live in a run (`BRIEF.md` sections 6 and 9;
+`docs/plan.md`, Phase 6: "Subsystems with configurable fidelity: power generation and battery, thermal,
+communications, data storage, flight-software modes, failures" and "Mode changes and commands as scheduled
+mission events"). Read ADR 0011, 0013, 0018, 0019, 0021, 0026, 0030, 0031, 0035, 0038 and 0039,
+`crates/apsis-sim/src/{world,schedule,run,branch}.rs`, `crates/apsis-core/src/{radiation,access,event}.rs`.
+Attitude (ADR 0049) is being written now by someone else: assume a spacecraft may or may not have an
+attitude, so a solar array's sun incidence comes either from it or from a declared pointing assumption.
+Constraint evaluation (power, access, thermal and orbital limits) is a later ADR that reads what this one
+produces: make the quantities available to it, design no constraint language.
+
+Fixed by the lead: a spacecraft that declares no subsystem keeps today's path and today's bits and pays
+nothing measurable; configuration is immutable and state mutable (ADR 0013); restore is bit-identical;
+each model is the simplest with an authoritative reference. No plugin or scripting mechanism.
+
+Decide, with exact Rust for every new or changed public type and function:
+1. The models, as a closed list, each as its equation with units and parameters: array power (shadow and sun
+   incidence), battery (charge and discharge efficiency, capacity, full and empty), one-node or few-node
+   thermal (absorbed sun, albedo and infrared or not, radiated), data storage (production, downlink during
+   access, full), communications (a link budget against range, or a fixed rate during access: choose the
+   least that is useful). Say what is left out.
+2. How their states advance: closed form between events, quadrature over the orbit's dense output, or
+   extra components of the integrated state. Most do not feed back into the orbit; what does (a mode that
+   inhibits a burn, a load that empties the battery)? How a threshold (battery empty, storage full, a
+   temperature limit) is found in time and to what accuracy, and the order against other events at the same
+   epoch (ADR 0011, 0021).
+3. Modes: a declared, named set per spacecraft; what a mode sets (loads, data production, pointing, whether
+   burns are allowed); how a mode changes: scheduled, or automatically by a threshold (safe mode). Whether
+   automatic rules are only (condition, target mode) pairs, and how an endless loop of changes is prevented.
+4. Commands and failures as new `Event` variants and as `Branch` changes (ADR 0035): the closed list of
+   failures (an array at a fraction, a battery losing capacity, a transmitter off, a thruster off), and
+   whether a failure can be drawn in a campaign (ADR 0039) now or waits.
+5. Fidelity: subsystems per spacecraft, off by default; whether profiles (ADR 0031) are involved at all.
+6. Scenario keys with an annotated TOML example and refusals, the output columns or file, version bumps.
+7. The tests, each with reference and bound: closed forms where they exist, and Basilisk (`bsk`, 2.12.2
+   on PyPI: `simpleSolarPanel`, `simpleBattery`, `simpleStorageUnit`, its thermal modules; state its
+   licence) as the independent tool for one orbit with eclipse; or a better published reference.
+8. The tasks in build order, each with the files it owns and its size in lines (near 200, a model split
+   into tests first and model second). `scenario.rs` and `run.rs` have one open owner at a time.
+Decide from reading the code; prototype only if the choice of point 2 cannot be settled otherwise, and then
+one case. At most 60 tool calls before writing. ADR from the `library-first` template, at most 85 lines.
+"""
+accept = [
+  "docs/adr/0050-*.md exists, follows the template and is at most 85 lines",
+  "each model is given as an equation with units, and what is left out is listed",
+  "the advance of subsystem states, threshold times, event order and feedback into the orbit are decided, with restore bit-identical",
+  "exact Rust for every new or changed public item, an annotated TOML example and the refusals are given",
+  "every test is named with its reference and bound, and the tasks with owned files and sizes in build order",
+  "cargo xtask verify passes on task/T-0266",
+]

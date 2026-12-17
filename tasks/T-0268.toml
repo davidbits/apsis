@@ -1,0 +1,52 @@
+title = "ADR 0052: maneuver and mission-plan optimisation"
+agent = "architect"
+owns = ["docs/adr/0052-*.md"]
+max_lines = 0
+goal = """
+Decide one thing: how Apsis finds the maneuvers that meet a target at the least cost (`BRIEF.md` sections 3,
+12 and 16, "which feasible mission plan produces the best outcome?"; `docs/plan.md`, Phase 6: "Maneuver and
+mission-plan optimisation"). Read ADR 0001, 0014, 0016, 0017, 0035, 0036, 0038 and 0039,
+`crates/apsis-core/src/{lambert,maneuver,propagator}.rs` and `crates/apsis-sim/src/{branch,campaign}.rs`.
+A branch with its changes is one evaluation of a plan; `branch::predict` runs many in parallel with results
+in index order. Mission constraints (power, access, thermal) are a later ADR: leave a place for a constraint
+value per evaluation, define no such constraint here.
+
+Fixed by the lead: the same input gives the same bits on any thread count; every evaluation is the full
+force model of the scenario, never a simplified one hidden from the user; the result states whether it
+converged and what it violates.
+
+Decide, with exact Rust for every new public type and function:
+1. The problems, as a closed list for this phase. At least: targeting (n controls, n or fewer end
+   conditions) and least delta-v over a few maneuvers with equality and inequality conditions. Controls:
+   epoch and components of a maneuver, start, duration and direction of a burn. Targets: a Cartesian state,
+   orbital elements, a range to another spacecraft. Whether choosing among discrete plans is anything beyond
+   running the candidates as branches and sorting them.
+2. The method for each, and its derivatives: differential correction with Phi (ADR 0036: what is missing for
+   maneuver epochs and burns?) or finite differences in parallel branches, with the step and its error
+   against the integrator's tolerance.
+3. The crate, by the `library-first` comparison, three candidates at most (for example `argmin`, a COBYLA or
+   SLSQP port, own Gauss-Newton on `nalgebra`): exact version, licence (MIT-compatible), determinism,
+   constraints, maintenance, and the lines Apsis would write otherwise.
+4. Scaling, stopping rules, the limit on evaluations, a bad first guess (Lambert as the default guess for a
+   two-impulse transfer, or none), a failing evaluation (`RunError`) inside the search, cancelling.
+5. The interface: a Rust function, the scenario keys and the command (`apsis optimise`, name it) with an
+   annotated TOML example and refusals; the result written as a scenario or plan the user can run.
+6. The tests, each with a reference and a bound: the Hohmann and bi-elliptic transfers in two-body
+   (analytic), a Hohmann with plane change (the optimal split, from a published table), a two-impulse
+   rendezvous against Lambert, a published optimisation case in the full dynamics if one gives all its data,
+   necessary conditions (primer vector) if cheap; the same bits on 1 and 8 threads.
+7. The tasks in build order, each with the files it owns and its size in lines (near 200, a model split
+   into tests first and model second).
+Prototype (not merged, under your scratch directory) only the choice of point 3, on two cases: the Hohmann
+with plane change in two-body and one full-force LEO retargeting: evaluations, error, time. At most 60 tool
+calls before writing. ADR from the `library-first` template, at most 80 lines. Out of scope: low-thrust
+trajectory optimisation, global search over launch windows beyond a grid, ascent optimisation.
+"""
+accept = [
+  "docs/adr/0052-*.md exists, follows the template and is at most 80 lines",
+  "the closed list of problems, controls and targets, the method and the derivative of each are given",
+  "the crate choice is backed by the prototype's numbers on both cases, with exact version and licence, or the own code's size",
+  "exact Rust for every new public item, an annotated TOML example and the refusals are given",
+  "every test is named with its reference and bound, and the tasks with owned files and sizes in build order",
+  "cargo xtask verify passes on task/T-0268",
+]
