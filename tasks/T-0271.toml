@@ -1,7 +1,7 @@
 title = "Reference tests for the launch engine, the aerodynamic tables and US Standard Atmosphere 1976"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/ascent.rs", "crates/apsis-core/tests/data/us76*"]
-max_lines = 170
+max_lines = 220
 goal = """
 Write the reference tests of the data types in `apsis_core::ascent` before they exist (ADR 0051, its task 1:
 read all of `docs/adr/0051-launch-vehicles-and-ascent.md`). The exact API with every convention is the stub
