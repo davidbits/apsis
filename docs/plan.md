@@ -534,7 +534,16 @@ extended-precision reference on the pinned DE440 kernel.
 - **Paused by the user (2026-12-17).** No new task is dispatched until the user says so; workers already running
   finish and report. Every branch is local, in `.claude/worktrees/`. Nothing of T-0270 to T-0276 is on `main`
   but the contracts. To resume, by branch (check `git log` and `git status` of each worktree first):
-  - T-0270 (attitude types, d35c298): reviewer APPROVE; the numerics-validator was running. If VALID, merge.
+  - T-0270 (attitude types, d35c298): reviewer APPROVE, validator **INVALID** on the tests; the physics is right.
+    Not merged. Back to its worker (or a new one): (1) no test needs the 1e-12 slack, though about half of
+    generically rotated laminae diag(1, 3, 4) and a fifth of rotated rods diag(0, 3, 3) are refused without it:
+    add one of each, as `dry` and `per_kg`, that crosses the bound by rounding; (2) pin the `dry` cutoff at 0
+    with a small positive moment accepted (anything under 0.5 passes today); (3) the doc of `Inertia::per_kg`
+    says "burned off", the sign is per kg aboard; (4) drive the real `Deserialize` through
+    `serde::de::value::SeqDeserializer`, so that losing `try_from` fails a test. Raise `max_lines` for these.
+  - Tooling, to check on resuming: `cargo xtask mutants` made no mutant in `MassProperties::new`; the validator
+    suspects cargo-mutants skips functions named `new`. If so, "no missed mutant" says nothing about any
+    validating constructor in the workspace: confirm, then a `retro` item.
   - T-0273 (subsystem tests): adding two Sunlight tests (another centre gives `None`; the Sun as centre gives
     -r, 1 and no edges), contract amended in 43fbdfd. Then review the addition.
   - T-0274 (subsystem models, 7d3a82f): stopped on its line limit, now 290. Next, after T-0273: rebase onto
