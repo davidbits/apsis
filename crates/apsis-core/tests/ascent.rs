@@ -10,7 +10,6 @@ const US76: &str = include_str!("data/us76.csv");
 const R0: f64 = 6_356_766.0;
 /// A few multiplications and a division of exact inputs: 1e-12 is far above rounding (1e-15).
 const TOL: f64 = 1e-12;
-type Case<'a> = (&'a [(f64, f64)], f64, f64, &'a [f64]);
 
 fn engine(throttle: &[(f64, f64)]) -> Engine {
     Engine { thrust: 1000.0, isp: 100.0, exit_area: 0.3, throttle: throttle.to_vec() }
@@ -27,6 +26,10 @@ fn air_matches_the_us76_tables() {
             assert_abs_diff_eq!(got, r[col], epsilon = r[col + 5]);
         }
     }
+}
+
+#[test]
+fn air_ends_above_86_km() {
     assert!(air(86_000.0).is_some() && air(86_000.001).is_none());
 }
 
@@ -43,39 +46,65 @@ fn air_is_continuous_across_every_layer_boundary() {
     }
 }
 
-/// Hand-worked pieces as start, thrust, slope; the end as end, 0, 0. Ramp: 1000 -> 500 N over 10 s (slope -50
-/// N/s), then 500 N held; on it consumed(t) = (1000 t - 25 t^2) / (100 G0), 7500 / (100 G0) kg by the knot.
+/// Checks the pieces of a 1000 N, 100 s, 0.3 m^2 engine as flat start, thrust, slope; the end as end, 0, 0.
+fn check(throttle: &[(f64, f64)], propellant: f64, cutoff: f64, want: &[f64]) {
+    let got = engine(throttle).firings(propellant, cutoff);
+    let flat: Vec<f64> = got
+        .iter()
+        .flat_map(|&(t, f)| f.map_or([t, 0.0, 0.0], |f| [t, f.thrust, f.slope]))
+        .collect();
+    assert_eq!(flat.len(), want.len(), "{flat:?}");
+    assert_relative_eq!(flat[..], want[..], epsilon = 1e-9, max_relative = TOL);
+    assert!(
+        got.iter()
+            .filter_map(|p| p.1)
+            .all(|f| (f.isp - 100.0).abs() + (f.exit_area - 0.3).abs() < 1e-15)
+    );
+}
+
+/// Ramp: 1000 -> 500 N over 10 s (slope -50 N/s), then 500 N held; on it consumed(t) = (1000 t - 25 t^2) / (100 G0),
+/// 7500 / (100 G0) kg by the knot.
+const RAMP: [(f64, f64); 2] = [(0.0, 1.0), (10.0, 0.5)];
+
 #[test]
-fn firings_follow_the_throttle_to_cutoff_or_depletion() {
-    let ramp: &[(f64, f64)] = &[(0.0, 1.0), (10.0, 0.5)];
-    // 5 kg inside the ramp: 25 t^2 - 1000 t + 5 * 100 G0 = 0, the smaller root.
-    let inside = (1000.0 - (1e6 - 100.0 * 5.0 * 100.0 * G0).sqrt()) / 50.0;
+fn constant_or_empty_throttle_runs_to_cutoff() {
+    check(&[(0.0, 0.5)], 100.0, 5.0, &[0.0, 500.0, 0.0, 5.0, 0.0, 0.0]);
+    check(&[], 100.0, 5.0, &[0.0, 1000.0, 0.0, 5.0, 0.0, 0.0]);
+    check(&[(0.0, 1.0)], 100.0, 5.0, &[0.0, 1000.0, 0.0, 5.0, 0.0, 0.0]);
+}
+
+#[test]
+fn constant_throttle_depletes_at_propellant_isp_g0_over_thrust() {
+    check(&[], 10.0, 100.0, &[0.0, 1000.0, 0.0, 9.80665, 0.0, 0.0]); // 10 * 100 G0 / 1000 s
+}
+
+#[test]
+fn the_last_throttle_is_held_after_its_knot() {
+    check(&[(0.0, 0.8), (4.0, 0.4)], 1e6, 20.0, &[0., 800., -100., 4., 400., 0., 20., 0., 0.]);
+}
+
+#[test]
+fn cutoff_on_a_knot_starts_no_piece() {
+    check(
+        &[(0.0, 1.0), (10.0, 0.5), (20.0, 0.2)],
+        1e4,
+        10.0,
+        &[0.0, 1000.0, -50.0, 10.0, 0.0, 0.0],
+    );
+}
+
+#[test]
+fn depletion_inside_the_ramp_is_the_root_of_a_quadratic() {
+    // 5 kg: 25 t^2 - 1000 t + 5 * 100 G0 = 0, the smaller root.
+    let t = (1000.0 - (1e6 - 100.0 * 5.0 * 100.0 * G0).sqrt()) / 50.0;
+    check(&RAMP, 5.0, 100.0, &[0.0, 1000.0, -50.0, t, 0.0, 0.0]);
+}
+
+#[test]
+fn depletion_after_the_ramp_burns_the_rest_at_the_held_thrust() {
     // 10 kg: 7500 / (100 G0) kg on the ramp, the rest at 500 N.
-    let after = 10.0 + (10.0 * 100.0 * G0 - 7500.0) / 500.0;
-    let cases: [Case; 8] = [
-        (&[(0.0, 0.5)], 100.0, 5.0, &[0.0, 500.0, 0.0, 5.0, 0.0, 0.0]),
-        (&[], 100.0, 5.0, &[0.0, 1000.0, 0.0, 5.0, 0.0, 0.0]),
-        (&[(0.0, 1.0)], 100.0, 5.0, &[0.0, 1000.0, 0.0, 5.0, 0.0, 0.0]),
-        (&[], 10.0, 100.0, &[0.0, 1000.0, 0.0, 9.80665, 0.0, 0.0]), // 10 * 100 G0 / 1000 s
-        (&[(0.0, 0.8), (4.0, 0.4)], 1e6, 20.0, &[0., 800., -100., 4., 400., 0., 20., 0., 0.]),
-        (&[(0.0, 1.0), (10.0, 0.5), (20.0, 0.2)], 1e4, 10.0, &[0.0, 1000.0, -50.0, 10.0, 0.0, 0.0]),
-        (ramp, 5.0, 100.0, &[0.0, 1000.0, -50.0, inside, 0.0, 0.0]),
-        (ramp, 10.0, 100.0, &[0.0, 1000.0, -50.0, 10.0, 500.0, 0.0, after, 0.0, 0.0]),
-    ];
-    for (throttle, propellant, cutoff, want) in cases {
-        let got = engine(throttle).firings(propellant, cutoff);
-        let flat: Vec<f64> = got
-            .iter()
-            .flat_map(|&(t, f)| f.map_or([t, 0.0, 0.0], |f| [t, f.thrust, f.slope]))
-            .collect();
-        assert_eq!(flat.len(), want.len(), "{flat:?}");
-        assert_relative_eq!(flat[..], want[..], epsilon = 1e-9, max_relative = TOL);
-        assert!(
-            got.iter()
-                .filter_map(|p| p.1)
-                .all(|f| (f.isp - 100.0).abs() + (f.exit_area - 0.3).abs() < 1e-15)
-        );
-    }
+    let t = 10.0 + (10.0 * 100.0 * G0 - 7500.0) / 500.0;
+    check(&RAMP, 10.0, 100.0, &[0.0, 1000.0, -50.0, 10.0, 500.0, 0.0, t, 0.0, 0.0]);
 }
 
 fn aero(mach: &[f64], alpha: &[f64], drag: &[f64], lift: &[f64]) -> Aero {
