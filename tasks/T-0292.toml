@@ -62,6 +62,10 @@ Where the amendment does not say what a boundary does (m), take the reading its 
 list it in the report.
 o. `slew` at s = 1/8, the truth on the reference: pins the rate and acceleration terms apart from s = 0.25.
 p. live wheels and couples, dumping off, a torque demand: every on_j 0, the wheels take u = -tau.
+q. `refusals` rows for the checks of `new` that had none: no actuators at all; a `Frame` and an `Rtn` direction
+   off unit length; a slew quaternion off unit length; a slew duration 0 and negative; `Damper` gain, dump gain
+   and Omega_max 0; sigma_w negative; NaN in a couple's position and force; `above` over 1, `below` 0; `dump`
+   without wheels.
 """
 accept = [
   "every test and case of the amendment's item 4 exists, each expected value hand-worked in a comment",
