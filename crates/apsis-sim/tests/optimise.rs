@@ -54,8 +54,12 @@ fn orbit(prefix: &str) -> State {
 
 /// Spacecraft starting at the CSV rows `orbits`, one 10 kg-dry, 50 kg-propellant craft each.
 fn plan(orbits: &[&str], events: Vec<Event>, end: Epoch) -> Plan {
+    plan_with(orbits, 1_000_000, events, end)
+}
+
+fn plan_with(orbits: &[&str], max_steps: u32, events: Vec<Event>, end: Epoch) -> Plan {
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
-    let integrator = Integrator { method, max_steps: 1_000_000 };
+    let integrator = Integrator { method, max_steps };
     let (drag, radiation) = (None, None);
     let c = SpacecraftConfig { name: "s".into(), dry_mass: 10.0, drag, radiation, integrator };
     let state = |k| SpacecraftState { orbit: orbit(k), propellant_mass: 50.0, covariance: None };
@@ -219,48 +223,91 @@ fn rendezvous_impulses_from_zero_match_lambert() {
 // of delta-v and 100 m per s of epoch; a 60 s burn at 600 s read at 720 s: a d = 10 m/s per s of start,
 // a (coast) = 10 per s of duration, a d (coast + d / 2) / (1 + a^2)^1.5 = 886.7 m per rad of a turn toward z (the u1 of x, ADR 0039)
 // at a = 0.1, where unit(F + a u1) and a rotation by a differ by a^3/3 = 3e-4 rad, 25 times the bound 1.2e-5.
+struct Recovery {
+    control: Control,
+    bounds: (f64, f64),
+    truth: Event,
+    guess: Event,
+    x: f64,
+    component: usize,
+    read_at: f64,
+    s0: f64,
+    tol: f64,
+}
+
 #[test]
 fn each_control_is_recovered_from_a_displaced_guess() {
     let (dv, shift) = (|x| impulse(600.0, [x, 0.0, 0.0], I), |t| impulse(t, [100.0, 0.0, 0.0], I));
     let b = |t, s, z| burn(t, s, 10.0, [1.0, 0.0, z]);
     let cases = [
-        (Control::DeltaV(0, 0), (0.0, 200.0), dv(100.0), dv(90.0), 100.0, 0, 610.0, 10.0, 1e-3),
-        (Control::Epoch(0), (-5.0, 5.0), shift(600.5), shift(600.0), 0.5, 0, 610.0, 100.0, 1e-3),
-        (
-            Control::Start(0),
-            (-5.0, 5.0),
-            b(601.0, 60.0, 0.0),
-            b(600.0, 60.0, 0.0),
-            1.0,
-            0,
-            720.0,
-            10.0,
-            1e-3,
-        ),
-        (
-            Control::Duration(0),
-            (10.0, 100.0),
-            b(600.0, 60.0, 0.0),
-            b(600.0, 50.0, 0.0),
-            60.0,
-            0,
-            720.0,
-            10.0,
-            1e-3,
-        ),
-        (
-            Control::Pointing(0, 0),
-            (-0.3, 0.3),
-            b(600.0, 60.0, 0.1),
-            b(600.0, 60.0, 0.0),
-            0.1,
-            2,
-            720.0,
-            886.7,
-            1e-2,
-        ),
+        Recovery {
+            control: Control::DeltaV(0, 0),
+            bounds: (0.0, 200.0),
+            truth: dv(100.0),
+            guess: dv(90.0),
+            x: 100.0,
+            component: 0,
+            read_at: 610.0,
+            s0: 10.0,
+            tol: 1e-3,
+        },
+        Recovery {
+            control: Control::Epoch(0),
+            bounds: (-5.0, 5.0),
+            truth: shift(600.5),
+            guess: shift(600.0),
+            x: 0.5,
+            component: 0,
+            read_at: 610.0,
+            s0: 100.0,
+            tol: 1e-3,
+        },
+        Recovery {
+            control: Control::Start(0),
+            bounds: (-5.0, 5.0),
+            truth: b(601.0, 60.0, 0.0),
+            guess: b(600.0, 60.0, 0.0),
+            x: 1.0,
+            component: 0,
+            read_at: 720.0,
+            s0: 10.0,
+            tol: 1e-3,
+        },
+        Recovery {
+            control: Control::Duration(0),
+            bounds: (10.0, 100.0),
+            truth: b(600.0, 60.0, 0.0),
+            guess: b(600.0, 50.0, 0.0),
+            x: 60.0,
+            component: 0,
+            read_at: 720.0,
+            s0: 10.0,
+            tol: 1e-3,
+        },
+        Recovery {
+            control: Control::Pointing(0, 0),
+            bounds: (-0.3, 0.3),
+            truth: b(600.0, 60.0, 0.1),
+            guess: b(600.0, 60.0, 0.0),
+            x: 0.1,
+            component: 2,
+            read_at: 720.0,
+            s0: 886.7,
+            tol: 1e-2,
+        },
     ];
-    for (control, (min, max), truth, guess, x, q, t, s0, tol) in cases {
+    for Recovery {
+        control,
+        bounds: (min, max),
+        truth,
+        guess,
+        x,
+        component: q,
+        read_at: t,
+        s0,
+        tol,
+    } in cases
+    {
         let target = reached(plan(&["rv_c0"], vec![truth], at(t)))[0][q];
         let s = go(&case(
             &["rv_c0"],
@@ -352,21 +399,20 @@ fn a_trial_whose_run_fails_is_rejected_and_the_search_goes_on() {
     assert_abs_diff_eq!(s.x[0], 240.0, epsilon = 1.05e-3 / 4.1);
 }
 
-// The plan ends at 100 s and the condition is read at 7200 s: 10 steps cannot reach it, at the guess.
+// The branch is extended to 7200 s, where the condition is read, and 10 steps cannot reach it, at the guess.
 #[test]
 fn a_first_guess_whose_run_fails_is_the_error() {
-    let mut c = case(
-        &["rv_c0"],
-        vec![],
-        7200.0,
-        &[(Control::DeltaV(0, 0), -1.0, 1.0)],
-        &[(0, Quantity::State(0), 0.0, 1.0)],
-    );
-    c.0 = plan(&["rv_c0"], vec![impulse(50.0, [0.0; 3], I)], at(100.0));
-    let mut config = c.0.world.config().to_vec();
-    config[0].integrator.max_steps = 10;
-    c.0.world = World::new(config.into(), c.0.world.state().clone()).expect("lengths");
-    assert!(matches!(solve(&c, 1, false), Err(OptimiseError::Run(RunError::Propagation(_)))));
+    let plan = plan_with(&["rv_c0"], 10, vec![impulse(50.0, [0.0; 3], I)], at(100.0));
+    let variables = vec![Variable { control: Control::DeltaV(0, 0), min: -1.0, max: 1.0 }];
+    let bound = Bound::Equal(0.0);
+    let conditions =
+        vec![Condition { spacecraft: SC0, quantity: Quantity::State(0), bound, tolerance: 1.0 }];
+    let problem =
+        Problem { epoch: at(7200.0), variables, conditions, delta_v: false, max_evaluations: 500 };
+    assert!(matches!(
+        solve(&(plan, problem), 1, false),
+        Err(OptimiseError::Run(RunError::Propagation(_)))
+    ));
 }
 
 #[test]
