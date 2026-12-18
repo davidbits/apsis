@@ -132,27 +132,50 @@ mod tests {
         assert!(World::new(Arc::from([]), empty).is_ok());
     }
 
+    fn props() -> MassProperties {
+        let i = Matrix3::identity();
+        MassProperties::new(i, i).unwrap()
+    }
+
+    fn attitude() -> Attitude {
+        Attitude { orientation: UnitQuaternion::identity(), rate: Vector3::zeros() }
+    }
+
+    /// One configuration and `n` states, with the given mass properties and attitude.
+    fn pair(
+        mass_properties: Option<MassProperties>,
+        attitude: Option<Attitude>,
+        n: usize,
+    ) -> Option<WorldError> {
+        let w = world(1);
+        let config = [SpacecraftConfig { mass_properties, ..w.config()[0].clone() }];
+        let state = SpacecraftState { attitude, ..w.state().spacecraft[0] };
+        World::new(Arc::new(config), WorldState { spacecraft: vec![state; n] }).err()
+    }
+
     #[test]
-    fn new_requires_mass_properties_and_attitude_together() {
-        let (w, i) = (world(1), Matrix3::identity());
-        let props = Some(MassProperties::new(i, i).unwrap());
-        let attitude =
-            Some(Attitude { orientation: UnitQuaternion::identity(), rate: Vector3::zeros() });
-        let pair = |mass_properties, attitude| {
-            let config = [SpacecraftConfig { mass_properties, ..w.config()[0].clone() }];
-            let state = WorldState {
-                spacecraft: vec![SpacecraftState { attitude, ..w.state().spacecraft[0] }],
-            };
-            World::new(Arc::new(config), state).err()
-        };
-        assert_eq!(pair(props, None), Some(WorldError::Attitude));
-        assert_eq!(pair(None, attitude), Some(WorldError::Attitude));
-        assert_eq!(pair(props, attitude), None);
-        assert_eq!(pair(None, None), None);
-        let two = WorldState {
-            spacecraft: vec![SpacecraftState { attitude, ..w.state().spacecraft[0] }; 2],
-        };
-        assert_eq!(World::new(w.config().clone(), two).err(), Some(WorldError::LengthMismatch));
+    fn new_refuses_mass_properties_without_attitude() {
+        assert_eq!(pair(Some(props()), None, 1), Some(WorldError::Attitude));
+    }
+
+    #[test]
+    fn new_refuses_attitude_without_mass_properties() {
+        assert_eq!(pair(None, Some(attitude()), 1), Some(WorldError::Attitude));
+    }
+
+    #[test]
+    fn new_accepts_both() {
+        assert_eq!(pair(Some(props()), Some(attitude()), 1), None);
+    }
+
+    #[test]
+    fn new_accepts_neither() {
+        assert_eq!(pair(None, None, 1), None);
+    }
+
+    #[test]
+    fn length_mismatch_wins_over_attitude_mismatch() {
+        assert_eq!(pair(None, Some(attitude()), 2), Some(WorldError::LengthMismatch));
     }
 
     #[test]
