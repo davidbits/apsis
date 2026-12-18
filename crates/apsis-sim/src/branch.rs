@@ -48,7 +48,7 @@ pub enum BranchError {
     /// The event to cancel is not scheduled.
     #[error("no such event")]
     NoSuchEvent,
-    /// The spacecraft cannot be reconfigured.
+    /// The spacecraft cannot be reconfigured: unknown, burning, or a config that changes drag, radiation or `mass_properties`.
     #[error("spacecraft cannot be reconfigured")]
     Spacecraft,
     /// The output interval is not usable.
@@ -148,23 +148,25 @@ impl<'a> Branch<'a> {
         if burning.is_some() || areas != (config.drag.is_some(), config.radiation.is_some()) {
             return Err(BranchError::Spacecraft);
         }
+        let mut configs = self.plan.world.config().to_vec();
+        configs[i] = config;
+        let world = World::new(configs.into(), self.plan.world.state().clone())
+            .map_err(|_| BranchError::Spacecraft)?;
         // Nothing is written before this point. `resume` recomputes `segment_end`, so no events or end are needed.
         let (orbit, propellant) = (&state.orbit, state.propellant_mass);
         let phi = transition_at(&self.plan, i, &self.forces[i], &self.at.spacecraft[i], self.t0)
             .map_err(|_| BranchError::Spacecraft)?;
         let start = (orbit, phi, state.attitude);
-        let track = segment_at(&[], self.t0, start, &config, propellant, None, next_event);
-        let mut configs = self.plan.world.config().to_vec();
-        configs[i] = config;
-        let world = World::new(configs.into(), self.plan.world.state().clone());
-        self.plan.world = world.expect("one config per state");
+        let track =
+            segment_at(&[], self.t0, start, &world.config()[i], propellant, None, next_event);
+        self.plan.world = world;
         self.at.spacecraft[i] = track;
         self.at.world.spacecraft[i] = *state;
         self.lower(self.t0 + Unit::Nanosecond);
         Ok(())
     }
 
-    /// Replaces `id`'s config and propellant (kg) from t0 on.
+    /// Replaces `id`'s config and propellant (kg) from t0 on; the config must keep `mass_properties` present or absent.
     pub fn configure(
         &mut self,
         id: SpacecraftId,

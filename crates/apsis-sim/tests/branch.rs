@@ -1,18 +1,19 @@
 //! Branches forked from a run (ADR 0035) equal the run itself, bit for bit, on three spacecraft with burns and a pair.
 
+use apsis_core::attitude::{Attitude, MassProperties};
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver as Burn};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{
     ephemeris::Ephemeris, frame::FrameId, sight::LineOfSight, state::CartesianState as State,
 };
-use apsis_sim::branch::{Branch, Provenance};
+use apsis_sim::branch::{Branch, BranchError, Provenance};
 use apsis_sim::run::{PairDetector, Plan, Run, StateEvent};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{read, write};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
-use nalgebra::Vector3;
+use nalgebra::{Matrix3, UnitQuaternion, Vector3};
 use std::{env, path::Path, sync::Arc, thread};
 
 const MU: f64 = 3.986004418e14;
@@ -177,4 +178,37 @@ fn a_branch_is_send_and_sync_and_started_on_another_thread_gives_the_same_sample
     let (here, there) = (run.fork().expect("after a sample"), run.fork().expect("after a sample"));
     let got = thread::scope(|s| s.spawn(move || branch_drain(there)).join().expect("no panic"));
     assert_eq!(got, branch_drain(here));
+}
+
+fn props() -> MassProperties {
+    MassProperties::new(Matrix3::identity(), Matrix3::identity()).expect("physical")
+}
+
+fn refused(spins: bool) -> (Result<(), BranchError>, bool) {
+    let (f, mut plan) = (forces(), plan(10.0));
+    if spins {
+        let (mut configs, mut state) = (plan.world.config().to_vec(), plan.world.state().clone());
+        configs[0].mass_properties = Some(props());
+        state.spacecraft[0].attitude =
+            Some(Attitude { orientation: UnitQuaternion::identity(), rate: Vector3::zeros() });
+        plan.world = World::new(configs.into(), state).expect("paired");
+    }
+    let config = SpacecraftConfig {
+        mass_properties: (!spins).then(props),
+        ..plan.world.config()[0].clone()
+    };
+    let mut run = Run::new(plan, &f, &[], &[]).expect("valid plan");
+    (0..3).for_each(|_| _ = run.next_sample().expect("propagates"));
+    let (mut b, untouched) = (run.fork().expect("after a sample"), run.fork().expect("fork"));
+    (b.configure(SpacecraftId(0), config, 0.0), branch_drain(b) == branch_drain(untouched))
+}
+
+#[test]
+fn configure_refuses_mass_properties_added_without_an_attitude() {
+    assert_eq!(refused(false), (Err(BranchError::Spacecraft), true));
+}
+
+#[test]
+fn configure_refuses_mass_properties_removed_from_a_spacecraft_with_an_attitude() {
+    assert_eq!(refused(true), (Err(BranchError::Spacecraft), true));
 }
