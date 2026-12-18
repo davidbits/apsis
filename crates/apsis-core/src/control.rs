@@ -1,9 +1,14 @@
-//! Sampled attitude control with reaction wheels and thruster couples: data types (ADR 0053).
+//! Sampled attitude control (ADR 0053, its amendment "the controller"): a PD regulator with gyroscopic and
+//! feed-forward terms on the measured attitude, non-negative thruster-couple pulses, wheels for the rest.
 
-use crate::access::Station;
+use crate::attitude::{Attitude, MassProperties};
+use crate::{access::Station, ephemeris::Ephemeris, force::Segment, subsystem::Mode};
+use crate::{event::SUN, event::apparent_sun, maneuver::G0, maneuver::rtn_columns};
 use hifitime::{Duration, Epoch};
-use nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use nalgebra::{Matrix3, Matrix3x6, Quaternion, Rotation3, SMatrix, SVector, Unit, UnitQuaternion};
+use nalgebra::{Vector3, Vector6};
 use serde::{Deserialize, Serialize};
+use std::{f64::consts::TAU, sync::Arc};
 
 /// A reaction wheel.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -182,4 +187,293 @@ pub struct Drive {
     pub couples: Vector3<f64>,
     /// Wheel spin inertia `S`, body axes, kg m^2.
     pub spin: Matrix3<f64>,
+}
+
+/// What [`Controller::command`] reads at one sample.
+pub struct Sample<'a> {
+    /// The spacecraft's segment: epoch, frame and inertia.
+    pub segment: &'a Segment,
+    /// The sample's time `t_k`, ET s since the segment epoch.
+    pub t: f64,
+    /// [r; v] in the segment's frame, m and m/s.
+    pub y: &'a Vector6<f64>,
+    /// The true attitude, body to the segment frame's axes.
+    pub truth: &'a Attitude,
+    /// The mode in force, if the spacecraft has subsystems.
+    pub mode: Option<&'a Mode>,
+    /// Six standard normals of this sample: attitude noise on body x, y, z, then rate noise.
+    pub z: &'a [f64; 6],
+    /// Failed actuators: bit i wheel i, bit 8 + j couple j.
+    pub out: u32,
+    /// The command held over the sample before this one; zero at the first.
+    pub held: Command,
+}
+
+/// The flight software of one spacecraft: checked configuration, law and allocation.
+pub struct Controller {
+    ephemeris: Arc<Ephemeris>,
+    control: Control,
+    /// S, body axes, kg m^2.
+    spin: Matrix3<f64>,
+}
+
+/// `q_r` body to frame, `w_r` rad/s and `a_r` rad/s^2 in frame axes.
+type Reference = (UnitQuaternion<f64>, Vector3<f64>, Vector3<f64>);
+
+/// d = 2 r x F, body axes, N m.
+fn moment(k: &Couple) -> Vector3<f64> {
+    2.0 * k.position.cross(&k.force)
+}
+
+/// `None` if an entry is not finite: nalgebra's iteration would not end.
+fn least(m: &Matrix3<f64>) -> Option<f64> {
+    m.iter().all(|x| x.is_finite()).then(|| m.symmetric_eigenvalues().min())
+}
+
+/// Zero if an entry is not finite, on which nalgebra's SVD would not end; x is a Gram matrix, so the epsilon
+/// is not negative.
+fn pinv(x: Matrix3<f64>) -> Matrix3<f64> {
+    let finite = x.iter().all(|v| v.is_finite());
+    finite.then(|| x.pseudo_inverse(1e-9 * x.trace()).ok()).flatten().unwrap_or_else(Matrix3::zeros)
+}
+
+fn quat(m: Matrix3<f64>) -> UnitQuaternion<f64> {
+    UnitQuaternion::from_rotation_matrix(&Rotation3::from_matrix_unchecked(m))
+}
+
+fn short(q: UnitQuaternion<f64>) -> Quaternion<f64> {
+    if q.w < 0.0 { -q.into_inner() } else { q.into_inner() }
+}
+
+/// The RTN columns of y = [r; v], `w_o = r x v / r^2`, rad/s, and its rate, rad/s^2, in frame axes.
+fn rtn(y: &Vector6<f64>) -> Option<(Matrix3<f64>, Vector3<f64>, Vector3<f64>)> {
+    let (r, v) = (y.xyz(), y.fixed_rows::<3>(3).into_owned());
+    let w_o = r.cross(&v) / r.norm_squared();
+    Some((rtn_columns(&r, &v).ok()?, w_o, -2.0 * r.dot(&v) * w_o / r.norm_squared()))
+}
+
+/// Step 1's `Value` and `Axis` checks.
+fn values_and_axes(c: &Control) -> (bool, bool) {
+    let axes = |a: &Axis| match a.to {
+        Direction::Frame(u) | Direction::Rtn(u) => vec![a.body, u],
+        Direction::Sun | Direction::Station(_) => vec![a.body],
+    };
+    let (quaternions, units, pair, length) = match &c.target {
+        Target::Inertial(q) | Target::Rtn(q) => (vec![**q], vec![], None, 1.0),
+        Target::Slew(q, _, d) => (q.map(Unit::into_inner).to_vec(), vec![], None, d.to_seconds()),
+        Target::Align(a, b) => (vec![], [axes(a), axes(b)].concat(), Some((a.body, b.body)), 1.0),
+        Target::Mode(n, b) => (vec![], [vec![*n], axes(b)].concat(), Some((*n, b.body)), 1.0),
+    };
+    let units: Vec<_> = c.wheels.iter().map(|k| k.axis).chain(units).collect();
+    let law = match c.law {
+        Law::Regulator { bandwidth, damping } => [bandwidth, damping],
+        Law::Damper { gain } => [gain; 2],
+    };
+    let actuators = c.wheels.iter().flat_map(|k| [k.inertia, k.torque, k.speed]);
+    let actuators = actuators.chain(c.couples.iter().map(|k| k.isp)).chain(c.dump.map(|d| d.gain));
+    let mut positive = law.into_iter().chain([c.period.to_seconds(), length]).chain(actuators);
+    let min_on = c.couples.iter().map(|k| k.min_on);
+    let mut nonnegative = [c.sensors.attitude, c.sensors.rate].into_iter().chain(min_on);
+    let vectors = c.couples.iter().flat_map(|k| [k.position, k.force]).chain([c.sensors.bias]);
+    let coords = quaternions.iter().flat_map(|q| <[f64; 4]>::from(q.coords));
+    let dump = c.dump.iter().flat_map(|d| [d.above, d.below]);
+    let free = vectors.chain(units.iter().copied()).flat_map(<[f64; 3]>::from).chain(coords);
+    let value = c.wheels.len() > 6
+        || c.couples.len() > 12
+        || (c.wheels.is_empty() && c.couples.is_empty())
+        || (c.dump.is_some() && (c.wheels.is_empty() || c.couples.is_empty()))
+        || !positive.all(|x| x.is_finite() && x > 0.0)
+        || !nonnegative.all(|x| x.is_finite() && x >= 0.0)
+        || !free.chain(dump).all(f64::is_finite);
+    let axis = units.iter().any(|v| (v.norm() - 1.0).abs() > 1e-9)
+        || quaternions.iter().any(|q| (q.norm() - 1.0).abs() > 1e-6)
+        || pair.is_some_and(|(a, b)| a.cross(&b).norm() < 1e-6);
+    (value, axis)
+}
+
+impl Controller {
+    /// Checks `c` against `m` (the amendment's step 1): `Value`, then `Axis`, `Span` and `Gains`.
+    pub fn new(e: Arc<Ephemeris>, c: Control, m: &MassProperties) -> Result<Self, ControlError> {
+        let outer = |v: Vector3<f64>| v * v.transpose();
+        let spin: Matrix3<f64> = c.wheels.iter().map(|k| k.inertia * outer(k.axis)).sum();
+        let couples = c.couples.iter().map(|k| outer(moment(k).normalize()));
+        let reach: Matrix3<f64> = c.wheels.iter().map(|k| outer(k.axis)).chain(couples).sum();
+        let span = least(&reach).is_none_or(|l| l < 1e-9 * reach.trace())
+            || least(&(m.at(0.0).start - spin)).is_none_or(|l| l <= 0.0);
+        let period = c.period.to_seconds();
+        let gains = matches!(c.law, Law::Regulator { bandwidth, .. } if bandwidth * period > 0.5)
+            || c.dump.is_some_and(|d| d.below <= 0.0 || d.above <= d.below || d.above > 1.0);
+        let (value, axis) = values_and_axes(&c);
+        let errors =
+            [ControlError::Value, ControlError::Axis, ControlError::Span, ControlError::Gains];
+        match errors.into_iter().zip([value, axis, span, gains]).find(|(_, bad)| *bad) {
+            Some((error, _)) => Err(error),
+            None => Ok(Self { ephemeris: e, control: c, spin }),
+        }
+    }
+
+    /// The command of the sample at `at.t` and the pointing error, rad (NaN without a target); advances `state`
+    /// from the sample before to this one (the amendment's step 2).
+    pub fn command(&self, at: &Sample, state: &mut ControlState) -> (Command, f64) {
+        let (c, w, period) = (&self.control, at.truth.rate, self.control.period.to_seconds());
+        let live = |bit: usize| at.out & (1 << bit) == 0;
+        for (h, u) in state.momentum.iter_mut().zip(at.held.torque) {
+            *h += u * period;
+        }
+        let h = Vector6::from(state.momentum);
+        let all = Matrix3x6::from_fn(|r, i| c.wheels.get(i).map_or(0.0, |k| k.axis[r]));
+        let g = Matrix3x6::from_fn(|r, i| if live(i) { all[(r, i)] } else { 0.0 });
+        let (error, tau) = self.law(at, &(all * h));
+        let omega = |i: usize| h[i] / c.wheels[i].inertia - c.wheels[i].axis.dot(&w);
+        let live_wheels = c.wheels.iter().enumerate().filter(|(i, _)| live(*i));
+        let rho = live_wheels.map(|(i, k)| omega(i).abs() / k.speed).fold(0.0, f64::max);
+        state.dumping =
+            c.dump.is_some_and(|d| if state.dumping { rho >= d.below } else { rho > d.above });
+        let tau_c = match c.dump {
+            Some(d) if state.dumping => -d.gain * (g * h),
+            _ if g == Matrix3x6::zeros() => tau,
+            _ => Vector3::zeros(),
+        };
+        let d = SMatrix::from_fn(|r, j| {
+            c.couples.get(j).filter(|_| live(8 + j)).map_or(0.0, |k| moment(k)[r])
+        });
+        let on = self.pulses(d, tau_c, &mut state.propellant);
+        // (e) The wheels take the rest, within their torque and speed limits.
+        let couples: Vector3<f64> = c.couples.iter().zip(&on).map(|(k, t)| moment(k) * *t).sum();
+        let u = g.transpose() * pinv(g * g.transpose()) * (couples / period - tau);
+        let mut torque = [0.0; 6];
+        for (i, k) in c.wheels.iter().enumerate() {
+            let (o, rate) = (omega(i), k.inertia / period);
+            let (low, high) = ((-k.speed - o).min(0.0) * rate, (k.speed - o).max(0.0) * rate);
+            torque[i] = u[i].max(-k.torque).min(k.torque).max(low).min(high);
+        }
+        (Command { torque, on }, error)
+    }
+
+    /// Steps (a)'s measurement, (b) and (c): the error, rad, and the law torque, body axes, N m.
+    fn law(&self, at: &Sample, stored: &Vector3<f64>) -> (f64, Vector3<f64>) {
+        let s = &self.control.sensors;
+        let noise = |i: usize| Vector3::from_column_slice(&at.z[i..i + 3]);
+        let tilt = Quaternion::from_parts(1.0, s.attitude * noise(0) / 2.0);
+        let q_m = at.truth.orientation * UnitQuaternion::new_normalize(tilt);
+        let w_m = at.truth.rate + s.bias + s.rate * noise(3);
+        let j = at.segment.inertia_at(at.t).unwrap_or(Matrix3::repeat(f64::NAN)) - self.spin;
+        let found = self.target(at).map(|(q_r, w_r, a_r)| (short(q_r.inverse() * q_m), w_r, a_r));
+        let error = found.map_or(f64::NAN, |(d, ..)| 2.0 * d.imag().norm().atan2(d.w));
+        let tau = match self.control.law {
+            Law::Damper { gain } => -gain * (j * w_m),
+            Law::Regulator { bandwidth: wn, damping } => {
+                found.map_or(Vector3::zeros(), |(dq, w_r, a_r)| {
+                    let w_rb = q_m.inverse() * w_r;
+                    let pd = 2.0 * wn * (wn * dq.imag() + damping * (w_m - w_rb));
+                    w_m.cross(&(j * w_m + stored))
+                        + j * (q_m.inverse() * a_r - w_m.cross(&w_rb) - pd)
+                })
+            }
+        };
+        (error, tau)
+    }
+
+    /// Step (d): the pulses, s, of the couples in `d`'s columns for `tau`, N m, cut to the `left` kg.
+    fn pulses(&self, mut d: SMatrix<f64, 3, 12>, tau: Vector3<f64>, left: &mut f64) -> [f64; 12] {
+        let c = &self.control;
+        let f = loop {
+            let f: SVector<f64, 12> = d.transpose() * pinv(d * d.transpose()) * tau;
+            if !f.iter().any(|x| *x < 0.0) {
+                break f / f.max().max(1.0);
+            }
+            for (j, _) in f.iter().enumerate().filter(|(_, x)| **x < 0.0) {
+                d.column_mut(j).fill(0.0);
+            }
+        };
+        let fire = |t: f64, k: &Couple| if t < k.min_on { 0.0 } else { t };
+        let ns = c.period.total_nanoseconds() as f64;
+        let mut on: [f64; 12] = std::array::from_fn(|j| {
+            c.couples.get(j).map_or(0.0, |k| fire((f[j] * ns).floor() / 1e9, k))
+        });
+        let burn = |on: &[f64; 12]| -> f64 {
+            c.couples.iter().zip(on).map(|(k, t)| 2.0 * k.force.norm() / (k.isp * G0) * t).sum()
+        };
+        let used = burn(&on);
+        if used > *left {
+            for (t, k) in on.iter_mut().zip(&c.couples) {
+                *t = fire((*t * *left / used * 1e9).floor() / 1e9, k);
+            }
+        }
+        *left = (*left - burn(&on)).max(0.0);
+        on
+    }
+
+    /// Step (b): `None` on a failed lookup, or on r x v = 0 for a target that needs the RTN axes.
+    fn target(&self, at: &Sample) -> Option<Reference> {
+        let zero = Vector3::zeros();
+        match &self.control.target {
+            Target::Inertial(q) => Some((*q, zero, zero)),
+            Target::Rtn(q) => rtn(at.y).map(|(c, w_o, a_o)| (quat(c) * q, w_o, a_o)),
+            Target::Align(a, b) => self.align(at, [a.body, b.body], [&a.to, &b.to]),
+            Target::Mode(n, b) => {
+                let to = at.mode.and_then(|m| m.pointing).map_or(Direction::Sun, Direction::Rtn);
+                self.align(at, [*n, b.body], [&to, &b.to])
+            }
+            Target::Slew([q0, q1], t0, d) => {
+                let dq = short(q0.inverse() * q1);
+                let (p, d) = (2.0 * dq.imag().norm().atan2(dq.w), d.to_seconds());
+                let since = at.segment.epoch.to_et_duration() - t0.to_et_duration();
+                let x = (since.to_seconds() + at.t) / d;
+                Some(match Unit::try_new(dq.imag(), 0.0) {
+                    _ if x >= 1.0 => (*q1, zero, zero),
+                    Some(ax) if x > 0.0 => {
+                        let ((sin, cos), e) = ((TAU * x).sin_cos(), q0 * ax.into_inner());
+                        let turn = UnitQuaternion::from_axis_angle(&ax, p * (x - sin / TAU));
+                        (q0 * turn, e * p * (1.0 - cos) / d, e * TAU * p * sin / (d * d))
+                    }
+                    _ => (*q0, zero, zero),
+                })
+            }
+        }
+    }
+
+    /// TRIAD: the first body axis exactly on its direction, the second as near as it goes.
+    fn align(&self, at: &Sample, b: [Vector3<f64>; 2], to: [&Direction; 2]) -> Option<Reference> {
+        let ((d1, rate), (d2, _)) = (self.point(at, to[0])?, self.point(at, to[1])?);
+        let d2 = if d1.cross(&d2).norm() < 1e-6 { Vector3::ith(d1.iamin(), 1.0) } else { d2 };
+        let basis = |p: Vector3<f64>, q: Vector3<f64>| {
+            let n = p.cross(&q).normalize();
+            Matrix3::from_columns(&[p, n, p.cross(&n)])
+        };
+        let q_r = quat(basis(d1, d2) * basis(b[0], b[1]).transpose());
+        Some((q_r, d1.cross(&rate), Vector3::zeros()))
+    }
+
+    /// A unit direction and its rate, 1/s, in the segment frame's axes.
+    fn point(&self, at: &Sample, to: &Direction) -> Option<(Vector3<f64>, Vector3<f64>)> {
+        let (s, e, r, zero) = (at.segment, &*self.ephemeris, at.y.xyz(), Vector3::zeros());
+        let epoch = s.epoch + Duration::from_seconds(at.t);
+        match to {
+            Direction::Frame(u) => Some((*u, zero)),
+            Direction::Rtn(u) => rtn(at.y).map(|(c, w_o, _)| (c * u, w_o.cross(&(c * u)))),
+            Direction::Sun if s.frame.centre == SUN => Some((-r.normalize(), zero)),
+            Direction::Sun => Some(((apparent_sun(e, s.frame, epoch)? - r).normalize(), zero)),
+            Direction::Station(station) => {
+                let p = station.inertial(e, s.frame, epoch).ok()?;
+                let (rho, dv) = (p.xyz() - r, p.fixed_rows::<3>(3) - at.y.fixed_rows::<3>(3));
+                let d = rho.normalize();
+                Some((d, (dv - d * d.dot(&dv)) / rho.norm()))
+            }
+        }
+    }
+
+    /// The loads of `c` over the piece from `from`, s since the segment epoch, to `until` or the first pulse
+    /// end before it; `t_k` is the command's sample time, s, and `s` the state there (the amendment's step 3).
+    #[must_use]
+    pub fn drive(&self, t_k: f64, c: &Command, s: &ControlState, from: f64, until: f64) -> Drive {
+        let (k, dt) = (&self.control, from - t_k);
+        let ends = c.on.iter().filter(|&&on| on < k.period.to_seconds()).map(|on| t_k + on);
+        let until = ends.filter(|&end| from < end && end < until).fold(until, f64::min);
+        let wheels = k.wheels.iter().zip(s.momentum.iter().zip(&c.torque));
+        let momentum = wheels.clone().map(|(w, (h, u))| w.axis * (h + u * dt)).sum();
+        let torque = wheels.map(|(w, (_, u))| w.axis * *u).sum();
+        let lit = k.couples.iter().zip(&c.on).filter(|(_, on)| **on > dt).map(|(j, _)| moment(j));
+        Drive { start: from, until, momentum, torque, couples: lit.sum(), spin: self.spin }
+    }
 }
