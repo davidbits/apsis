@@ -23,9 +23,12 @@ without an attitude is `Err(Spacecraft)` and the branch then drains to the same 
 the same with `mass_properties` removed from one that has an attitude; `restart` with a state whose attitude
 presence differs from the config's.
 Do not switch a check off to meet the limit; report if 45 lines do not suffice and why.
+
+After the first report (lead, 2026-12-18): `restart` is private and its state always comes from the checkpoint,
+so its attitude presence cannot differ from the plan's; no third test and no separate check.
 """
 accept = [
-  "the three tests exist and pass; each fails with a panic or a wrong result on main's branch.rs",
+  "the two `configure` tests exist and pass; each panics on main's branch.rs",
   "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained",
   "cargo xtask verify passes on task/T-0294",
 ]
