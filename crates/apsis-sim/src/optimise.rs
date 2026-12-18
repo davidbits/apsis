@@ -249,14 +249,20 @@ fn value(c: &Condition, w: &WorldState, mu: Option<f64>) -> f64 {
     .unwrap_or(f64::NAN)
 }
 
+/// `a - b` of `q`, in (-pi, pi] for an angle.
+fn difference(q: Quantity, a: f64, b: f64) -> f64 {
+    match q {
+        Quantity::Element(Element::Raan | Element::ArgPeriapsis | Element::TrueAnomaly) => {
+            PI - (PI - (a - b)).rem_euclid(TAU)
+        }
+        _ => a - b,
+    }
+}
+
 /// The misses of `values` over their tolerances: 0 for an inequality that holds, an angle's in (-pi, pi].
 fn scaled(p: &Problem, values: &[f64]) -> DVector<f64> {
-    let angle = |q| {
-        matches!(q, Quantity::Element(Element::Raan | Element::ArgPeriapsis | Element::TrueAnomaly))
-    };
     let miss = |c: &Condition, v: f64| match c.bound {
-        Bound::Equal(b) if angle(c.quantity) => PI - (PI - (v - b)).rem_euclid(TAU),
-        Bound::Equal(b) => v - b,
+        Bound::Equal(b) => difference(c.quantity, v, b),
         Bound::AtLeast(b) => (v - b).min(0.0),
         Bound::AtMost(b) => (v - b).max(0.0),
     };
@@ -385,7 +391,9 @@ impl<'a> Search<'a> {
             .collect();
         let Some(out) = self.batch(&xs) else { return Ok(None) };
         let f = out.into_iter().map(checked).collect::<Result<Vec<_>, _>>()?;
-        let d = DMatrix::from_fn(f[0].len(), x.len(), |i, j| (f[j + 1][i] - f[0][i]) / h(j));
+        let d = DMatrix::from_fn(f[0].len(), x.len(), |i, j| {
+            difference(self.p.conditions[i].quantity, f[j + 1][i], f[0][i]) / h(j)
+        });
         values.clone_from(&f[0]);
         Ok(Some(d))
     }
@@ -541,6 +549,37 @@ mod tests {
             let (a, b) = (forward.column(j), central.column(j));
             assert_relative_eq!(a, b, epsilon = tol * b.amax(), max_relative = tol);
         }
+    }
+
+    // A 500 m/s prograde impulse at the epoch gives e = 0.14 and a true anomaly of atan2 of the radial velocity,
+    // r v_t / (mu e) = 1e-3 rad per m/s of it: just under 2 pi at the -0.3 m/s guess. Met to 1e-8 rad, then
+    // 5e-4 m/s short of it, a forward step of 1e-3 m/s crosses periapsis: it must read the central difference,
+    // not -2 pi / h; 1e-5 as above.
+    #[test]
+    fn a_true_anomaly_of_0_is_met_from_just_under_2_pi() {
+        let (epoch, delta_v) = (Epoch::from_et_seconds(600.0), [-0.3, 500.0, 0.0].into());
+        let impulse = ImpulsiveManeuver { epoch, delta_v, axes: Axes::Rtn };
+        let (s, fork) = fork(vec![Event::Maneuver(SpacecraftId(0), impulse)]);
+        let mut p = problem(600.0, &[Control::DeltaV(0, 0)], &[(0, Bound::Equal(0.0))], 100);
+        let anomaly = Quantity::Element(Element::TrueAnomaly);
+        (p.conditions[0].quantity, p.conditions[0].tolerance) = (anomaly, 1e-8);
+        let cancel = AtomicBool::new(false);
+        let mut search = Search {
+            p: &p,
+            mu: Some(3.986004418e14),
+            s: &s,
+            fork: &fork,
+            threads: NonZeroUsize::MIN,
+            cancel: &cancel,
+            evaluations: 0,
+        };
+        let (mut x, mut values) = (vec![-0.3], vec![]);
+        assert_eq!(search.newton(&mut x, &mut values), Ok(Status::Converged));
+        let y = x[0] - 5e-4;
+        let forward = search.jacobian(&[y], &mut values).unwrap().unwrap()[(0, 0)];
+        let f = search.batch(&[vec![y + 1e-3], vec![y - 1e-3]]).unwrap();
+        let [a, b] = [&f[0], &f[1]].map(|r| r.as_ref().unwrap()[0]);
+        assert_relative_eq!(forward, (a - b + TAU) / 2e-3, max_relative = 1e-5);
     }
 
     // [1 2] dx = -5 at least norm: dx = -[1 2]^T 5 / (1 + 4).
