@@ -174,21 +174,6 @@ impl Rhs<'_> {
     fn rate(&self, t: f64) -> f64 {
         self.tt_epoch.map_or(1.0, |et| tt_rate(et + t))
     }
-
-    /// y' at `t`, the thrust from `engine`.
-    fn motion(&self, engine: &Engine, t: f64, y: &Vector6<f64>, dydt: &mut Vector6<f64>) {
-        let mut a = Vector3::zeros();
-        for f in self.forces {
-            f.accelerate(&self.segment, t, y, &mut a);
-        }
-        // Tested here as well, so a coast makes no call at every stage.
-        if self.segment.thrust.is_some() {
-            engine.accelerate(&self.segment, t, y, &mut a);
-        }
-        dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
-        dydt.fixed_rows_mut::<3>(3).copy_from(&a);
-        *dydt *= self.rate(t);
-    }
 }
 
 /// Whether `s` is integrated as one system [r; v; q; w]: its thrust is in body axes.
@@ -218,7 +203,17 @@ impl ForceModel for Engine {
 
 impl ODE<f64, Vector6<f64>> for Rhs<'_> {
     fn diff(&self, t: f64, y: &Vector6<f64>, dydt: &mut Vector6<f64>) {
-        self.motion(&Engine(None), t, y, dydt);
+        let mut a = Vector3::zeros();
+        for f in self.forces {
+            f.accelerate(&self.segment, t, y, &mut a);
+        }
+        // Tested here as well, so a coast makes no call at every stage.
+        if self.segment.thrust.is_some() {
+            Engine(None).accelerate(&self.segment, t, y, &mut a);
+        }
+        dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
+        dydt.fixed_rows_mut::<3>(3).copy_from(&a);
+        *dydt *= self.rate(t);
     }
 }
 
@@ -228,12 +223,15 @@ impl ODE<f64, Joint> for Rhs<'_> {
             (x.fixed_rows::<6>(0).into(), x.fixed_rows::<7>(6).into());
         let body =
             UnitQuaternion::from_quaternion(Quaternion::from(spin.fixed_rows::<4>(0).into_owned()));
-        let (orbit, mut dy, mut ds) = (|_: f64| y, Vector6::zeros(), Spin::zeros());
+        let (orbit, mut a, mut ds) = (|_: f64| y, Vector3::zeros(), Spin::zeros());
+        for f in self.forces {
+            f.accelerate(&self.segment, t, &y, &mut a);
+        }
+        Engine(Some(body)).accelerate(&self.segment, t, &y, &mut a);
         // Unscaled: the rate multiplies all 13 once.
-        let rhs = Rhs { tt_epoch: None, orbit: Some(&orbit), ..*self };
-        rhs.motion(&Engine(Some(body)), t, &y, &mut dy);
-        rhs.diff(t, &spin, &mut ds);
-        dxdt.fixed_rows_mut::<6>(0).copy_from(&dy);
+        Rhs { tt_epoch: None, orbit: Some(&orbit), ..*self }.diff(t, &spin, &mut ds);
+        dxdt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
+        dxdt.fixed_rows_mut::<3>(3).copy_from(&a);
         dxdt.fixed_rows_mut::<7>(6).copy_from(&ds);
         *dxdt *= self.rate(t);
     }
@@ -676,7 +674,7 @@ impl<'a> Propagator<'a> {
     /// A function of `at` alone, so a restore carries as the run did.
     #[expect(clippy::float_cmp, reason = "adjacent f64 end the bisection")]
     fn carry(&self, window: f64) -> Option<(f64, Checkpoint)> {
-        let (s, at, slope) = (&self.rhs.segment, &*self.at, OnceCell::new());
+        let (s, at, dydt) = (&self.rhs.segment, &*self.at, OnceCell::new());
         let w = window.copysign(self.end - at.t);
         if (self.end - at.t).abs() <= window {
             return None;
@@ -684,19 +682,15 @@ impl<'a> Propagator<'a> {
         let mut probe = at.y;
         probe.fixed_rows_mut::<3>(0).axpy(w, &at.y.fixed_rows::<3>(3), 1.0);
         let taylor = |t: f64| {
-            // [y; q; w]' at `at`; y' alone outside a joint segment.
-            let dxdt: &Joint = slope.get_or_init(|| {
-                let mut dxdt = Joint::zeros();
+            let dydt: &Vector6<f64> = dydt.get_or_init(|| {
+                let mut dydt = Vector6::zeros();
                 if joint(s) {
-                    self.rhs.diff(at.t, &Joint::of(at), &mut dxdt);
+                    dydt = self.slope().fixed_rows::<6>(0).into();
                 } else {
-                    let mut dydt = Vector6::zeros();
                     self.rhs.diff(at.t, &at.y, &mut dydt);
-                    dxdt.fixed_rows_mut::<6>(0).copy_from(&dydt);
                 }
-                dxdt
+                dydt
             });
-            let dydt = dxdt.fixed_rows::<6>(0);
             let (d, mut y) = (t - at.t, at.y + dydt * (t - at.t));
             y.fixed_rows_mut::<3>(0).axpy(0.5 * d * d, &dydt.fixed_rows::<3>(3), 1.0);
             y
@@ -732,10 +726,18 @@ impl<'a> Propagator<'a> {
         });
         let mut c = Checkpoint { t, y: taylor(t), h: at.h, phi, attitude: None };
         // A joint segment's [q; w] + d [q; w]'(at): off by about |w|^2 d^2 / 2, 5e-15 rad at 0.1 rad/s and `CARRY`.
-        if let Some(dxdt) = slope.get().filter(|_| joint(s)) {
-            Spin::put(&(Spin::of(at) + dxdt.fixed_rows::<7>(6) * (t - at.t)), &mut c);
+        if joint(s) {
+            let x = Joint::of(at) + self.slope() * (t - at.t);
+            Spin::put(&x.fixed_rows::<7>(6).into(), &mut c);
         }
         Some((near, c))
+    }
+
+    /// [y; q; w]' at `at` in a joint segment.
+    fn slope(&self) -> Joint {
+        let mut dxdt = Joint::zeros();
+        self.rhs.diff(self.at.t, &Joint::of(&self.at), &mut dxdt);
+        dxdt
     }
 
     /// `f` on the attitude's stepper, its right-hand side over the last step (the orbit's dense output, its
