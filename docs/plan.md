@@ -616,24 +616,44 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0287 (merged): `SpacecraftConfig::mass_properties` and `SpacecraftState::attitude` (last fields),
   `WorldError::Attitude` (one without the other), 48 literals, snapshot `VERSION` 18, a new `LEO_DIGEST`
   (test renamed `leo_digest_is_pinned`). Nothing reads the fields yet. 255 lines against 180 set.
-- Open: T-0289 (implementer): `Axes::Body` refused by name at every site (`apply`: `ManeuverError::NoAttitude`;
-  the propagator: `InvalidConfig`; the scenario; the OPM writer, which would have printed it under the
-  reference frame's name), and `ImpulsiveManeuver::to_inertial`. Then the joint burn segment pair (item 1).
-- Open: T-0288 (architect): ADR 0053 amendment, the controller as a procedure (`new`, `command`, `drive` as
-  ordered steps, when the wheel momentum advances, hand-workable tests of `tests/control_law.rs`). The ADR's
-  85 lines left too much open to list the tests; the pair of item 3 waits for it.
-- Lesson: a field added to a widely built struct costs 5 lines for each one-line literal (rustfmt reflows it)
-  and about 20 for a pinned byte array: T-0279 269 against 200, T-0287 255 against 180. And an ADR whose
-  model is given in under about ten lines needs its "as a procedure" amendment before the test contract, not
-  after (0051, 0053).
+- T-0289 (merged): `Axes::Body`, refused by name at every site (`apply`: `ManeuverError::NoAttitude`; the
+  propagator: `InvalidConfig`, its engine match `unreachable!` behind `restore`; the scenario: "body axes need an
+  attitude"; the OPM writer: `CcsdsError::ManeuverFrame("BODY")`), and `ImpulsiveManeuver::to_inertial`.
+  `jacobian` checks the epoch before the axes (review found a `Body` jacobian skipping it).
+- T-0288 (merged): ADR 0053 "Amendment: the controller": `new`, `command` (steps a to e), `drive`, 13 named
+  tests. `command(&self, at: &Sample, state: &mut ControlState)`; `Sample` carries the held command.
+- T-0290 + T-0291 (merged, VALID): **attitude in the run** (rest of ADR 0049 T7). Lead decisions: a segment's
+  inertia is `mass_properties.at(propellant at its start)`; its checkpoint starts from the stored unit attitude
+  with h 0, so q is renormalised only where a segment starts; samples and `finish` read `Propagator::attitude`;
+  the sample at the plan's start is the stored attitude bit for bit; a sample on one of the spacecraft's own
+  event epochs is taken after the event. No encoded type changed (`VERSION` 18). A 24 h point-mass run without
+  attitude: +0.0003 % instructions. Not done: scenario keys, trajectory columns, the wire.
+- Open: T-0292 (tests, reviewed APPROVE, 545 lines) + T-0293 (numerics-engineer, running): the `Controller`.
+  All 14 tests are data tests (an `Ephemeris` needs kernels). Lead decisions in the contracts: r x v = 0 gives
+  no target only for targets on the RTN axes (pinned for `Rtn` and `Inertial` only: have the validator perturb
+  `Align` with an RTN direction and `Mode`); pulses floored to ns may come out 1 ns short on the grid, tests
+  allow 1.1 ns, no rounding guard. When it merges, add both to ADR 0053, and that the propellant after a cut
+  is 5e-13 kg, not exactly 0. Then: validator and reviewer, `cargo xtask merge T-0293`.
+- Found by the T-0291 validator, on `main`: `Branch::configure` (`branch.rs:158-160`) panics on
+  `World::new(...).expect("one config per state")` when the new config adds or removes `mass_properties`
+  (`WorldError::Attitude`). Needs a contract: refuse with `BranchError::Spacecraft`.
+- Open tooling: twice a worker's stop-hook verify saw `twin_milestone` fail (unsupported snapshot version;
+  476 of 516 inputs replayed) while a merge ran; the merges' own gates passed. Suspected: two verifies sharing
+  one build directory or record file. Not confirmed; find the shared path before it hides a real failure.
+- Lessons: a field added to a widely built struct costs 5 lines for each one-line literal (rustfmt reflows it)
+  and about 20 for a pinned byte array (T-0279 269 against 200, T-0287 255 against 180). A test file is sized
+  by cases, not names: T-0292 was 13 names, about 40 cases, 545 lines against 340 set. An ADR whose model is
+  given in under about ten lines needs its "as a procedure" amendment before the test contract (0051, 0053).
 - **Next contracts to write**:
-  1. ADR 0049 T5 + T6: `Axes::Body`, `ImpulsiveManeuver::to_inertial`, the joint 13-state burn segment
-     (`maneuver.rs`, `propagator.rs`), with its test (7) first.
-  2. ADR 0049 T7: attitude in `world.rs`, `run.rs`, `branch.rs`, `snapshot.rs` (`SpacecraftConfig::
-     mass_properties`, `SpacecraftState::attitude`), a resume test. First on the shared `apsis-sim` files.
-  3. ADR 0053: the pair `tests/control_law.rs` and `Controller` (`control.rs` only; can run beside 1 and 2).
-  4. Then, one at a time on `world.rs` and `run.rs`: ADR 0050 T3, ADR 0051 task 5. ADR 0054 T1 + T2 (`pieces`,
-     `propagator.rs`) after 1.
+  1. ADR 0049 T5 + T6: the joint 13-state burn segment for a body-axes thrust (`maneuver.rs`,
+     `propagator.rs`), its test (7) first; then the run passing the attitude to a `Body` impulse
+     (`to_inertial`) and the scenario accepting `axes = "body"`.
+  2. The `Branch::configure` refusal above (`branch.rs`), small, implementer.
+  3. Attitude in scenario files, trajectory columns and the wire (ADR 0049 T8).
+  4. Then, one at a time on `world.rs` and `run.rs`: ADR 0050 T3, ADR 0051 task 5, the controller in the run
+     (ADR 0053 T4 on, after T-0293). ADR 0054 T1 + T2 (`pieces`, `propagator.rs`) after 1.
+- Tooling: the reviewer also names, for every branch, early return or `unreachable!` a diff adds, what the new
+  path skips (after the T-0289 miss).
 - Tooling: the reviewer now adds one line per accept item naming the line that meets it (three approvals after
   two or three tool calls this session; two became CHANGES when asked for evidence). Open: enforce it in
   `stop.py` if a bare verdict comes back again.
