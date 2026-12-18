@@ -1,0 +1,30 @@
+title = "The attitude controller: new, command, drive"
+agent = "numerics-engineer"
+tests = "T-0292"
+owns = ["crates/apsis-core/src/control.rs"]
+max_lines = 300
+goal = """
+Implement `apsis_core::control::{Sample, Controller}` exactly as the section "Amendment: the controller" of
+`docs/adr/0053-attitude-control.md` gives them (its tasks T2's `new` and T3; read the whole ADR). The exact API
+is the stub `tasks/T-0293.stub/crates/apsis-core/src/control.rs`; the reference tests are T-0292's
+`crates/apsis-core/tests/control_law.rs`, which you do not edit: if one is wrong, report it. Read
+`crates/apsis-core/src/{attitude,subsystem,access,event,maneuver}.rs` (`inertia_at`, `Mode`, `Station::inertial`,
+`apparent_sun`, `rtn_columns`) and reuse them; make an item `pub(crate)` in another file only if the amendment
+names it, and report it (this contract owns `control.rs` alone: say what else you need and stop).
+
+Fixed by the amendment and the lead:
+- `new` checks in the amendment's order and groups (`Value`, `Axis`, `Span`, `Gains`); `spin` is S over all
+  wheels.
+- `command` is steps (a) to (e) in order; it is pure in (`Sample`, `state`): no clock, no stored state besides
+  what it writes to `state`; no allocation in the sample path beyond what `nalgebra`'s static types need.
+- `drive` returns one piece: the caller asks again from the returned `until`.
+- A failed target lookup gives a NaN error and a zero regulator torque; nothing panics on any finite input.
+Document every public item with units and axes. No `#[allow]`, no alias for `Result`. Do not switch a check
+off to meet the limit; report if 300 lines do not suffice and why.
+"""
+accept = [
+  "every test of crates/apsis-core/tests/control_law.rs passes, and every other test is unchanged and passes",
+  "the report gives the measured value beside each bound of the control law tests",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; every check of `new` perturbed by hand breaks a named test",
+  "cargo xtask verify passes on task/T-0293",
+]

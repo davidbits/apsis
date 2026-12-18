@@ -1,0 +1,32 @@
+title = "Reference tests for the attitude control law"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/control_law.rs"]
+max_lines = 340
+goal = """
+Write the reference tests of `apsis_core::control::Controller` before it exists (ADR 0053, its task T1: read
+all of `docs/adr/0053-attitude-control.md`; the section "Amendment: the controller" gives `new`, `command` and
+`drive` as ordered steps, and its item 4 names the thirteen tests with their inputs, expected numbers, bound
+and, in square brackets, what a wrong sign or product order would give). The exact API is the stub
+`tasks/T-0293.stub/crates/apsis-core/src/control.rs` (`Sample`, `Controller`); your tests are linted against it
+and cannot run until T-0293. Read `crates/apsis-core/src/{control,attitude,subsystem,access,event}.rs`,
+`tests/access.rs` and `tests/eclipse.rs` (how data tests load kernels and are marked
+`#[ignore = "dataset: ..."]`; `ET_MASK`, `INIT` and Turin are in `tests/access.rs`), and the `testing` and
+`numerics-validation` skills.
+
+The thirteen tests of the amendment's item 4, under its names (prefix none), one behaviour each: where the
+amendment packs several cases under one name (`refusals`, `align`, `slew`, `wheels`, `couples`, `dumping`),
+write one test for each case, named `<name>_<case>`, or a table whose every row names its case in the failure
+message; never one assertion chain that hides later rows. Every expected number is worked by hand in a comment
+from the amendment's steps (do not copy a number from the ADR without the working: the ADR's numbers are to
+be checked, and a disagreement is a finding for your report, not something to adjust silently). Bound 1e-12
+unless the working shows why not. The amendment is terse: where a step can be read two ways, take the reading
+its own numbers support, and list the place in your report.
+`Controller::new` needs an `Arc<Ephemeris>` for every test; only `sun`, `station` and `no_coverage` look
+anything up. If the others can build an `Ephemeris` only from kernels, they are data tests too: say so.
+Do not switch a check off to meet the limit; report if 340 lines do not suffice and why.
+"""
+accept = [
+  "every test and case of the amendment's item 4 exists, each expected value hand-worked in a comment",
+  "cargo xtask verify passes on task/T-0292 against the stub",
+  "the report lists every number of the amendment the hand working did not reproduce, and every step that could be read two ways",
+]
