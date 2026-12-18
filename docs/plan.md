@@ -628,17 +628,28 @@ extended-precision reference on the pinned DE440 kernel.
   the sample at the plan's start is the stored attitude bit for bit; a sample on one of the spacecraft's own
   event epochs is taken after the event. No encoded type changed (`VERSION` 18). A 24 h point-mass run without
   attitude: +0.0003 % instructions. Not done: scenario keys, trajectory columns, the wire.
-- Open: T-0292 (tests, 642 lines of 720) + T-0293 (the `Controller`, 297 lines of 320). State: the model passes
-  all 14 tests (worst 5.7e-15 against 1e-12); reviewer found no defect; validator INVALID on the tests only
-  (its findings 1 and 2 are rows o and p, already added; 3 is item q, missing `refusals` rows, with the test
-  author now). Then: the model worker rebases `task/T-0293` onto `task/T-0292`, runs the gate and mutants
-  (each surviving mutant explained; 14 equivalent ones are listed in its last report); the validator looks
-  again; `cargo xtask merge T-0293` only after the workers' last notifications. Lead decisions in the
-  contracts: r x v = 0 gives no target only for targets on the RTN axes; NaN anywhere is `Value` before `Axis`;
-  a pulse equal to `min_on` fires; rho equal to `above` stays off, to `below` stays on; pulses floored to ns,
-  no rounding guard. For the ADR when it merges: those, and the propellant after a cut is 5e-13 kg, not 0.
+- **Paused 2026-12-18 at the user's request.** `main` is green; the only open pair is T-0292 + T-0293 (the
+  `Controller`, ADR 0053 T1 to T3). To resume:
+  1. State at the pause: `task/T-0292` (tests, 691 lines of 720, worktree `agent-a08704c0251050003`) is final as
+     far as known: 14 tests, items a to q of its contract, plus four refusal rows ("wn 0", "body axis 1 + 2e-9",
+     "NaN above", "NaN Frame") and "Omega_max 0" changing one thing (not yet written into the contract: add them
+     to item q). `task/T-0293` (model, 299 lines of 320, worktree `agent-aafc543cb3f944152`) was being rebased
+     onto it and verified, and its worker was to hand-perturb the four checks those rows guard. Check with
+     `git -C <worktree> status` and `log` that the rebase finished and the tree is clean; if the worker's last
+     report is lost, run `cargo xtask verify` there yourself.
+  2. Validator, third pass (a fresh one if the old agent is gone; prompt `Task T-0293. Worktree <path>.`): it
+     judged the control law correct twice and was INVALID only on missing `refusals` rows; 12 missed mutants are
+     all equivalent (listed in the worker's reports and `target/xtask/mutants.log`).
+  3. `cargo xtask merge T-0293`, only with nothing else running in that worktree (see the race below), and read
+     the log's `merged` line before recording it.
+  4. Then amend ADR 0053 (lead, one commit) with the decisions: r x v = 0 gives no target only for targets on
+     the RTN axes; NaN anywhere is `Value` before `Axis`; a pulse equal to `min_on` fires; rho equal to `above`
+     stays off, to `below` stays on; pulses floored to ns, no rounding guard, the propellant after a cut is
+     5e-13 kg, not 0; a `Slew` with P = 0 holds q0.
   For the run's contract (ADR 0053 T4): refuse a controller on a spacecraft without `mass_properties`; with no
   inertia J' is NaN and the wheel clamp then commands -u_max, not NaN (validator).
+- Lesson: cargo-mutants never mutates `new`, so a constructor's test contract must list one refusal row per
+  check up front (T-0292 needed three rounds, 19 rows, found by a validator reading the checks by hand).
 - T-0294 (merged): `Branch::configure` refuses (`BranchError::Spacecraft`, before any write) a config that adds
   or removes `mass_properties`; it panicked before (found by the T-0291 validator).
 - T-0295 + T-0296 (merged, VALID; the first merge failed on the race below, the second passed): **the joint 13-state segment of a body-axes burn** (ADR 0049 T5 + T6), its
