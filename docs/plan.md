@@ -593,15 +593,35 @@ extended-precision reference on the pinned DE440 kernel.
   hand case at 30 deg north is the only check); pitch knots are kinks, not edges. Its task 4 is now 4a and 4b.
   For its task 7: `run.rs` must drop rising `Impact` roots. The NESC file is under
   `/home/davidyoung/claude-scratch/apsis-T-0281/data/` (not in the repo until T-0285 commits its rows).
-- Open:
-  - T-0283 + T-0284 (attitude in the propagator, ADR 0049 T2 and T4). Tests DONE and APPROVED (nine groups;
-    references by 40-digit `mpmath` and Basilisk 2.12.2; `tests/attitude.rs` at its 300-line limit; each hourly
-    row is a fresh run: watch the gate's time). Model with a numerics-engineer. Then validator (ask what was
-    squeezed and what the tests cost in the gate), merge. After it: ADR 0049 T5 + T6 (`Axes::Body`, the joint
-    segment), then T7 (`world.rs`, `run.rs`), and ADR 0054 T1 + T2 (`pieces` in `propagator.rs`).
-  - T-0285 + T-0286 (the ascent force, ADR 0051 4a and 4b): tests with a test-author, then the model
-    (`ascent.rs`; `atmosphere.rs` only to make `Edge` `pub(crate)`).
-  Not open yet, by the order of the shared files: ADR 0050 T3 (`world.rs`, `run.rs`), ADR 0051 task 5.
+- T-0285 + T-0286 (merged, VALID): **the ascent force**, `apsis_core::ascent::{Ascent, Impact}` (ADR 0051 4a,
+  4b). Hand cases within 1e-15; NESC SIM 4 body forces within 1.21e-6 (bound 1e-3, SIM 4's air being 3.7e-4
+  off US76); the validator fetched the NESC file again (same hash) and recomputed six rows to 1e-8. 115
+  mutants, none missed. ADR 0051 amended twice more: no lift within 1e-12 rad of alpha 0 or pi
+  (`try_normalize(1e-12)`: sin(pi) in f64 left a spurious direction with the full C_L), and L of the supersonic
+  case is 416819 N. `Impact` wraps `Drag`'s `Edge` at height 0 (`Edge` and its fields are `pub(crate)`).
+  Unit tests in `ascent.rs` cover what the reference tests missed (Mach with more than one row, a pitch knot
+  after 0 s, the 86 km edge). **Limit:** `Ascent` keeps its 86 km edge when `flight` is `None`, so a spacecraft
+  with the force and no flight (a separated part) is not bit-identical to one without the force. Where air
+  sets the force the tests hold 1e-10, not 1e-12 (`geodetic` is good to 1e-7 m of height). No test has a pitch
+  table of one knot.
+- Open: T-0283 + T-0284 (**attitude in the propagator**, ADR 0049 T2 and T4): validator VALID, reviewer's one
+  change (delete the stale unit test `restore_refuses_an_attitude_until_it_is_integrated`, correct two doc
+  lines) with the worker; then `cargo xtask merge T-0284`. Measured against the bounds: torque-free rate
+  1.73e-12 rad/s (5e-12), precession 5.48e-10 rad (2e-9), separatrix 2.79e-10 rad/s (2e-9), momentum 1.58e-12,
+  energy 1.19e-12 (1e-11), Basilisk [BN] 7.05e-9 (2e-8), rate 1.79e-11 rad/s (3e-11), position 1.18e-4 m
+  (1e-3). Without an attitude: +0.04 % instructions on `dop853_1e-12`, +0.33 % on `rk4_10s`, not traced to a
+  line. Mutants: 36 caught, 55 unviable, 12 timeouts (8 hang the attitude loop; 4 accepted as equivalent:
+  a product or quotient by a sign, a comparison differing only at equality). Not measured: what the 15
+  attitude tests add to the gate (each hourly row is a fresh run). Weak: the sub-step tiling unit test holds
+  almost by construction.
+- **Next contracts to write** (nothing else is open):
+  1. ADR 0049 T5 + T6: `Axes::Body`, `ImpulsiveManeuver::to_inertial`, the joint 13-state burn segment
+     (`maneuver.rs`, `propagator.rs`), with its test (7) first.
+  2. ADR 0049 T7: attitude in `world.rs`, `run.rs`, `branch.rs`, `snapshot.rs` (`SpacecraftConfig::
+     mass_properties`, `SpacecraftState::attitude`), a resume test. First on the shared `apsis-sim` files.
+  3. ADR 0053: the pair `tests/control_law.rs` and `Controller` (`control.rs` only; can run beside 1 and 2).
+  4. Then, one at a time on `world.rs` and `run.rs`: ADR 0050 T3, ADR 0051 task 5. ADR 0054 T1 + T2 (`pieces`,
+     `propagator.rs`) after 1.
 - Tooling: the reviewer now adds one line per accept item naming the line that meets it (three approvals after
   two or three tool calls this session; two became CHANGES when asked for evidence). Open: enforce it in
   `stop.py` if a bare verdict comes back again.
