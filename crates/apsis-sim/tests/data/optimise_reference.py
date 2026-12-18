@@ -10,17 +10,17 @@ All at 40 digits, rounded once to a double, mu = 3.986004418e14 m^3/s^2 (the tes
 elapsed time on the Earth-centred TT clock (ADR 0043), written as repr so every double reads back exactly. The tests
 start at ET0 = 1e8 s past J2000 ET and place each event at `*_et*`: the ET seconds after ET0 at which TT has elapsed
 the closed-form time, from ET - TT = K sin(M + EB sin M) (naif0012: K = 1.657e-3, EB = 1.671e-2, M = 6.239996 +
-1.99096871e-7 ET, hifitime's NAIF_*), solved to 40 digits; the tof and period rows stay TT.
+1.99096871e-7 ET, hifitime's NAIF_*), solved to 40 digits; rv_tof stays TT.
 - hohmann_*: Vallado 4th edition, Algorithm 36, circular equatorial 6678.137 km to 42164.17 km: dv1, dv2 (tangential,
-  m/s), tof, and the final circular state at t1 + tof, the first burn at t1 = 600 s on the initial circle at angle
+  m/s), and the final circular state at t1 + tof, the first burn at t1 = 600 s on the initial circle at angle
   n1 t1 (x, y, vx, vy, m and m/s, the burn's plane frame), apoapsis 180 deg on; hohmann_c0 the initial circle at angle 0.
-- bielliptic_*: Algorithm 37, 7000 km to 105 000 km by way of 210 000 km: dv1..dv3, tof1, tof2, the final state, a
+- bielliptic_*: Algorithm 37, 7000 km to 105 000 km by way of 210 000 km: dv1..dv3, the final state, a
   full turn from the first burn's direction.
 - rv_*: a two-impulse rendezvous: the chaser on a circular equatorial 7000 km orbit, the target on a circular 7200 km
   orbit inclined 5 deg, both starting at angle 0 (rv_c0, rv_t0); the impulses at t1 = 600 s and t1 + tof, tof = 2000 s;
   rv_c1 is the chaser's state at t1 and rv_t2 the target's at t1 + tof, rotated exactly about their circles.
 - q_*: a state read after one period: elements q_a (m), q_e, q_i, q_raan, q_argp, q_nu (rad) of an eccentric orbit,
-  its Cartesian state q0_* (Vallado 4e, Algorithm 10, elements to state), P, a circular companion q1_* of the same
+  its Cartesian state q0_* (Vallado 4e, Algorithm 10, elements to state), a circular companion q1_* of the same
   semi-major axis, 0.3 rad inclined at angle 0.2 rad, and q_rel_* (q0 - q1) and q_range, all at the shared initial epoch.
 """
 
@@ -86,7 +86,6 @@ r1, r2 = mp.mpf(6678137), mp.mpf(42164170)
 at = (r1 + r2) / 2
 put("hohmann_dv1", transfer_speeds(r1, at) - mp.sqrt(MU / r1))
 put("hohmann_dv2", mp.sqrt(MU / r2) - transfer_speeds(r2, at))
-put("hohmann_tof", half_period(at))
 put("hohmann_et1", et_after(T1))
 put("hohmann_et2", et_after(T1 + half_period(at)))
 put_state("hohmann_c0", final_state(mp.mpf(6678137), 0))
@@ -100,8 +99,6 @@ put("bielliptic_dv1", transfer_speeds(r1, a1) - mp.sqrt(MU / r1))
 put("bielliptic_dv2", transfer_speeds(rb, a2) - transfer_speeds(rb, a1))
 put("bielliptic_dv3", mp.sqrt(MU / r2) - transfer_speeds(r2, a2))
 put_state("bielliptic_c0", final_state(r1, 0))
-put("bielliptic_tof1", half_period(a1))
-put("bielliptic_tof2", half_period(a2))
 put("bielliptic_et1", et_after(T1))
 put("bielliptic_et2", et_after(T1 + half_period(a1)))
 put("bielliptic_et3", et_after(T1 + half_period(a1) + half_period(a2)))
@@ -111,7 +108,6 @@ put_state("bielliptic_final", final_state(r2, theta1 + 2 * mp.pi))
 # Rendezvous
 chaser = circular(mp.mpf(7000000), 0, 0)
 target = circular(mp.mpf(7200000), mp.radians(5), 0)
-put("rv_t1", T1)
 put("rv_tof", TOF_RV)
 put("rv_et1", et_after(T1))
 put("rv_et2", et_after(T1 + TOF_RV))
@@ -145,7 +141,6 @@ put_state("q0", s0)
 put_state("q1", s1)
 put_state("q_rel", [x - y for x, y in zip(s0, s1)])
 put("q_range", mp.sqrt(sum((x - y) ** 2 for x, y in zip(s0[:3], s1[:3]))))
-put("q_period", 2 * mp.pi * mp.sqrt(a**3 / MU))
 put("q_et", et_after(2 * mp.pi * mp.sqrt(a**3 / MU)))
 
 digest = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()

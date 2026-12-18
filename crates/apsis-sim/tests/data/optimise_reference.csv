@@ -1,9 +1,8 @@
 # Reference values for tests/optimise.rs, generated 2026-12-17 by optimise_reference.py, mpmath 1.4.1 at 40 digits
-# source: Vallado 4th edition Algorithms 10, 36, 37 and exact circular motion; generator sha256 65ff2cbadf383a8544c2f436c05e24ab78270339294a805b8c8f8b7a9b778320
+# source: Vallado 4th edition Algorithms 10, 36, 37 and exact circular motion; generator sha256 fe7583c19237513fe789020e86fca166f0647c7b517ad6ed4cdc94ea69f6400e
 name,value
 hohmann_dv1,2425.732707064231
 hohmann_dv2,1466.8243190417763
-hohmann_tof,18990.230883823682
 hohmann_et1,600.000000102592
 hohmann_et2,19590.230887162586
 hohmann_c0_x,6678137.0
@@ -27,8 +26,6 @@ bielliptic_c0_z,0.0
 bielliptic_c0_vx,0.0
 bielliptic_c0_vy,7546.053290107542
 bielliptic_c0_vz,0.0
-bielliptic_tof1,177838.42035842556
-bielliptic_tof2,311029.67174525216
 bielliptic_et1,600.000000102592
 bielliptic_et2,178438.42038801266
 bielliptic_et3,489468.09218033165
@@ -38,7 +35,6 @@ bielliptic_final_z,0.0
 bielliptic_final_vx,-1174.1722822816325
 bielliptic_final_vy,1554.8357261560031
 bielliptic_final_vz,0.0
-rv_t1,600.0
 rv_tof,2000.0
 rv_et1,600.000000102592
 rv_et2,2600.000000444415
@@ -91,5 +87,4 @@ q_rel_vx,-4225.101510383668
 q_rel_vy,-11523.38811131148
 q_rel_vz,-621.3457284120828
 q_range,12697651.566644505
-q_period,7121.081577578023
 q_et,7121.08157879429
