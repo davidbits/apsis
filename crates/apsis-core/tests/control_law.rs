@@ -284,7 +284,7 @@ fn more_refusal_rows() -> Vec<Row> {
 fn refusals() {
     let (e, m) = (ephemeris(&[]), mass(&base().wheels));
     let mut t = Vec::new();
-    for (case, c, want) in [refusal_rows(), more_refusal_rows()].concat() {
+    for (case, c, want) in refusal_rows().into_iter().chain(more_refusal_rows()) {
         let got = Controller::new(e.clone(), c, &m).err();
         t.extend((got != want).then(|| format!("{case}: got {got:?}, want {want:?}")));
     }
