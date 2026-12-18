@@ -242,8 +242,9 @@ fn resume_after_every_sample_ends_at_the_same_world_attitude_included() {
 fn a_snapshot_written_mid_run_and_read_back_resumes_to_the_same_world() {
     let (p, f, want) = (tumbling(), forces(1), uninterrupted());
     let all = checkpoints(&p, &f);
-    // Checkpoint k follows sample k - 1: 12 (720 s) is in the burn before the impulse, 14 after it, 20 after the burn.
-    for k in [12, 14, 20] {
+    // Checkpoint k follows sample k - 1, at 60 (k - 1) s: 12 (660 s) is in the burn before the impulse (800.5 s), 15 (840 s)
+    // after it and in the burn (to 900.5 s), 20 (1140 s) after the burn.
+    for k in [12, 15, 20] {
         let mut file = vec![];
         write(&mut file, &p, &[MU], &all[k]).expect("writes to memory");
         let back = read(&file[..], &p, &[MU]).expect("own snapshot reads");
