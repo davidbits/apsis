@@ -375,16 +375,20 @@ impl<'a> Search<'a> {
     }
 
     /// The forward-difference Jacobian at `x`, with the `values` there, as n + 1 branches; h is 1e-3 m/s, 1e-4 or
-    /// 0.1 s (ADR 0052).
+    /// 0.1 s, and -h where x + h would pass the max and x - h not the min (ADR 0052).
     fn jacobian(
         &mut self,
         x: &[f64],
         values: &mut Vec<f64>,
     ) -> Result<Option<DMatrix<f64>>, OptimiseError> {
-        let h = |j: usize| match self.p.variables[j].control {
-            Control::DeltaV(..) => 1e-3,
-            Control::Pointing(..) => 1e-4,
-            _ => 0.1,
+        let h = |j: usize| {
+            let v = &self.p.variables[j];
+            let h = match v.control {
+                Control::DeltaV(..) => 1e-3,
+                Control::Pointing(..) => 1e-4,
+                _ => 0.1,
+            };
+            if x[j] + h > v.max && x[j] - h >= v.min { -h } else { h }
         };
         let xs: Vec<_> = (0..=x.len())
             .map(|k| (0..x.len()).map(|j| x[j] + if j + 1 == k { h(j) } else { 0.0 }).collect())
@@ -674,6 +678,19 @@ mod tests {
                 optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false)).unwrap();
             assert_eq!((sol.status, sol.x[0]), (Status::Converged, edge));
         }
+    }
+
+    // The maneuver is at the epoch and may only move earlier. Its epoch shifted 0.1 s later would be refused
+    // (`Outside`), and with it the Jacobian: the difference must be taken backward, inside the box.
+    #[test]
+    fn a_variable_at_its_max_is_differenced_backward() {
+        let (s, fork) = fork(vec![maneuver(600.0, [0.0; 3])]);
+        let both = [Control::Epoch(0), Control::DeltaV(0, 0)];
+        let mut p = problem(600.0, &both, &[(3, Bound::Equal(0.0))], 20);
+        p.variables[0].max = 0.0;
+        let sol =
+            optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false)).unwrap();
+        assert_eq!(sol.status, Status::Converged);
     }
 
     // A miss of 0.5 against a tolerance of 0.5 is met, exactly in f64; 0.75 is not.
