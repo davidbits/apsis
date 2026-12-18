@@ -35,10 +35,18 @@ fn firing(thrust: f64, slope: f64, exit_area: f64) -> Firing {
     Firing { thrust, slope, isp: 300.0, exit_area }
 }
 
-#[rustfmt::skip]
 fn segment(et: f64, mass: f64, firing: Option<Firing>) -> Segment {
     let flight = Some(Flight { firing, steering: 0, aero: 0 });
-    Segment { epoch: epoch(et), frame: FrameId::EARTH_J2000, mass, thrust: None, drag: None, radiation: None, inertia: None, flight }
+    Segment {
+        epoch: epoch(et),
+        frame: FrameId::EARTH_J2000,
+        mass,
+        thrust: None,
+        drag: None,
+        radiation: None,
+        inertia: None,
+        flight,
+    }
 }
 
 fn pitch(knots: &[(f64, f64)]) -> Steering {
@@ -49,9 +57,16 @@ fn flat(drag: f64) -> Aero {
     Aero { area: 7.0, mach: vec![0.0], alpha: vec![0.0], drag: vec![drag], lift: vec![] }
 }
 
-#[rustfmt::skip]
 fn ascent(az: f64, steering: Steering, aero: Aero) -> Ascent {
-    Ascent::new(Arc::clone(&EPHEMERIS), Vehicle { liftoff: epoch(ET0), azimuth: az.to_radians(), steering: vec![steering], aero: vec![aero] })
+    Ascent::new(
+        Arc::clone(&EPHEMERIS),
+        Vehicle {
+            liftoff: epoch(ET0),
+            azimuth: az.to_radians(),
+            steering: vec![steering],
+            aero: vec![aero],
+        },
+    )
 }
 
 /// ITRF93 position at 30 deg N, 60 deg E, WGS 84, `h` m high.
@@ -198,11 +213,11 @@ fn gravity_turn_along_v_rel_or_up_at_rest() {
 fn supersonic_drag_and_lift() {
     // 10 km (H = 9984.29343877 m, T = 223.252092648 K, p = 26499.8981393 Pa): rho = p M0 / (R* T) = 0.413510428899 kg/m^3
     // (US76), q = rho 600^2 / 2 = 74431.8772018 Pa, S = 7 m^2. The air moves along E, the axis is cos theta E + sin theta U:
-    // alpha = theta, n = U. Table alpha 0, 10, 180 deg: C_D 0.21, 0.48, 0.9; C_L 0, 1.6, 0. theta 5: C_D 0.345, C_L 0.8, D =
-    // 179752.983 N along -E, L = 416818.512 N along U. theta 180: C_D 0.9, C_L 0 (sin pi = 1.2e-16 leaves n = U: the table
-    // zeroes the lift), D = 468920.826 N. 1e-10: 1e-7 m of height over a scale height of 8.4 km is 1.2e-11 of rho.
+    // alpha = theta, n = U. Table alpha 0, 10, 180 deg: C_D 0.21, 0.48, 0.9; C_L 0, 1.6, 1.6. theta 5: C_D 0.345, C_L 0.8, D =
+    // 179752.983 N along -E, L = 416818.512 N along U. theta 180: C_D 0.9, C_L 1.6 but sin pi = 1.2e-16 is under the
+    // 1e-12 threshold of n: no lift, D = 468920.826 N. 1e-10: 1e-7 m of height over a scale height of 8.4 km is 1.2e-11 of rho.
     let alpha = [0.0, 10.0, 180.0].map(f64::to_radians).to_vec();
-    let aero = Aero { alpha, drag: vec![0.21, 0.48, 0.9], lift: vec![0.0, 1.6, 0.0], ..flat(0.0) };
+    let aero = Aero { alpha, drag: vec![0.21, 0.48, 0.9], lift: vec![0.0, 1.6, 1.6], ..flat(0.0) };
     let (up, east) = local();
     for (theta, d, l) in [(5.0, 179752.983442329, 416818.512330038), (180.0, 468920.826371293, 0.0)]
     {
