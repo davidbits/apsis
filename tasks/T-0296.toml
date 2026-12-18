@@ -1,0 +1,30 @@
+title = "The joint segment of a body-axes burn"
+agent = "numerics-engineer"
+tests = "T-0295"
+owns = ["crates/apsis-core/src/propagator.rs"]
+max_lines = 180
+goal = """
+Make `Propagator` integrate a finite burn in body axes (ADR 0049, its task T6: read the whole ADR; `Axes::Body`
+and its refusals exist since T-0289, the split attitude integration since T-0284). The reference tests are
+T-0295's `crates/apsis-core/tests/body_burn.rs`, which you do not edit: if one is wrong, report it. Read
+`tasks/T-0295.toml`: its "What T-0296 will do" paragraph is the specification (one 13-state system [r; v; q; w],
+one step size, all 13 in the norm; force q * `Thrust::force` with q as integrated; no thrust torque; the split
+integration's rotational equation; `attitude(t)` and every `Checkpoint`'s `RawAttitude` with `h` the
+checkpoint's `h`; `InvalidConfig` for a body thrust without an attitude or with `phi`).
+Also fixed:
+- Every segment without a body thrust keeps today's path, bits and instruction count: the joint system is a
+  separate state type chosen in `restore`, not a branch inside the orbit's right-hand side.
+- The `Axes::Body => unreachable!` arm goes, or stays only where the type system still cannot reach it; say
+  which in the report. `restore` from any checkpoint of a joint segment is bit-identical.
+- Events and dense output over a joint step read the orbit from the same interpolant as today's callers
+  expect; nothing in `apsis-sim` changes here (the run still refuses or fails a body burn until its own task).
+- The unit tests of T-0289 in this file that pin the refusal of every body thrust change to pin the two
+  refusals that remain.
+No `#[allow]`. Do not switch a check off to meet the limit; report if 180 lines do not suffice and why.
+"""
+accept = [
+  "every test of crates/apsis-core/tests/body_burn.rs passes, and every other test is unchanged and passes, except the T-0289 refusal tests named above",
+  "the report gives the measured value beside each bound of body_burn.rs, and the instruction count of the prediction benchmark before and after",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained",
+  "cargo xtask verify passes on task/T-0296",
+]

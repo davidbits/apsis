@@ -1,0 +1,48 @@
+title = "Reference tests for a body-axes burn"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/body_burn.rs"]
+max_lines = 200
+goal = """
+Write the reference tests of a finite burn in body axes before the propagator integrates one (ADR 0049, its
+task T5 and test (7): read all of `docs/adr/0049-rigid-body-attitude.md`, in particular "Attitude to orbit
+(`Axes::Body` thrust): exact, as a body-axes burn's segment is one joint 13-state system, all in the norm
+(`InvalidConfig` with a covariance: Phi stays 6 x 6)"). No public item changes: the stub
+`tasks/T-0296.stub/crates/apsis-core/src/propagator.rs` is `main`'s file, and your tests are linted against it;
+today `Propagator::restore` refuses every `Axes::Body` thrust with `InvalidConfig`, so tests 1 to 6 fail until
+T-0296. Read `crates/apsis-core/src/{propagator,force,maneuver,attitude}.rs`, `tests/burn.rs` (the field-free
+rocket-equation test and its bounds, which test 1 reuses) and `tests/attitude.rs` (helpers for a segment with an
+inertia, a start `Checkpoint` with a `RawAttitude`, walking and restoring), and the `testing` and
+`numerics-validation` skills.
+
+What T-0296 will do (lead decisions where the ADR is silent):
+- A segment whose thrust has `Axes::Body`, with `Segment::inertia` and `Checkpoint::attitude`, is integrated as
+  one system [r; v; q; w] with one step size and all 13 components in the error norm. The force in the frame is
+  q * `Thrust::force` at each evaluation, with q as integrated (not normalised inside the segment); thrust
+  exerts no torque; the rotation obeys the same equation as the split integration (Euler's equation with
+  `Segment::inertia_at(t)` and every model's `torque`).
+- `Propagator::attitude(t)` works as on any segment (q / |q|, rate) within the last step; every `Checkpoint`
+  carries the `RawAttitude` at its `t`, with `RawAttitude::h` equal to the checkpoint's `h`.
+- `InvalidConfig` from `restore`: a body thrust without an attitude; a body thrust with `phi` (a covariance).
+One behaviour per test, reference worked in a comment:
+1. ADR test (7): field free, a body spinning at 0.1 rad/s about its principal z axis (inertia diagonal,
+   distinct moments), thrust along body z, q0 a rotation that is not the identity: the velocity gained meets
+   `tests/burn.rs`'s rocket-equation bounds along q0 * z.
+2. Field free, spin 0.05 rad/s about principal z, thrust along body x, q0 = 1: the velocity after the burn equals
+   the integral of (F / (m0 - mdot t)) (cos wt, sin wt, 0), computed in the test by a quadrature you show
+   converged to 1e-13 relative (not by an integrator of this crate); bound from the tolerance used, stated.
+3. The same case: the attitude at the end is the rotation by w t about z, within a stated bound.
+4. LEO with `PointMass` (gravity gradient), tumbling at a degree a second, a body thrust of 1e-9 N: the attitude
+   and rate at the end of 600 s equal those of the same segment without thrust (the split integration, already
+   validated) within 1e-9 rad and 1e-11 rad/s; say in a comment why the thrust is too small to matter.
+5. Restoring from the checkpoint after every step of case 2 reaches the same final checkpoint bit for bit.
+6. The orbit of a body-axes burn with zero rate and q0 = 1 equals an inertial burn of the same force within a
+   bound that follows from the tolerance (not bits: the joint norm takes other steps).
+7. Refusals: a body thrust without an attitude; with `phi`: each `InvalidConfig` (the first passes today).
+Use DOP853 at 1e-12 unless a test says why not, and one test (your choice of 2 or 5) also under RK4.
+Do not switch a check off to meet the limit; report if 200 lines do not suffice and why.
+"""
+accept = [
+  "the seven tests exist, one behaviour each (7 may be two tests), each reference worked in a comment",
+  "cargo xtask verify passes on task/T-0295 against the stub",
+  "the report lists any place where the decisions above or the ADR left a behaviour open",
+]
