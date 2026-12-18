@@ -516,8 +516,8 @@ fn drive() {
         (101.0, [2.075, -0.69, -0.92], [0.0; 3]),
     ] {
         let d = k.drive(100.0, &command, &state, from, 101.0);
-        let (m, c, u, l) = (d.momentum, d.torque, d.couples, d.spin);
-        let got = [&[d.start, d.until][..], m.as_slice(), c.as_slice(), u.as_slice(), l.as_slice()]
+        let (m, c, u, i) = (d.momentum, d.torque, d.couples, d.spin);
+        let got = [&[d.start, d.until][..], m.as_slice(), c.as_slice(), u.as_slice(), i.as_slice()]
             .concat();
         t.row(
             TOL,
