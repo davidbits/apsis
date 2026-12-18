@@ -356,7 +356,8 @@ fn align() {
 // q0 = 1, q1 = Rz(90): P = pi/2, ax = z, K_z 6, J'_zz 300. t = 0: s = 10 / 40 = 0.25, theta = P (s - sin(2 pi s) / 2 pi)
 // = pi/8 - 1/4 = q's; w_r = P (1 - cos 2 pi s) / D = pi/80 = w; a_r = 2 pi P sin(2 pi s) / D^2 = pi^2 / 1600, tau_z =
 // J'_zz a_r = 3 pi^2 / 16. t = -20: s = -0.25, held at q0 = q, 0. t = 40: s = 1.25, held at q1: error pi/2, dq_v =
-// (0, 0, -H), tau_z = 6 H.
+// (0, 0, -H), tau_z = 6 H. t = -5: s = 1/8, sin = cos = H: theta = P (1/8 - H / 2 pi) = pi/16 - H/4, w_r = P (1 - H) / D
+// = pi (1 - H) / 80, a_r = 2 pi P H / D^2 = pi^2 H / 1600, tau_z = 300 a_r = 3 pi^2 H / 16, error 0.
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn slew() {
@@ -370,6 +371,13 @@ fn slew() {
         "t 0",
         &at(0.0, about(z, PI / 8.0 - 0.25), PI / 80.0),
         &[0.0, 0.0, 0.0, -3.0 * PI * PI / 16.0],
+    );
+    let (theta, w_r) = (PI / 16.0 - H / 4.0, PI * (1.0 - H) / 80.0);
+    r.row(
+        TOL,
+        "t -5",
+        &at(-5.0, about(z, theta), w_r),
+        &[0.0, 0.0, 0.0, -3.0 * PI * PI * H / 16.0],
     );
     r.row(TOL, "t -20", &at(-20.0, q0, 0.0), &[0.0; 4]);
     r.row(TOL, "t 40", &at(40.0, q0, 0.0), &[Q, 0.0, 0.0, -6.0 * H]);
@@ -501,7 +509,8 @@ fn wheels() {
 // Couple 3 (-y) out: D_A = [x, -x, y, z, -z], D_A D_A^T = diag(2, 1, 2), f = (1/6, -1/6, -1/7, 0.005, -0.005); A = {0, 4}
 // gives f = (1/3, 0.01): on_0 = 0.333333333, on_4 below min_on, 1 - 0.333333333 mdot = 0.99983004729801. tau_x only
 // (w = -tau_x / 100): f_0 = tau_x, 0.0200000004 s floors to 20000000 ns = min_on, which fires (1 - 0.02 mdot =
-// 0.99998980283787); 0.0199999996 floors to 19999999 ns, below it: 0.
+// 0.99998980283787); 0.0199999996 floors to 19999999 ns, below it: 0. Wheels live, no dump, w = (0, 1e-3, 0): tau =
+// -J' w = (0, -0.2, 0), tau_c = 0 (step d): every on_j = 0, propellant 1, u = -tau = (0, 0.2, 0).
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn couples() {
@@ -537,6 +546,10 @@ fn couples() {
         &go([-0.02, 0.005, 0.0], 7, 1.0),
         &[1.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.99923521284027],
     );
+    let o = run(&[], &c, In { w: Vector3::y() * 1e-3, ..input() });
+    let want = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.2, 0.0];
+    let got = [o.0.on[..6].to_vec(), vec![o.2.propellant], o.0.torque[..3].to_vec()].concat();
+    t.row(TOL, "live wheels, no dumping", &got, &want);
     let on = |tau_x: f64| go([-tau_x / 100.0, 0.0, 0.0], 7, 1.0);
     t.row(
         TOL,
