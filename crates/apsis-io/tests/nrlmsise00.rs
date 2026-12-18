@@ -256,8 +256,16 @@ fn accepted_steps(s: &Scenario) -> Result<usize, PropagationError> {
     let c = &s.plan.world.config()[0];
     let dt = (s.plan.end - orbit.epoch).to_seconds();
     let (epoch, frame, mass) = (orbit.epoch, orbit.frame, c.dry_mass);
-    let segment =
-        Segment { epoch, frame, mass, thrust: None, drag: c.drag, radiation: c.radiation };
+    let segment = Segment {
+        epoch,
+        frame,
+        mass,
+        thrust: None,
+        drag: c.drag,
+        radiation: c.radiation,
+        inertia: None,
+        flight: None,
+    };
     let at = Checkpoint { t: 0.0, y: orbit.to_vector(), h: 0.0, phi: None };
     let mut p = Propagator::restore(segment, &s.forces[0], &c.integrator, dt, at)?;
     let mut accepted = 1;

@@ -1,6 +1,8 @@
 //! Force models summed into one acceleration accumulator.
 
+use crate::ascent::Flight;
 use crate::atmosphere::DragArea;
+use crate::attitude::Inertia;
 use crate::ephemeris::{Ephemeris, EphemerisError};
 use crate::frame::FrameId;
 use crate::maneuver::Thrust;
@@ -8,7 +10,7 @@ use crate::propagator::EventFunction;
 use crate::radiation::RadiationArea;
 use crate::state::CartesianState;
 use hifitime::{Duration, Epoch};
-use nalgebra::{Matrix3, Matrix3x6, Vector3, Vector6};
+use nalgebra::{Matrix3, Matrix3x6, UnitQuaternion, Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -27,13 +29,26 @@ pub struct Segment {
     pub drag: Option<DragArea>,
     /// Radiation area; `None` makes [`crate::radiation::SolarRadiation`] add NaN.
     pub radiation: Option<RadiationArea>,
+    /// Inertia tensor, kg m^2, body axes about the centre of mass; `None` means no attitude.
+    pub inertia: Option<Inertia>,
+    /// Launch-vehicle state; `None` means not a launch vehicle.
+    pub flight: Option<Flight>,
 }
 
 impl Segment {
-    /// Mass, kg, at integrator time `t` s: `mass` less the thrust's mass flow times `t`; `mass` when coasting.
+    /// Mass, kg, at integrator time `t` s: `mass` less the thrust's mass flow times `t` and the firing's
+    /// propellant consumed; `mass` when coasting.
     #[must_use]
     pub fn mass_at(&self, t: f64) -> f64 {
-        self.mass - self.thrust.map_or(0.0, |th| th.mass_flow() * t)
+        let m = self.mass - self.thrust.map_or(0.0, |th| th.mass_flow() * t);
+        self.flight.and_then(|f| f.firing).map_or(m, |f| m - f.consumed(t))
+    }
+
+    /// Inertia tensor, kg m^2, body axes about the centre of mass, at integrator time `t` s; `None` without
+    /// [`Segment::inertia`].
+    #[must_use]
+    pub fn inertia_at(&self, t: f64) -> Option<Matrix3<f64>> {
+        self.inertia.map(|i| i.start + i.per_kg * (self.mass_at(t) - self.mass))
     }
 }
 
@@ -51,6 +66,18 @@ pub trait ForceModel: Send + Sync {
     /// Adds [da/dr | da/dv], 1/s^2 and 1/s, into `jac` (ADR 0036). Central differences by default.
     fn partials(&self, s: &Segment, t: f64, y: &Vector6<f64>, jac: &mut Matrix3x6<f64>) {
         difference(self, s, t, y, true, jac);
+    }
+
+    /// Adds the torque, N m in body axes about the centre of mass, at `s.epoch + t` s with attitude `q` into
+    /// `l`. None by default.
+    fn torque(
+        &self,
+        _s: &Segment,
+        _t: f64,
+        _y: &Vector6<f64>,
+        _q: &UnitQuaternion<f64>,
+        _l: &mut Vector3<f64>,
+    ) {
     }
 }
 
@@ -150,6 +177,8 @@ impl ForceModel for ThirdBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ascent::Firing;
+    use crate::maneuver::{Axes, G0};
     use approx::assert_relative_eq;
     const MU: f64 = 3.986004418e14;
     const G: f64 = 8.134_702_893_877_55; // MU / (7.0e6)^2
@@ -161,6 +190,8 @@ mod tests {
             thrust: None,
             drag: None,
             radiation: None,
+            inertia: None,
+            flight: None,
         };
         let f: Vec<Box<dyn ForceModel>> =
             (0..n).map(|_| Box::new(PointMass { mu: MU }) as _).collect();
@@ -183,5 +214,93 @@ mod tests {
             let a = add(n, y, Vector3::from(a0));
             assert_relative_eq!(a.as_slice(), &want[..], max_relative = 1e-15);
         }
+    }
+
+    // Thrust 200 G0 N at isp 200 s burns 1 kg/s; the firing, thrust 100 G0 N, slope 20 G0 N/s, isp 10 s,
+    // consumes (100 G0 t + 10 G0 t^2) / (10 G0) = 10 t + t^2 kg.
+    fn craft(thrust: bool, firing: bool) -> Segment {
+        let firing = firing.then_some(Firing {
+            thrust: 100.0 * G0,
+            slope: 20.0 * G0,
+            isp: 10.0,
+            exit_area: 1.0,
+        });
+        Segment {
+            mass: 1000.0,
+            thrust: thrust.then_some(Thrust {
+                force: Vector3::new(200.0 * G0, 0.0, 0.0),
+                isp: 200.0,
+                axes: Axes::Inertial,
+            }),
+            flight: firing.map(|firing| Flight { firing: Some(firing), steering: 0, aero: 0 }),
+            ..base()
+        }
+    }
+    fn base() -> Segment {
+        Segment {
+            epoch: Epoch::from_et_seconds(0.0),
+            frame: FrameId::EARTH_J2000,
+            mass: 1000.0,
+            thrust: None,
+            drag: None,
+            radiation: None,
+            inertia: None,
+            flight: None,
+        }
+    }
+
+    #[test]
+    fn mass_at_subtracts_the_thrust_and_the_firing() {
+        // t = 3 s: thrust 1 kg/s * 3 = 3 kg; firing 10 * 3 + 3^2 = 39 kg.
+        for (thrust, firing, want) in
+            [(false, true, 961.0), (true, false, 997.0), (true, true, 958.0)]
+        {
+            assert_relative_eq!(craft(thrust, firing).mass_at(3.0), want, max_relative = 1e-14);
+        }
+    }
+
+    #[test]
+    fn mass_at_without_a_firing_keeps_the_bits_of_the_thrust_only_expression() {
+        let (mass, t) = (1000.3, 7.7);
+        let coasting = Segment { mass, ..craft(false, false) };
+        let thrusting = Segment { mass, ..craft(true, false) };
+        assert_eq!(coasting.mass_at(t).to_bits(), (mass - 0.0).to_bits());
+        let flow = thrusting.thrust.expect("thrust").mass_flow();
+        assert_eq!(thrusting.mass_at(t).to_bits(), (mass - flow * t).to_bits());
+        let idle =
+            Segment { flight: Some(Flight { firing: None, steering: 1, aero: 2 }), ..thrusting };
+        assert_eq!(idle.mass_at(t).to_bits(), thrusting.mass_at(t).to_bits());
+    }
+
+    #[test]
+    fn inertia_at_follows_the_mass_with_each_term() {
+        // 3 kg burned at t = 3 s: start - 3 per_kg = diag(10, 20, 30) - 0.3 diag(1, 2, 3) with the xy term 1 - 3 * 0.05.
+        let tensor =
+            |d: [f64; 3], xy: f64| Matrix3::new(d[0], xy, 0.0, xy, d[1], 0.0, 0.0, 0.0, d[2]);
+        let inertia = Inertia {
+            start: tensor([10.0, 20.0, 30.0], 1.0),
+            per_kg: tensor([0.1, 0.2, 0.3], 0.05),
+        };
+        let s = Segment { inertia: Some(inertia), ..craft(true, false) };
+        let want = tensor([9.7, 19.4, 29.1], 0.85);
+        assert_relative_eq!(s.inertia_at(3.0).expect("inertia"), want, max_relative = 1e-14);
+    }
+
+    #[test]
+    fn inertia_at_is_none_without_an_inertia() {
+        assert_eq!(craft(true, true).inertia_at(3.0), None);
+    }
+
+    #[test]
+    fn default_torque_leaves_the_accumulator() {
+        let mut l = Vector3::new(1.0, -2.0, 3.0);
+        PointMass { mu: MU }.torque(
+            &base(),
+            1.0,
+            &Vector6::zeros(),
+            &UnitQuaternion::identity(),
+            &mut l,
+        );
+        assert_eq!(l, Vector3::new(1.0, -2.0, 3.0));
     }
 }

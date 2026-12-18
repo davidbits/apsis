@@ -161,7 +161,16 @@ fn rows() -> Vec<Vec<f64>> {
 /// The segment at `r[0]` less `back` s and the row's position at rest (velocity is not part of the geometry).
 fn setup(r: &[f64], back: f64) -> (Segment, Vector6<f64>) {
     let epoch = Epoch::from_et_seconds(r[0] - back);
-    let s = Segment { epoch, frame: EARTH, mass: 1.0, thrust: None, drag: None, radiation: None };
+    let s = Segment {
+        epoch,
+        frame: EARTH,
+        mass: 1.0,
+        thrust: None,
+        drag: None,
+        radiation: None,
+        inertia: None,
+        flight: None,
+    };
     (s, Vector6::new(r[2], r[3], r[4], 0.0, 0.0, 0.0))
 }
 

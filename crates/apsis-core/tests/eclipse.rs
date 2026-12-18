@@ -38,6 +38,8 @@ fn segment(epoch: f64, frame: FrameId) -> Segment {
         thrust: None,
         drag: None,
         radiation: None,
+        inertia: None,
+        flight: None,
     }
 }
 

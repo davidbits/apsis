@@ -308,6 +308,8 @@ fn geo_pair_forces_sum_point_mass_sun_and_moon_in_order_bit_for_bit() {
         thrust: None,
         drag: None,
         radiation: None,
+        inertia: None,
+        flight: None,
     };
     let sum = |models: &[Box<dyn ForceModel>]| {
         let mut a = Vector3::zeros();

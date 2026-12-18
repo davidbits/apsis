@@ -84,6 +84,8 @@ fn segment(et: f64, mass: f64) -> Segment {
         thrust: None,
         drag: None,
         radiation: None,
+        inertia: None,
+        flight: None,
     }
 }
 
@@ -92,8 +94,8 @@ fn drag(e: &Arc<Ephemeris>) -> Drag {
 }
 
 /// `s` presenting `area` m^2 at drag coefficient `coefficient`.
-fn presenting(s: Segment, coefficient: f64, area: f64) -> Segment {
-    Segment { drag: Some(DragArea { coefficient, area }), ..s }
+fn presenting(s: &Segment, coefficient: f64, area: f64) -> Segment {
+    Segment { drag: Some(DragArea { coefficient, area }), ..*s }
 }
 
 /// `force` on `y` at `t` s into `s`, from a zero accumulator.
@@ -215,7 +217,7 @@ fn acceleration_matches_orekit_drag_force_at_16_states_from_200_to_900_km() {
     let (e, cases) = (ephemeris(), cases());
     assert_eq!(cases.len(), 16);
     for (et, y, mass, cd, area, want, _) in cases {
-        let got = acceleration(&drag(&e), &presenting(segment(et, mass), cd, area), 0.0, &y);
+        let got = acceleration(&drag(&e), &presenting(&segment(et, mass), cd, area), 0.0, &y);
         let rel = relative(&got, &want);
         assert!(rel < ACCEL_TOL, "ET {et}, r {:?}: {rel}", y.fixed_rows::<3>(0));
     }
@@ -230,7 +232,7 @@ fn acceleration_opposes_the_velocity_relative_to_the_rotating_atmosphere_not_the
         // Orekit with the atmosphere at rest is 2.2e-2 to 1.3e-1 from it turning, at least 4e5 times ACCEL_TOL.
         let gap = relative(&inertial, &orekit);
         assert!(gap > 2e-2, "ET {et}: the two Orekit accelerations differ by {gap}");
-        let got = acceleration(&drag(&e), &presenting(segment(et, mass), cd, area), 0.0, &y);
+        let got = acceleration(&drag(&e), &presenting(&segment(et, mass), cd, area), 0.0, &y);
         assert!(relative(&got, &inertial) > gap / 2.0, "ET {et}: along -v");
     }
 }
@@ -241,7 +243,7 @@ fn acceleration_scales_as_the_drag_coefficient_times_area_over_mass() {
     let e = ephemeris();
     let (et, y, mass, cd, area, _, _) = cases().remove(1);
     let accelerate =
-        |m, cd, area| acceleration(&drag(&e), &presenting(segment(et, m), cd, area), 0.0, &y);
+        |m, cd, area| acceleration(&drag(&e), &presenting(&segment(et, m), cd, area), 0.0, &y);
     let base = accelerate(mass, cd, area);
     let cases = [
         ("area", accelerate(mass, cd, 2.0 * area), 2.0),
@@ -261,10 +263,10 @@ fn during_a_burn_the_mass_is_the_segments_mass_at_the_time() {
     let e = ephemeris();
     let (et, y, mass, cd, area, _, _) = cases().remove(0);
     let thrust = Thrust { force: Vector3::new(300.0, 0.0, 0.0), isp: 300.0, axes: Axes::Inertial };
-    let burning = Segment { thrust: Some(thrust), ..presenting(segment(et, mass), cd, area) };
+    let burning = Segment { thrust: Some(thrust), ..presenting(&segment(et, mass), cd, area) };
     let t = 600.0;
     // 0.102 kg/s for 600 s: 6% of the mass, so a mass left at the segment start would be 6% out.
-    let coast = Segment { mass: burning.mass_at(t), ..presenting(segment(et, 0.0), cd, area) };
+    let coast = Segment { mass: burning.mass_at(t), ..presenting(&segment(et, 0.0), cd, area) };
     let later = Segment { epoch: coast.epoch + Duration::from_seconds(t), ..coast };
     let force = drag(&e);
     let got = acceleration(&force, &burning, t, &y);
@@ -277,7 +279,7 @@ fn during_a_burn_the_mass_is_the_segments_mass_at_the_time() {
 fn drag_adds_to_the_acceleration_it_is_given() {
     let e = ephemeris();
     let (et, y, mass, cd, area, _, _) = cases().remove(0);
-    let (s, force) = (presenting(segment(et, mass), cd, area), drag(&e));
+    let (s, force) = (presenting(&segment(et, mass), cd, area), drag(&e));
     let drag_only = acceleration(&force, &s, 0.0, &y);
     let given = Vector3::new(1e-5, -2e-5, 3e-5);
     let mut a = given;
@@ -293,11 +295,11 @@ fn drag_is_nan_outside_the_earth_kernels_coverage() {
     let (et, y, mass, cd, area, _, _) = cases().remove(0);
     for outside in [BPC_FROM - 86400.0, BPC_END + 86400.0] {
         let mut a = Vector3::new(1e-5, 0.0, 0.0);
-        drag(&e).accelerate(&presenting(segment(outside, mass), cd, area), 0.0, &y, &mut a);
+        drag(&e).accelerate(&presenting(&segment(outside, mass), cd, area), 0.0, &y, &mut a);
         assert!(a.iter().all(|c| c.is_nan()), "{outside}: {a:?}");
     }
     assert!(
-        acceleration(&drag(&e), &presenting(segment(et, mass), cd, area), 0.0, &y)
+        acceleration(&drag(&e), &presenting(&segment(et, mass), cd, area), 0.0, &y)
             .iter()
             .all(|c| c.is_finite())
     );
@@ -310,7 +312,7 @@ fn drag_is_nan_without_panicking_at_a_non_finite_time() {
     let (et, y, mass, cd, area, _, _) = cases().remove(0);
     for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut a = Vector3::new(1e-5, 0.0, 0.0);
-        drag(&e).accelerate(&presenting(segment(et, mass), cd, area), t, &y, &mut a);
+        drag(&e).accelerate(&presenting(&segment(et, mass), cd, area), t, &y, &mut a);
         assert!(a.iter().all(|c| c.is_nan()), "t {t}: {a:?}");
     }
 }
@@ -342,7 +344,7 @@ fn one_day_decay_from_300_km_matches_orekit() {
     let a0 = semi_major_axis(&state(&arc[0]), gm);
     let mut now = centred(&state(&arc[0]));
     for (k, row) in arc.iter().enumerate().skip(1) {
-        let segment = Segment { epoch: now.epoch, ..presenting(segment(0.0, 1000.0), 2.2, 10.0) };
+        let segment = Segment { epoch: now.epoch, ..presenting(&segment(0.0, 1000.0), 2.2, 10.0) };
         let at = Checkpoint { t: 0.0, y: now.to_vector(), h: 0.0, phi: None };
         let mut p = Propagator::restore(segment, &forces, &integrator, row[0] - arc[k - 1][0], at)
             .expect("valid");

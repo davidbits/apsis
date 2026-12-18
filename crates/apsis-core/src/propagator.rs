@@ -395,6 +395,8 @@ impl<'a> Propagator<'a> {
             thrust,
             drag: None,
             radiation: None,
+            inertia: None,
+            flight: None,
         };
         let at = Checkpoint { t: 0.0, y: state.to_vector(), h: 0.0, phi: None };
         Self::restore(segment, forces, integrator, dt, at)
@@ -764,6 +766,8 @@ mod tests {
                 thrust: None,
                 drag: None,
                 radiation: None,
+                inertia: None,
+                flight: None,
             };
             let mut p = Propagator::restore(segment, &[], &i, dt, at).unwrap();
             assert!(p.step().unwrap());
@@ -788,6 +792,8 @@ mod tests {
             thrust: None,
             drag: None,
             radiation: None,
+            inertia: None,
+            flight: None,
         };
         // (edge, its far side, where the cut step ends) from t0 = 1.356820360829086: the times of the test above,
         // whose t0 + (edge - t0) is an ulp past the edge; an edge an ulp later, whose t0 + (near - t0) rounds onto
@@ -868,6 +874,8 @@ mod tests {
                 thrust,
                 drag: None,
                 radiation: None,
+                inertia: None,
+                flight: None,
             };
             let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None };
             let new = Propagator::new(&s, mass, thrust, &[], &i, 10.0);

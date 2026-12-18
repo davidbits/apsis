@@ -91,6 +91,8 @@ fn phobos_third_body_matches_extended_precision_reference() {
             thrust: None,
             drag: None,
             radiation: None,
+            inertia: None,
+            flight: None,
         };
         let mut a = Vector3::zeros();
         third.accelerate(&segment, 3600.0, &Vector6::new(rx, ry, rz, 1.0e3, -2.0e3, 3.0e3), &mut a);

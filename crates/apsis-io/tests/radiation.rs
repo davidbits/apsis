@@ -303,6 +303,8 @@ fn shadow_edges(e: &Arc<Ephemeris>, run: &[WorldState]) -> usize {
                 thrust: None,
                 drag: None,
                 radiation: Some(area(1.5, 20.0)),
+                inertia: None,
+                flight: None,
             };
             [Shadow::Penumbra, Shadow::Umbra].map(|shadow| {
                 Eclipse::new(e.clone(), 399, shadow).expect("radii").value(&s, 0.0, &o.to_vector())

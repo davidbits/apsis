@@ -70,6 +70,8 @@ impl Run {
             thrust: None,
             drag: Some(DragArea { coefficient: 2.2, area: 10.0 }),
             radiation: Some(RadiationArea { coefficient: 1.3, area: 10.0 }),
+            inertia: None,
+            flight: None,
         };
         Self { s, forces, i: Integrator { method, max_steps: 1_000_000 } }
     }

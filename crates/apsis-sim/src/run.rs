@@ -217,6 +217,8 @@ pub(crate) fn segment_at(
             thrust: burn.map(|b| b.0),
             drag: craft.drag,
             radiation: craft.radiation,
+            inertia: None,
+            flight: None,
         },
         segment_end: segment_end(events, end, next_event, burn_stop),
         step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi },

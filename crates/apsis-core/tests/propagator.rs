@@ -164,6 +164,8 @@ fn restore_from_a_checkpoint_is_bit_identical() {
             thrust: None,
             drag: None,
             radiation: None,
+            inertia: None,
+            flight: None,
         };
         let restored = Propagator::restore(seg, &f, &i, dt, p.checkpoint()).unwrap();
         let whole = propagate(&s, 1.0, None, &f, &i, dt).unwrap();

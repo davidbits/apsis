@@ -240,6 +240,8 @@ fn segment(epoch: f64) -> Segment {
         thrust: None,
         drag: None,
         radiation: None,
+        inertia: None,
+        flight: None,
     }
 }
 

@@ -185,7 +185,16 @@ fn spacecraft(
         Some(RadiationArea { coefficient: 1.3, area: 10.0 }),
     );
     let (epoch, frame) = (start.epoch, start.frame);
-    let segment = Segment { epoch, frame, mass: 1000.0, thrust: None, drag, radiation };
+    let segment = Segment {
+        epoch,
+        frame,
+        mass: 1000.0,
+        thrust: None,
+        drag,
+        radiation,
+        inertia: None,
+        flight: None,
+    };
     for (name, forces) in &cases {
         group.bench_function(*name, |b| {
             b.iter(|| {

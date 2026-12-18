@@ -60,6 +60,8 @@ fn assert_force_cases(start: Vector3<f64>) {
             thrust: None,
             drag: None,
             radiation: None,
+            inertia: None,
+            flight: None,
         };
         let y = Vector6::new(rx, ry, rz, 1.0e3, -2.0e3, 3.0e3);
         let mut a = start;
@@ -184,6 +186,8 @@ fn third_body_outside_the_kernel_makes_the_acceleration_nan() {
         thrust: None,
         drag: None,
         radiation: None,
+        inertia: None,
+        flight: None,
     };
     let mut a = Vector3::new(1.0, 2.0, 3.0);
     third.accelerate(&segment, 0.0, &Vector6::new(7e6, 0.0, 0.0, 0.0, 7.5e3, 0.0), &mut a);
@@ -235,6 +239,8 @@ fn third_body_at_a_non_finite_offset_makes_the_acceleration_nan() {
         thrust: None,
         drag: None,
         radiation: None,
+        inertia: None,
+        flight: None,
     };
     for t in [f64::NAN, f64::INFINITY] {
         let mut a = Vector3::new(1.0, 2.0, 3.0);

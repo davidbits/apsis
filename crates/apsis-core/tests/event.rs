@@ -81,6 +81,8 @@ fn restored<'a>(
         thrust: None,
         drag: None,
         radiation: None,
+        inertia: None,
+        flight: None,
     };
     Propagator::restore(segment, f, i, dt, p.checkpoint()).expect("valid")
 }

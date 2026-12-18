@@ -60,7 +60,16 @@ fn drag(atmosphere: Arc<dyn Atmosphere>) -> Drag {
 
 fn segment(epoch: Epoch) -> Segment {
     let drag = Some(DragArea { coefficient: 2.2, area: 4.0 });
-    Segment { epoch, frame: FrameId::EARTH_J2000, mass: MASS, thrust: None, drag, radiation: None }
+    Segment {
+        epoch,
+        frame: FrameId::EARTH_J2000,
+        mass: MASS,
+        thrust: None,
+        drag,
+        radiation: None,
+        inertia: None,
+        flight: None,
+    }
 }
 
 fn propagator<'a>(

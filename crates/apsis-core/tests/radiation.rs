@@ -43,7 +43,16 @@ fn et(seconds: f64) -> Epoch {
 }
 
 fn segment(epoch: f64, frame: FrameId, mass: f64) -> Segment {
-    Segment { epoch: et(epoch), frame, mass, thrust: None, drag: None, radiation: Some(AREA) }
+    Segment {
+        epoch: et(epoch),
+        frame,
+        mass,
+        thrust: None,
+        drag: None,
+        radiation: Some(AREA),
+        inertia: None,
+        flight: None,
+    }
 }
 
 /// The acceleration `f` adds to `start` at `y` (position and a velocity of no effect), at `t` s after `s.epoch`.

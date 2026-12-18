@@ -57,6 +57,8 @@ fn drag_arc() -> Arc {
         thrust: None,
         drag: config.drag,
         radiation: config.radiation,
+        inertia: None,
+        flight: None,
     };
     let (i, y) = (config.integrator, state.orbit.to_vector());
     Arc { s: segment, forces: s.forces.swap_remove(0), i, y }

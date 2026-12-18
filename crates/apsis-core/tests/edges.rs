@@ -455,6 +455,8 @@ fn assert_restores_bit_for_bit(forces: &Forces, method: Method, dt: f64, case: &
         thrust: None,
         drag: None,
         radiation: None,
+        inertia: None,
+        flight: None,
     };
     let mut p = propagator(forces, method, dt);
     for taken in 1..whole.len() {

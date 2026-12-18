@@ -46,6 +46,8 @@ fn earth() -> Segment {
         thrust: None,
         drag: Some(DRAG),
         radiation: Some(AREA),
+        inertia: None,
+        flight: None,
     }
 }
 

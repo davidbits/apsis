@@ -309,7 +309,16 @@ mod tests {
         let f = Drag { atmosphere, ephemeris, edges: vec![Box::new(Step(jump))] };
         let (epoch, frame) = (Epoch::from_et_seconds(802_051_200.0), FrameId::EARTH_J2000);
         let drag = Some(DragArea { coefficient: 2.2, area: 10.0 });
-        let s = Segment { epoch, frame, mass: 500.0, thrust: None, drag, radiation: None };
+        let s = Segment {
+            epoch,
+            frame,
+            mass: 500.0,
+            thrust: None,
+            drag,
+            radiation: None,
+            inertia: None,
+            flight: None,
+        };
         let (y, mut jac) =
             (Vector6::new(SHELL + offset, 0.0, 0.0, climb, 7700.0, 0.0), [Matrix3x6::zeros(); 2]);
         f.partials(&s, 0.0, &y, &mut jac[0]);
