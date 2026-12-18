@@ -230,8 +230,7 @@ fn least(m: &Matrix3<f64>) -> Option<f64> {
     m.iter().all(|x| x.is_finite()).then(|| m.symmetric_eigenvalues().min())
 }
 
-/// Zero if an entry is not finite, on which nalgebra's SVD would not end; x is a Gram matrix, so the epsilon
-/// is not negative.
+/// Zero if not finite, where nalgebra's SVD would not end; x is a Gram matrix, so epsilon >= 0.
 fn pinv(x: Matrix3<f64>) -> Matrix3<f64> {
     let finite = x.iter().all(|v| v.is_finite());
     finite.then(|| x.pseudo_inverse(1e-9 * x.trace()).ok()).flatten().unwrap_or_else(Matrix3::zeros)
@@ -254,29 +253,21 @@ fn rtn(y: &Vector6<f64>) -> Option<(Matrix3<f64>, Vector3<f64>, Vector3<f64>)> {
 
 /// Step 1's `Value` and `Axis` checks.
 fn values_and_axes(c: &Control) -> (bool, bool) {
-    let axes = |a: &Axis| match a.to {
-        Direction::Frame(u) | Direction::Rtn(u) => vec![a.body, u],
-        Direction::Sun | Direction::Station(_) => vec![a.body],
+    let (quaternions, pair, ends, length) = match &c.target {
+        Target::Inertial(q) | Target::Rtn(q) => (vec![**q], None, vec![], 1.0),
+        Target::Slew(q, _, d) => (q.map(Unit::into_inner).to_vec(), None, vec![], d.to_seconds()),
+        Target::Align(a, b) => (vec![], Some((a.body, b.body)), vec![&a.to, &b.to], 1.0),
+        Target::Mode(n, b) => (vec![], Some((*n, b.body)), vec![&b.to], 1.0),
     };
-    let place = |a: &Axis| match &a.to {
-        Direction::Station(s) => vec![s.location],
-        Direction::Frame(_) | Direction::Rtn(_) | Direction::Sun => vec![],
-    };
-    let (quaternions, units, pair, places, length) = match &c.target {
-        Target::Inertial(q) | Target::Rtn(q) => (vec![**q], vec![], None, vec![], 1.0),
-        Target::Slew(q, _, d) => {
-            (q.map(Unit::into_inner).to_vec(), vec![], None, vec![], d.to_seconds())
+    let (mut units, mut places) = (pair.map_or(vec![], |(a, b)| vec![a, b]), vec![]);
+    for to in ends {
+        match to {
+            Direction::Frame(u) | Direction::Rtn(u) => units.push(*u),
+            Direction::Station(s) => places.push(s.location),
+            Direction::Sun => {}
         }
-        Target::Align(a, b) => {
-            let (units, places) = ([axes(a), axes(b)].concat(), [place(a), place(b)].concat());
-            (vec![], units, Some((a.body, b.body)), places, 1.0)
-        }
-        Target::Mode(n, b) => {
-            (vec![], [vec![*n], axes(b)].concat(), Some((*n, b.body)), place(b), 1.0)
-        }
-    };
-    let places = places.iter().map(|g| Vector3::new(g.latitude, g.longitude, g.height));
-    let units: Vec<_> = c.wheels.iter().map(|k| k.axis).chain(units).collect();
+    }
+    units.extend(c.wheels.iter().map(|k| k.axis));
     let law = match c.law {
         Law::Regulator { bandwidth, damping } => [bandwidth, damping],
         Law::Damper { gain } => [gain; 2],
@@ -287,17 +278,17 @@ fn values_and_axes(c: &Control) -> (bool, bool) {
     let min_on = c.couples.iter().map(|k| k.min_on);
     let mut nonnegative = [c.sensors.attitude, c.sensors.rate].into_iter().chain(min_on);
     let vectors = c.couples.iter().flat_map(|k| [k.position, k.force]).chain([c.sensors.bias]);
-    let vectors = vectors.chain(places);
+    let places = places.iter().map(|g| Vector3::new(g.latitude, g.longitude, g.height));
     let coords = quaternions.iter().flat_map(|q| <[f64; 4]>::from(q.coords));
     let dump = c.dump.iter().flat_map(|d| [d.above, d.below]);
-    let free = vectors.chain(units.iter().copied()).flat_map(<[f64; 3]>::from).chain(coords);
+    let free = vectors.chain(places).chain(units.iter().copied()).flat_map(<[f64; 3]>::from);
     let value = c.wheels.len() > 6
         || c.couples.len() > 12
         || (c.wheels.is_empty() && c.couples.is_empty())
         || (c.dump.is_some() && (c.wheels.is_empty() || c.couples.is_empty()))
         || !positive.all(|x| x.is_finite() && x > 0.0)
         || !nonnegative.all(|x| x.is_finite() && x >= 0.0)
-        || !free.chain(dump).all(f64::is_finite);
+        || !free.chain(coords).chain(dump).all(f64::is_finite);
     let axis = units.iter().any(|v| (v.norm() - 1.0).abs() > 1e-9)
         || quaternions.iter().any(|q| (q.norm() - 1.0).abs() > 1e-6)
         || pair.is_some_and(|(a, b)| a.cross(&b).norm() < 1e-6);
@@ -325,15 +316,12 @@ impl Controller {
         }
     }
 
-    /// The command of the sample at `at.t` and the pointing error, rad (NaN without a target); advances `state`
-    /// from the sample before to this one (the amendment's step 2).
+    /// The command at `at.t` and the pointing error, rad, NaN without a target; advances `state` to `at.t`.
     pub fn command(&self, at: &Sample, state: &mut ControlState) -> (Command, f64) {
         let (c, w, period) = (&self.control, at.truth.rate, self.control.period.to_seconds());
         let live = |bit: usize| at.out & (1 << bit) == 0;
-        for (h, u) in state.momentum.iter_mut().zip(at.held.torque) {
-            *h += u * period;
-        }
-        let h = Vector6::from(state.momentum);
+        let h = Vector6::from(state.momentum) + Vector6::from(at.held.torque) * period;
+        state.momentum = h.into();
         let all = Matrix3x6::from_fn(|r, i| c.wheels.get(i).map_or(0.0, |k| k.axis[r]));
         let g = Matrix3x6::from_fn(|r, i| if live(i) { all[(r, i)] } else { 0.0 });
         let (error, tau) = self.law(at, &(all * h));
