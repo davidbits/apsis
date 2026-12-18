@@ -173,8 +173,8 @@ fn restoring_a_body_burn_at_every_step_is_bit_identical() {
     }
 }
 
-// A torque-free body at rest at q = 1 keeps its axes: the inertial burn. `burn.rs` bounds a LEO burn of 1200 s by
-// 1.3e-5 m and 1.4e-8 m/s from the exact one, so the two differ by at most twice that.
+// A torque-free body at rest at q = 1 keeps its axes: the inertial burn. Bound from the tolerance, two runs of at most 50
+// steps: 2 * 50 * (1e-12 (1 + 7e6 m), 1e-12 (1 + 7.5e3 m/s)) = 7e-4 m, 7.5e-7 m/s; x3 for the drift of position error.
 #[test]
 fn a_body_burn_without_rotation_is_the_inertial_burn() {
     let at = leo(Vector3::zeros());
@@ -182,11 +182,11 @@ fn a_body_burn_without_rotation_is_the_inertial_burn() {
     let run =
         |axes| fire(&forces, DOP853, Some(thrust([10.0, 400.0, -50.0], axes)), 1200.0, &at).0.y;
     let (body, inertial) = (run(Axes::Body), run(Axes::Inertial));
-    assert!((body - inertial).fixed_rows::<3>(0).norm() < 2.6e-5);
-    assert!((body - inertial).fixed_rows::<3>(3).norm() < 2.8e-8);
+    assert!((body - inertial).fixed_rows::<3>(0).norm() < 2.1e-3);
+    assert!((body - inertial).fixed_rows::<3>(3).norm() < 2.3e-6);
 }
 
-// A body thrust needs an attitude and cannot carry a covariance (Phi stays 6 x 6); the valid restore is the control.
+// A body thrust needs an attitude and cannot carry a covariance (Phi stays 6 x 6); the valid restore is the control; no inertia either, which `restore` refuses alone.
 #[test]
 fn a_body_thrust_without_an_attitude_or_with_a_covariance_is_refused() {
     let ok = x_start();
