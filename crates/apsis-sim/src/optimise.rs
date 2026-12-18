@@ -683,16 +683,18 @@ mod tests {
     }
 
     // The maneuver is at the epoch and may only move earlier. Its epoch shifted 0.1 s later would be refused
-    // (`Outside`), and with it the Jacobian: the difference must be taken backward, inside the box.
+    // (`Outside`), and with it the Jacobian: the difference must be taken backward, inside the box, also where
+    // x - h reaches the min (-0.1) but does not pass it.
     #[test]
     fn a_variable_at_its_max_is_differenced_backward() {
         let (s, fork) = fork(vec![maneuver(600.0, [0.0; 3])]);
         let both = [Control::Epoch(0), Control::DeltaV(0, 0)];
         let mut p = problem(600.0, &both, &[(3, Bound::Equal(0.0))], 20);
-        p.variables[0].max = 0.0;
-        let sol =
-            optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false)).unwrap();
-        assert_eq!(sol.status, Status::Converged);
+        for min in [-1e4, -0.1] {
+            (p.variables[0].min, p.variables[0].max) = (min, 0.0);
+            let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
+            assert_eq!(sol.map(|s| s.status), Ok(Status::Converged), "{min}");
+        }
     }
 
     // 0.05 s after the fork, 0.1 s earlier is refused (`Outside`): forward is kept where x + h reaches
