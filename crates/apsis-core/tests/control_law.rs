@@ -4,15 +4,17 @@
 use approx::abs_diff_eq;
 use apsis_core::attitude::{Attitude, MassProperties};
 use apsis_core::control::{Direction::*, *};
-use apsis_core::frame::FrameId;
-use apsis_core::{ephemeris::Ephemeris, force::Segment, subsystem::Mode};
-use hifitime::{Duration, Epoch};
+use apsis_core::frame::{FrameId, Geodetic};
+use apsis_core::{access::Station, ephemeris::Ephemeris, force::Segment, subsystem::Mode};
+use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Matrix3, Quaternion, Unit as Dir, UnitQuaternion, Vector3, Vector6};
-use std::f64::consts::{FRAC_1_SQRT_2 as H, FRAC_PI_2 as Q};
+use std::f64::consts::{FRAC_1_SQRT_2 as H, FRAC_PI_2 as Q, PI};
 use std::{env, path::Path, sync::Arc};
 
-// The ADR's bound: a few dozen f64 operations near 1 and a 3x3 SVD, about 4500 ulp at 1.
+// The ADR's bound: a few dozen f64 operations near 1 and a 3x3 SVD, about 4500 ulp at 1. Pulses are cut to whole
+// nanoseconds; where the exact value is a whole one, rounding in the allocation may drop one: TICK, 1 ns + TOL.
 const TOL: f64 = 1e-12;
+const TICK: f64 = 1.1e-9;
 const EARTH: FrameId = FrameId::EARTH_J2000;
 
 fn axes() -> [Vector3<f64>; 3] {
@@ -63,6 +65,15 @@ fn pairs() -> Vec<Couple> {
     [(y, z), (z, y), (z, x), (x, z), (x, y), (y, x)]
         .map(|(position, f)| Couple { position, force: f / 2.0, isp: 200.0, min_on: 0.02 })
         .to_vec()
+}
+
+// TRIAD of the unit vector pairs `b` (body) and `f` (frame): the rotation of body into frame axes.
+fn triad(b: [Vector3<f64>; 2], f: [Vector3<f64>; 2]) -> UnitQuaternion<f64> {
+    let basis = |[p, q]: [Vector3<f64>; 2]| {
+        let n = p.cross(&q).normalize();
+        Matrix3::from_columns(&[p, n, p.cross(&n)])
+    };
+    UnitQuaternion::from_matrix(&(basis(f) * basis(b).transpose()))
 }
 
 // One sample: the truth, wheel momenta before the held torque, failed bits, t, z, mode, [r; v] (J2000).
@@ -282,4 +293,219 @@ fn align() {
         [0.0, 0.0, 0.0, -0.03],
     );
     go("Mode z, x to z", Target::Mode(z, axis(x, Frame(z))), Some(mode), [Q, 0.0, 4.0 * H, -0.03]);
+}
+
+// q0 = 1, q1 = Rz(90): P = pi/2, ax = z, K_z 6, J'_zz 300. t = 0: s = 10 / 40 = 0.25, theta = P (s - sin(2 pi s) / 2 pi)
+// = pi/8 - 1/4 = q's; w_r = P (1 - cos 2 pi s) / D = pi/80 = w; a_r = 2 pi P sin(2 pi s) / D^2 = pi^2 / 1600, tau_z =
+// J'_zz a_r = 3 pi^2 / 16. t = -20: s = -0.25, held at q0 = q, 0. t = 40: s = 1.25, held at q1: error pi/2, dq_v =
+// (0, 0, -H), tau_z = 6 H.
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn slew() {
+    let (z, q0, d) = (Vector3::z(), UnitQuaternion::identity(), Duration::from_seconds(40.0));
+    let target = Target::Slew([q0, about(z, Q)], epoch() - 10.0 * Unit::Second, d);
+    let c = Control { target, ..base() };
+    let at = |t, q, w| eu(&run(&[], &c, In { t, q, w: z * w, ..In::default() }), 3);
+    let mut r = Rows::default();
+    r.row(
+        TOL,
+        "t 0",
+        &at(0.0, about(z, PI / 8.0 - 0.25), PI / 80.0),
+        &[0.0, 0.0, 0.0, -3.0 * PI * PI / 16.0],
+    );
+    r.row(TOL, "t -20", &at(-20.0, q0, 0.0), &[0.0; 4]);
+    r.row(TOL, "t 40", &at(40.0, q0, 0.0), &[Q, 0.0, 0.0, -6.0 * H]);
+}
+
+fn orbit() -> Vector6<f64> {
+    Vector6::new(5.9e6, 3.4e6, 0.0, -2388.0, 4136.0, 6026.0)
+}
+
+// The truth is the TRIAD of x to the apparent Sun (ADR 0018: the direction one light time back, the distance now;
+// a geometric Sun is 1e-4 rad off) less r, and z to z: error 0; w_r = 0, hence u = 0. Both forms of target.
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn sun() {
+    let ([x, _, z], e) = (axes(), ephemeris(&["DE440S"]));
+    let at = |back: f64| {
+        e.state(10, EARTH, epoch() - Duration::from_seconds(back)).expect("DE440s").position
+    };
+    let distance = at(0.0).norm();
+    let sun = at(distance / 299_792_458.0).normalize() * distance - orbit().fixed_rows::<3>(0);
+    let q = triad([x, z], [sun.normalize(), z]);
+    let mut t = Rows::default();
+    for target in
+        [Target::Align(axis(x, Sun), axis(z, Frame(z))), Target::Mode(x, axis(z, Frame(z)))]
+    {
+        let o =
+            run(&["DE440S"], &Control { target, ..base() }, In { q, y: orbit(), ..In::default() });
+        t.row(TOL, "", &eu(&o, 3), &[0.0; 4]);
+    }
+}
+
+fn turin() -> Control {
+    let location =
+        Geodetic { latitude: 45f64.to_radians(), longitude: 7.5f64.to_radians(), height: 300.0 };
+    let station = Station { location, mask: vec![(0.0, 0.0)], availability: None };
+    let [x, _, z] = axes();
+    Control {
+        target: Target::Align(axis(x, Direction::Station(station)), axis(z, Frame(z))),
+        ..base()
+    }
+}
+
+// d = n(p - r), d' = (I - d d^T)(p' - v) / |p - r| with [p; p'] the station in J2000 axes; q = TRIAD(x to d, z to z) =
+// q_r, w_r = d x d', w = 0: dw = -q^-1 w_r, tau = -C dw, u = -C q^-1 w_r with C = diag(10, 20, 30). Without the Earth
+// orientation kernel the lookup fails: error NaN, tau 0 although the truth is off target and turning.
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn station() {
+    let ([x, _, z], y, kernels) = (axes(), orbit(), ["DE440S", "EARTH_BPC"]);
+    let Target::Align(Axis { to: Direction::Station(s), .. }, _) = turin().target else { panic!() };
+    let p = s.inertial(&ephemeris(&kernels), EARTH, epoch()).expect("orientation");
+    let (rho, dv) =
+        (p.fixed_rows::<3>(0) - y.fixed_rows::<3>(0), p.fixed_rows::<3>(3) - y.fixed_rows::<3>(3));
+    let d = rho.normalize();
+    let q = triad([x, z], [d, z]);
+    let w_r = d.cross(&((dv - d * d.dot(&dv)) / rho.norm()));
+    let u = -(q.inverse() * w_r).component_mul(&Vector3::new(10.0, 20.0, 30.0));
+    let o = run(&kernels, &turin(), In { q, y, ..In::default() });
+    Rows::default().row(TOL, "", &eu(&o, 3), &[0.0, u.x, u.y, u.z]);
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn no_coverage() {
+    let (q, w) = (about(Vector3::x(), 0.2), Vector3::new(0.01, 0.02, 0.0));
+    let o = run(&["DE440S"], &turin(), In { q, w, y: orbit(), ..In::default() });
+    assert!(o.1.is_nan());
+    Rows::default().row(TOL, "", &o.0.torque[..3], &[0.0; 3]);
+}
+
+// J' = diag(100, 200, 300), tau = -0.1 J' w_m = (-1, 0, 0) (w_m = b = 0.1 x; the true w is 0). G G^T = S has the xy
+// block [1.36 .48; .48 1.64], det 1.36 1.64 - 0.48^2 = 2, so S^-1 x = (1.64, -0.48, 0) / 2 = (0.82, -0.24, 0) and
+// u = G^T S^-1 x = (0.82, -0.24, 0, 0.6 0.82 - 0.8 0.24 = 0.3). Limits, Omega = (0, -100.5, 0, 99.9), Omega_max 100:
+// wheel 1 only slows, u_1 in [0, 200.5] gives 0; wheel 3 u_3 <= (100 - 99.9) / 1 = 0.1; wheel 0 |u| <= 0.5.
+// (w_m in Omega: u_3 0.16.) Wheel 3 out: G = 1, u = x.
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn wheels() {
+    let mut c = Control { law: Law::Damper { gain: 0.1 }, ..base() };
+    c.wheels.push(wheel(Vector3::new(0.6, 0.8, 0.0)));
+    c.sensors.bias = Vector3::x() * 0.1;
+    let mut limited = c.clone();
+    limited.wheels.iter_mut().for_each(|w| w.speed = 100.0);
+    limited.wheels[0].torque = 0.5;
+    let u = |c: &Control, i: In| run(&[], c, i).0.torque[..4].to_vec();
+    let mut t = Rows::default();
+    t.row(TOL, "free", &u(&c, In::default()), &[0.82, -0.24, 0.0, 0.3]);
+    t.row(
+        TOL,
+        "limits",
+        &u(&limited, In { h: pad(&[0.0, -100.5, 0.0, 99.9]), ..In::default() }),
+        &[0.5, 0.0, 0.0, 0.1],
+    );
+    t.row(TOL, "wheel 3 out", &u(&c, In { out: 8, ..In::default() }), &[1.0, 0.0, 0.0, 0.0]);
+}
+
+// Wheels out, so tau_c = tau = -J' w = (1/3, -1/7, 0.01); D = [x -x y -y z -z], D D^T = 2, f = D^T tau / 2 = (1/6,
+// -1/6, -1/14, 1/14, 0.005, -0.005); dropping f < 0 leaves A = {0, 3, 4}, D_A D_A^T = 1, f = (1/3, 1/7, 0.01); t =
+// floor(f 1e9) ns = 0.333333333, 0.142857142 (rounded: ..143), 0.01 s < min_on: 0. mdot = 2 0.5 / (200 9.80665) =
+// 5.098581064889641e-4 kg/s, M = mdot (0.333333333 + 0.142857142), 1 - M = 0.99975721042609. w = (-0.02, 0.005, 0):
+// tau = (2, -1, 0), f = (1, -1, -0.5, 0.5, 0, 0), drop couples 1, 2: D_A D_A^T = diag(1, 1, 2), f = (2, 1, 0, 0) / 2
+// = (1, 0.5) (0.5 s is a whole ns: TICK), 1 - 1.5 mdot = 0.99923521284027. Couple 0 out: A = {3, 4} after the drops,
+// f_3 = 1/7, 1 - 0.142857142 mdot = 0.99992716312808. 1e-4 kg: M = 2.4279e-4 > 1e-4, t = floor_ns(t 1e-4 / M) =
+// 0.1372931 (137293100.2 ns), 0.058839899 (58839899.8 ns); left 1e-4 - mdot (0.1372931 + 0.058839899) = 5.1e-13: TOL.
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn couples() {
+    let c = Control { law: Law::Damper { gain: 1.0 }, couples: pairs(), ..base() };
+    let go = |w: [f64; 3], out, propellant| {
+        let (command, _, state) =
+            run(&[], &c, In { w: w.into(), out, propellant, ..In::default() });
+        [command.on[..6].to_vec(), vec![state.propellant]].concat()
+    };
+    let w1 = [-1.0 / 300.0, 1.0 / 1400.0, -1.0 / 30000.0];
+    let mut t = Rows::default();
+    t.row(
+        TOL,
+        "w1",
+        &go(w1, 7, 1.0),
+        &[0.333333333, 0.0, 0.0, 0.142857142, 0.0, 0.0, 0.99975721042609],
+    );
+    t.row(
+        TOL,
+        "couple 0 out",
+        &go(w1, 263, 1.0),
+        &[0.0, 0.0, 0.0, 0.142857142, 0.0, 0.0, 0.99992716312808],
+    );
+    t.row(TOL, "1e-4 kg", &go(w1, 7, 1e-4), &[0.1372931, 0.0, 0.0, 0.058839899, 0.0, 0.0, 0.0]);
+    t.row(
+        TICK,
+        "w2",
+        &go([-0.02, 0.005, 0.0], 7, 1.0),
+        &[1.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.99923521284027],
+    );
+}
+
+// Omega_0 = h_0 (w = 0), rho = h_0 / 1000: 0.9 > 0.8 starts, 0.5 keeps either state, 0.15 < 0.2 stops; wheel 0 out:
+// rho = 0 (wheels y, z at 0), off. tau_c = -0.001 (h_0, 0, 0); f = D^T tau_c / 2 drops +x (-h_0/2000 < 0), then
+// D_A D_A^T = diag(1, 2, 2) and f_1 (-x) = h_0 / 1000, the rest 0: on_1 = 0.9 s or 0.5 s (whole ns: TICK).
+// u_0 = (sum d t / T - tau)_x = -on_1 (tau = 0 with w = 0, q = 1).
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn dumping() {
+    let dump = Some(Dump { above: 0.8, below: 0.2, gain: 0.001 });
+    let c = Control { law: Law::Damper { gain: 1.0 }, couples: pairs(), dump, ..base() };
+    let go = |h0, out, dumping| {
+        let (command, _, state) = run(&[], &c, In { h: pad(&[h0]), out, dumping, ..input() });
+        vec![f64::from(state.dumping), command.on[1], command.torque[0]]
+    };
+    let mut t = Rows::default();
+    t.row(TICK, "900 starts", &go(900.0, 0, false), &[1.0, 0.9, -0.9]);
+    t.row(TICK, "500 stays off", &go(500.0, 0, false), &[0.0; 3]);
+    t.row(TICK, "500 stays on", &go(500.0, 0, true), &[1.0, 0.5, -0.5]);
+    t.row(TICK, "150 stops", &go(150.0, 0, true), &[0.0; 3]);
+    t.row(TICK, "wheel 0 out", &go(900.0, 1, false), &[0.0; 3]);
+}
+
+// S = x x^T + 2 g g^T, g = (0, 0.6, 0.8): [1 0 0; 0 0.72 0.96; 0 0.96 1.28]; U = 0.1 x - 0.2 g = (0.1, -0.12, -0.16).
+// Pulses end at 100.5 and 100.75, which cut the pieces from 100.25. H_w = x (2 + 0.1 dt) + g (-1 - 0.2 dt), dt =
+// from - 100: dt = 0.25: (2.025, -0.63, -0.84), then + U 0.25 = (0.025, -0.03, -0.04) a piece. L_c = sum d_j for
+// on_j > dt: x + y, then y (0.5 > 0.5 fails), then none.
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn drive() {
+    let [x, y, z] = axes();
+    let wheels = vec![wheel(x), Wheel { inertia: 2.0, ..wheel(Vector3::new(0.0, 0.6, 0.8)) }];
+    let couple = |position, force| Couple { position, force, isp: 200.0, min_on: 0.0 };
+    let c = Control { wheels, couples: vec![couple(y / 2.0, z), couple(z / 2.0, x)], ..base() };
+    let k = Controller::new(ephemeris(&[]), c.clone(), &mass(&c.wheels)).expect("valid");
+    let command = Command { torque: pad(&[0.1, -0.2]), on: pad(&[0.5, 0.75]) };
+    let state = ControlState { momentum: pad(&[2.0, -1.0]), propellant: 1.0, dumping: false };
+    let spin = [1.0, 0.0, 0.0, 0.0, 0.72, 0.96, 0.0, 0.96, 1.28];
+    let mut t = Rows::default();
+    let mut from = 100.25;
+    for (until, h, l) in [
+        (100.5, [2.025, -0.63, -0.84], [1.0, 1.0, 0.0]),
+        (100.75, [2.05, -0.66, -0.88], [0.0, 1.0, 0.0]),
+        (101.0, [2.075, -0.69, -0.92], [0.0; 3]),
+    ] {
+        let d = k.drive(100.0, &command, &state, from, 101.0);
+        let got = [
+            &[d.start, d.until][..],
+            d.momentum.as_slice(),
+            d.torque.as_slice(),
+            d.couples.as_slice(),
+            d.spin.as_slice(),
+        ]
+        .concat();
+        t.row(
+            TOL,
+            "piece",
+            &got,
+            &[&[from, until][..], &h, &[0.1, -0.12, -0.16], &l, &spin].concat(),
+        );
+        from = until;
+    }
 }
