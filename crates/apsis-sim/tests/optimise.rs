@@ -296,28 +296,18 @@ fn each_control_is_recovered_from_a_displaced_guess() {
             tol: 1e-2,
         },
     ];
-    for Recovery {
-        control,
-        bounds: (min, max),
-        truth,
-        guess,
-        x,
-        component: q,
-        read_at: t,
-        s0,
-        tol,
-    } in cases
-    {
-        let target = reached(plan(&["rv_c0"], vec![truth], at(t)))[0][q];
+    for r in cases {
+        let (q, t, (min, max)) = (r.component, r.read_at, r.bounds);
+        let target = reached(plan(&["rv_c0"], vec![r.truth], at(t)))[0][q];
         let s = go(&case(
             &["rv_c0"],
-            vec![guess],
+            vec![r.guess],
             t,
-            &[(control, min, max)],
-            &[(0, Quantity::State(q), target, tol)],
+            &[(r.control, min, max)],
+            &[(0, Quantity::State(q), target, r.tol)],
         ));
-        assert_eq!(s.status, Status::Converged, "{control:?}");
-        assert_abs_diff_eq!(s.x[0], x, epsilon = 1.05 * tol / s0);
+        assert_eq!(s.status, Status::Converged, "{:?}", r.control);
+        assert_abs_diff_eq!(s.x[0], r.x, epsilon = 1.05 * r.tol / r.s0);
     }
 }
 
