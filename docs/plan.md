@@ -568,20 +568,43 @@ extended-precision reference on the pinned DE440 kernel.
   60 of literals in 24 files, 16 of the snapshot pin). **Performance item:** `Segment` is now 328 bytes (over
   clippy's 256-byte pass-by-value limit: `tests/drag.rs` `presenting` takes `&Segment`); it is copied into every
   `SpacecraftCheckpoint` and `Rhs`. Measure the point-mass benchmark before the launch track adds more.
-- Open, four tasks with disjoint owned files:
-  - T-0276 (targeting, stacked on T-0275): the three fixes above, with a new numerics-engineer.
-  - T-0280 (implementer): `Checkpoint::attitude: Option<RawAttitude>` and its literals, `restore` refusing a
-    checkpoint with an attitude until the split integration lands, snapshot `VERSION` 17. After it: the pair
-    ADR 0049 T2 (tests (2) to (6), `tests/attitude.rs`) and T4 (the split, `Propagator::attitude`, the gravity
-    gradient torque of `PointMass`; `propagator.rs`, `force.rs`), whose stub is `propagator.rs` plus one method.
-  - T-0281 (architect): ADR 0051 amendment, the ascent force as equations (pitch frame, lift direction, Mach,
-    `Impact`) and the tests of its task 4. The ADR's prototype is no longer on this machine; the launch track
-    waits for this.
-  - T-0282 (implementer): `apsis_core::control`, the thirteen data types of ADR 0053, no logic. Lead decision:
-    `Drive` lives in `control.rs`, not `propagator.rs`. After it: the pair ADR 0053 T1 (tests) and `Controller`
-    (`new`, `command`, `drive`; its T2's `new` and T3 as one model task).
-  Not open yet, by the order of the shared files: ADR 0050 T3 (`world.rs`, `run.rs`), ADR 0054 T1 + T2 (`pieces`
-  in `propagator.rs`, after the attitude split).
+- T-0275 + T-0276 (merged, VALID on the second pass): **targeting**, `apsis_sim::optimise` (ADR 0052 T1's first
+  half): damped minimum-norm Newton over a box, controls `DeltaV`, `Duration`, `Epoch`, `Start`, `Pointing`.
+  The rendezvous case: 32 evaluations. The validator's two faults, both fixed and pinned: angle rows of the
+  Jacobian were differenced without the residual's wrap (-6283 for 1.03e-3 near a true anomaly of 0), and the
+  forward difference stepped past a variable's `max` (ADR 0052 amended: backward there, forward kept in a box
+  narrower than h). A variable on an event after the problem's epoch is refused with `BranchError::Outside`,
+  documented. **For ADR 0052 T4 (the scenario):** an `AtLeast` or `AtMost` bound on an angle is compared with the
+  [0, 2 pi) value, so a negative bound means something else: define the range or refuse it; a first guess
+  outside the box is not checked by `optimise`.
+- T-0280 (merged): `Checkpoint::attitude: Option<RawAttitude>` (q raw, rate, h), last field; `restore` refuses a
+  checkpoint with an attitude until T-0284; snapshot `VERSION` 17. `Checkpoint` grew from 360 to 432 bytes
+  (computed, not measured).
+- T-0282 (merged): `apsis_core::control`, the thirteen data types of ADR 0053, no logic. Lead decisions: `Drive`
+  lives here, not in `propagator.rs`; `ControlError`: `Value` a number or a count, `Axis` an axis, a quaternion
+  or parallel align axes, `Span` actuators not spanning three axes or I_dry - S not positive definite, `Gains`
+  bandwidth times period over 0.5 or the dump thresholds. Next: the pair ADR 0053 T1 (`tests/control_law.rs`:
+  the ADR names no test of it, so the contract must list them: the law by hand, the allocation and its
+  clamps, the targets, the measurement from given z, `drive`, the refusals of `new`) and `Controller`.
+- T-0281 (merged): **ADR 0051 amended, "the force"**: the thrust axis from pitch and azimuth in the local geodetic
+  axes at the current position, turning with the Earth (0.08, 0.57, 3.80, 3.79 m from NESC SIM 4 at its four
+  epochs; frozen at the pad: 13 km); thrust less back-pressure, clamped at 0; drag and lift from Mach and
+  alpha; `Impact` the WGS 84 height. Not shown: geodetic against geocentric vertical (NESC is on the equator; a
+  hand case at 30 deg north is the only check); pitch knots are kinks, not edges. Its task 4 is now 4a and 4b.
+  For its task 7: `run.rs` must drop rising `Impact` roots. The NESC file is under
+  `/home/davidyoung/claude-scratch/apsis-T-0281/data/` (not in the repo until T-0285 commits its rows).
+- Open:
+  - T-0283 + T-0284 (attitude in the propagator, ADR 0049 T2 and T4). Tests DONE and APPROVED (nine groups;
+    references by 40-digit `mpmath` and Basilisk 2.12.2; `tests/attitude.rs` at its 300-line limit; each hourly
+    row is a fresh run: watch the gate's time). Model with a numerics-engineer. Then validator (ask what was
+    squeezed and what the tests cost in the gate), merge. After it: ADR 0049 T5 + T6 (`Axes::Body`, the joint
+    segment), then T7 (`world.rs`, `run.rs`), and ADR 0054 T1 + T2 (`pieces` in `propagator.rs`).
+  - T-0285 + T-0286 (the ascent force, ADR 0051 4a and 4b): tests with a test-author, then the model
+    (`ascent.rs`; `atmosphere.rs` only to make `Edge` `pub(crate)`).
+  Not open yet, by the order of the shared files: ADR 0050 T3 (`world.rs`, `run.rs`), ADR 0051 task 5.
+- Tooling: the reviewer now adds one line per accept item naming the line that meets it (three approvals after
+  two or three tool calls this session; two became CHANGES when asked for evidence). Open: enforce it in
+  `stop.py` if a bare verdict comes back again.
 - Lessons: (1) a resumed task whose first worker is gone gets a fresh worker in a fresh worktree: remove the old
   worktree first (the branch stays), amend the contract on `main`, rebase the branch so the worker sees it, and
   tell the worker to `git switch` the branch. (2) A reviewer that answers after two tool calls has not read the

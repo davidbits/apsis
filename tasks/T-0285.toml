@@ -1,0 +1,36 @@
+title = "Reference tests for the ascent force and the impact root"
+agent = "test-author"
+owns = ["crates/apsis-core/tests/ascent_force.rs", "crates/apsis-core/tests/data/ascent_*"]
+max_lines = 230
+goal = """
+Write the reference tests of `apsis_core::ascent::{Ascent, Impact}` before they exist (ADR 0051, its task 4a:
+read all of `docs/adr/0051-launch-vehicles-and-ascent.md`; the section "Amendment: the force" gives every
+equation, and its item 7 names the ten tests with their inputs, expected numbers and bounds). The exact API is
+the stub `tasks/T-0286.stub/crates/apsis-core/src/ascent.rs`; your tests are linted against it and cannot run
+until T-0286. Read `crates/apsis-core/src/{ascent,force,frame}.rs`, `tests/drag.rs` (how a data test loads
+`earth_bpc` and builds a `Segment`; mark data tests `#[ignore = "dataset: ..."]`) and `tests/ascent.rs`, and the
+`testing` and `numerics-validation` skills.
+
+The ten tests of the amendment's item 7, one behaviour each, under the names it gives. Every expected number
+is worked by hand in a comment from the amendment's equations (do not copy a number from the ADR without the
+working: the ADR's own numbers are to be checked, and a disagreement is a finding for your report), within
+1e-12 relative unless the amendment gives another bound.
+`nesc_sim4_aero_body_forces` compares with NASA's NESC check case 17, SIM 4: the file is at
+`/home/davidyoung/claude-scratch/apsis-T-0281/data/` (never write that path into a committed file: use
+`<scratch>/`). Commit only the rows and columns the test reads as `tests/data/ascent_nesc_sim4.csv`, with a
+header naming the source (NASA/TM-2015-218675, nescacademy.nasa.gov/workshop/FlightSim/2015/atmos_scn_17/
+Atmos_17_sim_04.csv, a US Government work), the SHA-256 of the fetched file, its units (the file is in US
+customary units: convert in a small committed script `tests/data/ascent_nesc_sim4.py`, deterministic, taking
+the input path as its argument) and the retrieval date. Say in a comment how the body-axis forces X and Z of
+the file map to the amendment's D and L.
+The geodetic vertical is not covered by NESC (it flies on the equator): `vacuum_thrust_follows_pitch_and_azimuth`
+at 30 deg north is its only check, so work its U, E and N by hand with the WGS 84 latitude, and choose the
+state so that a geocentric vertical would miss the bound.
+Do not switch a check off to meet the limit; report if 230 lines do not suffice and why.
+"""
+accept = [
+  "the ten tests of the amendment exist under its names, each bound justified in a comment",
+  "the NESC rows are committed with source, hash, units and date, and the conversion script beside them",
+  "cargo xtask verify passes on task/T-0285 against the stub",
+  "the report lists every number of the amendment that the hand working did not reproduce, and any behaviour left open",
+]
