@@ -29,7 +29,7 @@ pub struct Segment {
     pub drag: Option<DragArea>,
     /// Radiation area; `None` makes [`crate::radiation::SolarRadiation`] add NaN.
     pub radiation: Option<RadiationArea>,
-    /// Inertia tensor, kg m^2, body axes about the centre of mass; `None` means no attitude.
+    /// Inertia tensor, kg m^2, and its change per kg of propellant, m^2, body axes about the centre of mass; `None` means no attitude.
     pub inertia: Option<Inertia>,
     /// Launch-vehicle state; `None` means not a launch vehicle.
     pub flight: Option<Flight>,
@@ -226,7 +226,6 @@ mod tests {
             exit_area: 1.0,
         });
         Segment {
-            mass: 1000.0,
             thrust: thrust.then_some(Thrust {
                 force: Vector3::new(200.0 * G0, 0.0, 0.0),
                 isp: 200.0,
