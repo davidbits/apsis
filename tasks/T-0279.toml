@@ -11,7 +11,7 @@ owns = [
   "crates/apsis-sim/src/snapshot.rs",
   "crates/apsis-sim/tests/snapshot.rs",
 ]
-max_lines = 200
+max_lines = 275
 goal = """
 Give `apsis_core::force::Segment` the two fields the attitude and launch tracks need, in one change, because
 both touch every `Segment` literal (ADR 0049 task T3 without its `Checkpoint` part, ADR 0051 task 3). Read
