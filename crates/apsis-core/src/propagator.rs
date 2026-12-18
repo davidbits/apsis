@@ -182,7 +182,7 @@ fn joint(s: &Segment) -> bool {
 }
 
 /// The segment's thrust as a force, so [`difference`] takes its partials; one in body axes turns by the
-/// orientation, body to frame, and is NaN without it.
+/// orientation, body to frame, which only the joint system has.
 struct Engine(Option<UnitQuaternion<f64>>);
 
 impl ForceModel for Engine {
@@ -194,7 +194,10 @@ impl ForceModel for Engine {
                     rtn_columns(&y.fixed_rows::<3>(0).into(), &y.fixed_rows::<3>(3).into())
                         .map_or(Vector3::repeat(f64::NAN), |m| m * th.force)
                 }
-                Axes::Body => self.0.map_or(Vector3::repeat(f64::NAN), |q| q * th.force),
+                Axes::Body => match self.0 {
+                    Some(q) => q * th.force,
+                    None => unreachable!("Propagator::restore gives body axes the joint system"),
+                },
             };
             *a += force / s.mass_at(t);
         }
@@ -545,8 +548,8 @@ impl<'a> Propagator<'a> {
         if let (Method::Rk4 { step }, Some(a)) = (integrator.method, &mut at.attitude) {
             a.h = step;
         }
-        let spin = at.attitude.filter(|_| !joint);
-        let spin = spin.map(|_| (stepper::<Spin>(integrator.method), Vec::new()));
+        let spin = (at.attitude.is_some() && !joint)
+            .then(|| (stepper::<Spin>(integrator.method), Vec::new()));
         let earth = segment.frame.centre == FrameId::EARTH_J2000.centre;
         let tt_epoch = earth.then(|| segment.epoch.to_et_seconds());
         let rhs = Rhs { forces, segment, tt_epoch, orbit: None };
@@ -674,7 +677,7 @@ impl<'a> Propagator<'a> {
     /// A function of `at` alone, so a restore carries as the run did.
     #[expect(clippy::float_cmp, reason = "adjacent f64 end the bisection")]
     fn carry(&self, window: f64) -> Option<(f64, Checkpoint)> {
-        let (s, at, dydt) = (&self.rhs.segment, &*self.at, OnceCell::new());
+        let (s, at, dydt, slope) = (&self.rhs.segment, &*self.at, OnceCell::new(), OnceCell::new());
         let w = window.copysign(self.end - at.t);
         if (self.end - at.t).abs() <= window {
             return None;
@@ -685,7 +688,7 @@ impl<'a> Propagator<'a> {
             let dydt: &Vector6<f64> = dydt.get_or_init(|| {
                 let mut dydt = Vector6::zeros();
                 if joint(s) {
-                    dydt = self.slope().fixed_rows::<6>(0).into();
+                    dydt = slope.get_or_init(|| self.slope()).fixed_rows::<6>(0).into();
                 } else {
                     self.rhs.diff(at.t, &at.y, &mut dydt);
                 }
@@ -727,7 +730,7 @@ impl<'a> Propagator<'a> {
         let mut c = Checkpoint { t, y: taylor(t), h: at.h, phi, attitude: None };
         // A joint segment's [q; w] + d [q; w]'(at): off by about |w|^2 d^2 / 2, 5e-15 rad at 0.1 rad/s and `CARRY`.
         if joint(s) {
-            let x = Joint::of(at) + self.slope() * (t - at.t);
+            let x = Joint::of(at) + slope.get_or_init(|| self.slope()) * (t - at.t);
             Spin::put(&x.fixed_rows::<7>(6).into(), &mut c);
         }
         Some((near, c))
