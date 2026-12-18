@@ -535,28 +535,41 @@ extended-precision reference on the pinned DE440 kernel.
   `air` (US Standard Atmosphere 1976 to 86 km) and the plain types of ADR 0051; `standard-atmosphere` =0.1.0.
   Validator VALID; every table value recomputed independently. The table's tolerance is one printed digit plus
   2e-7 relative (the standard misses its own equations by 0.99 of a digit).
-- **Paused by the user again (2026-12-17).** Nothing new is dispatched or merged until the user says so.
-  Every agent has stopped. To resume, by branch (check `git log` and `git status` of each worktree):
-  - T-0270 (attitude types): worker DONE, verify passes. The tests the validator asked for are in, and 13 hand
-    perturbations of `MassProperties::new` each fail a named test. Next: the validator again, and merge.
-  - T-0273 + T-0274 (subsystems): worker DONE (9f19571), data tests and verify pass, the scope failure cleared. Then
-    reviewer and validator for both (the two centre tests of T-0273 are unreviewed), and merge.
-  - T-0275 + T-0276 (targeting): code done, all 912 tests pass, mutants clean (two equivalent). `verify` fails
-    only because `task/T-0275` still points at its old tip 96c4a3b, while T-0276 is stacked on the rebased copy
-    bb3bb42. First step: in the T-0275 worktree (clean), `git reset --hard bb3bb42`, then `cargo xtask verify`
-    in T-0276's. Then simplifier, reviewer, validator, and merge. Lesson: a stacked worker cannot rebase the
-    test branch under it; the lead rebases `task/<tests>` before asking for it.
-  - T-0277 (ADR 0053, attitude control): DONE on its branch, unread by the lead. Read, then merge. It amends ADR
-    0050 (`Failure::Wheel` and `Couple`, `Array::normal_body`, `Environment::controller`) and ADR 0039 (branch k
-    sets the sensor stream), so settle it before the subsystem types grow. Check when reading: thrusters fire
-    as pure couples from their own tank, so that tank's mass must not reach drag or radiation unnoticed; its
-    cost (0.1 s a day at 1 Hz) and its Basilisk bounds are estimates, not measured.
-  - T-0278 (ADR 0054, constraints): DONE on its branch, unread by the lead. Read, then merge. To decide first:
-    it measures altitude from a sphere of the equatorial radius, up to 21.4 km off WGS 84 at a pole, while
-    `frame::geodetic` gives the true height where the Earth's orientation is loaded. Its tasks T5, T8 and T14
-    wait for ADR 0052 T2, ADR 0050 T5 and ADR 0052 T4.
-  - Next new task once T-0270 is merged: `Segment::inertia` and `Segment::flight` in one change. Then the
-    attitude, subsystem and launch tracks in the order below; ADR 0055 (milestone) last.
+- **Resumed by the user (2026-12-18: "continue with plan").** Merged since:
+  - T-0270: `apsis_core::attitude` (`Attitude`, `MassProperties::new`, `Inertia`, `InertiaError`; ADR 0049 T1).
+    Validator VALID on the second pass: every check of `new` perturbed by hand breaks a named test. Not tested: a
+    serialise-and-read-back round trip (`apsis-core` has no serde format among its dev-dependencies; reading goes
+    through `try_from`); the order NotSymmetric before NotPositiveDefinite across the two tensors.
+  - T-0273 + T-0274: `apsis_core::subsystem` (`Array::power`, `Battery::rate`, `Thermal::rate`, `Sunlight`; ADR
+    0050 T1, T2). Validator VALID: the Sun vector against CSPICE to 1e-9, the lit fraction against 30-digit
+    `mpmath` quadrature to 5e-8 in the penumbra. Mutants: none missed but `<` to `<=` in `Battery::rate`
+    (equivalent at net 0). Lead decision: a unit `normal` is a precondition of `Array::power`. Open in the stub:
+    `Array::power` for a zero-length Sun, `Thermal::rate` at a negative temperature. Doc nit not fixed:
+    `Sunlight::at` says `None` for a `t` that is not finite, but a Sun-centred frame returns (-r, 1) unchecked.
+  - T-0277: ADR 0053 attitude control, read and accepted as written. Sampled controller (period T, command
+    held), wheels in closed form, thruster couples with no net force, sensor noise a pure function of (seed,
+    stream, id, k), regulator and damper, tasks T1 to T12. Accepted limits: the RCS tank is part of the dry mass
+    and stays there as it empties, so mass, drag and radiation never see it (the orbit keeps its bits; the error
+    is the tank's share of the mass); the cost (0.1 s a day at 1 Hz) and the Basilisk bounds are estimates, to be
+    measured in its T5 and T8.
+  - T-0278: ADR 0054 mission constraints, read and accepted as written. Lead decision: altitude is |r| less the
+    equatorial radius, as the ADR has it (any centre, no orientation kernel, a closed-form reference), up to
+    21.4 km from the WGS 84 height at a pole; the scenario documentation must say so, and a geodetic level is a
+    new `Level` variant when a consumer needs one. Its T5, T8 and T14 wait for ADR 0052 T2, ADR 0050 T5, ADR 0052 T4.
+- Open: T-0275 + T-0276 (targeting). Tests fixed after review and APPROVED (five unread reference rows dropped,
+  the recovery cases named). Model: validator INVALID, back with a new numerics-engineer for three fixes, all in
+  the amended contract: angle rows of the Jacobian differenced without the residual's wrap (stalls near a target
+  of 0); the forward difference stepping past a variable's `max` (ADR 0052 amended: backward there); a variable
+  on an event after the problem's epoch refused by accident (kept, documented, pinned). Then reviewer,
+  validator, merge.
+- Open: T-0279 (`Segment::inertia`, `Segment::flight`, `inertia_at`, `mass_at` with a firing, the default
+  `ForceModel::torque`, snapshot `VERSION` 16; implementer). `Checkpoint::attitude` is left to ADR 0049 T4.
+  After it: the attitude, subsystem and launch tracks in the order below; ADR 0055 (milestone) last.
+- Lessons: (1) a resumed task whose first worker is gone gets a fresh worker in a fresh worktree: remove the old
+  worktree first (the branch stays), amend the contract on `main`, rebase the branch so the worker sees it, and
+  tell the worker to `git switch` the branch. (2) A reviewer that answers after two tool calls has not read the
+  diff: ask for one sentence of evidence per accept line. (3) A solver with a box needs a contract line saying
+  that no evaluation leaves it, and a wrapped quantity one saying where every difference of it is wrapped.
 - Tooling: cargo-mutants never mutates a function named `new` (confirmed with `--list`), so no earlier mutation
   run tested a constructor's checks. `cargo xtask mutants` now names each file whose `new` changed, to be
   perturbed by hand. Open: do that once for the constructors already on `main` that refuse input:

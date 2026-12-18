@@ -1,0 +1,56 @@
+title = "Segment::inertia and Segment::flight"
+agent = "implementer"
+owns = [
+  "crates/apsis-core/src/force.rs",
+  "crates/apsis-core/src/atmosphere.rs",
+  "crates/apsis-core/src/propagator.rs",
+  "crates/apsis-core/benches/propagation.rs",
+  "crates/apsis-core/tests/*.rs",
+  "crates/apsis-io/tests/*.rs",
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+]
+max_lines = 200
+goal = """
+Give `apsis_core::force::Segment` the two fields the attitude and launch tracks need, in one change, because
+both touch every `Segment` literal (ADR 0049 task T3 without its `Checkpoint` part, ADR 0051 task 3). Read
+`docs/adr/0049-rigid-body-attitude.md` and `docs/adr/0051-launch-vehicles-and-ascent.md` (the Rust blocks),
+`crates/apsis-core/src/{force,attitude,ascent}.rs`, and how T-0183 did the same for `drag` and `radiation`
+(`git log --all --grep T-0183`). Nothing reads the new fields yet: no trajectory, sample, event or `Physics` pin
+may change by one bit.
+
+1. `Segment` gains, as its last two fields in this order, `pub inertia: Option<Inertia>`
+   (`crate::attitude::Inertia`) and `pub flight: Option<Flight>` (`crate::ascent::Flight`), each documented
+   with its unit and what `None` means (no attitude; not a launch vehicle).
+2. `Segment::mass_at(t)` also subtracts `flight.firing.consumed(t)` when a firing is set:
+   `mass - thrust mass flow * t - consumed(t)`. With `flight: None` or `firing: None` the result must be the
+   same bits as today: add no `- 0.0` term on that path (`mass - 0.0` is the same bits, but keep the coasting
+   and thrust-only expressions as they are and prove it in a test).
+3. `pub fn inertia_at(&self, t: f64) -> Option<Matrix3<f64>>`: `start + per_kg * (mass_at(t) - mass)`, kg m^2,
+   body axes about the centre of mass; `None` without `inertia`.
+4. `ForceModel` gains the default method of ADR 0049, a no-op, documented (adds N m, body axes, about the
+   centre of mass):
+   `fn torque(&self, s: &Segment, t: f64, y: &Vector6<f64>, q: &UnitQuaternion<f64>, l: &mut Vector3<f64>) {}`
+   (name the unused arguments as clippy requires). No force implements it in this task.
+5. Every `Segment` literal in the workspace sets both to `None` (about 30 full literals in `apsis-core` src,
+   tests and bench, four `apsis-io` tests, `apsis-sim` `run.rs`; literals with `..` need nothing). Do not add
+   a constructor or `Default`.
+6. `Segment` is encoded in `SpacecraftCheckpoint`: `apsis_sim::snapshot::VERSION` goes from 15 to 16, with its
+   pinned-bytes unit test and the list of refused versions updated as earlier bumps did.
+
+Left out by decision: `Checkpoint::attitude` and `RawAttitude` (they come with the split integration in
+`propagator.rs`), `restore` refusing `inertia` without attitude, and `Ascent`.
+
+Unit tests in `force.rs`, one behaviour each, expected numbers worked by hand in a comment:
+`mass_at` with a firing alone and with a thrust and a firing together; `mass_at` without a firing equal in
+bits to the expression before this change, coasting and thrusting; `inertia_at` with a thrust at t > 0 for a
+tensor with distinct diagonal and one off-diagonal term; `inertia_at` is `None` without `inertia`; the default
+`torque` leaves `l` as it was.
+Do not switch a check off to meet the limit; report if 200 lines do not suffice and why.
+"""
+accept = [
+  "the unit tests above exist in force.rs and pass, each expected value hand-worked in a comment",
+  "no file under tests/data and no pinned Physics text or trajectory value changes; only snapshot VERSION 16 and its pinned bytes do",
+  "cargo xtask mutants: no missed mutant in mass_at and inertia_at, or each named with why it is equivalent",
+  "cargo xtask verify passes on task/T-0279",
+]

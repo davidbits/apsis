@@ -8,7 +8,8 @@ New `apsis_sim::optimise`, no crate. Closed list: **targeting** (`delta_v: false
 variables) and **least delta-v** (`Equal`, `AtLeast`, `AtMost`); discrete plans are candidates run by `predict` and
 sorted: no type. **Evaluation**: a branch from the fork, x applied as ADR 0039's `stage`, events after `epoch`
 cancelled, `set_end(epoch)`, conditions from `finish` (after the events at `epoch`), always the scenario's forces.
-**Derivatives**: forward differences, x and x + h e_j as n + 1 branches of one `predict`; h = 1e-3 m/s, 0.1 s, 1e-4. Not
+**Derivatives**: forward differences, x and x + h e_j as n + 1 branches of one `predict`; h = 1e-3 m/s, 0.1 s, 1e-4.
+Amended 2026-12-18: x - h e_j where x + h would pass `max`; an angle's difference is wrapped as its residual is. Not
 Phi (ADR 0036): dv columns only; epochs need Phi at events and f(x-) - f(x+), burns switching terms, parameter
 sensitivities and later mass, elements and range partials. **Targeting, phase 1**: damped minimum-norm Newton, rows over
 tolerance, step -J+ r (nalgebra SVD) halved to 1/1024 until the residual norm drops, violated inequalities held at their
