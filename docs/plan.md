@@ -634,9 +634,15 @@ extended-precision reference on the pinned DE440 kernel.
   `Align` with an RTN direction and `Mode`); pulses floored to ns may come out 1 ns short on the grid, tests
   allow 1.1 ns, no rounding guard. When it merges, add both to ADR 0053, and that the propellant after a cut
   is 5e-13 kg, not exactly 0. Then: validator and reviewer, `cargo xtask merge T-0293`.
-- Found by the T-0291 validator, on `main`: `Branch::configure` (`branch.rs:158-160`) panics on
-  `World::new(...).expect("one config per state")` when the new config adds or removes `mass_properties`
-  (`WorldError::Attitude`). Needs a contract: refuse with `BranchError::Spacecraft`.
+- T-0294 (merged): `Branch::configure` refuses (`BranchError::Spacecraft`, before any write) a config that adds
+  or removes `mass_properties`; it panicked before (found by the T-0291 validator).
+- Open: T-0295 (tests, 200 lines, reviewed; one bound rederived) + T-0296 (numerics-engineer, running): the
+  joint 13-state segment of a body-axes burn (ADR 0049 T5 + T6). Lead decisions in the contracts: thrust exerts
+  no torque; force is q * `Thrust::force` with q as integrated; the joint system is its own state type chosen
+  in `restore`; `RawAttitude::h` is the checkpoint's `h` (not asserted by a test: ask the validator); refused
+  without an attitude or with `phi`. Test 6's bound (2.1e-3 m, 2.3e-6 m/s) rests on an assumed 50 steps:
+  T-0296 reports measured values, and the test author tightens any bound over 100 times its measurement
+  before the merge. Then validator and reviewer, `cargo xtask merge T-0296`.
 - Open tooling: twice a worker's stop-hook verify saw `twin_milestone` fail (unsupported snapshot version;
   476 of 516 inputs replayed) while a merge ran; the merges' own gates passed. Suspected: two verifies sharing
   one build directory or record file. Not confirmed; find the shared path before it hides a real failure.
@@ -648,7 +654,7 @@ extended-precision reference on the pinned DE440 kernel.
   1. ADR 0049 T5 + T6: the joint 13-state burn segment for a body-axes thrust (`maneuver.rs`,
      `propagator.rs`), its test (7) first; then the run passing the attitude to a `Body` impulse
      (`to_inertial`) and the scenario accepting `axes = "body"`.
-  2. The `Branch::configure` refusal above (`branch.rs`), small, implementer.
+  2. After T-0296: the run passing the attitude to a `Body` impulse and burn, the scenario accepting it.
   3. Attitude in scenario files, trajectory columns and the wire (ADR 0049 T8).
   4. Then, one at a time on `world.rs` and `run.rs`: ADR 0050 T3, ADR 0051 task 5, the controller in the run
      (ADR 0053 T4 on, after T-0293). ADR 0054 T1 + T2 (`pieces`, `propagator.rs`) after 1.
