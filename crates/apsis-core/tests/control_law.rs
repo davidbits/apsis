@@ -175,11 +175,9 @@ impl Drop for Rows {
     }
 }
 
-// Checks run in the order Value, Axis, Span, Gains; a NaN J_s breaks Value and Span: the first is reported.
-// The base is accepted, so each other row fails for its change alone.
-#[test]
-#[ignore = "dataset: gm_de440, pck00011"]
-fn refusals() {
+type Row = (&'static str, Control, Option<ControlError>);
+
+fn refusal_rows() -> Vec<Row> {
     let [x, y, z] = axes();
     let w0 = |axis, inertia| vec![Wheel { inertia, ..wheel(axis) }, wheel(y), wheel(z)];
     let dump = |above, below| Some(Dump { above, below, gain: 1.0 });
@@ -198,7 +196,7 @@ fn refusals() {
         Target::Inertial(UnitQuaternion::new_unchecked(Quaternion::new(nan, 0.0, 0.0, 0.0)));
     let sensors = |attitude, bias| Sensors { attitude, bias, ..base().sensors };
     let couple = |c: Couple| Control { couples: vec![c], ..base() };
-    let rows = [
+    vec![
         ("base", base(), None),
         ("7 wheels", Control { wheels: vec![wheel(x); 7], ..base() }, v()),
         ("6 wheels", Control { wheels: [x, y, z, x, y, z].map(wheel).to_vec(), ..base() }, None),
@@ -233,10 +231,17 @@ fn refusals() {
         ("J_s,x 101", Control { wheels: w0(x, 101.0), ..base() }, sp()),
         ("wn 0.6", Control { law: law(0.6, 0.5), ..base() }, g()),
         ("below = above", Control { couples: pairs(), dump: dump(0.5, 0.5), ..base() }, g()),
-    ];
+    ]
+}
+
+// Checks run in the order Value, Axis, Span, Gains; a NaN J_s breaks Value and Span: the first is reported.
+// The base is accepted, so each other row fails for its change alone.
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn refusals() {
     let (e, m) = (ephemeris(&[]), mass(&base().wheels));
     let mut t = Vec::new();
-    for (case, c, want) in rows {
+    for (case, c, want) in refusal_rows() {
         let got = Controller::new(e.clone(), c, &m).err();
         t.extend((got != want).then(|| format!("{case}: got {got:?}, want {want:?}")));
     }
@@ -482,7 +487,7 @@ fn wheels() {
     let h_limits = pad(&[0.0, -100.5, 0.0, 99.9]);
     t.row(TOL, "limits", &u(&limited, In { h: h_limits, ..input() }), &[0.5, 0.0, 0.0, 0.1]);
     t.row(TOL, "wheel 3 out", &u(&c, In { out: 8, ..input() }), &[1.0, 0.0, 0.0, 0.0]);
-    t.row(TOL, "T 0.5, J_s 2, w", &u(&slow, In { h, w, ..input() }), &[-2.0, 1.0, 0.0, -0.4]);
+    t.row(TOL, "T 0.5, J_s 2, w", &u(&slow, In { w, h, ..input() }), &[-2.0, 1.0, 0.0, -0.4]);
 }
 
 // Wheels out, so tau_c = tau = -J' w = (1/3, -1/7, 0.01); D = [x -x y -y z -z], D D^T = 2, f = D^T tau / 2 = (1/6,
