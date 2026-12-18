@@ -853,7 +853,6 @@ mod tests {
     use super::*;
     use approx::assert_relative_eq;
     use hifitime::Epoch;
-    use nalgebra::Matrix3;
 
     /// Adds `k |r|^2 r`: non-finite for a non-finite `k`, blowing up in finite time for `k > 0`.
     struct Wild(f64);
