@@ -1,0 +1,42 @@
+title = "Rigid-body attitude in the propagator: the split integration"
+agent = "numerics-engineer"
+tests = "T-0283"
+owns = ["crates/apsis-core/src/propagator.rs", "crates/apsis-core/src/force.rs"]
+max_lines = 300
+goal = """
+Integrate a spacecraft's attitude beside its orbit as ADR 0049 decides (its task T4, with the gravity gradient
+of `PointMass`): read all of `docs/adr/0049-rigid-body-attitude.md`, above all "Split integration", "Mass" and
+"Torques". The exact API is the stub `tasks/T-0284.stub/crates/apsis-core/src/propagator.rs`
+(`Propagator::attitude`); the reference tests are T-0283's `crates/apsis-core/tests/attitude.rs`, which you do
+not edit: if one is wrong, report it. The ADR's prototype is under
+`/home/davidyoung/claude-scratch/apsis-T-0265/proto/` (never write that path into a committed file).
+
+Fixed by the ADR and the lead:
+- After each final orbit step (edges and carries settled) a second stepper over [q coords; rate] (7 components,
+  its own error norm and steps, the spacecraft's `Integrator`) steps the attitude to the step's end on the
+  orbit's dense output, landing on the end as the orbit does. A coasting orbit reads no attitude: with and
+  without an attitude the orbit's `t`, `y`, `h` and `phi` are the same bits, and without one the path and its
+  cost are today's (measure the point-mass benchmark's instructions before and after and report them).
+- q is never normalised inside a segment: the checkpoint holds raw coords, the rhs and readers use q / |q|.
+  Euler's equation with I(t) = `Segment::inertia_at(t)`, no rate-of-inertia term; time scaled by the orbit's
+  dTT/dET factor (ADR 0043).
+- `Checkpoint::attitude` (`RawAttitude { q, rate, h }`) is written at each step's end; `restore` takes it and is
+  bit-identical; it returns `InvalidConfig` for `inertia` without `attitude` and for `attitude` without
+  `inertia` (replacing T-0280's refusal of every attitude), and for an attitude with `phi` only if the ADR says
+  so for this case (it refuses a covariance for the joint burn segment, which is a later task: leave it).
+- `Propagator::attitude(t)` as `interpolate`: retakes the sub-step holding t from its start (a reused `Vec`),
+  `OutsideStep` outside the last step, `Ok(None)` without an attitude.
+- `PointMass::torque` adds 3 mu / r^5 (r_B x I r_B) in body axes, r_B the position in body axes; other forces
+  keep the default no-op.
+- Not here: `Axes::Body` and the joint 13-state segment, `apsis-sim`, scenarios.
+Private unit tests where a reference test cannot reach (the attitude sub-steps landing exactly on the orbit
+step's end; the reused buffer). No `#[allow]`, no new alias for `Result`. Do not switch a check off to meet the
+limit; report if 300 lines do not suffice and why.
+"""
+accept = [
+  "every test of crates/apsis-core/tests/attitude.rs passes, and every other test is unchanged and passes",
+  "the report gives the measured value beside each bound of the attitude tests",
+  "the report gives the point-mass benchmark's instruction count before and after, without an attitude",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained",
+  "cargo xtask verify passes on task/T-0284",
+]
