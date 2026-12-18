@@ -17,6 +17,10 @@
 //! right-hand side is q' = q (0, w) / 2 and Euler's I w' = L - w x I w in body axes, I = I(t) without a
 //! rate-of-inertia term and L from [`ForceModel::torque`], in TT as the orbit. q stays unnormalised within a
 //! segment; the torque and the readers take q / |q|. The orbit never reads the attitude, so its bits stay.
+//!
+//! A thrust in body axes is the exception: its segment is one system [r; v; q; w] (ADR 0049), one step size
+//! and all 13 components in the error norm, the force q / |q| times [`Thrust::force`] at each evaluation and
+//! the rotation as above; the thrust exerts no torque. Its dense output carries the orbit and the attitude.
 
 use crate::attitude::Attitude;
 use crate::force::{ForceModel, Segment, difference};
@@ -100,8 +104,8 @@ pub struct RawAttitude {
 pub enum PropagationError {
     /// A step or tolerance not finite and positive, `max_steps == 0`, a non-finite `dt`, a mass not finite and
     /// positive, a thrust whose mass flow is not finite and positive or that drains the mass within `dt`, or
-    /// an attitude without an inertia or an inertia without an attitude, or a thrust in body axes (until the
-    /// joint segment lands).
+    /// an attitude without an inertia or an inertia without an attitude, or a thrust in body axes without an
+    /// attitude or with Phi.
     #[error("invalid integrator configuration")]
     InvalidConfig,
     /// More than `max_steps` accepted steps would be needed.
@@ -170,10 +174,31 @@ impl Rhs<'_> {
     fn rate(&self, t: f64) -> f64 {
         self.tt_epoch.map_or(1.0, |et| tt_rate(et + t))
     }
+
+    /// y' at `t`, the thrust from `engine`.
+    fn motion(&self, engine: &Engine, t: f64, y: &Vector6<f64>, dydt: &mut Vector6<f64>) {
+        let mut a = Vector3::zeros();
+        for f in self.forces {
+            f.accelerate(&self.segment, t, y, &mut a);
+        }
+        // Tested here as well, so a coast makes no call at every stage.
+        if self.segment.thrust.is_some() {
+            engine.accelerate(&self.segment, t, y, &mut a);
+        }
+        dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
+        dydt.fixed_rows_mut::<3>(3).copy_from(&a);
+        *dydt *= self.rate(t);
+    }
 }
 
-/// The segment's thrust as a force, so [`difference`] takes its partials.
-struct Engine;
+/// Whether `s` is integrated as one system [r; v; q; w]: its thrust is in body axes.
+fn joint(s: &Segment) -> bool {
+    s.thrust.is_some_and(|th| th.axes == Axes::Body)
+}
+
+/// The segment's thrust as a force, so [`difference`] takes its partials; one in body axes turns by the
+/// orientation, body to frame, and is NaN without it.
+struct Engine(Option<UnitQuaternion<f64>>);
 
 impl ForceModel for Engine {
     fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
@@ -184,7 +209,7 @@ impl ForceModel for Engine {
                     rtn_columns(&y.fixed_rows::<3>(0).into(), &y.fixed_rows::<3>(3).into())
                         .map_or(Vector3::repeat(f64::NAN), |m| m * th.force)
                 }
-                Axes::Body => unreachable!("Propagator::restore refuses body axes"),
+                Axes::Body => self.0.map_or(Vector3::repeat(f64::NAN), |q| q * th.force),
             };
             *a += force / s.mass_at(t);
         }
@@ -193,17 +218,24 @@ impl ForceModel for Engine {
 
 impl ODE<f64, Vector6<f64>> for Rhs<'_> {
     fn diff(&self, t: f64, y: &Vector6<f64>, dydt: &mut Vector6<f64>) {
-        let mut a = Vector3::zeros();
-        for f in self.forces {
-            f.accelerate(&self.segment, t, y, &mut a);
-        }
-        // Tested here as well, so a coast makes no call at every stage.
-        if self.segment.thrust.is_some() {
-            Engine.accelerate(&self.segment, t, y, &mut a);
-        }
-        dydt.fixed_rows_mut::<3>(0).copy_from(&y.fixed_rows::<3>(3));
-        dydt.fixed_rows_mut::<3>(3).copy_from(&a);
-        *dydt *= self.rate(t);
+        self.motion(&Engine(None), t, y, dydt);
+    }
+}
+
+impl ODE<f64, Joint> for Rhs<'_> {
+    fn diff(&self, t: f64, x: &Joint, dxdt: &mut Joint) {
+        let (y, spin): (Vector6<f64>, Spin) =
+            (x.fixed_rows::<6>(0).into(), x.fixed_rows::<7>(6).into());
+        let body =
+            UnitQuaternion::from_quaternion(Quaternion::from(spin.fixed_rows::<4>(0).into_owned()));
+        let (orbit, mut dy, mut ds) = (|_: f64| y, Vector6::zeros(), Spin::zeros());
+        // Unscaled: the rate multiplies all 13 once.
+        let rhs = Rhs { tt_epoch: None, orbit: Some(&orbit), ..*self };
+        rhs.motion(&Engine(Some(body)), t, &y, &mut dy);
+        rhs.diff(t, &spin, &mut ds);
+        dxdt.fixed_rows_mut::<6>(0).copy_from(&dy);
+        dxdt.fixed_rows_mut::<7>(6).copy_from(&ds);
+        *dxdt *= self.rate(t);
     }
 }
 
@@ -217,7 +249,7 @@ impl ODE<f64, Variational> for Rhs<'_> {
         }
         // Inertial thrust does not depend on the state; mass is closed form in t.
         if s.thrust.is_some_and(|th| th.axes == Axes::Rtn) {
-            difference(&Engine, s, t, &x.y, true, &mut jac);
+            difference(&Engine(None), s, t, &x.y, true, &mut jac);
         }
         dxdt.phi.fixed_rows_mut::<3>(0).copy_from(&x.phi.fixed_rows::<3>(3));
         dxdt.phi.fixed_rows_mut::<3>(3).copy_from(&(jac * x.phi));
@@ -331,6 +363,21 @@ impl Point for Spin {
         let (q, rate) =
             (self.fixed_rows::<4>(0).into_owned().into(), self.fixed_rows::<3>(4).into());
         c.attitude = Some(RawAttitude { q, rate, h: f64::NAN });
+    }
+}
+
+/// [r; v; q coords; w], all 13 in the crate's norms: a segment with a thrust in body axes.
+type Joint = SVector<f64, 13>;
+
+impl Point for Joint {
+    /// The stepper of a [`Joint`] starts only from a checkpoint with an attitude.
+    fn of(c: &Checkpoint) -> Self {
+        Self::from_iterator(c.y.iter().chain(&Spin::of(c)).copied())
+    }
+    /// The attitude's `h` is NaN: [`Propagator::checkpoint`] sets it.
+    fn put(&self, c: &mut Checkpoint) {
+        c.y = self.fixed_rows::<6>(0).into();
+        Spin::put(&self.fixed_rows::<7>(6).into(), c);
     }
 }
 
@@ -467,7 +514,8 @@ impl<'a> Propagator<'a> {
 
     /// Resumes, from a [`Propagator::checkpoint`], the segment from `segment` to `dt` seconds after it,
     /// integrating Phi iff `at.phi` is `Some` and the attitude iff `at.attitude` is, which needs
-    /// `segment.inertia` and the other way round. The step budget counts afresh.
+    /// `segment.inertia` and the other way round; a thrust in body axes needs the attitude and no Phi. The step
+    /// budget counts afresh.
     pub fn restore(
         segment: Segment,
         forces: &'a [Box<dyn ForceModel>],
@@ -485,13 +533,13 @@ impl<'a> Propagator<'a> {
             && segment.mass > 0.0
             && segment.thrust.is_none_or(|th| {
                 let (flow, end) = (th.mass_flow(), segment.mass_at(dt));
-                th.axes != Axes::Body
-                    && flow.is_finite()
-                    && flow > 0.0
-                    && end.is_finite()
-                    && end > 0.0
+                flow.is_finite() && flow > 0.0 && end.is_finite() && end > 0.0
             });
-        if !valid || integrator.max_steps == 0 || at.attitude.is_some() != segment.inertia.is_some()
+        let joint = joint(&segment);
+        if !valid
+            || integrator.max_steps == 0
+            || at.attitude.is_some() != segment.inertia.is_some()
+            || joint && (at.attitude.is_none() || at.phi.is_some())
         {
             return Err(E::InvalidConfig);
         }
@@ -499,13 +547,15 @@ impl<'a> Propagator<'a> {
         if let (Method::Rk4 { step }, Some(a)) = (integrator.method, &mut at.attitude) {
             a.h = step;
         }
-        let spin = at.attitude.map(|_| (stepper::<Spin>(integrator.method), Vec::new()));
+        let spin = at.attitude.filter(|_| !joint);
+        let spin = spin.map(|_| (stepper::<Spin>(integrator.method), Vec::new()));
         let earth = segment.frame.centre == FrameId::EARTH_J2000.centre;
         let tt_epoch = earth.then(|| segment.epoch.to_et_seconds());
         let rhs = Rhs { forces, segment, tt_epoch, orbit: None };
-        let mut method = match at.phi {
-            None => stepper::<Vector6<f64>>(integrator.method),
-            Some(_) => stepper::<Variational>(integrator.method),
+        let mut method = match (at.phi, joint) {
+            (None, false) => stepper::<Vector6<f64>>(integrator.method),
+            (None, true) => stepper::<Joint>(integrator.method),
+            (Some(_), _) => stepper::<Variational>(integrator.method),
         };
         if dt - at.t != 0.0 {
             at.h = method.init(&rhs, &at, dt, h)?;
@@ -620,7 +670,7 @@ impl<'a> Propagator<'a> {
     /// A function of `at` alone, so a restore carries as the run did.
     #[expect(clippy::float_cmp, reason = "adjacent f64 end the bisection")]
     fn carry(&self, window: f64) -> Option<(f64, Checkpoint)> {
-        let (s, at, dydt) = (&self.rhs.segment, &*self.at, OnceCell::new());
+        let (s, at, slope) = (&self.rhs.segment, &*self.at, OnceCell::new());
         let w = window.copysign(self.end - at.t);
         if (self.end - at.t).abs() <= window {
             return None;
@@ -628,11 +678,19 @@ impl<'a> Propagator<'a> {
         let mut probe = at.y;
         probe.fixed_rows_mut::<3>(0).axpy(w, &at.y.fixed_rows::<3>(3), 1.0);
         let taylor = |t: f64| {
-            let dydt: &Vector6<f64> = dydt.get_or_init(|| {
-                let mut dydt = Vector6::zeros();
-                self.rhs.diff(at.t, &at.y, &mut dydt);
-                dydt
+            // [y; q; w]' at `at`; y' alone outside a joint segment.
+            let dxdt: &Joint = slope.get_or_init(|| {
+                let mut dxdt = Joint::zeros();
+                if joint(s) {
+                    self.rhs.diff(at.t, &Joint::of(at), &mut dxdt);
+                } else {
+                    let mut dydt = Vector6::zeros();
+                    self.rhs.diff(at.t, &at.y, &mut dydt);
+                    dxdt.fixed_rows_mut::<6>(0).copy_from(&dydt);
+                }
+                dxdt
             });
+            let dydt = dxdt.fixed_rows::<6>(0);
             let (d, mut y) = (t - at.t, at.y + dydt * (t - at.t));
             y.fixed_rows_mut::<3>(0).axpy(0.5 * d * d, &dydt.fixed_rows::<3>(3), 1.0);
             y
@@ -666,7 +724,12 @@ impl<'a> Propagator<'a> {
             self.rhs.diff(at.t, &x, &mut dxdt);
             phi + dxdt.phi * (t - at.t)
         });
-        Some((near, Checkpoint { t, y: taylor(t), h: at.h, phi, attitude: None }))
+        let mut c = Checkpoint { t, y: taylor(t), h: at.h, phi, attitude: None };
+        // A joint segment's [q; w] + d [q; w]'(at): off by about |w|^2 d^2 / 2, 5e-15 rad at 0.1 rad/s and `CARRY`.
+        if let Some(dxdt) = slope.get().filter(|_| joint(s)) {
+            Spin::put(&(Spin::of(at) + dxdt.fixed_rows::<7>(6) * (t - at.t)), &mut c);
+        }
+        Some((near, c))
     }
 
     /// `f` on the attitude's stepper, its right-hand side over the last step (the orbit's dense output, its
@@ -723,16 +786,20 @@ impl<'a> Propagator<'a> {
 
     /// The attitude at `t` within the last accepted step, as `interpolate`, with q / |q|; `None` when the
     /// propagator was restored without an attitude (ADR 0049). The sub-step holding `t` is retaken from its
-    /// start.
+    /// start, except in a joint segment, whose dense output holds the attitude.
     pub fn attitude(&mut self, t: f64) -> Res<Option<Attitude>> {
         let (t0, _) = self.step_start()?;
-        let x = self.spin(|spin, rhs, subs, at| {
-            let k = subs.partition_point(|c| (t - c.t) * c.h >= 0.0);
-            let mut from = *subs[..k].last().ok_or(E::OutsideStep)?;
-            spin.init(rhs, &from, at.t, from.h)?;
-            spin.step(rhs, from.h, &mut from)?;
-            spin.interpolate(t, [t0, at.t])
-        })?;
+        let x = if joint(&self.rhs.segment) {
+            Some(self.method.interpolate(t, [t0, self.at.t])?)
+        } else {
+            self.spin(|spin, rhs, subs, at| {
+                let k = subs.partition_point(|c| (t - c.t) * c.h >= 0.0);
+                let mut from = *subs[..k].last().ok_or(E::OutsideStep)?;
+                spin.init(rhs, &from, at.t, from.h)?;
+                spin.step(rhs, from.h, &mut from)?;
+                spin.interpolate(t, [t0, at.t])
+            })?
+        };
         let a = x.and_then(|c| c.attitude);
         Ok(a.map(|a| Attitude { orientation: UnitQuaternion::from_quaternion(a.q), rate: a.rate }))
     }
@@ -839,7 +906,12 @@ impl<'a> Propagator<'a> {
     /// The (t, y, h, Phi, attitude) to [`Propagator::restore`] from.
     #[must_use]
     pub fn checkpoint(&self) -> Checkpoint {
-        *self.at
+        let mut c = *self.at;
+        // A joint segment's attitude takes the orbit's steps.
+        if let Some(a) = c.attitude.as_mut().filter(|_| joint(&self.rhs.segment)) {
+            a.h = c.h;
+        }
+        c
     }
 
     /// State at the segment epoch plus the time reached, in the segment frame.
@@ -1037,25 +1109,15 @@ mod tests {
     }
 
     #[test]
-    fn body_thrust_is_invalid_config() {
+    fn body_thrust_without_an_attitude_or_with_phi_is_invalid_config() {
         let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 10 };
-        let (s, thrust) =
-            (leo(), Some(Thrust { force: Vector3::x(), isp: 300.0, axes: Axes::Body }));
-        let segment = Segment {
-            epoch: s.epoch,
-            frame: s.frame,
-            mass: 100.0,
-            thrust,
-            drag: None,
-            radiation: None,
-            inertia: None,
-            flight: None,
-        };
-        let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None, attitude: None };
-        let new = Propagator::new(&s, 100.0, thrust, &[], &i, 10.0);
-        assert_eq!(new.map(drop), Err(E::InvalidConfig), "new");
-        let restored = Propagator::restore(segment, &[], &i, 10.0, at);
-        assert_eq!(restored.map(drop), Err(E::InvalidConfig), "restore");
+        let thrust = Some(Thrust { force: Vector3::x(), isp: 300.0, axes: Axes::Body });
+        let new = Propagator::new(&leo(), 100.0, thrust, &[], &i, 10.0);
+        assert_eq!(new.map(drop), Err(E::InvalidConfig), "no attitude");
+        let p = burning(&[], i.method, 10.0, Axes::Body);
+        let at = Checkpoint { phi: Some(Matrix6::identity()), ..p.checkpoint() };
+        let restored = Propagator::restore(p.rhs.segment, &[], &i, 10.0, at);
+        assert_eq!(restored.map(drop), Err(E::InvalidConfig), "phi");
     }
 
     #[test]
@@ -1127,6 +1189,56 @@ mod tests {
         let spin = RawAttitude { q: Quaternion::identity(), rate, h: 0.0 };
         let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None, attitude: Some(spin) };
         Propagator::restore(segment, f, &i, dt, at).unwrap()
+    }
+
+    /// [`tumbling`] under (1, 2, 3) mN in `axes`, its budget 10 000 steps.
+    fn burning(f: &[Box<dyn ForceModel>], method: Method, dt: f64, axes: Axes) -> Propagator<'_> {
+        let (p, force) = (tumbling(f, method, dt), Vector3::new(1e-3, 2e-3, 3e-3));
+        let segment = Segment { thrust: Some(Thrust { force, isp: 300.0, axes }), ..p.rhs.segment };
+        let i = Integrator { method, max_steps: 10_000 };
+        Propagator::restore(segment, f, &i, dt, p.checkpoint()).unwrap()
+    }
+
+    #[test]
+    fn a_joint_carry_moves_the_orbit_as_an_inertial_burn_and_the_attitude_by_its_derivative() {
+        let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Jitter(vec![Box::new(OfT(|t| t - 1.5))]))];
+        let carry = |axes| {
+            let p = burning(&f, Method::Rk4 { step: 10.0 }, 10.0, axes);
+            let at = Checkpoint { t: 1.0, ..p.checkpoint() };
+            let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
+            Propagator::restore(p.rhs.segment, &f, &i, 10.0, at).unwrap().carry(1.0).unwrap().1
+        };
+        let (body, inertial) = (carry(Axes::Body), carry(Axes::Inertial));
+        // At q = 1 the body axes are the frame's, and the rotation by q = 1 is exact.
+        assert_eq!(body.y, inertial.y);
+        // Torque free from q = 1, w = (0.08, 0, 0.06) rad/s, I = diag(100, 150, 200): q' = (w / 2, 0) and
+        // w' = -I^-1 (w x I w) = (0, 0.48 / 150, 0), each times dTT/dET; ET is t.
+        let (d, a) = ((body.t - 1.0) * tt_rate(1.0), body.attitude.unwrap());
+        let q = nalgebra::Vector4::new(0.04 * d, 0.0, 0.03 * d, 1.0);
+        assert_relative_eq!(a.q.coords, q, max_relative = 1e-14);
+        assert_relative_eq!(a.rate, Vector3::new(0.08, 0.0032 * d, 0.06), max_relative = 1e-14);
+    }
+
+    #[test]
+    fn a_joint_attitude_inside_a_step_matches_a_run_that_ends_there() {
+        let f: Vec<Box<dyn ForceModel>> =
+            vec![Box::new(crate::force::PointMass { mu: 3.986004418e14 })];
+        let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
+        for dt in [600.0, -600.0] {
+            let mut p = burning(&f, method, dt, Axes::Body);
+            while !p.step().unwrap() {}
+            let t = f64::midpoint(p.start.t, p.at.t);
+            let got = p.attitude(t).unwrap().unwrap();
+            let mut q = burning(&f, method, t, Axes::Body);
+            while !q.step().unwrap() {}
+            let want = q.checkpoint().attitude.unwrap();
+            let angle = got.orientation.angle_to(&UnitQuaternion::from_quaternion(want.q));
+            // Both are DOP853 at 1e-12 from the last step's start: its dense output against a step cut to t,
+            // at most 1.4e-13 rad and 2.6e-15 rad/s measured (over the 2.1 s last step backwards); bounds about
+            // 14 and 19 times that, far under the 0.1 rad the body turns from either end of that step.
+            assert!(angle < 2e-12, "{dt}: {angle}");
+            assert!((got.rate - want.rate).norm() < 5e-14, "{dt}: {}", got.rate - want.rate);
+        }
     }
 
     #[test]
