@@ -74,8 +74,8 @@ impl World {
         if config.len() != state.spacecraft.len() {
             return Err(WorldError::LengthMismatch);
         }
-        let paired = config.iter().zip(&state.spacecraft);
-        if paired.into_iter().any(|(c, s)| c.mass_properties.is_some() != s.attitude.is_some()) {
+        let mut paired = config.iter().zip(&state.spacecraft);
+        if paired.any(|(c, s)| c.mass_properties.is_some() != s.attitude.is_some()) {
             return Err(WorldError::Attitude);
         }
         Ok(Self { config, state })
