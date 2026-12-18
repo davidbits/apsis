@@ -9,6 +9,7 @@ owns = [
   "crates/apsis-io/tests/*.rs",
   "crates/apsis-sim/src/run.rs",
   "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/tests/snapshot.rs",
 ]
 max_lines = 200
 goal = """
