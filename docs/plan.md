@@ -636,16 +636,19 @@ extended-precision reference on the pinned DE440 kernel.
   is 5e-13 kg, not exactly 0. Then: validator and reviewer, `cargo xtask merge T-0293`.
 - T-0294 (merged): `Branch::configure` refuses (`BranchError::Spacecraft`, before any write) a config that adds
   or removes `mass_properties`; it panicked before (found by the T-0291 validator).
-- T-0295 + T-0296 (merged, VALID): **the joint 13-state segment of a body-axes burn** (ADR 0049 T5 + T6), its
+- Open, to merge: T-0295 + T-0296 (VALID, review closed; the first merge failed on the race below): **the joint 13-state segment of a body-axes burn** (ADR 0049 T5 + T6), its
   own state type chosen in `restore`; other segments +0.0007 % instructions. The force is (q / |q|) *
   `Thrust::force` (the contract said q as integrated; the validator accepted the normalised form); thrust
   exerts no torque; refused without an attitude or with `phi`; the engine's `Body` arm on the 6-state path is
   `unreachable!` behind `restore`. Six bounds of `tests/body_burn.rs` are regression bounds at 10 to 20 times
   the measured error: if one trips with no code change, loosen it toward the ceiling derived in its comment.
   `apsis-sim` still refuses or fails a body burn: next contract.
-- Open tooling: twice a worker's stop-hook verify saw `twin_milestone` fail (unsupported snapshot version;
-  476 of 516 inputs replayed) while a merge ran; the merges' own gates passed. Suspected: two verifies sharing
-  one build directory or record file. Not confirmed; find the shared path before it hides a real failure.
+- Tooling, cause found: `twin_milestone` and `events` write under `CARGO_TARGET_TMPDIR`, which is per
+  worktree. A worker's stop-hook verify and the lead's merge verify in the same worktree then share
+  `twin-milestone.rec` (seen three times: unsupported version, 476 and 461 of 516 inputs; the third failed the
+  T-0296 merge). Until `xtask` refuses a second run in one worktree: merge only after the worker's last
+  notification, and check `pgrep -fa xtask` first. The lead's merge command must end with the merge's own exit
+  code, not a `grep`'s: a failed merge once read as exit 0 and was recorded as merged.
 - Lessons: a field added to a widely built struct costs 5 lines for each one-line literal (rustfmt reflows it)
   and about 20 for a pinned byte array (T-0279 269 against 200, T-0287 255 against 180). A test file is sized
   by cases, not names: T-0292 was 13 names, about 40 cases, 545 lines against 340 set. An ADR whose model is
