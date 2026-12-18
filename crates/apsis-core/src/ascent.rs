@@ -288,7 +288,8 @@ impl EventFunction for Impact {
 
 #[cfg(test)]
 mod tests {
-    use super::Aero;
+    use super::*;
+    use crate::frame::WGS84_RADIUS;
 
     #[test]
     fn the_second_alpha_cell_reads_its_own_columns() {
@@ -301,5 +302,64 @@ mod tests {
             lift: vec![],
         };
         approx::assert_relative_eq!(aero.coefficients(0.0, 1.5).0, 25.0, max_relative = 1e-12);
+    }
+
+    #[test]
+    fn pitch_interpolates_from_a_later_knot_and_holds_at_both_ends() {
+        // (s, rad) hand values: 15 s is halfway from (10, 0.5) to (20, 0.3); before the first and after the last, held.
+        let knots = [(0.0, 1.0), (10.0, 0.5), (20.0, 0.3)];
+        for (tau, want) in [(15.0, 0.4), (-1.0, 1.0), (25.0, 0.3)] {
+            assert!(pitch(&knots, tau).is_some_and(|p| (p - want).abs() <= 1e-12 * want), "{tau}");
+        }
+        assert_eq!(pitch(&[], 0.0), None);
+    }
+
+    /// An `Ascent` with no firing and its one `aero` over (0, 0) at 10 km, the air 150 m/s north, J2000.
+    fn at_10_km(mach: Vec<f64>, drag: Vec<f64>) -> (Ascent, Segment, Vector6<f64>) {
+        let var = |name| std::env::var(format!("APSIS_DATASET_{name}")).expect("run by the gate");
+        let [spk, gm, pck, bpc] = ["DE440S", "GM_DE440", "PCK00011", "EARTH_BPC"].map(var);
+        let kernels = Ephemeris::load(&[spk.as_ref(), bpc.as_ref()], gm.as_ref(), pck.as_ref());
+        let ephemeris = Arc::new(kernels.expect("loads"));
+        let (epoch, steering) = (Epoch::from_et_seconds(8.020_512e8), vec![Steering::GravityTurn]);
+        let (m, w) = ephemeris.rotation(FrameId::EARTH_ITRF93.orientation, epoch).expect("kernel");
+        let r = m.transpose() * Vector3::new(WGS84_RADIUS + 10e3, 0.0, 0.0);
+        let v = m.transpose() * Vector3::new(0.0, 0.0, 150.0) + w.cross(&r);
+        let s = Segment {
+            epoch,
+            frame: FrameId::EARTH_J2000,
+            mass: 1.0,
+            thrust: None,
+            drag: None,
+            radiation: None,
+            inertia: None,
+            flight: Some(Flight { firing: None, steering: 0, aero: 0 }),
+        };
+        let aero = vec![Aero { area: 1.0, mach, alpha: vec![0.0], drag, lift: vec![] }];
+        let vehicle = Vehicle { liftoff: epoch, azimuth: 0.0, steering, aero };
+        (Ascent::new(ephemeris, vehicle), s, Vector6::from_iterator(r.iter().chain(&v).copied()))
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011, earth_bpc"]
+    fn mach_is_the_air_speed_over_the_us76_sound_speed() {
+        // US76 (NOAA, 1976) Table I, 10 km: sound speed 299.53 m/s. C_D = M below Mach 1 against C_D = 1: the drag
+        // ratio is M = 150 / 299.53. 2e-5: the table's five figures.
+        let drag = |mach, drag| {
+            let (ascent, s, y) = at_10_km(mach, drag);
+            let mut a = Vector3::zeros();
+            ascent.accelerate(&s, 0.0, &y, &mut a);
+            a.norm()
+        };
+        let ratio = drag(vec![0.0, 1.0], vec![0.0, 1.0]) / drag(vec![0.0], vec![1.0]);
+        approx::assert_relative_eq!(ratio, 150.0 / 299.53, max_relative = 2e-5);
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011, earth_bpc"]
+    fn the_one_edge_is_the_height_less_86_km() {
+        // 10 km - 86 km; 1e-6 m: the geodetic height is good to 1e-7 m.
+        let (ascent, s, y) = at_10_km(vec![0.0], vec![1.0]);
+        assert_eq!(ascent.edges().len(), 1);
+        approx::assert_abs_diff_eq!(ascent.edges()[0].value(&s, 0.0, &y), -76e3, epsilon = 1e-6);
     }
 }
