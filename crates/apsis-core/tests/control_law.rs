@@ -236,7 +236,9 @@ fn refusal_rows() -> Vec<Row> {
 
 // More rows, each one change of the base, in the group step 1 of the amendment gives it.
 fn more_refusal_rows() -> Vec<Row> {
-    let [x, y, _] = axes();
+    let [x, y, z] = axes();
+    let still = vec![Wheel { speed: 0.0, ..wheel(x) }, wheel(y), wheel(z)];
+    let long_body = Target::Align(axis(x * 1.000000002, Frame(x)), axis(y, Frame(y)));
     let nan = Vector3::new(f64::NAN, 0.0, 0.0);
     let (v, a, g) =
         (|| Some(ControlError::Value), || Some(ControlError::Axis), || Some(ControlError::Gains));
@@ -255,7 +257,11 @@ fn more_refusal_rows() -> Vec<Row> {
         ("slew D -1 s", Control { target: slew(q, Duration::from_seconds(-1.0)), ..base() }, v()),
         ("Damper 0", Control { law: Law::Damper { gain: 0.0 }, ..base() }, v()),
         ("dump gain 0", with_dump(dump(0.8, 0.2, 0.0)), v()),
-        ("Omega_max 0", Control { wheels: vec![Wheel { speed: 0.0, ..wheel(x) }], ..base() }, v()),
+        ("Omega_max 0", Control { wheels: still, ..base() }, v()),
+        ("wn 0", Control { law: Law::Regulator { bandwidth: 0.0, damping: 0.5 }, ..base() }, v()),
+        ("body axis 1 + 2e-9", Control { target: long_body, ..base() }, a()),
+        ("NaN above", with_dump(dump(f64::NAN, 0.2, 1.0)), v()),
+        ("NaN Frame", Control { target: long(Frame(nan)), ..base() }, v()),
         (
             "sigma_w -1e-3",
             Control { sensors: Sensors { rate: -1e-3, ..base().sensors }, ..base() },
