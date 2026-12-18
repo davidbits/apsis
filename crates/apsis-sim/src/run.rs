@@ -10,12 +10,15 @@
 use crate::branch::{Branch, BranchError, Origin, Provenance};
 use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_core::attitude::Attitude;
 use apsis_core::force::{ForceModel, Segment};
 use apsis_core::maneuver::{ManeuverError, Thrust};
-use apsis_core::propagator::{Checkpoint, EventFunction, PropagationError, Propagator, roots};
+use apsis_core::propagator::{
+    Checkpoint, EventFunction, PropagationError, Propagator, RawAttitude, roots,
+};
 use apsis_core::state::CartesianState;
 use hifitime::{Duration, Epoch};
-use nalgebra::Matrix6;
+use nalgebra::{Matrix6, UnitQuaternion};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::{
@@ -198,11 +201,12 @@ fn segment_end(events: &[Event], end: Epoch, next_event: usize, burn_stop: Optio
     events.get(next_event).map_or(end, Event::epoch).min(burn_stop.unwrap_or(end))
 }
 
-/// The track at the start of the segment from `s` with transition matrix `phi`, before its first step.
+/// The track at the start of the segment from `s` with transition matrix `phi` and attitude `a`, before its first
+/// step; the attitude integrates from `a`'s unit quaternion with the inertia at `propellant` (ADR 0049).
 pub(crate) fn segment_at(
     events: &[Event],
     end: Epoch,
-    (s, phi): (&CartesianState, Option<Matrix6<f64>>),
+    (s, phi, a): (&CartesianState, Option<Matrix6<f64>>, Option<Attitude>),
     craft: &SpacecraftConfig,
     propellant: f64,
     burn: Option<(Thrust, Epoch)>,
@@ -217,11 +221,21 @@ pub(crate) fn segment_at(
             thrust: burn.map(|b| b.0),
             drag: craft.drag,
             radiation: craft.radiation,
-            inertia: None,
+            inertia: craft.mass_properties.map(|m| m.at(propellant)),
             flight: None,
         },
         segment_end: segment_end(events, end, next_event, burn_stop),
-        step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi, attitude: None },
+        step_start: Checkpoint {
+            t: 0.0,
+            y: s.to_vector(),
+            h: 0.0,
+            phi,
+            attitude: a.map(|a| RawAttitude {
+                q: a.orientation.into_inner(),
+                rate: a.rate,
+                h: 0.0,
+            }),
+        },
         propellant,
         next_event,
         burn_stop,
@@ -257,6 +271,7 @@ impl Track<'_> {
         while self.step_before(plan, epoch, craft)? {}
         s.orbit = self.in_segment(epoch)?;
         s.propellant_mass = self.propellant_at(epoch);
+        s.attitude = self.attitude(epoch)?;
         if let Some(phi) = self.transition(epoch)? {
             let p0 = plan.world.state().spacecraft[self.id.0 as usize].covariance;
             s.covariance = p0.map(|p0| p0.propagate(&phi));
@@ -287,7 +302,8 @@ impl Track<'_> {
             }
             let (mut s, mut phi) =
                 (self.in_segment(self.at.segment_end)?, self.transition(self.at.segment_end)?);
-            let left = self.propellant_at(self.at.segment_end);
+            let (left, a) =
+                (self.propellant_at(self.at.segment_end), self.attitude(self.at.segment_end)?);
             let seg = self.at.segment;
             let mut burn =
                 (self.at.burn_stop.filter(|&e| e > s.epoch)).zip(seg.thrust).map(|(e, t)| (t, e));
@@ -305,7 +321,7 @@ impl Track<'_> {
                 self.at.next_event += 1;
             }
             let next = self.at.next_event;
-            self.at = segment_at(&self.events, plan.end, (&s, phi), craft, left, burn, next);
+            self.at = segment_at(&self.events, plan.end, (&s, phi, a), craft, left, burn, next);
             self.propagator = restore((plan, self.id), self.forces, &self.at)?;
         }
     }
@@ -350,6 +366,19 @@ impl Track<'_> {
             position: y.fixed_rows::<3>(0).into(),
             velocity: y.fixed_rows::<3>(3).into(),
         })
+    }
+
+    /// The attitude at `epoch` in the current segment, which a step taken contains; before the segment's first
+    /// step, its start's, whose quaternion is the stored unit one.
+    fn attitude(&mut self, epoch: Epoch) -> Result<Option<Attitude>, RunError> {
+        let Some(a) = self.at.step_start.attitude else { return Ok(None) };
+        if self.span().is_none() {
+            return Ok(Some(Attitude {
+                orientation: UnitQuaternion::new_unchecked(a.q),
+                rate: a.rate,
+            }));
+        }
+        Ok(self.propagator.attitude((epoch - self.at.segment.epoch).to_seconds())?)
     }
 
     /// Phi at `epoch` in the current segment, as [`Track::in_segment`]; `None` without a covariance.
@@ -405,7 +434,7 @@ fn track<'a>(
         return Err(RunError::InvalidPlan);
     }
     // The plan start is Phi's origin (ADR 0036).
-    let start = (&orbit.orbit, orbit.covariance.map(|_| Matrix6::identity()));
+    let start = (&orbit.orbit, orbit.covariance.map(|_| Matrix6::identity()), orbit.attitude);
     let at = at.map_or_else(
         || segment_at(&events, plan.end, start, config, orbit.propellant_mass, None, 0),
         |t| {

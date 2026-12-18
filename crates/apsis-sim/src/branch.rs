@@ -152,7 +152,8 @@ impl<'a> Branch<'a> {
         let (orbit, propellant) = (&state.orbit, state.propellant_mass);
         let phi = transition_at(&self.plan, i, &self.forces[i], &self.at.spacecraft[i], self.t0)
             .map_err(|_| BranchError::Spacecraft)?;
-        let track = segment_at(&[], self.t0, (orbit, phi), &config, propellant, None, next_event);
+        let start = (orbit, phi, state.attitude);
+        let track = segment_at(&[], self.t0, start, &config, propellant, None, next_event);
         let mut configs = self.plan.world.config().to_vec();
         configs[i] = config;
         let world = World::new(configs.into(), self.plan.world.state().clone());
