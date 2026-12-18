@@ -562,9 +562,26 @@ extended-precision reference on the pinned DE440 kernel.
   of 0); the forward difference stepping past a variable's `max` (ADR 0052 amended: backward there); a variable
   on an event after the problem's epoch refused by accident (kept, documented, pinned). Then reviewer,
   validator, merge.
-- Open: T-0279 (`Segment::inertia`, `Segment::flight`, `inertia_at`, `mass_at` with a firing, the default
-  `ForceModel::torque`, snapshot `VERSION` 16; implementer). `Checkpoint::attitude` is left to ADR 0049 T4.
-  After it: the attitude, subsystem and launch tracks in the order below; ADR 0055 (milestone) last.
+- T-0279 (merged, VALID): `Segment::inertia` and `Segment::flight` (last two fields), `Segment::inertia_at`,
+  `mass_at` less a firing's `consumed(t)` (the paths without a firing keep their bits), the default no-op
+  `ForceModel::torque`; snapshot `VERSION` 16. 27 mutants, none missed. 269 lines against 200 set (95 of tests,
+  60 of literals in 24 files, 16 of the snapshot pin). **Performance item:** `Segment` is now 328 bytes (over
+  clippy's 256-byte pass-by-value limit: `tests/drag.rs` `presenting` takes `&Segment`); it is copied into every
+  `SpacecraftCheckpoint` and `Rhs`. Measure the point-mass benchmark before the launch track adds more.
+- Open, four tasks with disjoint owned files:
+  - T-0276 (targeting, stacked on T-0275): the three fixes above, with a new numerics-engineer.
+  - T-0280 (implementer): `Checkpoint::attitude: Option<RawAttitude>` and its literals, `restore` refusing a
+    checkpoint with an attitude until the split integration lands, snapshot `VERSION` 17. After it: the pair
+    ADR 0049 T2 (tests (2) to (6), `tests/attitude.rs`) and T4 (the split, `Propagator::attitude`, the gravity
+    gradient torque of `PointMass`; `propagator.rs`, `force.rs`), whose stub is `propagator.rs` plus one method.
+  - T-0281 (architect): ADR 0051 amendment, the ascent force as equations (pitch frame, lift direction, Mach,
+    `Impact`) and the tests of its task 4. The ADR's prototype is no longer on this machine; the launch track
+    waits for this.
+  - T-0282 (implementer): `apsis_core::control`, the thirteen data types of ADR 0053, no logic. Lead decision:
+    `Drive` lives in `control.rs`, not `propagator.rs`. After it: the pair ADR 0053 T1 (tests) and `Controller`
+    (`new`, `command`, `drive`; its T2's `new` and T3 as one model task).
+  Not open yet, by the order of the shared files: ADR 0050 T3 (`world.rs`, `run.rs`), ADR 0054 T1 + T2 (`pieces`
+  in `propagator.rs`, after the attitude split).
 - Lessons: (1) a resumed task whose first worker is gone gets a fresh worker in a fresh worktree: remove the old
   worktree first (the branch stays), amend the contract on `main`, rebase the branch so the worker sees it, and
   tell the worker to `git switch` the branch. (2) A reviewer that answers after two tool calls has not read the
