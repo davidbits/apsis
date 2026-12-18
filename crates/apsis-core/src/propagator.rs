@@ -100,7 +100,8 @@ pub struct RawAttitude {
 pub enum PropagationError {
     /// A step or tolerance not finite and positive, `max_steps == 0`, a non-finite `dt`, a mass not finite and
     /// positive, a thrust whose mass flow is not finite and positive or that drains the mass within `dt`, or
-    /// an attitude without an inertia or an inertia without an attitude.
+    /// an attitude without an inertia or an inertia without an attitude, or a thrust in body axes (until the
+    /// joint segment lands).
     #[error("invalid integrator configuration")]
     InvalidConfig,
     /// More than `max_steps` accepted steps would be needed.
@@ -183,6 +184,7 @@ impl ForceModel for Engine {
                     rtn_columns(&y.fixed_rows::<3>(0).into(), &y.fixed_rows::<3>(3).into())
                         .map_or(Vector3::repeat(f64::NAN), |m| m * th.force)
                 }
+                Axes::Body => unreachable!("Propagator::restore refuses body axes"),
             };
             *a += force / s.mass_at(t);
         }
@@ -483,7 +485,11 @@ impl<'a> Propagator<'a> {
             && segment.mass > 0.0
             && segment.thrust.is_none_or(|th| {
                 let (flow, end) = (th.mass_flow(), segment.mass_at(dt));
-                flow.is_finite() && flow > 0.0 && end.is_finite() && end > 0.0
+                th.axes != Axes::Body
+                    && flow.is_finite()
+                    && flow > 0.0
+                    && end.is_finite()
+                    && end > 0.0
             });
         if !valid || integrator.max_steps == 0 || at.attitude.is_some() != segment.inertia.is_some()
         {
@@ -1028,6 +1034,28 @@ mod tests {
             let restored = Propagator::restore(segment, &[], &i, 10.0, at);
             assert_eq!(restored.map(drop), Err(E::InvalidConfig), "restore, mass = {mass}");
         }
+    }
+
+    #[test]
+    fn body_thrust_is_invalid_config() {
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 10 };
+        let (s, thrust) =
+            (leo(), Some(Thrust { force: Vector3::x(), isp: 300.0, axes: Axes::Body }));
+        let segment = Segment {
+            epoch: s.epoch,
+            frame: s.frame,
+            mass: 100.0,
+            thrust,
+            drag: None,
+            radiation: None,
+            inertia: None,
+            flight: None,
+        };
+        let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None, attitude: None };
+        let new = Propagator::new(&s, 100.0, thrust, &[], &i, 10.0);
+        assert_eq!(new.map(drop), Err(E::InvalidConfig), "new");
+        let restored = Propagator::restore(segment, &[], &i, 10.0, at);
+        assert_eq!(restored.map(drop), Err(E::InvalidConfig), "restore");
     }
 
     #[test]

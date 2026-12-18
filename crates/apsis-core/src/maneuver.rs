@@ -2,7 +2,7 @@
 
 use crate::state::CartesianState;
 use hifitime::{Duration, Epoch, Unit};
-use nalgebra::{Matrix3, Matrix6, Vector3, Vector6};
+use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 
 /// The axes a delta-v is expressed in.
@@ -12,6 +12,8 @@ pub enum Axes {
     Inertial,
     /// Radial (along r), transverse (N x R, along-track on a circular orbit), normal (along r x v).
     Rtn,
+    /// The spacecraft's body axes; needs an attitude, so [`ImpulsiveManeuver::apply`] refuses it.
+    Body,
 }
 
 /// A constant thrust over a whole segment.
@@ -82,6 +84,9 @@ pub enum ManeuverError {
     /// r x v is zero, so the RTN axes are undefined.
     #[error("the RTN axes are undefined on a rectilinear orbit")]
     DegenerateOrbit,
+    /// The delta-v is in body axes, and an apply has no attitude.
+    #[error("body axes need an attitude")]
+    NoAttitude,
 }
 
 /// The rotation whose columns are the R, T and N unit vectors of `state`, in the state's frame.
@@ -111,15 +116,28 @@ impl ImpulsiveManeuver {
         let delta_v = match self.axes {
             Axes::Inertial => self.delta_v,
             Axes::Rtn => rtn_to_inertial(state)? * self.delta_v,
+            Axes::Body => return Err(ManeuverError::NoAttitude),
         };
         Ok(CartesianState { velocity: state.velocity + delta_v, ..*state })
     }
 
-    /// d(state after) / d(state before), [r; v] order (ADR 0036): the identity for inertial axes.
+    /// This maneuver in inertial axes: a body one rotated by the attitude `q`, body to frame, `q * delta_v`;
+    /// any other unchanged.
+    #[must_use]
+    pub fn to_inertial(&self, q: &UnitQuaternion<f64>) -> Self {
+        match self.axes {
+            Axes::Body => Self { delta_v: q * self.delta_v, axes: Axes::Inertial, ..*self },
+            Axes::Inertial | Axes::Rtn => *self,
+        }
+    }
+
+    /// d(state after) / d(state before), [r; v] order (ADR 0036): the identity for inertial and body axes.
     pub fn jacobian(&self, state: &CartesianState) -> Result<Matrix6<f64>, ManeuverError> {
-        self.apply(state)?;
+        if self.axes != Axes::Body {
+            self.apply(state)?;
+        }
         let mut m = Matrix6::identity();
-        if self.axes == Axes::Inertial {
+        if self.axes != Axes::Rtn {
             return Ok(m);
         }
         let y = state.to_vector();
@@ -140,6 +158,51 @@ impl ImpulsiveManeuver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use approx::assert_abs_diff_eq;
+    use nalgebra::Quaternion;
+
+    fn maneuver(axes: Axes) -> ImpulsiveManeuver {
+        ImpulsiveManeuver { epoch: Epoch::from_et_seconds(0.0), delta_v: Vector3::x(), axes }
+    }
+
+    fn state() -> CartesianState {
+        CartesianState {
+            epoch: Epoch::from_et_seconds(0.0),
+            frame: crate::frame::FrameId::EARTH_J2000,
+            position: Vector3::new(7.0e6, 0.0, 0.0),
+            velocity: Vector3::new(0.0, 7.5e3, 0.0),
+        }
+    }
+
+    // ADR 0049: q = (x, y, z, w) = (0, 0, sin 45, cos 45), +90 deg about z, takes body (1, 0, 0) to (0, 1, 0).
+    fn quarter_turn() -> UnitQuaternion<f64> {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        UnitQuaternion::new_unchecked(Quaternion::new(h, 0.0, 0.0, h))
+    }
+
+    #[test]
+    fn body_delta_v_rotates_body_to_frame() {
+        let m = maneuver(Axes::Body).to_inertial(&quarter_turn());
+        assert_eq!(m.axes, Axes::Inertial);
+        assert_abs_diff_eq!(m.delta_v, Vector3::y(), epsilon = 1e-15);
+    }
+
+    #[test]
+    fn inertial_and_rtn_are_unchanged_by_to_inertial() {
+        for axes in [Axes::Inertial, Axes::Rtn] {
+            assert_eq!(maneuver(axes).to_inertial(&quarter_turn()), maneuver(axes));
+        }
+    }
+
+    #[test]
+    fn apply_refuses_body_axes() {
+        assert_eq!(maneuver(Axes::Body).apply(&state()), Err(ManeuverError::NoAttitude));
+    }
+
+    #[test]
+    fn body_jacobian_is_the_identity() {
+        assert_eq!(maneuver(Axes::Body).jacobian(&state()), Ok(Matrix6::identity()));
+    }
     #[test]
     fn stop_at_exact_depletion_is_start_plus_duration() {
         // Some of these durations times 1e9 fall just under an integer, so truncating them would stop early.
