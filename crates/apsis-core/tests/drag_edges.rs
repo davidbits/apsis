@@ -77,7 +77,7 @@ fn propagator<'a>(
     forces: &'a [Box<dyn ForceModel>],
     tolerance: f64,
 ) -> Propagator<'a> {
-    let at = Checkpoint { t: 0.0, y: state.to_vector(), h: 0.0, phi: None };
+    let at = Checkpoint { t: 0.0, y: state.to_vector(), h: 0.0, phi: None, attitude: None };
     Propagator::restore(segment(state.epoch), forces, &integrator(tolerance), SPAN, at)
         .expect("valid")
 }

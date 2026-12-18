@@ -66,7 +66,8 @@ fn drag_arc() -> Arc {
 
 impl Arc {
     fn start(&self, y: Vector6<f64>, matrix: bool) -> Propagator<'_> {
-        let at = Checkpoint { t: 0.0, y, h: 0.0, phi: matrix.then(Matrix6::identity) };
+        let at =
+            Checkpoint { t: 0.0, y, h: 0.0, phi: matrix.then(Matrix6::identity), attitude: None };
         Propagator::restore(self.s, &self.forces, &self.i, DAY, at).expect("valid")
     }
 

@@ -266,7 +266,7 @@ fn accepted_steps(s: &Scenario) -> Result<usize, PropagationError> {
         inertia: None,
         flight: None,
     };
-    let at = Checkpoint { t: 0.0, y: orbit.to_vector(), h: 0.0, phi: None };
+    let at = Checkpoint { t: 0.0, y: orbit.to_vector(), h: 0.0, phi: None, attitude: None };
     let mut p = Propagator::restore(segment, &s.forces[0], &c.integrator, dt, at)?;
     let mut accepted = 1;
     while !p.step()? {

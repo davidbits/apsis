@@ -44,7 +44,7 @@ fn earth(air: Option<Arc<dyn Atmosphere>>) -> Forces {
 }
 
 fn at(y: Vector6<f64>, matrix: bool) -> Checkpoint {
-    Checkpoint { t: 0.0, y, h: 0.0, phi: matrix.then(Matrix6::identity) }
+    Checkpoint { t: 0.0, y, h: 0.0, phi: matrix.then(Matrix6::identity), attitude: None }
 }
 
 /// The orbit of `benches/propagation.rs`: 6878 km, 51.6 deg, 1.005 times the circular speed.

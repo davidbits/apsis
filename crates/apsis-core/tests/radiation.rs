@@ -368,7 +368,7 @@ fn arc(csv: &str, bodies: &[i32], rtol: f64) -> (f64, f64, f64) {
     let (start, last) = (state(&reference[0]), reference.last().expect("rows"));
     let end = last[0] - reference[0][0];
     let segment = Segment { epoch: start.epoch, ..segment(0.0, start.frame, MASS) };
-    let at = Checkpoint { t: 0.0, y: start.to_vector(), h: 0.0, phi: None };
+    let at = Checkpoint { t: 0.0, y: start.to_vector(), h: 0.0, phi: None, attitude: None };
     let mut p = Propagator::restore(segment, &forces, &integrator, end, at).expect("valid");
     let (mut next, mut worst) = (0, (0.0_f64, 0.0_f64));
     while next < reference.len() {

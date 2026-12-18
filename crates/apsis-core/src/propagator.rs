@@ -22,7 +22,7 @@ use differential_equations::methods::{ExplicitRungeKutta as Erk, Ordinary};
 use differential_equations::ode::{ODE, OrdinaryNumericalMethod as Ode};
 use differential_equations::traits::State;
 use hifitime::Unit;
-use nalgebra::{Matrix3x6, Matrix6, Vector3, Vector6};
+use nalgebra::{Matrix3x6, Matrix6, Quaternion, Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 
@@ -70,13 +70,27 @@ pub struct Checkpoint {
     pub h: f64,
     /// dy(t)/dy(segment origin), integrated beside the state iff `Some` (ADR 0036).
     pub phi: Option<Matrix6<f64>>,
+    /// The attitude integrated beside the state iff `Some` (ADR 0049).
+    pub attitude: Option<RawAttitude>,
+}
+
+/// Attitude state at a [`Checkpoint`]'s `t`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RawAttitude {
+    /// Body to frame, not normalised: readers use q / |q|.
+    pub q: Quaternion<f64>,
+    /// Angular velocity of the body in body axes, rad/s.
+    pub rate: Vector3<f64>,
+    /// The attitude stepper's next step, s.
+    pub h: f64,
 }
 
 /// Why a propagation failed.
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum PropagationError {
     /// A step or tolerance not finite and positive, `max_steps == 0`, a non-finite `dt`, a mass not finite and
-    /// positive, or a thrust whose mass flow is not finite and positive or that drains the mass within `dt`.
+    /// positive, a thrust whose mass flow is not finite and positive or that drains the mass within `dt`, or
+    /// a checkpoint with an attitude (not yet restorable).
     #[error("invalid integrator configuration")]
     InvalidConfig,
     /// More than `max_steps` accepted steps would be needed.
@@ -327,7 +341,7 @@ where
             return Err(E::OutsideStep);
         }
         let x = Interpolation::interpolate(self, t.clamp(lo, hi)).map_err(|_| E::OutsideStep)?;
-        Ok(Checkpoint { t, y: x.y(), h: f64::NAN, phi: x.phi() })
+        Ok(Checkpoint { t, y: x.y(), h: f64::NAN, phi: x.phi(), attitude: None })
     }
 }
 
@@ -398,12 +412,13 @@ impl<'a> Propagator<'a> {
             inertia: None,
             flight: None,
         };
-        let at = Checkpoint { t: 0.0, y: state.to_vector(), h: 0.0, phi: None };
+        let at = Checkpoint { t: 0.0, y: state.to_vector(), h: 0.0, phi: None, attitude: None };
         Self::restore(segment, forces, integrator, dt, at)
     }
 
     /// Resumes, from a [`Propagator::checkpoint`], the segment from `segment` to `dt` seconds after it,
     /// integrating Phi iff `at.phi` is `Some`. The step budget counts afresh.
+    /// An `at.attitude` of `Some` is `InvalidConfig` until the attitude is integrated.
     pub fn restore(
         segment: Segment,
         forces: &'a [Box<dyn ForceModel>],
@@ -423,7 +438,7 @@ impl<'a> Propagator<'a> {
                 let (flow, end) = (th.mass_flow(), segment.mass_at(dt));
                 flow.is_finite() && flow > 0.0 && end.is_finite() && end > 0.0
             });
-        if !valid || integrator.max_steps == 0 {
+        if !valid || integrator.max_steps == 0 || at.attitude.is_some() {
             return Err(E::InvalidConfig);
         }
         let earth = segment.frame.centre == FrameId::EARTH_J2000.centre;
@@ -588,7 +603,7 @@ impl<'a> Propagator<'a> {
             self.rhs.diff(at.t, &x, &mut dxdt);
             phi + dxdt.phi * (t - at.t)
         });
-        Some((near, Checkpoint { t, y: taylor(t), h: at.h, phi }))
+        Some((near, Checkpoint { t, y: taylor(t), h: at.h, phi, attitude: None }))
     }
 
     /// (t, y) at the last accepted step's start; `OutsideStep` before the first.
@@ -758,7 +773,7 @@ mod tests {
         for sign in [1.0, -1.0] {
             let (t0, dt) = (sign * 1.356820360829086, sign * 7.078345356144619);
             assert_ne!(t0 + (dt - t0), dt);
-            let at = Checkpoint { t: t0, y: s.to_vector(), h: 0.0, phi: None };
+            let at = Checkpoint { t: t0, y: s.to_vector(), h: 0.0, phi: None, attitude: None };
             let segment = Segment {
                 epoch: s.epoch,
                 frame: s.frame,
@@ -805,8 +820,13 @@ mod tests {
         ];
         for ((edge, far, end), sign) in edges.into_iter().flat_map(|e| [(e, 1.0), (e, -1.0)]) {
             let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Jitter(vec![Box::new(OfT(edge))]))];
-            let at =
-                Checkpoint { t: sign * 1.356820360829086, y: s.to_vector(), h: 0.0, phi: None };
+            let at = Checkpoint {
+                t: sign * 1.356820360829086,
+                y: s.to_vector(),
+                h: 0.0,
+                phi: None,
+                attitude: None,
+            };
             let mut p = Propagator::restore(segment, &f, &i, sign * 20.0, at).unwrap();
             assert!(!p.step().unwrap());
             let c = p.checkpoint();
@@ -877,7 +897,7 @@ mod tests {
                 inertia: None,
                 flight: None,
             };
-            let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None };
+            let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None, attitude: None };
             let new = Propagator::new(&s, mass, thrust, &[], &i, 10.0);
             assert_eq!(new.map(drop), Err(E::InvalidConfig), "new, mass = {mass}");
             let restored = Propagator::restore(segment, &[], &i, 10.0, at);
@@ -925,7 +945,13 @@ mod tests {
             Box::new(Jitter(vec![Box::new(OfT(|t| t - 1.5))])),
         ];
         let segment = Propagator::new(&s, 1.0, None, &f, &i, 1.0).unwrap().rhs.segment;
-        let at = Checkpoint { t: 1.0, y: s.to_vector(), h: 0.0, phi: Some(Matrix6::identity()) };
+        let at = Checkpoint {
+            t: 1.0,
+            y: s.to_vector(),
+            h: 0.0,
+            phi: Some(Matrix6::identity()),
+            attitude: None,
+        };
         let mut p = Propagator::restore(segment, &f, &i, 0.5, at).unwrap();
         assert!(p.step().unwrap());
         let (_, c) = Propagator::restore(segment, &f, &i, 10.0, at).unwrap().carry(1.0).unwrap();
@@ -935,6 +961,22 @@ mod tests {
         let g = Vector3::new(2.0, -1.0, -1.0) * (mu / 7e6_f64.powi(3) * d);
         want.fixed_view_mut::<3, 3>(3, 0).set_diagonal(&g);
         assert_relative_eq!(c.phi.unwrap(), want, max_relative = 1e-12);
+    }
+
+    #[test]
+    fn restore_refuses_an_attitude_until_it_is_integrated() {
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 10 };
+        let (f, s): (Vec<Box<dyn ForceModel>>, _) =
+            (vec![Box::new(crate::force::PointMass { mu: 3.986004418e14 })], leo());
+        let segment = Propagator::new(&s, 1.0, None, &f, &i, 1.0).unwrap().rhs.segment;
+        let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None, attitude: None };
+        let spin = RawAttitude { q: Quaternion::identity(), rate: Vector3::z(), h: 1.0 };
+        let with = Checkpoint { attitude: Some(spin), ..at };
+        assert_eq!(
+            Propagator::restore(segment, &f, &i, 1.0, with).map(drop),
+            Err(E::InvalidConfig)
+        );
+        assert!(Propagator::restore(segment, &f, &i, 1.0, at).is_ok());
     }
 
     #[test]

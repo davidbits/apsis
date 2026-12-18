@@ -221,7 +221,7 @@ pub(crate) fn segment_at(
             flight: None,
         },
         segment_end: segment_end(events, end, next_event, burn_stop),
-        step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi },
+        step_start: Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi, attitude: None },
         propellant,
         next_event,
         burn_stop,
