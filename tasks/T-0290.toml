@@ -1,7 +1,7 @@
 title = "Reference tests for attitude in the run"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/attitude.rs"]
-max_lines = 270
+max_lines = 300
 goal = """
 Write the reference tests of attitude in `apsis_sim::run` before the run reads it (ADR 0049, the rest of its
 task T7: read all of `docs/adr/0049-rigid-body-attitude.md`). No public item changes: the stub
@@ -42,6 +42,15 @@ One behaviour per test:
 Use a tumbling body (rates of a degree a second on all three axes, distinct principal moments) so that a
 dropped term shows. Bounds are bit equality unless a test says why not.
 Do not switch a check off to meet the limit; report if 270 lines do not suffice and why.
+
+After the first report (lead, 2026-12-18), limit 300:
+a. Lead decision: the sample at the plan's start carries the stored initial attitude bit for bit (no step has
+   been taken). Add it to test 1.
+b. Lead decision: a sample on the epoch of one of the spacecraft's own events is taken after the event (the
+   run's order: scheduled events, then the sample), so its attitude is the preceding arc's
+   `Propagator::attitude(dt)`, which is also what the next segment starts from. One more test, 12: an impulsive
+   maneuver exactly on a sample epoch.
+c. Put back the snapshot round-trip assertion you dropped to fit.
 """
 accept = [
   "the eleven tests exist, one behaviour each, comparing bits with hand-chained propagator arcs",
