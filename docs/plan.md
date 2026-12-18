@@ -637,6 +637,10 @@ extended-precision reference on the pinned DE440 kernel.
      onto it and verified, and its worker was to hand-perturb the four checks those rows guard. Check with
      `git -C <worktree> status` and `log` that the rebase finished and the tree is clean; if the worker's last
      report is lost, run `cargo xtask verify` there yourself.
+     Done after the pause was recorded: the worker's last report says the rebase is finished (head 2c2cef6),
+     all rows pass (1039 tests), verify passes, each of the four checks removed by hand fails its named row,
+     and nothing is left running. One verify failed once at `deny` on a 503 from the advisory database; the
+     rerun passed. So start at step 2.
   2. Validator, third pass (a fresh one if the old agent is gone; prompt `Task T-0293. Worktree <path>.`): it
      judged the control law correct twice and was INVALID only on missing `refusals` rows; 12 missed mutants are
      all equivalent (listed in the worker's reports and `target/xtask/mutants.log`).
