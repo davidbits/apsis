@@ -721,9 +721,15 @@ fn spacecraft(
         .map(|rows| covariance(rows, &format!("{key}.covariance")))
         .transpose()?;
     let orbit = initial(s.initial_state, mu, start, frame, &key)?;
-    let config =
-        SpacecraftConfig { name: s.name, dry_mass: s.dry_mass_kg, drag, radiation, integrator };
-    Ok((config, SpacecraftState { orbit, propellant_mass, covariance }, events))
+    let config = SpacecraftConfig {
+        name: s.name,
+        dry_mass: s.dry_mass_kg,
+        drag,
+        radiation,
+        integrator,
+        mass_properties: None,
+    };
+    Ok((config, SpacecraftState { orbit, propellant_mass, covariance, attitude: None }, events))
 }
 
 /// Each spacecraft's `process_noise_m2_s3`, 0 when absent.

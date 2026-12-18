@@ -152,9 +152,15 @@ fn leo_fixture_fields_equal_the_adr_values() {
         drag: None,
         radiation: None,
         integrator: dop853(),
+        mass_properties: None,
     };
     assert_eq!(s.plan.world.config().to_vec(), [config]);
-    let state = SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0, covariance: None };
+    let state = SpacecraftState {
+        orbit: leo_orbit(),
+        propellant_mass: 0.0,
+        covariance: None,
+        attitude: None,
+    };
     assert_eq!(s.plan.world.state().spacecraft, [state]);
     assert_eq!(s.plan.schedule.events(), [leo_maneuver(0)]);
     let start = epoch("2025-06-01T12:00:00Z");
@@ -175,9 +181,14 @@ fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
         drag: None,
         radiation: None,
         integrator: dop853(),
+        mass_properties: None,
     }]);
-    let state =
-        vec![SpacecraftState { orbit: leo_orbit(), propellant_mass: 0.0, covariance: None }];
+    let state = vec![SpacecraftState {
+        orbit: leo_orbit(),
+        propellant_mass: 0.0,
+        covariance: None,
+        attitude: None,
+    }];
     let by_hand = Plan {
         world: World::new(config, WorldState { spacecraft: state }).unwrap(),
         schedule: Schedule::new(vec![leo_maneuver(0)]),
@@ -268,6 +279,7 @@ fn geo_pair_toml_and_json_load_to_equal_plans_with_the_ephemeris_gm() {
         drag: None,
         radiation: None,
         integrator: dop853(),
+        mass_properties: None,
     };
     let names = [config("geo-a", 1500.0), config("geo-b", 2000.0)];
     assert_eq!(toml.plan.world.config().to_vec(), names);
@@ -847,10 +859,10 @@ fn a_process_noise_that_is_negative_or_not_finite_is_refused() {
     }
 }
 
-// SHA-256 of `snapshot::digest(plan, physics)` of leo-24h.toml, taken before `process_noise` existed.
+// SHA-256 of `snapshot::digest(plan, physics)` of leo-24h.toml, as of snapshot version 18.
 const LEO_DIGEST: [u8; 32] = [
-    225, 231, 21, 155, 192, 17, 134, 65, 0, 14, 198, 55, 97, 160, 201, 196, 47, 207, 97, 103, 152,
-    112, 69, 56, 107, 13, 155, 140, 137, 70, 223, 135,
+    39, 63, 72, 77, 217, 181, 216, 147, 114, 141, 186, 5, 121, 85, 36, 220, 60, 187, 82, 214, 25,
+    20, 241, 191, 93, 175, 66, 155, 4, 195, 53, 141,
 ];
 
 #[test]

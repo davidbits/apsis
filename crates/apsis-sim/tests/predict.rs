@@ -35,7 +35,14 @@ fn orbit(r: f64, k: f64, deg: f64) -> CartesianState {
 fn config() -> SpacecraftConfig {
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
     let integrator = Integrator { method, max_steps: 1_000_000 };
-    SpacecraftConfig { name: "s".into(), dry_mass: 1.0, drag: None, radiation: None, integrator }
+    SpacecraftConfig {
+        name: "s".into(),
+        dry_mass: 1.0,
+        drag: None,
+        radiation: None,
+        integrator,
+        mass_properties: None,
+    }
 }
 
 fn maneuver(id: u32, epoch: Epoch) -> Event {
@@ -45,8 +52,12 @@ fn maneuver(id: u32, epoch: Epoch) -> Event {
 
 fn plan() -> Plan {
     let orbits = [orbit(6.878e6, 1.005, 51.6), orbit(26.56e6, 1.0, 55.0), orbit(7e6, 1.3, 63.4)];
-    let spacecraft =
-        orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 1.0, covariance: None });
+    let spacecraft = orbits.map(|orbit| SpacecraftState {
+        orbit,
+        propellant_mass: 1.0,
+        covariance: None,
+        attitude: None,
+    });
     let configs = vec![config(), config(), config()];
     let world =
         World::new(configs.into(), WorldState { spacecraft: spacecraft.into() }).expect("lengths");

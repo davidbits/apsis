@@ -1,6 +1,7 @@
 //! The simulated world: immutable configuration and mutable state per spacecraft (ADR 0013).
 
 use apsis_core::atmosphere::DragArea;
+use apsis_core::attitude::{Attitude, MassProperties};
 use apsis_core::estimate::Covariance;
 use apsis_core::propagator::Integrator;
 use apsis_core::radiation::RadiationArea;
@@ -25,6 +26,8 @@ pub struct SpacecraftConfig {
     pub radiation: Option<RadiationArea>,
     /// Integration method and limits for this spacecraft's track.
     pub integrator: Integrator,
+    /// Dry inertia and its growth with propellant; `None`: no attitude is integrated (ADR 0049).
+    pub mass_properties: Option<MassProperties>,
 }
 
 /// Changing state of a spacecraft.
@@ -36,6 +39,8 @@ pub struct SpacecraftState {
     pub propellant_mass: f64,
     /// Covariance of the state in the orbit's frame at its epoch; `None` when the spacecraft carries none.
     pub covariance: Option<Covariance>,
+    /// Body to frame and the body's rate in body axes, rad/s, at the state's epoch; `None` without mass properties.
+    pub attitude: Option<Attitude>,
 }
 
 /// The whole mutable world: the snapshot.
@@ -51,6 +56,9 @@ pub enum WorldError {
     /// Configuration and state counts differ.
     #[error("configuration and state lengths differ")]
     LengthMismatch,
+    /// A spacecraft has mass properties without an attitude, or an attitude without mass properties.
+    #[error("a spacecraft has mass properties without an attitude, or the reverse")]
+    Attitude,
 }
 
 /// Shared configuration and own state; `clone` is the fork.
@@ -63,8 +71,14 @@ pub struct World {
 impl World {
     /// Pairs `config` with `state`, one entry each per spacecraft.
     pub fn new(config: Arc<[SpacecraftConfig]>, state: WorldState) -> Result<Self, WorldError> {
-        let ok = config.len() == state.spacecraft.len();
-        ok.then_some(Self { config, state }).ok_or(WorldError::LengthMismatch)
+        if config.len() != state.spacecraft.len() {
+            return Err(WorldError::LengthMismatch);
+        }
+        let paired = config.iter().zip(&state.spacecraft);
+        if paired.into_iter().any(|(c, s)| c.mass_properties.is_some() != s.attitude.is_some()) {
+            return Err(WorldError::Attitude);
+        }
+        Ok(Self { config, state })
     }
 
     /// The configuration, shared by every clone.
@@ -88,18 +102,24 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nalgebra::{Matrix3, UnitQuaternion, Vector3};
     use {apsis_core::frame::FrameId, apsis_core::propagator::Method, hifitime::Epoch};
 
     fn world(n: usize) -> World {
         let (epoch, frame, v) = (Epoch::from_et_seconds(0.0), FrameId::EARTH_J2000, [0.0; 3]);
         let orbit = CartesianState { epoch, frame, position: v.into(), velocity: v.into() };
-        let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0, covariance: None }; n];
+        let spacecraft =
+            vec![
+                SpacecraftState { orbit, propellant_mass: 1.0, covariance: None, attitude: None };
+                n
+            ];
         let config = (0..n).map(|_| SpacecraftConfig {
             name: "s".into(),
             dry_mass: 1.0,
             drag: None,
             radiation: None,
             integrator: Integrator { method: Method::Rk4 { step: 1.0 }, max_steps: 1 },
+            mass_properties: None,
         });
         World::new(config.collect(), WorldState { spacecraft }).unwrap()
     }
@@ -110,6 +130,29 @@ mod tests {
         let err = World::new(w.config().clone(), empty.clone()).err();
         assert_eq!(err, Some(WorldError::LengthMismatch));
         assert!(World::new(Arc::from([]), empty).is_ok());
+    }
+
+    #[test]
+    fn new_requires_mass_properties_and_attitude_together() {
+        let (w, i) = (world(1), Matrix3::identity());
+        let props = Some(MassProperties::new(i, i).unwrap());
+        let attitude =
+            Some(Attitude { orientation: UnitQuaternion::identity(), rate: Vector3::zeros() });
+        let pair = |mass_properties, attitude| {
+            let config = [SpacecraftConfig { mass_properties, ..w.config()[0].clone() }];
+            let state = WorldState {
+                spacecraft: vec![SpacecraftState { attitude, ..w.state().spacecraft[0] }],
+            };
+            World::new(Arc::new(config), state).err()
+        };
+        assert_eq!(pair(props, None), Some(WorldError::Attitude));
+        assert_eq!(pair(None, attitude), Some(WorldError::Attitude));
+        assert_eq!(pair(props, attitude), None);
+        assert_eq!(pair(None, None), None);
+        let two = WorldState {
+            spacecraft: vec![SpacecraftState { attitude, ..w.state().spacecraft[0] }; 2],
+        };
+        assert_eq!(World::new(w.config().clone(), two).err(), Some(WorldError::LengthMismatch));
     }
 
     #[test]

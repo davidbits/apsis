@@ -62,12 +62,13 @@ fn plan(orbits: &[State], end: Duration) -> Plan {
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
     let integrator = Integrator { method, max_steps: 1_000_000 };
     #[rustfmt::skip]
-    let one = SpacecraftConfig { name: "s".into(), dry_mass: 800.0, drag: None, radiation: None, integrator };
+    let one = SpacecraftConfig { name: "s".into(), dry_mass: 800.0, drag: None, radiation: None, integrator, mass_properties: None  };
     let config: Arc<[_]> = orbits.iter().map(|_| one.clone()).collect();
     let spacecraft = (orbits.iter()).map(|&orbit| SpacecraftState {
         orbit,
         propellant_mass: 0.0,
         covariance: None,
+        attitude: None,
     });
     Plan {
         #[rustfmt::skip]

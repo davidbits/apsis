@@ -68,11 +68,13 @@ fn plan(orbits: &[State], dry: f64, prop: f64, end: f64, events: Vec<Event>) -> 
         drag: None,
         radiation: None,
         integrator: integrator(),
+        mass_properties: None,
     });
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState {
         orbit,
         propellant_mass: prop,
         covariance: None,
+        attitude: None,
     });
     let state = WorldState { spacecraft: spacecraft.collect() };
     Plan {

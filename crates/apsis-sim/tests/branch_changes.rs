@@ -39,7 +39,14 @@ fn orbit(r: f64, k: f64, deg: f64) -> State {
 fn config(drag: Option<DragArea>) -> SpacecraftConfig {
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
     let integrator = Integrator { method, max_steps: 1_000_000 };
-    SpacecraftConfig { name: "s".into(), dry_mass: 1.0, drag, radiation: None, integrator }
+    SpacecraftConfig {
+        name: "s".into(),
+        dry_mass: 1.0,
+        drag,
+        radiation: None,
+        integrator,
+        mass_properties: None,
+    }
 }
 
 fn maneuver(id: u32, epoch: Epoch) -> Event {
@@ -64,8 +71,12 @@ fn events() -> [Event; 3] {
 fn plan(add: &[Event], remove: &[Event]) -> Plan {
     let kept = events().into_iter().filter(|e| !remove.contains(e));
     let orbits = [orbit(6.878e6, 1.005, 51.6), orbit(26.56e6, 1.0, 55.0), orbit(7e6, 1.3, 63.4)];
-    let spacecraft =
-        orbits.map(|orbit| SpacecraftState { orbit, propellant_mass: 1.0, covariance: None });
+    let spacecraft = orbits.map(|orbit| SpacecraftState {
+        orbit,
+        propellant_mass: 1.0,
+        covariance: None,
+        attitude: None,
+    });
     let drag = Some(DragArea { coefficient: 2.2, area: 10.0 });
     let configs = vec![config(drag), config(None), config(None)];
     let world =

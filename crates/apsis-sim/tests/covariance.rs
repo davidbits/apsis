@@ -98,10 +98,16 @@ fn plan(crafts: &[(State, Option<Covariance>)], events: &[Event], end: f64, outp
         drag: None,
         radiation: None,
         integrator: Integrator { method, max_steps: 1_000_000 },
+        mass_properties: None,
     };
     let spacecraft = crafts
         .iter()
-        .map(|&(orbit, covariance)| SpacecraftState { orbit, propellant_mass: 200.0, covariance })
+        .map(|&(orbit, covariance)| SpacecraftState {
+            orbit,
+            propellant_mass: 200.0,
+            covariance,
+            attitude: None,
+        })
         .collect();
     Plan {
         world: World::new(vec![config; crafts.len()].into(), WorldState { spacecraft })

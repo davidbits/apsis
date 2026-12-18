@@ -475,8 +475,16 @@ mod tests {
         let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
         let integrator = Integrator { method, max_steps: 100_000 };
         let (drag, radiation) = (None, None);
-        let c = SpacecraftConfig { name: "s".into(), dry_mass: 10.0, drag, radiation, integrator };
-        let state = SpacecraftState { orbit, propellant_mass: 50.0, covariance: None };
+        let c = SpacecraftConfig {
+            name: "s".into(),
+            dry_mass: 10.0,
+            drag,
+            radiation,
+            integrator,
+            mass_properties: None,
+        };
+        let state =
+            SpacecraftState { orbit, propellant_mass: 50.0, covariance: None, attitude: None };
         let world = World::new(vec![c].into(), WorldState { spacecraft: vec![state] }).unwrap();
         let end = epoch + Unit::Second * 20_000;
         Plan { world, end, output: end - epoch, schedule: Schedule::new(events) }

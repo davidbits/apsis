@@ -64,8 +64,20 @@ fn leo() -> State {
 fn pair(crafts: &[(State, Option<Covariance>)]) -> Plan {
     let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
     let integrator = Integrator { method, max_steps: 1_000_000 };
-    let c = Config { name: "s".into(), dry_mass: 800.0, drag: None, radiation: None, integrator };
-    let state = |&(orbit, covariance)| SpacecraftState { orbit, propellant_mass: 0.0, covariance };
+    let c = Config {
+        name: "s".into(),
+        dry_mass: 800.0,
+        drag: None,
+        radiation: None,
+        integrator,
+        mass_properties: None,
+    };
+    let state = |&(orbit, covariance)| SpacecraftState {
+        orbit,
+        propellant_mass: 0.0,
+        covariance,
+        attitude: None,
+    };
     let spacecraft = crafts.iter().map(state).collect();
     let world = World::new(vec![c; crafts.len()].into(), WorldState { spacecraft });
     let (end, output) = (crafts[0].0.epoch + SPAN * Unit::Second, 30 * Unit::Second);

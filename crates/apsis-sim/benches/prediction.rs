@@ -47,6 +47,7 @@ fn plan(mu: f64, covariance: Covariance) -> Plan {
         orbit: to_cartesian(&elements, mu, start, FrameId::EARTH_J2000),
         propellant_mass: 100.0,
         covariance: Some(covariance),
+        attitude: None,
     };
     let config = SpacecraftConfig {
         name: "leo".into(),
@@ -57,6 +58,7 @@ fn plan(mu: f64, covariance: Covariance) -> Plan {
             method: Method::Dop853 { rtol: 1e-12, atol: 1e-12 },
             max_steps: 100_000,
         },
+        mass_properties: None,
     };
     let maneuver = ImpulsiveManeuver {
         epoch: at("2025-06-01T14:00:00Z"),

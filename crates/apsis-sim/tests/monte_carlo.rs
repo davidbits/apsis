@@ -55,9 +55,11 @@ fn plan(with_p: bool) -> Plan {
         drag: None,
         radiation: None,
         integrator,
+        mass_properties: None,
     };
     let covariance = with_p.then(|| Covariance::new(&p()).expect("positive definite"));
-    let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 0.0, covariance }];
+    let spacecraft =
+        vec![SpacecraftState { orbit, propellant_mass: 0.0, covariance, attitude: None }];
     let world = World::new(vec![config].into(), WorldState { spacecraft }).expect("lengths");
     let period = std::f64::consts::TAU * (R.powi(3) / MU).sqrt() * Unit::Second;
     Plan { world, end: start + period, output: period, schedule: Schedule::new(vec![]) }

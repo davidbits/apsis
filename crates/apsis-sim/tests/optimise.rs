@@ -61,8 +61,20 @@ fn plan_with(orbits: &[&str], max_steps: usize, events: Vec<Event>, end: Epoch) 
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
     let integrator = Integrator { method, max_steps };
     let (drag, radiation) = (None, None);
-    let c = SpacecraftConfig { name: "s".into(), dry_mass: 10.0, drag, radiation, integrator };
-    let state = |k| SpacecraftState { orbit: orbit(k), propellant_mass: 50.0, covariance: None };
+    let c = SpacecraftConfig {
+        name: "s".into(),
+        dry_mass: 10.0,
+        drag,
+        radiation,
+        integrator,
+        mass_properties: None,
+    };
+    let state = |k| SpacecraftState {
+        orbit: orbit(k),
+        propellant_mass: 50.0,
+        covariance: None,
+        attitude: None,
+    };
     let spacecraft = orbits.iter().copied().map(state).collect();
     let world =
         World::new(vec![c; orbits.len()].into(), WorldState { spacecraft }).expect("lengths");

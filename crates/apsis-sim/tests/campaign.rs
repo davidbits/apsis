@@ -36,7 +36,14 @@ fn orbit(r: f64, deg: f64) -> State {
 fn config(drag: Option<DragArea>, radiation: Option<RadiationArea>) -> SpacecraftConfig {
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
     let integrator = Integrator { method, max_steps: 1_000_000 };
-    SpacecraftConfig { name: "s".into(), dry_mass: 2.0, drag, radiation, integrator }
+    SpacecraftConfig {
+        name: "s".into(),
+        dry_mass: 2.0,
+        drag,
+        radiation,
+        integrator,
+        mass_properties: None,
+    }
 }
 
 fn nominal() -> Vec<Event> {
@@ -53,7 +60,8 @@ fn nominal() -> Vec<Event> {
 }
 
 fn plan_of(orbits: &[State], configs: Vec<SpacecraftConfig>, minutes: i64, e: Vec<Event>) -> Plan {
-    let state = |&orbit| SpacecraftState { orbit, propellant_mass: 1.0, covariance: None };
+    let state =
+        |&orbit| SpacecraftState { orbit, propellant_mass: 1.0, covariance: None, attitude: None };
     let spacecraft = orbits.iter().map(state).collect();
     let world = World::new(configs.into(), WorldState { spacecraft }).expect("lengths");
     Plan { world, end: start() + minutes * MIN, output: 10 * MIN, schedule: Schedule::new(e) }

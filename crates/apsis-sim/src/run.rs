@@ -676,8 +676,13 @@ mod tests {
                 method: Method::Dop853 { rtol: 1e-9, atol: 1e-9 },
                 max_steps: 1000,
             },
+            mass_properties: None,
         });
-        let spacecraft = vec![SpacecraftState { orbit, propellant_mass: 1.0, covariance: None }; 2];
+        let spacecraft =
+            vec![
+                SpacecraftState { orbit, propellant_mass: 1.0, covariance: None, attitude: None };
+                2
+            ];
         let thrust = Thrust { force: [1.0, 0.0, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
         let burn = FiniteBurn { start: epoch, duration: Unit::Second * 1, thrust };
         let plan = |id| Plan {
