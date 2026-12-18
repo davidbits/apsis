@@ -9,7 +9,12 @@ use apsis_core::{access::Station, ephemeris::Ephemeris, force::Segment, subsyste
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Matrix3, Quaternion, Unit as Dir, UnitQuaternion, Vector3, Vector6};
 use std::f64::consts::{FRAC_1_SQRT_2 as H, FRAC_PI_2 as Q, PI};
-use std::{env, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    env,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 // The ADR's bound: a few dozen f64 operations near 1 and a 3x3 SVD, about 4500 ulp at 1. Pulses are cut to whole
 // nanoseconds; where the exact value is a whole one, rounding in the allocation may drop one: TICK, 1 ns + TOL.
@@ -125,7 +130,14 @@ fn run(kernels: &[&str], c: &Control, i: In) -> Out {
     (command, error, state)
 }
 
+// Each set of kernels is loaded once for the file.
 fn ephemeris(kernels: &[&str]) -> Arc<Ephemeris> {
+    static LOADED: Mutex<BTreeMap<String, Arc<Ephemeris>>> = Mutex::new(BTreeMap::new());
+    let mut loaded = LOADED.lock().expect("lock");
+    loaded.entry(kernels.join(",")).or_insert_with(|| load(kernels)).clone()
+}
+
+fn load(kernels: &[&str]) -> Arc<Ephemeris> {
     let var = |n: &str| env::var(format!("APSIS_DATASET_{n}")).expect("run through the gate");
     let spk: Vec<String> = kernels.iter().map(|n| var(n)).collect();
     let paths: Vec<&Path> = spk.iter().map(Path::new).collect();
@@ -135,8 +147,10 @@ fn ephemeris(kernels: &[&str]) -> Arc<Ephemeris> {
     )
 }
 
+// ET_MASK of tests/access.rs, to the nanosecond.
 fn epoch() -> Epoch {
-    Epoch::from_et_seconds(802051269.1848934)
+    let et: f64 = 802051269.1848934;
+    Epoch::from_et_duration(Duration::from_seconds(et.trunc()) + Duration::from_seconds(et.fract()))
 }
 
 // The base's sample: q 1, w 0, r 7e6 x, v 7e3 y, 1 kg propellant.
@@ -182,32 +196,49 @@ fn refusals() {
     let tilted = Target::Align(axis(x, Sun), axis(Vector3::new(1.0, 1e-7, 0.0), Sun));
     let parallel = Couple { force: x, position: x, ..pairs()[0] };
     let rows = [
-        ("base", base(), "None"),
-        ("7 wheels", Control { wheels: vec![wheel(x); 7], ..base() }, "Some(Value)"),
-        ("13 couples", Control { couples: vec![pairs()[0]; 13], ..base() }, "Some(Value)"),
-        ("dump no couple", Control { dump: dump(0.8, 0.2), ..base() }, "Some(Value)"),
-        ("NaN J_s", Control { wheels: w0(x, f64::NAN), ..base() }, "Some(Value)"),
-        ("|g| 1 + 2e-9", Control { wheels: w0(x * 1.000000002, 1.0), ..base() }, "Some(Axis)"),
-        ("|q| 1 + 2e-6", Control { target: Target::Inertial(big), ..base() }, "Some(Axis)"),
-        ("align x, n(1, 1e-7, 0)", Control { target: tilted, ..base() }, "Some(Axis)"),
-        ("wheels x, y", Control { wheels: vec![wheel(x), wheel(y)], ..base() }, "Some(Span)"),
-        ("r || F", Control { couples: vec![parallel], ..base() }, "Some(Span)"),
-        ("J_s,x 101", Control { wheels: w0(x, 101.0), ..base() }, "Some(Span)"),
+        ("base", base(), None),
+        ("7 wheels", Control { wheels: vec![wheel(x); 7], ..base() }, Some(ControlError::Value)),
+        (
+            "13 couples",
+            Control { couples: vec![pairs()[0]; 13], ..base() },
+            Some(ControlError::Value),
+        ),
+        ("dump no couple", Control { dump: dump(0.8, 0.2), ..base() }, Some(ControlError::Value)),
+        ("NaN J_s", Control { wheels: w0(x, f64::NAN), ..base() }, Some(ControlError::Value)),
+        (
+            "|g| 1 + 2e-9",
+            Control { wheels: w0(x * 1.000000002, 1.0), ..base() },
+            Some(ControlError::Axis),
+        ),
+        (
+            "|q| 1 + 2e-6",
+            Control { target: Target::Inertial(big), ..base() },
+            Some(ControlError::Axis),
+        ),
+        ("align x, n(1, 1e-7, 0)", Control { target: tilted, ..base() }, Some(ControlError::Axis)),
+        (
+            "wheels x, y",
+            Control { wheels: vec![wheel(x), wheel(y)], ..base() },
+            Some(ControlError::Span),
+        ),
+        ("r || F", Control { couples: vec![parallel], ..base() }, Some(ControlError::Span)),
+        ("J_s,x 101", Control { wheels: w0(x, 101.0), ..base() }, Some(ControlError::Span)),
         (
             "wn 0.6",
             Control { law: Law::Regulator { bandwidth: 0.6, damping: 0.5 }, ..base() },
-            "Some(Gains)",
+            Some(ControlError::Gains),
         ),
         (
             "below = above",
             Control { couples: pairs(), dump: dump(0.5, 0.5), ..base() },
-            "Some(Gains)",
+            Some(ControlError::Gains),
         ),
     ];
+    let (e, m) = (ephemeris(&[]), mass(&base().wheels));
     let mut t = Vec::new();
     for (case, c, want) in rows {
-        let got = format!("{:?}", Controller::new(ephemeris(&[]), c, &mass(&base().wheels)).err());
-        t.extend((got != want).then(|| format!("{case}: got {got}, want {want}")));
+        let got = Controller::new(e.clone(), c, &m).err();
+        t.extend((got != want).then(|| format!("{case}: got {got:?}, want {want:?}")));
     }
     assert!(t.is_empty(), "{t:#?}");
 }
@@ -221,7 +252,7 @@ fn refusals() {
 fn regulator() {
     let (q, w) = (about(Vector3::x(), 0.2), Vector3::new(0.01, 0.02, 0.0));
     let (h, held) = (pad(&[1.0, 2.0, 3.0]), pad(&[0.1, -0.2, 0.3]));
-    let o = run(&[], &base(), In { q, w, h, held, ..In::default() });
+    let o = run(&[], &base(), In { q, w, h, held, ..input() });
     let want = [0.2, 2.0 * 0.1f64.sin() + 0.034, 0.433, -0.016, 1.1, 1.8, 3.3];
     Rows::default().row(TOL, "", &[eu(&o, 3), o.2.momentum[..3].to_vec()].concat(), &want);
 }
@@ -236,7 +267,7 @@ fn measurement() {
     let q = about(Vector3::z(), Q);
     let mut c = Control { target: Target::Inertial(q), ..base() };
     c.sensors = Sensors { attitude: 0.002, rate: 1e-3, bias: Vector3::z() * 5e-4, ..c.sensors };
-    let o = run(&[], &c, In { q, z: [10.0, 0.0, 0.0, 2.0, 0.0, 0.0], ..In::default() });
+    let o = run(&[], &c, In { q, z: [10.0, 0.0, 0.0, 2.0, 0.0, 0.0], ..input() });
     let want = [2.0 * 0.01f64.atan(), 0.02 + 0.02 / 1.0001f64.sqrt(), 2e-4, 0.015];
     Rows::default().row(TOL, "", &eu(&o, 3), &want);
 }
@@ -304,7 +335,7 @@ fn slew() {
     let (z, q0, d) = (Vector3::z(), UnitQuaternion::identity(), Duration::from_seconds(40.0));
     let target = Target::Slew([q0, about(z, Q)], epoch() - 10.0 * Unit::Second, d);
     let c = Control { target, ..base() };
-    let at = |t, q, w| eu(&run(&[], &c, In { t, q, w: z * w, ..In::default() }), 3);
+    let at = |t, q, w| eu(&run(&[], &c, In { t, q, w: z * w, ..input() }), 3);
     let mut r = Rows::default();
     r.row(
         TOL,
@@ -317,7 +348,15 @@ fn slew() {
 }
 
 fn orbit() -> Vector6<f64> {
-    Vector6::new(5.9e6, 3.4e6, 0.0, -2388.0, 4136.0, 6026.0)
+    // `INIT` of tests/access.rs.
+    Vector6::new(
+        5896957.499957076,
+        3404609.9999999995,
+        0.0,
+        -2388.063276978523,
+        4136.246927416231,
+        6025.971999802136,
+    )
 }
 
 // The truth is the TRIAD of x to the apparent Sun (ADR 0018: the direction one light time back, the distance now;
@@ -333,12 +372,14 @@ fn sun() {
     let sun = at(distance / 299_792_458.0).normalize() * distance - orbit().fixed_rows::<3>(0);
     let q = triad([x, z], [sun.normalize(), z]);
     let mut t = Rows::default();
-    for target in
-        [Target::Align(axis(x, Sun), axis(z, Frame(z))), Target::Mode(x, axis(z, Frame(z)))]
-    {
-        let o =
-            run(&["DE440S"], &Control { target, ..base() }, In { q, y: orbit(), ..In::default() });
-        t.row(TOL, "", &eu(&o, 3), &[0.0; 4]);
+    let rows = [
+        ("align x to Sun", Target::Align(axis(x, Sun), axis(z, Frame(z)))),
+        ("Mode x, z to z", Target::Mode(x, axis(z, Frame(z)))),
+    ];
+    for (case, target) in rows {
+        let c = Control { target, ..base() };
+        let o = run(&["DE440S"], &c, In { q, y: orbit(), ..In::default() });
+        t.row(TOL, case, &eu(&o, 3), &[0.0; 4]);
     }
 }
 
@@ -397,14 +438,14 @@ fn wheels() {
     limited.wheels[0].torque = 0.5;
     let u = |c: &Control, i: In| run(&[], c, i).0.torque[..4].to_vec();
     let mut t = Rows::default();
-    t.row(TOL, "free", &u(&c, In::default()), &[0.82, -0.24, 0.0, 0.3]);
+    t.row(TOL, "free", &u(&c, input()), &[0.82, -0.24, 0.0, 0.3]);
     t.row(
         TOL,
         "limits",
-        &u(&limited, In { h: pad(&[0.0, -100.5, 0.0, 99.9]), ..In::default() }),
+        &u(&limited, In { h: pad(&[0.0, -100.5, 0.0, 99.9]), ..input() }),
         &[0.5, 0.0, 0.0, 0.1],
     );
-    t.row(TOL, "wheel 3 out", &u(&c, In { out: 8, ..In::default() }), &[1.0, 0.0, 0.0, 0.0]);
+    t.row(TOL, "wheel 3 out", &u(&c, In { out: 8, ..input() }), &[1.0, 0.0, 0.0, 0.0]);
 }
 
 // Wheels out, so tau_c = tau = -J' w = (1/3, -1/7, 0.01); D = [x -x y -y z -z], D D^T = 2, f = D^T tau / 2 = (1/6,
@@ -420,8 +461,7 @@ fn wheels() {
 fn couples() {
     let c = Control { law: Law::Damper { gain: 1.0 }, couples: pairs(), ..base() };
     let go = |w: [f64; 3], out, propellant| {
-        let (command, _, state) =
-            run(&[], &c, In { w: w.into(), out, propellant, ..In::default() });
+        let (command, _, state) = run(&[], &c, In { w: w.into(), out, propellant, ..input() });
         [command.on[..6].to_vec(), vec![state.propellant]].concat()
     };
     let w1 = [-1.0 / 300.0, 1.0 / 1400.0, -1.0 / 30000.0];
@@ -507,4 +547,20 @@ fn drive() {
         );
         from = until;
     }
+}
+
+// r x v = 0 (y = 0) leaves no target only where the RTN axes are needed: `Rtn`(1) gives error NaN and tau 0; `Inertial`
+// keeps its target. With q = Rx(0.2), w = (0.01, 0.02, 0), h = 0: dq_1..3 = (sin 0.1, 0, 0), dw = w, J' w = (1, 4, 0),
+// w x J' w = (0, 0, 0.02), tau = (-2 sin 0.1 - 0.1, -0.4, 0.02), u = -tau, error 0.2.
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn degenerate_orbit() {
+    let (q, w) = (about(Vector3::x(), 0.2), Vector3::new(0.01, 0.02, 0.0));
+    let run_with = |target| run(&[], &Control { target, ..base() }, In { q, w, ..In::default() });
+    let rtn = run_with(Target::Rtn(UnitQuaternion::identity()));
+    assert!(rtn.1.is_nan());
+    let mut t = Rows::default();
+    t.row(TOL, "Rtn", &rtn.0.torque[..3], &[0.0; 3]);
+    let want = [0.2, 2.0 * 0.1f64.sin() + 0.1, 0.4, -0.02];
+    t.row(TOL, "Inertial", &eu(&run_with(Target::Inertial(UnitQuaternion::identity())), 3), &want);
 }
