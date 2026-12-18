@@ -1,8 +1,15 @@
 //! Launch vehicles and ascent (ADR 0051).
+use crate::atmosphere::{Edge, Jump};
+use crate::ephemeris::Ephemeris;
+use crate::force::{ForceModel, Segment};
+use crate::frame::{FrameId, geodetic};
 use crate::maneuver::G0;
-use hifitime::Epoch;
+use crate::propagator::EventFunction;
+use hifitime::{Duration, Epoch};
+use nalgebra::{Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 use standard_atmosphere as sa;
+use std::sync::Arc;
 
 /// Thrust over one piece of a burn, linear in time from the piece's start.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -137,7 +144,7 @@ pub enum Steering {
 pub struct Vehicle {
     /// When the vehicle leaves the pad.
     pub liftoff: Epoch,
-    /// Azimuth of the pitch plane at the pad, rad from local north towards east.
+    /// Azimuth of the pitch plane, rad from the current local north towards east.
     pub azimuth: f64,
     /// Guidance programmes; a command selects one by index, the first from liftoff.
     pub steering: Vec<Steering>,
@@ -180,6 +187,109 @@ pub fn air(height: f64) -> Option<Air> {
             sound_speed: (1.4 * sa::R_AIR * temperature).sqrt(),
         }
     })
+}
+
+/// Thrust, drag and lift of a launch vehicle on [`Segment::flight`], m/s^2 in J2000 axes for a segment centred on
+/// the Earth; nothing, and no lookup, when that is `None`. The air turns with the Earth: `v_rel = v - w x r`, with
+/// R and w of [`Ephemeris::rotation`] into ITRF93. Thrust `thrust + slope t - p exit_area`, N, at least 0, lies
+/// along the steering axis; drag `-q S C_D u` and lift `q S C_L n`, `q = rho |v_rel|^2 / 2`, `u = v_rel / |v_rel|`
+/// and n the unit normal to u towards the axis, none within 1e-12 rad of alpha 0 or pi; all over
+/// [`Segment::mass_at`]. Air, [`air`], is at the WGS 84 height and ends at 86 km, the one edge. NaN without the
+/// rotation or for a steering or aero index the vehicle lacks.
+pub struct Ascent {
+    ephemeris: Arc<Ephemeris>,
+    vehicle: Vehicle,
+    edges: [Box<dyn EventFunction>; 1],
+}
+
+impl Ascent {
+    /// The force of `vehicle`, with the Earth's orientation from `ephemeris`.
+    #[must_use]
+    pub fn new(ephemeris: Arc<Ephemeris>, vehicle: Vehicle) -> Self {
+        let edges =
+            [Box::new(Edge { ephemeris: ephemeris.clone(), jump: Jump::Height(86e3) }) as _];
+        Self { ephemeris, vehicle, edges }
+    }
+
+    /// The force, N in J2000 axes; `None` where [`Ascent`] adds NaN.
+    fn force(&self, s: &Segment, flight: Flight, t: f64, y: &Vector6<f64>) -> Option<Vector3<f64>> {
+        let epoch = t.is_finite().then(|| s.epoch + Duration::from_seconds(t))?;
+        let (rotation, w) =
+            self.ephemeris.rotation(FrameId::EARTH_ITRF93.orientation, epoch).ok()?;
+        let (r, v) = (y.fixed_rows::<3>(0), y.fixed_rows::<3>(3));
+        let g = geodetic(&(rotation * r));
+        let ((sin_phi, cos_phi), (sin_lambda, cos_lambda)) =
+            (g.latitude.sin_cos(), g.longitude.sin_cos());
+        // Up, east and north at the vehicle, ITRF93.
+        let up = Vector3::new(cos_phi * cos_lambda, cos_phi * sin_lambda, sin_phi);
+        let east = Vector3::new(-sin_lambda, cos_lambda, 0.0);
+        let v_rel = v - w.cross(&r);
+        let u = v_rel.try_normalize(0.0);
+        let x = match self.vehicle.steering.get(flight.steering as usize)? {
+            Steering::Pitch(knots) => {
+                let since = s.epoch.to_et_duration() - self.vehicle.liftoff.to_et_duration();
+                let theta = pitch(knots, since.to_seconds() + t)?;
+                let (sin_a, cos_a) = self.vehicle.azimuth.sin_cos();
+                let level = cos_a * up.cross(&east) + sin_a * east;
+                rotation.transpose() * (theta.cos() * level + theta.sin() * up)
+            }
+            Steering::GravityTurn => u.unwrap_or(rotation.transpose() * up),
+        };
+        let aero = self.vehicle.aero.get(flight.aero as usize)?;
+        let air = air(g.height);
+        let p = air.map_or(0.0, |air| air.pressure);
+        let thrust =
+            flight.firing.map_or(0.0, |f| (f.thrust + f.slope * t - p * f.exit_area).max(0.0));
+        let Some((air, u)) = air.zip(u) else { return Some(x * thrust) };
+        let speed = v_rel.norm();
+        let alpha = x.cross(&u).norm().atan2(x.dot(&u));
+        let (drag, lift) = aero.coefficients(speed / air.sound_speed, alpha);
+        let qs = 0.5 * air.density * speed * speed * aero.area;
+        let normal = (x - u * x.dot(&u)).try_normalize(1e-12).unwrap_or_default();
+        Some(x * thrust - u * (qs * drag) + normal * (qs * lift))
+    }
+}
+
+/// Pitch, rad, at `tau` s after liftoff: linear between `knots`, held at both ends; `None` without knots.
+fn pitch(knots: &[(f64, f64)], tau: f64) -> Option<f64> {
+    let last = knots.len().checked_sub(1)?;
+    let i = knots.partition_point(|&(k, _)| k <= tau);
+    let ((t0, p0), (t1, p1)) = (knots[i.saturating_sub(1)], knots[i.min(last)]);
+    Some(if i == 0 || i > last { p0 } else { p0 + (p1 - p0) * (tau - t0) / (t1 - t0) })
+}
+
+impl ForceModel for Ascent {
+    fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
+        let Some(flight) = s.flight else { return };
+        *a += self.force(s, flight, t, y).map_or(Vector3::repeat(f64::NAN), |f| f / s.mass_at(t));
+    }
+
+    fn edges(&self) -> &[Box<dyn EventFunction>] {
+        &self.edges
+    }
+}
+
+/// The WGS 84 height, m: its falling root is a part's impact (ADR 0051). NaN without the Earth's orientation or
+/// for a non-finite t.
+pub struct Impact(Edge);
+
+impl Impact {
+    /// The height with the Earth's orientation from `ephemeris`.
+    #[must_use]
+    pub fn new(ephemeris: Arc<Ephemeris>) -> Self {
+        Self(Edge { ephemeris, jump: Jump::Height(0.0) })
+    }
+}
+
+impl EventFunction for Impact {
+    fn value(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> f64 {
+        self.0.value(s, t, y)
+    }
+
+    /// 60 s, as [`Drag`](crate::atmosphere::Drag)'s heights.
+    fn max_check(&self) -> f64 {
+        self.0.max_check()
+    }
 }
 
 #[cfg(test)]

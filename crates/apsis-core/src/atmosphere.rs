@@ -175,9 +175,9 @@ impl ForceModel for Drag {
 /// One jump as an edge (ADR 0034): the geodetic height of the ITRF93 position minus the jump's, m; the ITRF93 y
 /// where x < 0, m, else NaN; or +1 or -1 by the parity of the UTC day or of its three-hour slot. The state edges
 /// are NaN without the rotation.
-struct Edge {
-    ephemeris: Arc<Ephemeris>,
-    jump: Jump,
+pub(crate) struct Edge {
+    pub(crate) ephemeris: Arc<Ephemeris>,
+    pub(crate) jump: Jump,
 }
 
 impl EventFunction for Edge {
