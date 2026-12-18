@@ -258,12 +258,24 @@ fn values_and_axes(c: &Control) -> (bool, bool) {
         Direction::Frame(u) | Direction::Rtn(u) => vec![a.body, u],
         Direction::Sun | Direction::Station(_) => vec![a.body],
     };
-    let (quaternions, units, pair, length) = match &c.target {
-        Target::Inertial(q) | Target::Rtn(q) => (vec![**q], vec![], None, 1.0),
-        Target::Slew(q, _, d) => (q.map(Unit::into_inner).to_vec(), vec![], None, d.to_seconds()),
-        Target::Align(a, b) => (vec![], [axes(a), axes(b)].concat(), Some((a.body, b.body)), 1.0),
-        Target::Mode(n, b) => (vec![], [vec![*n], axes(b)].concat(), Some((*n, b.body)), 1.0),
+    let place = |a: &Axis| match &a.to {
+        Direction::Station(s) => vec![s.location],
+        Direction::Frame(_) | Direction::Rtn(_) | Direction::Sun => vec![],
     };
+    let (quaternions, units, pair, places, length) = match &c.target {
+        Target::Inertial(q) | Target::Rtn(q) => (vec![**q], vec![], None, vec![], 1.0),
+        Target::Slew(q, _, d) => {
+            (q.map(Unit::into_inner).to_vec(), vec![], None, vec![], d.to_seconds())
+        }
+        Target::Align(a, b) => {
+            let (units, places) = ([axes(a), axes(b)].concat(), [place(a), place(b)].concat());
+            (vec![], units, Some((a.body, b.body)), places, 1.0)
+        }
+        Target::Mode(n, b) => {
+            (vec![], [vec![*n], axes(b)].concat(), Some((*n, b.body)), place(b), 1.0)
+        }
+    };
+    let places = places.iter().map(|g| Vector3::new(g.latitude, g.longitude, g.height));
     let units: Vec<_> = c.wheels.iter().map(|k| k.axis).chain(units).collect();
     let law = match c.law {
         Law::Regulator { bandwidth, damping } => [bandwidth, damping],
@@ -275,6 +287,7 @@ fn values_and_axes(c: &Control) -> (bool, bool) {
     let min_on = c.couples.iter().map(|k| k.min_on);
     let mut nonnegative = [c.sensors.attitude, c.sensors.rate].into_iter().chain(min_on);
     let vectors = c.couples.iter().flat_map(|k| [k.position, k.force]).chain([c.sensors.bias]);
+    let vectors = vectors.chain(places);
     let coords = quaternions.iter().flat_map(|q| <[f64; 4]>::from(q.coords));
     let dump = c.dump.iter().flat_map(|d| [d.above, d.below]);
     let free = vectors.chain(units.iter().copied()).flat_map(<[f64; 3]>::from).chain(coords);
