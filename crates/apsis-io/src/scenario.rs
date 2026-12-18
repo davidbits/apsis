@@ -504,6 +504,7 @@ struct Burn {
 enum AxesDef {
     Inertial,
     Rtn,
+    Body,
 }
 
 impl IntegratorSpec {
@@ -607,6 +608,7 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
         let epoch = utc(format!("{key}.epoch_utc"), &m.epoch_utc)?;
         check(m.delta_v_m_s.norm().is_finite(), format!("{key}.delta_v_m_s"), "must be finite")?;
         check(inside(epoch, epoch), format!("{key}.epoch_utc"), "is outside the run")?;
+        check(m.axes != Axes::Body, format!("{key}.axes"), "body axes need an attitude")?;
         let maneuver = ImpulsiveManeuver { epoch, delta_v: m.delta_v_m_s, axes: m.axes };
         events.push(Event::Maneuver(id, maneuver));
     }
@@ -614,6 +616,7 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
     for (i, b) in s.burns.iter().enumerate() {
         let key = format!("spacecraft[{n}].burns[{i}]");
         let start = utc(format!("{key}.start_utc"), &b.start_utc)?;
+        check(b.axes != Axes::Body, format!("{key}.axes"), "body axes need an attitude")?;
         check(positive(b.duration_s), format!("{key}.duration_s"), "must be finite and positive")?;
         check(positive(b.isp_s), format!("{key}.isp_s"), "must be finite and positive")?;
         check(positive(b.thrust_n.norm()), format!("{key}.thrust_n"), "must be finite, nonzero")?;
@@ -1445,6 +1448,24 @@ mod tests {
         for [a, b] in [["13:00:00", "14:00:00"], ["14:00:00", "13:00:00"]] {
             let text = format!("{leo}\nburns = [{}, {}]\n", burn(a), burn(b));
             assert!(parse(&text, Format::Toml).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn body_axes_are_refused_at_their_key_for_a_maneuver_and_a_burn() {
+        let leo = include_str!("../../../scenarios/leo-24h.toml");
+        let leo = leo.replace("propellant_mass_kg = 0.0", "propellant_mass_kg = 100.0");
+        let burn = "burns = [{ start_utc = \"2025-06-01T13:00:00Z\", duration_s = 600.0, axes = \"body\", thrust_n = [0.0, 0.0, 10.0], isp_s = 300.0 }]";
+        let cases = [
+            (leo.replace("axes = \"rtn\"", "axes = \"body\""), "spacecraft[0].maneuvers[0].axes"),
+            (format!("{leo}\n{burn}\n"), "spacecraft[0].burns[0].axes"),
+        ];
+        for (toml, want) in cases {
+            let json = serde_json::to_string(&toml::from_str::<toml::Value>(&toml).unwrap());
+            for (text, format) in [(toml, Format::Toml), (json.unwrap(), Format::Json)] {
+                let Err(err) = parse(&text, format) else { panic!("{text}") };
+                assert!(matches!(&err, ScenarioError::Invalid { key, .. } if key == want), "{err}");
+            }
         }
     }
 }
