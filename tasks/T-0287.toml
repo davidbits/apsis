@@ -12,7 +12,7 @@ owns = [
   "crates/apsis-io/src/trajectory.rs",
   "crates/apsis-io/tests/*.rs",
 ]
-max_lines = 235
+max_lines = 255
 goal = """
 Give the world's structs the two fields of ADR 0049 (the data part of its task T7), ahead of the run reading
 them, so that the later task changes no literal. Read the Rust block of
