@@ -1,7 +1,7 @@
 title = "Reference tests for the ascent force and the impact root"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/ascent_force.rs", "crates/apsis-core/tests/data/ascent_*"]
-max_lines = 230
+max_lines = 260
 goal = """
 Write the reference tests of `apsis_core::ascent::{Ascent, Impact}` before they exist (ADR 0051, its task 4a:
 read all of `docs/adr/0051-launch-vehicles-and-ascent.md`; the section "Amendment: the force" gives every
@@ -27,6 +27,13 @@ The geodetic vertical is not covered by NESC (it flies on the equator): `vacuum_
 at 30 deg north is its only check, so work its U, E and N by hand with the WGS 84 latitude, and choose the
 state so that a geocentric vertical would miss the bound.
 Do not switch a check off to meet the limit; report if 230 lines do not suffice and why.
+
+After the first report (lead, 2026-12-18; the ADR is amended on `main` accordingly):
+a. Remove both `#[rustfmt::skip]`: that is switching a check off. The limit is 260 for it.
+b. Lead decision on lift near alpha 0 and pi: n = `(x - (x . u) u).try_normalize(1e-12)`, so there is no lift
+   within 1e-12 rad of alpha 0 or pi. `supersonic_drag_and_lift`'s theta 180 case must use a table whose C_L at
+   180 deg is not 0, and expect drag only: it then fails for an implementation without the threshold.
+c. Your L = 416818.512 N stands (the ADR now prints 416819), and 1e-10 where air sets the force is accepted.
 """
 accept = [
   "the ten tests of the amendment exist under its names, each bound justified in a comment",

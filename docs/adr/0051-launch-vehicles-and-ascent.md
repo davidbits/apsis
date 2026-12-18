@@ -103,7 +103,7 @@ with the Earth: U = (cos phi cos lambda, cos phi sin lambda, sin phi), E = (-sin
 3. **Air**, where `air(h)` is `Some` and v_rel != 0, else none: v_rel = v - w x r, u = v_rel / |v_rel|, M = |v_rel| /
    `sound_speed` (US76 kinetic T at h); alpha = atan2(|x x u|, x . u) in [0, pi], exact at 0 and pi unlike acos; (C_D,
    C_L) = `aero[flight.aero].coefficients(M, alpha)`; q = rho |v_rel|^2 / 2 Pa; D = -q S C_D u, L = q S C_L n, n =
-   unit(x - (x . u) u), normal to v_rel towards the axis; L = 0 at alpha 0 or pi (`try_normalize(0.0)` is `None`).
+   unit(x - (x . u) u), normal to v_rel towards the axis; L = 0 within 1e-12 rad of alpha 0 or pi (`try_normalize(1e-12)` is `None`).
 4. **Sum** a += (F x + D + L) / `s.mass_at(t)`; no gravity or fictitious term; edge: `Drag`'s `Edge` at 86 km.
 5. **Impact** g = `geodetic(R r).height` m, NaN without R or for a non-finite t; the event is a part's first falling
    root (+ to -): `run.rs` drops rising ones (the pad's); `max_check` 60 s as `Drag`'s heights.
@@ -117,4 +117,4 @@ with the Earth: U = (cos phi cos lambda, cos phi sin lambda, sin phi), E = (-sin
    `pad_at_rest_thrusts_less_sea_level_pressure` (1.7e7 N, A_e 0.5: 1.69493375e7 N), `nesc_sim4_aero_body_forces` (rows
    1, 5, 10, 80 s, aero to 79.60 s, no firing, m = 3.14e5 - 4815.33 t kg: `aero_bodyForce` X, Z within 1e-3, SIM 4's
    air being 3.7e-4 off), `gravity_turn_along_v_rel_or_up_at_rest`, `supersonic_drag_and_lift` (10 km, 600 m/s, theta 5
-   deg, aero 2 above: q 74432 Pa, D 179753 N, L 416818 N; theta 180: no L), `impact_is_the_wgs84_height` (1e-6 m; NaN).
+   deg, aero 2 above: q 74432 Pa, D 179753 N, L 416819 N; theta 180: no L), `impact_is_the_wgs84_height` (1e-6 m; NaN).
