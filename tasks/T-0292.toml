@@ -1,7 +1,7 @@
 title = "Reference tests for the attitude control law"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/control_law.rs"]
-max_lines = 340
+max_lines = 520
 goal = """
 Write the reference tests of `apsis_core::control::Controller` before it exists (ADR 0053, its task T1: read
 all of `docs/adr/0053-attitude-control.md`; the section "Amendment: the controller" gives `new`, `command` and
