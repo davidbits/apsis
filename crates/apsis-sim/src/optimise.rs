@@ -158,6 +158,8 @@ pub enum OptimiseError {
 
 /// Solves `p` by changing the events of `s`, the nominal schedule of the run `fork` was forked from, with
 /// up to `threads` branches at once; `mu`, m^3/s^2, is needed by [`Quantity::Element`]. `cancel` ends it early.
+/// A variable on an event after [`Problem::epoch`] could change nothing there: it is refused with
+/// [`BranchError::Outside`].
 pub fn optimise(
     p: &Problem,
     mu: Option<f64>,
@@ -691,6 +693,17 @@ mod tests {
         let sol =
             optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false)).unwrap();
         assert_eq!(sol.status, Status::Converged);
+    }
+
+    // An impulse at 700 s cannot change the state at 600 s, where the branch ends: a variable on it is refused.
+    #[test]
+    fn a_variable_on_an_event_after_the_epoch_is_refused() {
+        let (s, fork) = fork(vec![maneuver(700.0, [0.0; 3])]);
+        let p = problem(600.0, &[Control::DeltaV(0, 0)], &[(3, Bound::Equal(0.0))], 20);
+        assert_eq!(
+            optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false)),
+            Err(OptimiseError::Branch(BranchError::Outside))
+        );
     }
 
     // A miss of 0.5 against a tolerance of 0.5 is met, exactly in f64; 0.75 is not.
