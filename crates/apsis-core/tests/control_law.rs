@@ -101,6 +101,7 @@ struct In {
 type Out = (Command, f64, ControlState);
 
 fn run(kernels: &[&str], c: &Control, i: In) -> Out {
+    let In { q, w, h, held, out, t, z, propellant, dumping, mode, frame, y } = i;
     let m = mass(&c.wheels);
     let controller = Controller::new(ephemeris(kernels), c.clone(), &m).expect("valid");
     let segment = Segment {
@@ -113,7 +114,6 @@ fn run(kernels: &[&str], c: &Control, i: In) -> Out {
         inertia: Some(m.at(0.0)),
         flight: None,
     };
-    let In { q, w, h, held, out, t, z, propellant, dumping, mode, frame, y } = i;
     let truth = Attitude { orientation: q, rate: w };
     let at = Sample {
         segment: &segment,
