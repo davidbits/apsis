@@ -2,7 +2,7 @@ title = "Targeting: evaluation, parallel Jacobian and damped Newton"
 agent = "numerics-engineer"
 tests = "T-0275"
 owns = ["crates/apsis-sim/src/optimise.rs", "crates/apsis-sim/src/lib.rs", "crates/apsis-sim/src/campaign.rs"]
-max_lines = 770
+max_lines = 780
 goal = """
 Implement `apsis_sim::optimise` for targeting (ADR 0052, its task T2: read all of
 `docs/adr/0052-maneuver-optimisation.md`) with the API of the stub
