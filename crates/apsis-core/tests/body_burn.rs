@@ -121,8 +121,8 @@ fn spinning_about_the_thrust_axis_meets_the_rocket_equation() {
 
 // Thrust along body x, spin w about z, q0 = 1: the frame force is F (cos wt, sin wt, 0), the mass m0 - mdot t, so
 // v = rate int_0^T F / (m0 - mdot s) (cos(w rate s), sin(w rate s), 0) ds, rate = dTT/dET. The integral is a Romberg
-// quadrature, asserted converged to 1e-13. Bound 1e-9 m/s: a few steps of the local error the tolerance allows
-// (rtol |v| + atol = 1.4e-10 m/s at 139 m/s; `burn.rs` measures 4.2e-12), under the rate factor's 4e-8.
+// quadrature, asserted converged to 1e-13. Bound 1e-10 m/s: a regression bound at ten times the 9.7e-12 DOP853 at 1e-12
+// measures, under the ceiling of a few steps of rtol |v| + atol = 1.4e-10 m/s at 139 m/s and the rate factor's 4e-8.
 #[test]
 fn spinning_about_a_side_axis_turns_the_thrust_with_the_body() {
     let (end, rate) = fire(&[], DOP853, Some(x_burn()), SPAN, &x_start());
@@ -133,19 +133,19 @@ fn spinning_about_a_side_axis_turns_the_thrust_with_the_body() {
     };
     let want = Vector3::new(component(f64::cos), component(f64::sin), 0.0);
     let v = end.y.fixed_rows::<3>(3);
-    assert!((v - want).norm() < 1e-9, "{v}");
+    assert!((v - want).norm() < 1e-10, "{v}");
 }
 
-// The body turns by w rate T about z (TT). Bound 1e-10 rad: the tolerance 1e-12 a step, tens of steps.
+// The body turns by w rate T about z (TT). Bound 1e-11 rad: ten times the 8.4e-13 DOP853 at 1e-12 measures, under the ceiling of 1e-12 a step over tens of steps.
 #[test]
 fn the_attitude_after_a_burn_is_the_spin_about_z() {
     let (end, rate) = fire(&[], DOP853, Some(x_burn()), SPAN, &x_start());
     let want = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), SPIN * rate * SPAN);
-    assert!(angle(end.attitude.expect("attitude").q, *want.quaternion()) < 1e-10);
+    assert!(angle(end.attitude.expect("attitude").q, *want.quaternion()) < 1e-11);
 }
 
 // 1e-9 N on 1000 kg moves the orbit 2e-7 m in 600 s, 3e-14 of its radius, so the gradient torque (2e-6 rad/s^2)
-// changes by 3e-17 rad/s: far under the bounds, which are the split integration's own error.
+// changes by 3e-17 rad/s: far under the bounds, ten times the measured 2.2e-12 rad and 7.7e-16 rad/s of DOP853 at 1e-12.
 #[test]
 fn a_negligible_body_thrust_leaves_the_tumble_as_the_split_integration_has_it() {
     let tumble = Vector3::new(1.0, 1.0, 1.0).normalize() * 1.0_f64.to_radians();
@@ -153,8 +153,8 @@ fn a_negligible_body_thrust_leaves_the_tumble_as_the_split_integration_has_it() 
     let forces = [Box::new(PointMass { mu: MU }) as Box<dyn ForceModel>];
     let end = |t| fire(&forces, DOP853, t, 600.0, &at).0.attitude.expect("attitude");
     let (with, without) = (end(Some(thrust([1e-9, 0.0, 0.0], Axes::Body))), end(None));
-    assert!(angle(with.q, without.q) < 1e-9);
-    assert!((with.rate - without.rate).norm() < 1e-11);
+    assert!(angle(with.q, without.q) < 3e-11);
+    assert!((with.rate - without.rate).norm() < 1e-14);
     assert!((without.rate - tumble).norm() > 1e-9, "the torque acted");
 }
 
@@ -173,8 +173,8 @@ fn restoring_a_body_burn_at_every_step_is_bit_identical() {
     }
 }
 
-// A torque-free body at rest at q = 1 keeps its axes: the inertial burn. Bound from the tolerance, two runs of at most 50
-// steps: 2 * 50 * (1e-12 (1 + 7e6 m), 1e-12 (1 + 7.5e3 m/s)) = 7e-4 m, 7.5e-7 m/s; x3 for the drift of position error.
+// A torque-free body at rest at q = 1 keeps its axes: the inertial burn. Bounds are ten times the measured 6.3e-7 m and
+// 4.5e-10 m/s of DOP853 at 1e-12, under the ceiling of two runs of steps each within 1e-12 (1 + 7e6 m), 1e-12 (1 + 7.5e3 m/s).
 #[test]
 fn a_body_burn_without_rotation_is_the_inertial_burn() {
     let at = leo(Vector3::zeros());
@@ -182,8 +182,8 @@ fn a_body_burn_without_rotation_is_the_inertial_burn() {
     let run =
         |axes| fire(&forces, DOP853, Some(thrust([10.0, 400.0, -50.0], axes)), 1200.0, &at).0.y;
     let (body, inertial) = (run(Axes::Body), run(Axes::Inertial));
-    assert!((body - inertial).fixed_rows::<3>(0).norm() < 2.1e-3);
-    assert!((body - inertial).fixed_rows::<3>(3).norm() < 2.3e-6);
+    assert!((body - inertial).fixed_rows::<3>(0).norm() < 1e-5);
+    assert!((body - inertial).fixed_rows::<3>(3).norm() < 5e-9);
 }
 
 // A body thrust needs an attitude and cannot carry a covariance (Phi stays 6 x 6); the valid restore is the control; no inertia either, which `restore` refuses alone.
