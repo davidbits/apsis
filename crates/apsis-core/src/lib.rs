@@ -19,6 +19,7 @@ pub mod ascent;
 pub mod atmosphere;
 pub mod attitude;
 pub mod catalogue;
+pub mod control;
 pub mod elements;
 pub mod ephemeris;
 pub mod estimate;
