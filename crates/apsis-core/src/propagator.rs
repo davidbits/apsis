@@ -10,7 +10,15 @@
 //! for thrust in RTN axes, central differences of its acceleration as [`difference`] takes them. The crate
 //! sees a state of `len()` 6, so its error norm, first step and stiffness test read y alone, while its
 //! element-wise arithmetic covers Phi: the steps, and every bit of t, y and h, are those of the run without.
+//!
+//! A checkpoint with an attitude integrates [q; w] after each orbit step (ADR 0049): a second stepper of the
+//! same method, its own steps and its error norm over those 7 components, crosses the step on the orbit's
+//! dense output, its ends the accepted states, and lands on the step's end as the orbit lands on `dt`. Its
+//! right-hand side is q' = q (0, w) / 2 and Euler's I w' = L - w x I w in body axes, I = I(t) without a
+//! rate-of-inertia term and L from [`ForceModel::torque`], in TT as the orbit. q stays unnormalised within a
+//! segment; the torque and the readers take q / |q|. The orbit never reads the attitude, so its bits stay.
 
+use crate::attitude::Attitude;
 use crate::force::{ForceModel, Segment, difference};
 use crate::frame::FrameId;
 use crate::maneuver::{Axes, Thrust, rtn_columns};
@@ -22,9 +30,11 @@ use differential_equations::methods::{ExplicitRungeKutta as Erk, Ordinary};
 use differential_equations::ode::{ODE, OrdinaryNumericalMethod as Ode};
 use differential_equations::traits::State;
 use hifitime::Unit;
-use nalgebra::{Matrix3x6, Matrix6, Quaternion, Vector3, Vector6};
+use nalgebra::{
+    Matrix3, Matrix3x6, Matrix6, Quaternion, SVector, UnitQuaternion, Vector3, Vector6,
+};
 use serde::{Deserialize, Serialize};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 /// Integration method; tolerances apply to every component of `[r; v]` in SI.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,7 +100,7 @@ pub struct RawAttitude {
 pub enum PropagationError {
     /// A step or tolerance not finite and positive, `max_steps == 0`, a non-finite `dt`, a mass not finite and
     /// positive, a thrust whose mass flow is not finite and positive or that drains the mass within `dt`, or
-    /// a checkpoint with an attitude (not yet restorable).
+    /// an attitude without an inertia or an inertia without an attitude.
     #[error("invalid integrator configuration")]
     InvalidConfig,
     /// More than `max_steps` accepted steps would be needed.
@@ -150,6 +160,8 @@ struct Rhs<'a> {
     /// The segment epoch, s past J2000 ET, iff the segment is Earth-centred and so advances in TT; any other
     /// centre advances in ET (ADR 0043). Converted once, not at every evaluation.
     tt_epoch: Option<f64>,
+    /// The orbit's y at a time of its last step, for the attitude; `None` outside an attitude's step.
+    orbit: Option<&'a dyn Fn(f64) -> Vector6<f64>>,
 }
 
 impl Rhs<'_> {
@@ -212,6 +224,23 @@ impl ODE<f64, Variational> for Rhs<'_> {
     }
 }
 
+impl ODE<f64, Spin> for Rhs<'_> {
+    fn diff(&self, t: f64, x: &Spin, dxdt: &mut Spin) {
+        let (s, y) = (&self.segment, self.orbit.map_or(Vector6::repeat(f64::NAN), |f| f(t)));
+        let q = Quaternion::from(x.fixed_rows::<4>(0).into_owned());
+        let w = x.fixed_rows::<3>(4).into_owned();
+        let (unit, mut l) = (UnitQuaternion::from_quaternion(q), Vector3::zeros());
+        for f in self.forces {
+            f.torque(s, t, &y, &unit, &mut l);
+        }
+        let euler = |i: Matrix3<f64>| Some(i.try_inverse()? * (l - w.cross(&(i * w))));
+        let dw = s.inertia_at(t).and_then(euler).unwrap_or(Vector3::repeat(f64::NAN));
+        dxdt.fixed_rows_mut::<4>(0).copy_from(&((q * Quaternion::from_imag(w)).coords * 0.5));
+        dxdt.fixed_rows_mut::<3>(4).copy_from(&dw);
+        *dxdt *= self.rate(t);
+    }
+}
+
 /// [r; v] with Phi beside it. `len()` is 6 and the crate's norms loop to it, so they read y alone; its
 /// arithmetic covers all 42 components, y first.
 #[derive(Clone, Debug)]
@@ -259,22 +288,19 @@ impl State<f64> for Variational {
     }
 }
 
-/// What the crate integrates: [r; v] alone, or with Phi.
+/// What the crate integrates: [r; v] alone, with Phi, or the attitude.
 trait Point: State<f64> + 'static {
     fn of(c: &Checkpoint) -> Self;
-    fn y(&self) -> Vector6<f64>;
-    fn phi(&self) -> Option<Matrix6<f64>>;
+    /// Writes into `c` what `of` reads.
+    fn put(&self, c: &mut Checkpoint);
 }
 
 impl Point for Vector6<f64> {
     fn of(c: &Checkpoint) -> Self {
         c.y
     }
-    fn y(&self) -> Vector6<f64> {
-        *self
-    }
-    fn phi(&self) -> Option<Matrix6<f64>> {
-        None
+    fn put(&self, c: &mut Checkpoint) {
+        c.y = *self;
     }
 }
 
@@ -283,11 +309,26 @@ impl Point for Variational {
     fn of(c: &Checkpoint) -> Self {
         Self { y: c.y, phi: c.phi.unwrap_or_default() }
     }
-    fn y(&self) -> Vector6<f64> {
-        self.y
+    fn put(&self, c: &mut Checkpoint) {
+        (c.y, c.phi) = (self.y, Some(self.phi));
     }
-    fn phi(&self) -> Option<Matrix6<f64>> {
-        Some(self.phi)
+}
+
+/// [q coords; w], scalar last, w rad/s in body axes.
+type Spin = SVector<f64, 7>;
+
+impl Point for Spin {
+    /// The stepper of a [`Spin`] starts only from a checkpoint with an attitude.
+    fn of(c: &Checkpoint) -> Self {
+        c.attitude.map_or_else(Self::zeros, |a| {
+            Self::from_iterator(a.q.coords.iter().chain(&a.rate).copied())
+        })
+    }
+    /// The attitude's `h` is NaN: the caller sets it.
+    fn put(&self, c: &mut Checkpoint) {
+        let (q, rate) =
+            (self.fixed_rows::<4>(0).into_owned().into(), self.fixed_rows::<3>(4).into());
+        c.attitude = Some(RawAttitude { q, rate, h: f64::NAN });
     }
 }
 
@@ -298,11 +339,11 @@ trait Stepper {
     /// the crate chooses for 0; the first step size.
     fn init(&mut self, rhs: &Rhs, at: &Checkpoint, tf: f64, h: f64) -> Res<f64>;
     /// One attempt with step `h`; (t, next h) after it, `t` unchanged if rejected. An accepted step writes
-    /// its y and Phi into `to`; a rejected one leaves `to` untouched. `StepSizeUnderflow` when the crate
-    /// fails or an accepted y is not finite, `to` untouched then too. Writing in place spares copying a
-    /// checkpoint, which has room for Phi.
+    /// its [`Point`] into `to`; a rejected one leaves `to` untouched. `StepSizeUnderflow` when the crate
+    /// fails or an accepted point is not finite (y alone with Phi), `to` untouched then too. Writing in
+    /// place spares copying a checkpoint, which has room for Phi.
     fn step(&mut self, rhs: &Rhs, h: f64, to: &mut Checkpoint) -> Res<[f64; 2]>;
-    /// Dense output of y and Phi, with h NaN, over the last step, which the caller says spans `[t0, t1]`.
+    /// Dense output of the [`Point`], with h NaN, over the last step, which the caller says spans `[t0, t1]`.
     fn interpolate(&mut self, t: f64, span: [f64; 2]) -> Res<Checkpoint>;
 }
 
@@ -325,10 +366,11 @@ where
         self.set_h(h);
         Ode::step(self, rhs).map_err(|_| E::StepSizeUnderflow)?;
         if self.t() != t {
-            if !self.y().y().iter().all(|x| x.is_finite()) {
+            let y = self.y();
+            if !(0..y.len()).all(|i| y.get_component(i).is_finite()) {
                 return Err(E::StepSizeUnderflow);
             }
-            (to.y, to.phi) = (self.y().y(), self.y().phi());
+            y.put(to);
         }
         Ok([self.t(), self.h()])
     }
@@ -341,7 +383,9 @@ where
             return Err(E::OutsideStep);
         }
         let x = Interpolation::interpolate(self, t.clamp(lo, hi)).map_err(|_| E::OutsideStep)?;
-        Ok(Checkpoint { t, y: x.y(), h: f64::NAN, phi: x.phi(), attitude: None })
+        let mut c = Checkpoint { t, y: Vector6::zeros(), h: f64::NAN, phi: None, attitude: None };
+        x.put(&mut c);
+        Ok(c)
     }
 }
 
@@ -382,6 +426,9 @@ pub struct Propagator<'a> {
     restart: Option<Box<Checkpoint>>,
     /// Whether a force has edges; without, a step searches for none.
     edged: bool,
+    /// Iff the segment has an attitude, its stepper and its state at the start of each of its sub-steps
+    /// across the last step, `h` the sub-step taken: cleared, not reallocated, at each step.
+    spin: Option<(Box<dyn Stepper>, Vec<Checkpoint>)>,
 }
 
 /// An edge this close after a step's start, s, is not cut, nor one this close before the segment's end, whose
@@ -417,8 +464,8 @@ impl<'a> Propagator<'a> {
     }
 
     /// Resumes, from a [`Propagator::checkpoint`], the segment from `segment` to `dt` seconds after it,
-    /// integrating Phi iff `at.phi` is `Some`. The step budget counts afresh.
-    /// An `at.attitude` of `Some` is `InvalidConfig` until the attitude is integrated.
+    /// integrating Phi iff `at.phi` is `Some` and the attitude iff `at.attitude` is, which needs
+    /// `segment.inertia` and the other way round. The step budget counts afresh.
     pub fn restore(
         segment: Segment,
         forces: &'a [Box<dyn ForceModel>],
@@ -438,12 +485,18 @@ impl<'a> Propagator<'a> {
                 let (flow, end) = (th.mass_flow(), segment.mass_at(dt));
                 flow.is_finite() && flow > 0.0 && end.is_finite() && end > 0.0
             });
-        if !valid || integrator.max_steps == 0 || at.attitude.is_some() {
+        if !valid || integrator.max_steps == 0 || at.attitude.is_some() != segment.inertia.is_some()
+        {
             return Err(E::InvalidConfig);
         }
+        // Else the crate's RK4 would start the attitude at a hundredth of the step it crosses.
+        if let (Method::Rk4 { step }, Some(a)) = (integrator.method, &mut at.attitude) {
+            a.h = step;
+        }
+        let spin = at.attitude.map(|_| (stepper::<Spin>(integrator.method), Vec::new()));
         let earth = segment.frame.centre == FrameId::EARTH_J2000.centre;
         let tt_epoch = earth.then(|| segment.epoch.to_et_seconds());
-        let rhs = Rhs { forces, segment, tt_epoch };
+        let rhs = Rhs { forces, segment, tt_epoch, orbit: None };
         let mut method = match at.phi {
             None => stepper::<Vector6<f64>>(integrator.method),
             Some(_) => stepper::<Variational>(integrator.method),
@@ -454,7 +507,8 @@ impl<'a> Propagator<'a> {
         let (steps_left, edged) =
             (integrator.max_steps, forces.iter().any(|f| !f.edges().is_empty()));
         let (at, start, started, restart) = (Box::new(at), Box::new(at), false, None);
-        let mut p = Self { rhs, method, end: dt, at, start, started, steps_left, restart, edged };
+        let mut p =
+            Self { rhs, method, end: dt, at, start, started, steps_left, restart, edged, spin };
         p.restart = p.carry(CARRY).map(|(_, c)| Box::new(c));
         Ok(p)
     }
@@ -527,6 +581,9 @@ impl<'a> Propagator<'a> {
                         continue;
                     }
                     self.restart = carried.map(|(_, c)| Box::new(c));
+                }
+                if self.spin.is_some() {
+                    self.turn()?;
                 }
                 self.steps_left -= 1;
                 return Ok(self.at.t == self.end);
@@ -604,6 +661,74 @@ impl<'a> Propagator<'a> {
             phi + dxdt.phi * (t - at.t)
         });
         Some((near, Checkpoint { t, y: taylor(t), h: at.h, phi, attitude: None }))
+    }
+
+    /// `f` on the attitude's stepper, its right-hand side over the last step (the orbit's dense output, its
+    /// ends the accepted states), `subs` and `at`; `None` without an attitude.
+    #[expect(clippy::float_cmp, reason = "the step's ends take their states as accepted")]
+    fn spin<R>(
+        &mut self,
+        f: impl FnOnce(&mut dyn Stepper, &Rhs, &mut Vec<Checkpoint>, &mut Checkpoint) -> Res<R>,
+    ) -> Res<Option<R>> {
+        let Some((spin, subs)) = &mut self.spin else { return Ok(None) };
+        let (ends, method) =
+            ([&self.start, &self.at].map(|c| (c.t, c.y)), RefCell::new(&mut self.method));
+        let orbit = |t| match ends.into_iter().find(|c| c.0 == t) {
+            Some((_, y)) => y,
+            // Unbounded: a stage at t + h can round an ulp past the step, where the method clamps to it.
+            None => (method.borrow_mut().interpolate(t, [f64::NEG_INFINITY, f64::INFINITY]))
+                .map_or(Vector6::repeat(f64::NAN), |c| c.y),
+        };
+        let Rhs { forces, segment, tt_epoch, .. } = self.rhs;
+        let rhs = Rhs { forces, segment, tt_epoch, orbit: Some(&orbit) };
+        f(spin.as_mut(), &rhs, subs, &mut self.at).map(Some)
+    }
+
+    /// Steps the attitude across the last step from `start`, its last sub-step cut onto the step's end; the
+    /// next step starts with the larger of the step proposed before the cut and after it.
+    #[expect(clippy::float_cmp, reason = "an accepted step moves t")]
+    fn turn(&mut self) -> Res<()> {
+        let mut x = *self.start;
+        self.spin(|spin, rhs, subs, at| {
+            let mut h = spin.init(rhs, &x, at.t, x.attitude.map_or(0.0, |a| a.h))?;
+            subs.clear();
+            loop {
+                let last = (x.t + 1.01 * h - at.t) * h.signum() > 0.0;
+                let try_h = if last { at.t - x.t } else { h };
+                if x.t + try_h == x.t {
+                    return Err(E::StepSizeUnderflow);
+                }
+                let from = Checkpoint { h: try_h, ..x };
+                let [t, h1] = spin.step(rhs, try_h, &mut x)?;
+                if t != x.t {
+                    subs.push(from);
+                    x.t = t;
+                    if last {
+                        let h = h1.abs().max(h.abs()).copysign(h);
+                        at.attitude = x.attitude.map(|a| RawAttitude { h, ..a });
+                        return Ok(());
+                    }
+                }
+                h = h1;
+            }
+        })
+        .map(drop)
+    }
+
+    /// The attitude at `t` within the last accepted step, as `interpolate`, with q / |q|; `None` when the
+    /// propagator was restored without an attitude (ADR 0049). The sub-step holding `t` is retaken from its
+    /// start.
+    pub fn attitude(&mut self, t: f64) -> Res<Option<Attitude>> {
+        let (t0, _) = self.step_start()?;
+        let x = self.spin(|spin, rhs, subs, at| {
+            let k = subs.partition_point(|c| (t - c.t) * c.h >= 0.0);
+            let mut from = *subs[..k].last().ok_or(E::OutsideStep)?;
+            spin.init(rhs, &from, at.t, from.h)?;
+            spin.step(rhs, from.h, &mut from)?;
+            spin.interpolate(t, [t0, at.t])
+        })?;
+        let a = x.and_then(|c| c.attitude);
+        Ok(a.map(|a| Attitude { orientation: UnitQuaternion::from_quaternion(a.q), rate: a.rate }))
     }
 
     /// (t, y) at the last accepted step's start; `OutsideStep` before the first.
@@ -705,7 +830,7 @@ impl<'a> Propagator<'a> {
         }
     }
 
-    /// The (t, y, h, Phi) to [`Propagator::restore`] from.
+    /// The (t, y, h, Phi, attitude) to [`Propagator::restore`] from.
     #[must_use]
     pub fn checkpoint(&self) -> Checkpoint {
         *self.at
@@ -728,6 +853,7 @@ mod tests {
     use super::*;
     use approx::assert_relative_eq;
     use hifitime::Epoch;
+    use nalgebra::Matrix3;
 
     /// Adds `k |r|^2 r`: non-finite for a non-finite `k`, blowing up in finite time for `k > 0`.
     struct Wild(f64);
@@ -977,6 +1103,64 @@ mod tests {
             Err(E::InvalidConfig)
         );
         assert!(Propagator::restore(segment, &f, &i, 1.0, at).is_ok());
+    }
+
+    /// A propagator from `leo` over `dt` s under point-mass gravity, tumbling at 0.1 rad/s in body axes.
+    fn tumbling(f: &[Box<dyn ForceModel>], method: Method, dt: f64) -> Propagator<'_> {
+        let (s, i) = (leo(), Integrator { method, max_steps: 100 });
+        let tensor = Matrix3::from_diagonal(&Vector3::new(100.0, 150.0, 200.0));
+        let inertia = crate::attitude::MassProperties::new(tensor, Matrix3::zeros()).unwrap();
+        let segment = Propagator::new(&s, 1.0, None, f, &i, dt).unwrap().rhs.segment;
+        let segment = Segment { inertia: Some(inertia.at(0.0)), ..segment };
+        let rate = Vector3::new(0.08, 0.0, 0.06);
+        let spin = RawAttitude { q: Quaternion::identity(), rate, h: 0.0 };
+        let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None, attitude: Some(spin) };
+        Propagator::restore(segment, f, &i, dt, at).unwrap()
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "the sub-steps tile the step bit for bit")]
+    fn attitude_sub_steps_tile_each_step_from_its_start_and_land_on_its_end() {
+        let f: Vec<Box<dyn ForceModel>> =
+            vec![Box::new(crate::force::PointMass { mu: 3.986004418e14 })];
+        let dop853 = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
+        for (method, dt) in [(Method::Rk4 { step: 10.0 }, 600.0), (dop853, 600.0), (dop853, -600.0)]
+        {
+            let (mut p, mut most, mut done) = (tumbling(&f, method, dt), 0, false);
+            while !done {
+                done = p.step().unwrap();
+                let (start, end, subs) = (p.start.t, p.at.t, &p.spin.as_ref().unwrap().1);
+                assert_eq!(subs[0].t, start, "{method:?}, {dt}");
+                assert!(subs.windows(2).all(|w| w[0].t + w[0].h == w[1].t), "{method:?}, {dt}");
+                let last = subs.last().unwrap();
+                assert_eq!(last.h, end - last.t, "{method:?}, {dt}");
+                most = most.max(subs.len());
+            }
+            // RK4 keeps its step, the orbit's: one sub-step a step. DOP853 turns faster than it orbits.
+            assert_eq!(most == 1, matches!(method, Method::Rk4 { .. }), "{method:?}, {dt}: {most}");
+        }
+    }
+
+    #[test]
+    fn attitude_inside_a_step_matches_a_run_that_ends_there() {
+        let f: Vec<Box<dyn ForceModel>> =
+            vec![Box::new(crate::force::PointMass { mu: 3.986004418e14 })];
+        let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
+        for dt in [600.0, -600.0] {
+            let mut p = tumbling(&f, method, dt);
+            while !p.step().unwrap() {}
+            let t = f64::midpoint(p.start.t, p.at.t);
+            let got = p.attitude(t).unwrap().unwrap();
+            let mut q = tumbling(&f, method, t);
+            while !q.step().unwrap() {}
+            let want = q.checkpoint().attitude.unwrap();
+            // Both are DOP853 at 1e-12 from the last step's start, so differ by its error over 24 sub-steps
+            // and the dense output's: 1.2e-12 rad and 2.2e-14 rad/s measured; bounds ten and 50 times that,
+            // far under the 0.3 rad and 1e-2 rad/s a neighbouring sub-step's end is off by.
+            let angle = got.orientation.angle_to(&UnitQuaternion::from_quaternion(want.q));
+            assert!(angle < 1e-11, "{dt}: {angle}");
+            assert!((got.rate - want.rate).norm() < 1e-12, "{dt}: {}", got.rate - want.rate);
+        }
     }
 
     #[test]

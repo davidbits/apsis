@@ -128,6 +128,21 @@ impl ForceModel for PointMass {
     fn partials(&self, _: &Segment, _: f64, y: &Vector6<f64>, jac: &mut Matrix3x6<f64>) {
         add_tidal(self.mu, &y.fixed_rows::<3>(0).into_owned(), jac);
     }
+
+    /// The gravity gradient 3 mu / r^5 (r x I r), r the position in body axes (ADR 0049); none without inertia.
+    fn torque(
+        &self,
+        s: &Segment,
+        t: f64,
+        y: &Vector6<f64>,
+        q: &UnitQuaternion<f64>,
+        l: &mut Vector3<f64>,
+    ) {
+        if let Some(i) = s.inertia_at(t) {
+            let r = q.inverse_transform_vector(&y.fixed_rows::<3>(0).into_owned());
+            *l += r.cross(&(i * r)) * (3.0 * self.mu / r.norm().powi(5));
+        }
+    }
 }
 
 /// Gravity of a body other than the frame centre, from the ephemeris (ADR 0008).
