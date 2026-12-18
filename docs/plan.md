@@ -604,9 +604,8 @@ extended-precision reference on the pinned DE440 kernel.
   with the force and no flight (a separated part) is not bit-identical to one without the force. Where air
   sets the force the tests hold 1e-10, not 1e-12 (`geodetic` is good to 1e-7 m of height). No test has a pitch
   table of one knot.
-- Open: T-0283 + T-0284 (**attitude in the propagator**, ADR 0049 T2 and T4): validator VALID, reviewer's one
-  change (delete the stale unit test `restore_refuses_an_attitude_until_it_is_integrated`, correct two doc
-  lines) with the worker; then `cargo xtask merge T-0284`. Measured against the bounds: torque-free rate
+- T-0283 + T-0284 (merged, VALID): **attitude in the propagator** (ADR 0049 T2 and T4): the split integration,
+  `Propagator::attitude`, `PointMass::torque` (gravity gradient). Measured against the bounds: torque-free rate
   1.73e-12 rad/s (5e-12), precession 5.48e-10 rad (2e-9), separatrix 2.79e-10 rad/s (2e-9), momentum 1.58e-12,
   energy 1.19e-12 (1e-11), Basilisk [BN] 7.05e-9 (2e-8), rate 1.79e-11 rad/s (3e-11), position 1.18e-4 m
   (1e-3). Without an attitude: +0.04 % instructions on `dop853_1e-12`, +0.33 % on `rk4_10s`, not traced to a
@@ -614,7 +613,15 @@ extended-precision reference on the pinned DE440 kernel.
   a product or quotient by a sign, a comparison differing only at equality). Not measured: what the 15
   attitude tests add to the gate (each hourly row is a fresh run). Weak: the sub-step tiling unit test holds
   almost by construction.
-- **Next contracts to write** (nothing else is open):
+- Open: T-0287 (implementer): `SpacecraftConfig::mass_properties`, `SpacecraftState::attitude`,
+  `WorldError::Attitude`, 48 literals, snapshot `VERSION` 18, a new `LEO_DIGEST`. Nothing reads the fields yet.
+  After it, the pair that makes the run read them (the rest of ADR 0049 T7).
+- For item 1 below: `Axes::Body` is not local. It needs a precursor like T-0287 that adds the variant and
+  refuses it everywhere: `ImpulsiveManeuver::apply` (`ManeuverError::NoAttitude`), the propagator
+  (`InvalidConfig` until the joint segment), the scenario's `AxesDef` mirror, and the OPM writer, which today
+  would print a body-axes burn under the reference frame's name (`opm.rs:129`). After T-0287 (both own
+  `scenario.rs`).
+- **Next contracts to write**:
   1. ADR 0049 T5 + T6: `Axes::Body`, `ImpulsiveManeuver::to_inertial`, the joint 13-state burn segment
      (`maneuver.rs`, `propagator.rs`), with its test (7) first.
   2. ADR 0049 T7: attitude in `world.rs`, `run.rs`, `branch.rs`, `snapshot.rs` (`SpacecraftConfig::

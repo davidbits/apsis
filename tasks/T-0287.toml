@@ -1,0 +1,49 @@
+title = "Mass properties and attitude on the world's structs"
+agent = "implementer"
+owns = [
+  "crates/apsis-sim/src/world.rs",
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/src/branch.rs",
+  "crates/apsis-sim/src/optimise.rs",
+  "crates/apsis-sim/tests/*.rs",
+  "crates/apsis-sim/benches/prediction.rs",
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/src/trajectory.rs",
+  "crates/apsis-io/tests/*.rs",
+]
+max_lines = 180
+goal = """
+Give the world's structs the two fields of ADR 0049 (the data part of its task T7), ahead of the run reading
+them, so that the later task changes no literal. Read the Rust block of
+`docs/adr/0049-rigid-body-attitude.md`, `crates/apsis-sim/src/world.rs`, `crates/apsis-core/src/attitude.rs`,
+and how T-0279 and T-0280 did the same for `Segment` and `Checkpoint` (`git log --grep T-0280`). Nothing reads
+the new fields yet: no trajectory, sample or event may change by one bit.
+
+1. `SpacecraftConfig` gains, as its last field, `pub mass_properties: Option<MassProperties>`
+   (`apsis_core::attitude::MassProperties`), documented (`None`: no attitude is integrated).
+2. `SpacecraftState` gains, as its last field, `pub attitude: Option<Attitude>` (`apsis_core::attitude::
+   Attitude`), documented: body to frame and the body's rate in body axes, rad/s, at the state's epoch.
+3. `WorldError` gains `Attitude` ("a spacecraft has mass properties without an attitude, or an attitude without
+   mass properties"); `World::new` returns it when any spacecraft has one without the other, after the length
+   check. Unit tests in `world.rs`, one behaviour each: each of the two mismatches is refused; both present and
+   both absent are accepted; a length mismatch still reports `LengthMismatch` when an attitude mismatches too.
+4. Every literal of the two structs in the workspace sets the new field to `None` (23 of `SpacecraftConfig`, 25
+   of `SpacecraftState`, in `apsis-sim` src, tests and bench and `apsis-io` src and tests; literals with `..`
+   need nothing). `apsis-io` `scenario.rs` writes `None` for both: no scenario key in this task. Do not add a
+   constructor or `Default`.
+5. Both structs are in `postcard(plan)`, so every plan digest changes: `apsis_sim::snapshot::VERSION` goes from
+   17 to 18 with its pinned bytes and `crates/apsis-sim/tests/snapshot.rs` (assert 18, the test renamed, 17 in
+   the refused list), and the pinned `LEO_DIGEST` in `crates/apsis-io/tests/scenario.rs` is replaced by the new
+   value (say in the commit message that the digest moved because the encoded plan grew by two `None` tags
+   per spacecraft, and nothing else).
+
+Left out by decision: the run reading either field, `Segment::inertia` from the configuration, attitude in
+samples, branches, scenario keys, trajectory columns, the wire.
+Do not switch a check off to meet the limit; report if 180 lines do not suffice and why.
+"""
+accept = [
+  "the unit tests of item 3 exist and pass",
+  "no file under tests/data and no trajectory value changes; only snapshot VERSION 18, its pinned bytes and LEO_DIGEST do, and the report says which bytes of the pinned snapshot differ",
+  "cargo xtask verify passes on task/T-0287",
+]
