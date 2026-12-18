@@ -18,6 +18,10 @@ Fixed by the amendment and the lead:
 - `command` is steps (a) to (e) in order; it is pure in (`Sample`, `state`): no clock, no stored state besides
   what it writes to `state`; no allocation in the sample path beyond what `nalgebra`'s static types need.
 - `drive` returns one piece: the caller asks again from the returned `until`.
+- Step (b)'s "none on ... r x v = 0" binds only a target that uses the RTN axes (`Rtn`, an `Align` with an `Rtn`
+  direction, `Mode`); the others keep their target.
+- Pulses are floored to whole ns; a pulse on the ns grid may come out 1 ns short through rounding, and the tests
+  allow 1.1 ns there. Do not add a rounding guard.
 - A failed target lookup gives a NaN error and a zero regulator torque; nothing panics on any finite input.
 Document every public item with units and axes. No `#[allow]`, no alias for `Result`. Do not switch a check
 off to meet the limit; report if 300 lines do not suffice and why.

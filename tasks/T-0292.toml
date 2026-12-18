@@ -1,7 +1,7 @@
 title = "Reference tests for the attitude control law"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/control_law.rs"]
-max_lines = 520
+max_lines = 545
 goal = """
 Write the reference tests of `apsis_core::control::Controller` before it exists (ADR 0053, its task T1: read
 all of `docs/adr/0053-attitude-control.md`; the section "Amendment: the controller" gives `new`, `command` and
@@ -24,6 +24,18 @@ its own numbers support, and list the place in your report.
 `Controller::new` needs an `Arc<Ephemeris>` for every test; only `sun`, `station` and `no_coverage` look
 anything up. If the others can build an `Ephemeris` only from kernels, they are data tests too: say so.
 Do not switch a check off to meet the limit; report if 340 lines do not suffice and why.
+
+After the review (lead, 2026-12-18), limit 545:
+a. `regulator`, `measurement`, `slew`, `wheels` and `couples` use the amendment's base state (`..input()`: r 7e6
+   x, v 7e3 y), not a zero `y`.
+b. Lead decision on step (b)'s "none on ... r x v = 0": it binds only a target that uses the RTN axes (`Rtn`, an
+   `Align` with an `Rtn` direction, `Mode`); `Inertial`, `Slew` and an `Align` of `Frame`, `Sun` and `Station`
+   directions keep their target. Two rows pin it, with y = 0: `Rtn`(1) gives a NaN error and u 0; `Inertial`
+   gives the base case's numbers.
+c. `sun`: name each row in the failure message ("align x to Sun", "Mode x, z to z").
+d. `refusals`: rows hold `Option<ControlError>` compared directly, no debug strings. Load the kernels once for
+   the file and clone the `Arc`.
+e. `orbit()`: the `INIT` values and the `epoch()` construction of `tests/access.rs`, as the amendment says.
 """
 accept = [
   "every test and case of the amendment's item 4 exists, each expected value hand-worked in a comment",
