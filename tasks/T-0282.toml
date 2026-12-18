@@ -1,0 +1,33 @@
+title = "Attitude control data types"
+agent = "implementer"
+owns = ["crates/apsis-core/src/control.rs", "crates/apsis-core/src/lib.rs"]
+max_lines = 190
+goal = """
+Add the plain data types of ADR 0053 (attitude control) as a new module `apsis_core::control`, declared in
+`lib.rs` in alphabetical place with a `//!` line naming the ADR. Read all of
+`docs/adr/0053-attitude-control.md` (the Rust block gives every field; the Decision gives each unit), and
+`crates/apsis-core/src/{attitude,subsystem,ascent}.rs` for the house style of documented data types.
+
+Exactly these, fields and variants as the ADR writes them: `Wheel`, `Couple`, `Sensors`, `Law`, `Dump`,
+`Direction`, `Axis`, `Target`, `ControlState`, `Control`, `Command`, `ControlError` (thiserror; variants
+`Value`, `Axis`, `Span`, `Gains`, each with a one-line message), and `Drive`.
+Lead decisions beyond the ADR:
+- `Drive` lives here, not in `propagator.rs` (the ADR's comment places it there; `propagator.rs` will import it).
+- Derives: all `Clone, Debug, PartialEq, Serialize, Deserialize`; also `Copy` for `Wheel`, `Couple`, `Sensors`,
+  `Law`, `Dump`, `ControlState`, `Command` and `Drive`. `Direction`, `Axis`, `Target` and `Control` are not
+  `Copy` (`access::Station` is not). `ControlError` derives `Debug, PartialEq` and `thiserror::Error` only.
+- Not in this task: `Controller`, its methods, `Draws::sensor`, any validation, any change to another module.
+Every public item and field is documented with its unit and axes from the ADR's Decision (the `docs` skill):
+for example `Wheel::axis` unit vector in body axes, `inertia` kg m^2 about the spin axis, `torque` the motor's
+limit in N m, `speed` the limit in rad/s; `Couple` is one thruster of a twin pair, `position` m and `force` N
+in body axes, `isp` s, `min_on` s; `Sensors::attitude` rad and `rate` rad/s 1 sigma, `bias` rad/s;
+`ControlState::momentum` N m s per wheel, `propellant` kg; `Command::torque` N m per wheel, `on` s per couple;
+`Drive` as the ADR's comment (H_w at `start`, U, L_c, S; times in segment seconds).
+This task has no test: the types hold no logic, and the crate has no serde format among its dev-dependencies.
+Report anything in the ADR's Rust block that does not compile as written, and what you did instead.
+"""
+accept = [
+  "apsis_core::control holds the thirteen types with the ADR's fields, each documented with unit and axes",
+  "no other module changes, and no #[allow] or #[expect] is added",
+  "cargo xtask verify passes on task/T-0282",
+]
