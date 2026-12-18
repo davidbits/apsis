@@ -695,6 +695,17 @@ mod tests {
         assert_eq!(sol.status, Status::Converged);
     }
 
+    // The maneuver is 0.05 s after the fork, so 0.1 s earlier would be refused (`Outside`): in a box narrower
+    // than h the forward difference is kept. A budget of 2 runs the guess and its Jacobian only.
+    #[test]
+    fn a_box_narrower_than_h_keeps_the_forward_difference() {
+        let (s, fork) = fork(vec![maneuver(0.05, [0.0; 3])]);
+        let mut p = problem(600.0, &[Control::Epoch(0)], &[(3, Bound::Equal(0.0))], 2);
+        (p.variables[0].min, p.variables[0].max) = (-0.05, 0.05);
+        let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
+        assert_eq!(sol.map(|s| s.status), Ok(Status::Budget));
+    }
+
     // An impulse at 700 s cannot change the state at 600 s, where the branch ends: a variable on it is refused.
     #[test]
     fn a_variable_on_an_event_after_the_epoch_is_refused() {
