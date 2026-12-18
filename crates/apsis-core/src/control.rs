@@ -468,8 +468,9 @@ impl Controller {
     #[must_use]
     pub fn drive(&self, t_k: f64, c: &Command, s: &ControlState, from: f64, until: f64) -> Drive {
         let (k, dt) = (&self.control, from - t_k);
-        let ends = c.on.iter().filter(|&&on| on < k.period.to_seconds()).map(|on| t_k + on);
-        let until = ends.filter(|&end| from < end && end < until).fold(until, f64::min);
+        // A pulse of the whole period ends at t_k + T >= until, so `end < until` drops it.
+        let ends = c.on.iter().map(|on| t_k + on).filter(|&end| from < end && end < until);
+        let until = ends.fold(until, f64::min);
         let wheels = k.wheels.iter().zip(s.momentum.iter().zip(&c.torque));
         let momentum = wheels.clone().map(|(w, (h, u))| w.axis * (h + u * dt)).sum();
         let torque = wheels.map(|(w, (_, u))| w.axis * *u).sum();
