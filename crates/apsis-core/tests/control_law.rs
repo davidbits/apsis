@@ -234,6 +234,49 @@ fn refusal_rows() -> Vec<Row> {
     ]
 }
 
+// More rows, each one change of the base, in the group step 1 of the amendment gives it.
+fn more_refusal_rows() -> Vec<Row> {
+    let [x, y, _] = axes();
+    let nan = Vector3::new(f64::NAN, 0.0, 0.0);
+    let (v, a, g) =
+        (|| Some(ControlError::Value), || Some(ControlError::Axis), || Some(ControlError::Gains));
+    let dump = |above, below, gain| Some(Dump { above, below, gain });
+    let with_dump = |dump| Control { couples: pairs(), dump, ..base() };
+    let big = UnitQuaternion::new_unchecked(Quaternion::identity() * 1.000002);
+    let slew = |q0, d| Target::Slew([q0, UnitQuaternion::identity()], epoch(), d);
+    let (q, d) = (UnitQuaternion::identity(), Duration::from_seconds(40.0));
+    let long = |direction| Target::Align(axis(x, direction), axis(y, Frame(y)));
+    vec![
+        ("no actuator", Control { wheels: vec![], ..base() }, v()),
+        ("Frame 1 + 2e-9", Control { target: long(Frame(x * 1.000000002)), ..base() }, a()),
+        ("Rtn 1 + 2e-9", Control { target: long(Rtn(x * 1.000000002)), ..base() }, a()),
+        ("slew q 1 + 2e-6", Control { target: slew(big, d), ..base() }, a()),
+        ("slew D 0", Control { target: slew(q, Duration::ZERO), ..base() }, v()),
+        ("slew D -1 s", Control { target: slew(q, Duration::from_seconds(-1.0)), ..base() }, v()),
+        ("Damper 0", Control { law: Law::Damper { gain: 0.0 }, ..base() }, v()),
+        ("dump gain 0", with_dump(dump(0.8, 0.2, 0.0)), v()),
+        ("Omega_max 0", Control { wheels: vec![Wheel { speed: 0.0, ..wheel(x) }], ..base() }, v()),
+        (
+            "sigma_w -1e-3",
+            Control { sensors: Sensors { rate: -1e-3, ..base().sensors }, ..base() },
+            v(),
+        ),
+        (
+            "NaN position",
+            Control { couples: vec![Couple { position: nan, ..pairs()[0] }], ..base() },
+            v(),
+        ),
+        (
+            "NaN force",
+            Control { couples: vec![Couple { force: nan, ..pairs()[0] }], ..base() },
+            v(),
+        ),
+        ("above 1.1", with_dump(dump(1.1, 0.2, 1.0)), g()),
+        ("below 0", with_dump(dump(0.8, 0.0, 1.0)), g()),
+        ("dump no wheels", Control { wheels: vec![], ..with_dump(dump(0.8, 0.2, 1.0)) }, v()),
+    ]
+}
+
 // Checks run in the order Value, Axis, Span, Gains; a NaN J_s breaks Value and Span: the first is reported.
 // The base is accepted, so each other row fails for its change alone.
 #[test]
@@ -241,7 +284,7 @@ fn refusal_rows() -> Vec<Row> {
 fn refusals() {
     let (e, m) = (ephemeris(&[]), mass(&base().wheels));
     let mut t = Vec::new();
-    for (case, c, want) in refusal_rows() {
+    for (case, c, want) in [refusal_rows(), more_refusal_rows()].concat() {
         let got = Controller::new(e.clone(), c, &m).err();
         t.extend((got != want).then(|| format!("{case}: got {got:?}, want {want:?}")));
     }
