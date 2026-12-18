@@ -422,7 +422,7 @@ impl Controller {
                 let since = at.segment.epoch.to_et_duration() - t0.to_et_duration();
                 let x = (since.to_seconds() + at.t) / d;
                 Some(match Unit::try_new(dq.imag(), 0.0) {
-                    _ if x >= 1.0 => (*q1, zero, zero),
+                    Some(_) if x >= 1.0 => (*q1, zero, zero),
                     Some(ax) if x > 0.0 => {
                         let ((sin, cos), e) = ((TAU * x).sin_cos(), q0 * ax.into_inner());
                         let turn = UnitQuaternion::from_axis_angle(&ax, p * (x - sin / TAU));
