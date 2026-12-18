@@ -126,11 +126,42 @@ pub fn write_opm(mut out: impl Write, m: &Opm) -> Result<(), CcsdsError> {
         t.push(format!("MAN_EPOCH_IGNITION = {}", tai_label(burn.epoch)));
         t.push(kv("MAN_DURATION", duration.to_seconds(), "s", 0)?);
         t.push(kv("MAN_DELTA_MASS", *delta_mass, "kg", 0)?);
-        let frame = if burn.axes == Axes::Rtn { "RTN" } else { reference };
+        let frame = match burn.axes {
+            Axes::Rtn => "RTN",
+            Axes::Inertial => reference,
+            Axes::Body => return Err(CcsdsError::ManeuverFrame("BODY".into())),
+        };
         t.push(format!("MAN_REF_FRAME = {frame}"));
         for (key, x) in DV.iter().zip(&burn.delta_v) {
             t.push(kv(key, *x, "km/s", 3)?);
         }
     }
     Ok(out.write_all((t.join("\n") + "\n").as_bytes())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_refuses_a_maneuver_in_body_axes() {
+        let state = CartesianState {
+            epoch: hifitime::Epoch::from_et_seconds(0.0),
+            frame: apsis_core::frame::FrameId::EARTH_J2000,
+            position: Vector3::new(7e6, 0.0, 0.0),
+            velocity: Vector3::new(0.0, 7.5e3, 0.0),
+        };
+        let burn =
+            ImpulsiveManeuver { epoch: state.epoch, delta_v: Vector3::x(), axes: Axes::Body };
+        let maneuvers = vec![OpmManeuver { burn, duration: Duration::ZERO, delta_mass: 0.0 }];
+        let header = Header {
+            originator: "apsis".into(),
+            created: state.epoch,
+            object_name: "x".into(),
+            object_id: "x".into(),
+        };
+        let opm = Opm { header, state, covariance: None, maneuvers };
+        let err = write_opm(Vec::new(), &opm).unwrap_err();
+        assert!(matches!(err, CcsdsError::ManeuverFrame(f) if f == "BODY"));
+    }
 }
