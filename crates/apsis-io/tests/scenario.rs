@@ -859,14 +859,14 @@ fn a_process_noise_that_is_negative_or_not_finite_is_refused() {
     }
 }
 
-// SHA-256 of `snapshot::digest(plan, physics)` of leo-24h.toml, as of snapshot version 18.
+// SHA-256 of `snapshot::digest(plan, physics)` of leo-24h.toml. A change here means the encoded plan changed: bump `snapshot::VERSION`.
 const LEO_DIGEST: [u8; 32] = [
     39, 63, 72, 77, 217, 181, 216, 147, 114, 141, 186, 5, 121, 85, 36, 220, 60, 187, 82, 214, 25,
     20, 241, 191, 93, 175, 66, 155, 4, 195, 53, 141,
 ];
 
 #[test]
-fn leo_digest_is_what_it_was_before_process_noise() {
+fn leo_digest_is_pinned() {
     assert_eq!(digest_of(TEXT), LEO_DIGEST);
 }
 
