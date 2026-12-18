@@ -13,9 +13,10 @@ use nalgebra::{Matrix3, Matrix6, Quaternion, UnitQuaternion, Vector3, Vector6};
 const MU: f64 = 3.986004418e14;
 const ISP: f64 = 300.0;
 type Forces = [Box<dyn ForceModel>];
+type Burn = Option<Thrust>;
 type Res<T> = Result<T, PropagationError>;
 
-/// Point-mass gravity without `PointMass`'s gradient torque: a torque-free body on a real orbit.
+// `PointMass` without its gradient torque: a torque-free body.
 struct Orbit;
 
 impl ForceModel for Orbit {
@@ -24,9 +25,7 @@ impl ForceModel for Orbit {
     }
 }
 
-fn dop853() -> Method {
-    Method::Dop853 { rtol: 1e-12, atol: 1e-12 }
-}
+const DOP853: Method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
 
 fn thrust(force: [f64; 3], axes: Axes) -> Thrust {
     Thrust { force: force.into(), isp: ISP, axes }
@@ -52,38 +51,33 @@ fn start(y: Vector6<f64>, q: Quaternion<f64>, rate: Vector3<f64>) -> Checkpoint 
     Checkpoint { t: 0.0, y, h: 0.0, phi: None, attitude: Some(attitude) }
 }
 
-fn restore<'a>(
-    f: &'a Forces,
-    m: Method,
-    t: Option<Thrust>,
-    dt: f64,
-    at: &Checkpoint,
-) -> Res<Propagator<'a>> {
-    let integrator = Integrator { method: m, max_steps: 100_000 };
-    Propagator::restore(segment(t, at.attitude.is_some()), f, &integrator, dt, *at)
+fn leo(rate: Vector3<f64>) -> Checkpoint {
+    start(Vector6::new(7e6, 0.0, 0.0, 0.0, 7.5e3, 0.0), Quaternion::identity(), rate)
 }
 
-/// The checkpoint at the end of `dt` and dTT/dET over it: the state advances in TT, the mass law in ET (ADR 0043).
-fn fire(f: &Forces, m: Method, t: Option<Thrust>, dt: f64, at: &Checkpoint) -> (Checkpoint, f64) {
-    let mut p = restore(f, m, t, dt, at).expect("valid burn");
+fn restore<'a>(f: &'a Forces, m: Method, t: Burn, dt: f64, c: &Checkpoint) -> Res<Propagator<'a>> {
+    let integrator = Integrator { method: m, max_steps: 100_000 };
+    Propagator::restore(segment(t, c.attitude.is_some()), f, &integrator, dt, *c)
+}
+
+fn fire(f: &Forces, m: Method, t: Burn, dt: f64, c: &Checkpoint) -> (Checkpoint, f64) {
+    let mut p = restore(f, m, t, dt, c).expect("valid burn");
     while !p.step().expect("within max_steps") {}
     let tt = |e: Epoch| e.to_tt_duration();
     let rate = (tt(p.state().epoch) - tt(segment(None, false).epoch)).to_seconds() / dt;
     (p.checkpoint(), rate)
 }
 
-// Twice the vector part of a to b, exact for small angles where `angle_to` is good to 1e-8 only.
 fn angle(a: Quaternion<f64>, b: Quaternion<f64>) -> f64 {
     let unit = UnitQuaternion::from_quaternion;
     2.0 * (unit(a).inverse() * unit(b)).vector().norm()
 }
 
-// Romberg's last two diagonals (2^12 intervals) for the integral of `f` over [0, b]; they differ by its error.
 fn romberg(f: impl Fn(f64) -> f64, b: f64) -> [f64; 2] {
     let (mut t, mut previous) = (vec![0.5 * b * (f(0.0) + f(b))], f64::NAN);
     for k in 1..=12 {
         let h = b / f64::from(1_u32 << k);
-        let mid: f64 = (0..1_u32 << (k - 1)).map(|i| f(h * f64::from(2 * i + 1))).sum();
+        let mid = (0..1_u32 << (k - 1)).map(|i| f(h * f64::from(2 * i + 1))).sum::<f64>();
         previous = t[k - 1];
         t.insert(0, 0.5 * t[0] + h * mid);
         let mut power = 1.0;
@@ -114,8 +108,7 @@ fn x_start() -> Checkpoint {
 fn spinning_about_the_thrust_axis_meets_the_rocket_equation() {
     let q0 = UnitQuaternion::from_scaled_axis(Vector3::new(0.3, -0.5, 0.8));
     let at = start(Vector6::zeros(), *q0.quaternion(), Vector3::new(0.0, 0.0, 0.1));
-    let t = Some(thrust([0.0, 0.0, FORCE], Axes::Body));
-    let (end, rate) = fire(&[], dop853(), t, SPAN, &at);
+    let (end, rate) = fire(&[], DOP853, Some(thrust([0.0, 0.0, FORCE], Axes::Body)), SPAN, &at);
     let (ve, m0) = (ISP * G0, 1000.0);
     let mf = m0 - MDOT * SPAN;
     let along = q0 * Vector3::z();
@@ -132,7 +125,7 @@ fn spinning_about_the_thrust_axis_meets_the_rocket_equation() {
 // (rtol |v| + atol = 1.4e-10 m/s at 139 m/s; `burn.rs` measures 4.2e-12), under the rate factor's 4e-8.
 #[test]
 fn spinning_about_a_side_axis_turns_the_thrust_with_the_body() {
-    let (end, rate) = fire(&[], dop853(), Some(x_burn()), SPAN, &x_start());
+    let (end, rate) = fire(&[], DOP853, Some(x_burn()), SPAN, &x_start());
     let component = |g: fn(f64) -> f64| {
         let [coarse, fine] = romberg(|s| FORCE / (1000.0 - MDOT * s) * g(SPIN * rate * s), SPAN);
         assert!((fine - coarse).abs() < 1e-13 * fine.abs(), "quadrature {coarse} {fine}");
@@ -146,7 +139,7 @@ fn spinning_about_a_side_axis_turns_the_thrust_with_the_body() {
 // The body turns by w rate T about z (TT). Bound 1e-10 rad: the tolerance 1e-12 a step, tens of steps.
 #[test]
 fn the_attitude_after_a_burn_is_the_spin_about_z() {
-    let (end, rate) = fire(&[], dop853(), Some(x_burn()), SPAN, &x_start());
+    let (end, rate) = fire(&[], DOP853, Some(x_burn()), SPAN, &x_start());
     let want = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), SPIN * rate * SPAN);
     assert!(angle(end.attitude.expect("attitude").q, *want.quaternion()) < 1e-10);
 }
@@ -155,31 +148,27 @@ fn the_attitude_after_a_burn_is_the_spin_about_z() {
 // changes by 3e-17 rad/s: far under the bounds, which are the split integration's own error.
 #[test]
 fn a_negligible_body_thrust_leaves_the_tumble_as_the_split_integration_has_it() {
-    let y = Vector6::new(7e6, 0.0, 0.0, 0.0, 7.5e3, 0.0);
     let tumble = Vector3::new(1.0, 1.0, 1.0).normalize() * 1.0_f64.to_radians();
-    let at = start(y, Quaternion::identity(), tumble);
+    let at = leo(tumble);
     let forces = [Box::new(PointMass { mu: MU }) as Box<dyn ForceModel>];
-    let faint = Some(thrust([1e-9, 0.0, 0.0], Axes::Body));
-    let end = |t| fire(&forces, dop853(), t, 600.0, &at).0.attitude.expect("attitude");
-    let (with, without) = (end(faint), end(None));
+    let end = |t| fire(&forces, DOP853, t, 600.0, &at).0.attitude.expect("attitude");
+    let (with, without) = (end(Some(thrust([1e-9, 0.0, 0.0], Axes::Body))), end(None));
     assert!(angle(with.q, without.q) < 1e-9);
     assert!((with.rate - without.rate).norm() < 1e-11);
     assert!((without.rate - tumble).norm() > 1e-9, "the torque acted");
 }
 
-// Bits as ADR 0049 test (6), at DOP853 and at RK4 (10 s steps).
 #[test]
 fn restoring_a_body_burn_at_every_step_is_bit_identical() {
-    for method in [dop853(), Method::Rk4 { step: 10.0 }] {
+    for method in [DOP853, Method::Rk4 { step: 10.0 }] {
         let mut p = restore(&[], method, Some(x_burn()), SPAN, &x_start()).expect("valid burn");
         let mut steps = vec![x_start()];
         while !p.step().expect("within max_steps") {
             steps.push(p.checkpoint());
         }
-        let end = p.checkpoint();
         for (k, c) in steps.iter().enumerate() {
             let again = fire(&[], method, Some(x_burn()), SPAN, c).0;
-            assert_eq!(again, end, "restored after {k} steps, {method:?}");
+            assert_eq!(again, p.checkpoint(), "restored after {k} steps, {method:?}");
         }
     }
 }
@@ -188,13 +177,10 @@ fn restoring_a_body_burn_at_every_step_is_bit_identical() {
 // 1.3e-5 m and 1.4e-8 m/s from the exact one, so the two differ by at most twice that.
 #[test]
 fn a_body_burn_without_rotation_is_the_inertial_burn() {
-    let y = Vector6::new(7e6, 0.0, 0.0, 0.0, 7.5e3, 0.0);
+    let at = leo(Vector3::zeros());
     let forces = [Box::new(Orbit) as Box<dyn ForceModel>];
-    let force = [10.0, 400.0, -50.0];
-    let run = |axes| {
-        let at = start(y, Quaternion::identity(), Vector3::zeros());
-        fire(&forces, dop853(), Some(thrust(force, axes)), 1200.0, &at).0.y
-    };
+    let run =
+        |axes| fire(&forces, DOP853, Some(thrust([10.0, 400.0, -50.0], axes)), 1200.0, &at).0.y;
     let (body, inertial) = (run(Axes::Body), run(Axes::Inertial));
     assert!((body - inertial).fixed_rows::<3>(0).norm() < 2.6e-5);
     assert!((body - inertial).fixed_rows::<3>(3).norm() < 2.8e-8);
@@ -204,11 +190,11 @@ fn a_body_burn_without_rotation_is_the_inertial_burn() {
 #[test]
 fn a_body_thrust_without_an_attitude_or_with_a_covariance_is_refused() {
     let ok = x_start();
-    assert!(restore(&[], dop853(), Some(x_burn()), SPAN, &ok).is_ok());
+    assert!(restore(&[], DOP853, Some(x_burn()), SPAN, &ok).is_ok());
     let bare = Checkpoint { attitude: None, ..ok };
     let covariant = Checkpoint { phi: Some(Matrix6::identity()), ..ok };
     for (at, fault) in [(bare, "no attitude"), (covariant, "a covariance")] {
-        let refused = restore(&[], dop853(), Some(x_burn()), SPAN, &at).map(drop);
+        let refused = restore(&[], DOP853, Some(x_burn()), SPAN, &at).map(drop);
         assert_eq!(refused, Err(PropagationError::InvalidConfig), "{fault}");
     }
 }
