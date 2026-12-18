@@ -374,7 +374,7 @@ impl Point for Joint {
     fn of(c: &Checkpoint) -> Self {
         Self::from_iterator(c.y.iter().chain(&Spin::of(c)).copied())
     }
-    /// The attitude's `h` is NaN: [`Propagator::checkpoint`] sets it.
+    /// The attitude's `h` is NaN: the caller sets it.
     fn put(&self, c: &mut Checkpoint) {
         c.y = self.fixed_rows::<6>(0).into();
         Spin::put(&self.fixed_rows::<7>(6).into(), c);
@@ -560,6 +560,9 @@ impl<'a> Propagator<'a> {
         if dt - at.t != 0.0 {
             at.h = method.init(&rhs, &at, dt, h)?;
         }
+        if let Some(a) = at.attitude.as_mut().filter(|_| joint) {
+            a.h = at.h;
+        }
         let (steps_left, edged) =
             (integrator.max_steps, forces.iter().any(|f| !f.edges().is_empty()));
         let (at, start, started, restart) = (Box::new(at), Box::new(at), false, None);
@@ -640,6 +643,9 @@ impl<'a> Propagator<'a> {
                 }
                 if self.spin.is_some() {
                     self.turn()?;
+                } else if let Some(a) = &mut self.at.attitude {
+                    // A joint segment's attitude takes the orbit's steps.
+                    a.h = self.at.h;
                 }
                 self.steps_left -= 1;
                 return Ok(self.at.t == self.end);
@@ -906,12 +912,7 @@ impl<'a> Propagator<'a> {
     /// The (t, y, h, Phi, attitude) to [`Propagator::restore`] from.
     #[must_use]
     pub fn checkpoint(&self) -> Checkpoint {
-        let mut c = *self.at;
-        // A joint segment's attitude takes the orbit's steps.
-        if let Some(a) = c.attitude.as_mut().filter(|_| joint(&self.rhs.segment)) {
-            a.h = c.h;
-        }
-        c
+        *self.at
     }
 
     /// State at the segment epoch plus the time reached, in the segment frame.
@@ -1217,6 +1218,13 @@ mod tests {
         let q = nalgebra::Vector4::new(0.04 * d, 0.0, 0.03 * d, 1.0);
         assert_relative_eq!(a.q.coords, q, max_relative = 1e-14);
         assert_relative_eq!(a.rate, Vector3::new(0.08, 0.0032 * d, 0.06), max_relative = 1e-14);
+    }
+
+    #[test]
+    fn a_restored_joint_checkpoint_has_the_orbit_step_in_its_attitude() {
+        let c = burning(&[], Method::Dop853 { rtol: 1e-12, atol: 1e-12 }, 10.0, Axes::Body)
+            .checkpoint();
+        assert_eq!(c.attitude.map(|a| a.h), Some(c.h));
     }
 
     #[test]
