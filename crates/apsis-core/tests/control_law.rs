@@ -99,7 +99,6 @@ struct In {
 
 type Out = (Command, f64, ControlState);
 
-// One sample of `c` with the datasets `kernels` loaded.
 fn run(kernels: &[&str], c: &Control, i: In) -> Out {
     let m = mass(&c.wheels);
     let controller = Controller::new(ephemeris(kernels), c.clone(), &m).expect("valid");
@@ -130,24 +129,18 @@ fn run(kernels: &[&str], c: &Control, i: In) -> Out {
     (command, error, state)
 }
 
-// Each set of kernels is loaded once for the file.
 fn ephemeris(kernels: &[&str]) -> Arc<Ephemeris> {
     static LOADED: Mutex<BTreeMap<String, Arc<Ephemeris>>> = Mutex::new(BTreeMap::new());
-    let mut loaded = LOADED.lock().expect("lock");
-    loaded.entry(kernels.join(",")).or_insert_with(|| load(kernels)).clone()
-}
-
-fn load(kernels: &[&str]) -> Arc<Ephemeris> {
     let var = |n: &str| env::var(format!("APSIS_DATASET_{n}")).expect("run through the gate");
-    let spk: Vec<String> = kernels.iter().map(|n| var(n)).collect();
-    let paths: Vec<&Path> = spk.iter().map(Path::new).collect();
-    Arc::new(
-        Ephemeris::load(&paths, Path::new(&var("GM_DE440")), Path::new(&var("PCK00011")))
-            .expect("kernels"),
-    )
+    let load = || {
+        let spk: Vec<String> = kernels.iter().map(|n| var(n)).collect();
+        let paths: Vec<&Path> = spk.iter().map(Path::new).collect();
+        let (gm, pck) = (var("GM_DE440"), var("PCK00011"));
+        Arc::new(Ephemeris::load(&paths, Path::new(&gm), Path::new(&pck)).expect("kernels"))
+    };
+    LOADED.lock().expect("lock").entry(kernels.join(",")).or_insert_with(load).clone()
 }
 
-// ET_MASK of tests/access.rs, to the nanosecond.
 fn epoch() -> Epoch {
     let et: f64 = 802051269.1848934;
     Epoch::from_et_duration(Duration::from_seconds(et.trunc()) + Duration::from_seconds(et.fract()))
@@ -158,13 +151,10 @@ fn input() -> In {
     In { propellant: 1.0, y: Vector6::new(7e6, 0.0, 0.0, 0.0, 7e3, 0.0), ..In::default() }
 }
 
-// The pointing error then the first `n` wheel torques.
 fn eu((command, error, _): &Out, n: usize) -> Vec<f64> {
     [&[*error][..], &command.torque[..n]].concat()
 }
 
-// Every row of a test is checked; the test fails at its end, listing the rows that differ from `want` by more
-// than `tol` or in length.
 #[derive(Default)]
 struct Rows(Vec<String>);
 
@@ -347,16 +337,11 @@ fn slew() {
     r.row(TOL, "t 40", &at(40.0, q0, 0.0), &[Q, 0.0, 0.0, -6.0 * H]);
 }
 
+// `INIT` and `ET_MASK` of tests/access.rs, the epoch to the nanosecond.
 fn orbit() -> Vector6<f64> {
-    // `INIT` of tests/access.rs.
-    Vector6::new(
-        5896957.499957076,
-        3404609.9999999995,
-        0.0,
-        -2388.063276978523,
-        4136.246927416231,
-        6025.971999802136,
-    )
+    let r = Vector3::new(5896957.499957076, 3404609.9999999995, 0.0);
+    let v = Vector3::new(-2388.063276978523, 4136.246927416231, 6025.971999802136);
+    Vector6::from_iterator(r.iter().chain(&v).copied())
 }
 
 // The truth is the TRIAD of x to the apparent Sun (ADR 0018: the direction one light time back, the distance now;
@@ -531,14 +516,9 @@ fn drive() {
         (101.0, [2.075, -0.69, -0.92], [0.0; 3]),
     ] {
         let d = k.drive(100.0, &command, &state, from, 101.0);
-        let got = [
-            &[d.start, d.until][..],
-            d.momentum.as_slice(),
-            d.torque.as_slice(),
-            d.couples.as_slice(),
-            d.spin.as_slice(),
-        ]
-        .concat();
+        let (m, c, u, l) = (d.momentum, d.torque, d.couples, d.spin);
+        let got = [&[d.start, d.until][..], m.as_slice(), c.as_slice(), u.as_slice(), l.as_slice()]
+            .concat();
         t.row(
             TOL,
             "piece",
@@ -556,11 +536,10 @@ fn drive() {
 #[ignore = "dataset: gm_de440, pck00011"]
 fn degenerate_orbit() {
     let (q, w) = (about(Vector3::x(), 0.2), Vector3::new(0.01, 0.02, 0.0));
-    let run_with = |target| run(&[], &Control { target, ..base() }, In { q, w, ..In::default() });
-    let rtn = run_with(Target::Rtn(UnitQuaternion::identity()));
+    let go = |target| run(&[], &Control { target, ..base() }, In { q, w, ..In::default() });
+    let rtn = go(Target::Rtn(UnitQuaternion::identity()));
     assert!(rtn.1.is_nan());
-    let mut t = Rows::default();
-    t.row(TOL, "Rtn", &rtn.0.torque[..3], &[0.0; 3]);
-    let want = [0.2, 2.0 * 0.1f64.sin() + 0.1, 0.4, -0.02];
-    t.row(TOL, "Inertial", &eu(&run_with(Target::Inertial(UnitQuaternion::identity())), 3), &want);
+    Rows::default().row(TOL, "Rtn", &rtn.0.torque[..3], &[0.0; 3]);
+    let inertial = eu(&go(Target::Inertial(UnitQuaternion::identity())), 3);
+    Rows::default().row(TOL, "Inertial", &inertial, &[0.2, 2.0 * 0.1f64.sin() + 0.1, 0.4, -0.02]);
 }
