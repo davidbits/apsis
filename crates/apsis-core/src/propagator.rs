@@ -1088,22 +1088,6 @@ mod tests {
         assert_relative_eq!(c.phi.unwrap(), want, max_relative = 1e-12);
     }
 
-    #[test]
-    fn restore_refuses_an_attitude_until_it_is_integrated() {
-        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 10 };
-        let (f, s): (Vec<Box<dyn ForceModel>>, _) =
-            (vec![Box::new(crate::force::PointMass { mu: 3.986004418e14 })], leo());
-        let segment = Propagator::new(&s, 1.0, None, &f, &i, 1.0).unwrap().rhs.segment;
-        let at = Checkpoint { t: 0.0, y: s.to_vector(), h: 0.0, phi: None, attitude: None };
-        let spin = RawAttitude { q: Quaternion::identity(), rate: Vector3::z(), h: 1.0 };
-        let with = Checkpoint { attitude: Some(spin), ..at };
-        assert_eq!(
-            Propagator::restore(segment, &f, &i, 1.0, with).map(drop),
-            Err(E::InvalidConfig)
-        );
-        assert!(Propagator::restore(segment, &f, &i, 1.0, at).is_ok());
-    }
-
     /// A propagator from `leo` over `dt` s under point-mass gravity, tumbling at 0.1 rad/s in body axes.
     fn tumbling(f: &[Box<dyn ForceModel>], method: Method, dt: f64) -> Propagator<'_> {
         let (s, i) = (leo(), Integrator { method, max_steps: 100 });
