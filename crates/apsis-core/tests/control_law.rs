@@ -98,7 +98,6 @@ type Out = (Command, f64, ControlState);
 fn run(kernels: &[&str], c: &Control, i: In) -> Out {
     let m = mass(&c.wheels);
     let controller = Controller::new(ephemeris(kernels), c.clone(), &m).expect("valid");
-    let inertia = Some(m.at(0.0));
     let segment = Segment {
         epoch: epoch(),
         frame: EARTH,
@@ -106,11 +105,10 @@ fn run(kernels: &[&str], c: &Control, i: In) -> Out {
         thrust: None,
         drag: None,
         radiation: None,
-        inertia,
+        inertia: Some(m.at(0.0)),
         flight: None,
     };
     let In { q, w, h, held, out, t, z, propellant, dumping, mode, y } = i;
-    let held = Command { torque: held, on: [0.0; 12] };
     let truth = Attitude { orientation: q, rate: w };
     let at = Sample {
         segment: &segment,
@@ -120,7 +118,7 @@ fn run(kernels: &[&str], c: &Control, i: In) -> Out {
         mode: mode.as_ref(),
         z: &z,
         out,
-        held,
+        held: Command { torque: held, on: [0.0; 12] },
     };
     let mut state = ControlState { momentum: h, propellant, dumping };
     let (command, error) = controller.command(&at, &mut state);
@@ -131,8 +129,10 @@ fn ephemeris(kernels: &[&str]) -> Arc<Ephemeris> {
     let var = |n: &str| env::var(format!("APSIS_DATASET_{n}")).expect("run through the gate");
     let spk: Vec<String> = kernels.iter().map(|n| var(n)).collect();
     let paths: Vec<&Path> = spk.iter().map(Path::new).collect();
-    let loaded = Ephemeris::load(&paths, Path::new(&var("GM_DE440")), Path::new(&var("PCK00011")));
-    Arc::new(loaded.expect("kernels"))
+    Arc::new(
+        Ephemeris::load(&paths, Path::new(&var("GM_DE440")), Path::new(&var("PCK00011")))
+            .expect("kernels"),
+    )
 }
 
 fn epoch() -> Epoch {
@@ -265,12 +265,11 @@ fn rtn() {
 #[ignore = "dataset: gm_de440, pck00011"]
 fn align() {
     let [x, y, z] = axes();
-    let pointing = Some(-x);
     let mode = Mode {
         name: String::new(),
         load: 0.0,
         data: 0.0,
-        pointing,
+        pointing: Some(-x),
         thrust: false,
         transmit: false,
     };
