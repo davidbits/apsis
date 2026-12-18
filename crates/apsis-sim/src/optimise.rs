@@ -166,7 +166,6 @@ pub fn optimise(
     threads: NonZeroUsize,
     cancel: &AtomicBool,
 ) -> Result<Solution, OptimiseError> {
-    let nominal = |i: usize| s.events().get(i).copied().ok_or(BranchError::NoSuchEvent);
     // The plan as written; a control its event lacks is refused here, before any run.
     let guess = |v: &Variable| {
         let (Control::DeltaV(i, _)
@@ -174,12 +173,12 @@ pub fn optimise(
         | Control::Start(i)
         | Control::Duration(i)
         | Control::Pointing(i, _)) = v.control;
-        match (v.control, nominal(i)?) {
-            (Control::DeltaV(_, a), Event::Maneuver(_, m)) => m.delta_v.get(a).copied(),
-            (Control::Duration(_), Event::Burn(_, u)) => Some(u.duration.to_seconds()),
-            (Control::Epoch(_), Event::Maneuver(..))
-            | (Control::Start(_), Event::Burn(..))
-            | (Control::Pointing(_, 0 | 1), _) => Some(0.0),
+        match (v.control, s.events().get(i)) {
+            (Control::DeltaV(_, a), Some(Event::Maneuver(_, m))) => m.delta_v.get(a).copied(),
+            (Control::Duration(_), Some(Event::Burn(_, u))) => Some(u.duration.to_seconds()),
+            (Control::Epoch(_), Some(Event::Maneuver(..)))
+            | (Control::Start(_), Some(Event::Burn(..)))
+            | (Control::Pointing(_, 0 | 1), Some(_)) => Some(0.0),
             _ => None,
         }
         .ok_or(BranchError::NoSuchEvent)
