@@ -1,7 +1,7 @@
 title = "Reference tests for the attitude control law"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/control_law.rs"]
-max_lines = 545
+max_lines = 720
 goal = """
 Write the reference tests of `apsis_core::control::Controller` before it exists (ADR 0053, its task T1: read
 all of `docs/adr/0053-attitude-control.md`; the section "Amendment: the controller" gives `new`, `command` and
@@ -36,6 +36,30 @@ c. `sun`: name each row in the failure message ("align x to Sun", "Mode x, z to 
 d. `refusals`: rows hold `Option<ControlError>` compared directly, no debug strings. Load the kernels once for
    the file and clone the `Arc`.
 e. `orbit()`: the `INIT` values and the `epoch()` construction of `tests/access.rs`, as the amendment says.
+
+After the model's mutation run (lead, 2026-12-18), limit 720. T-0293 passes all 14 tests (worst 5.7e-15 against
+1e-12) but 33 mutants of it survive because no case can see them. Add cases, each hand-worked from the
+amendment's steps as before (the model is not your reference: you cannot see it), as rows of the existing
+tables where one fits:
+f. a period other than 1 s (0.5 s) and a J_s other than 1 (2 kg m^2) in one `regulator`-style row with a held
+   torque and in one `wheels` speed-clamp row, so every `T` and `J_s` of steps (a) and (e) shows;
+g. `wheels` with a true rate that is not zero, so Omega_i = h_i/J_s - g_i . w differs from h_i/J_s at the clamp;
+h. a truth quaternion with a negative scalar part (the negative of an existing row's q): the same command and
+   error (the +- of dq);
+i. a row where the measured rate and the reference rate are not parallel (`rtn` or `slew` with w off the
+   reference's axis), so the w x term between them shows;
+j. a failed couple other than couple 0 (bit 8 + 3);
+k. live wheels and couples with a torque demand that is not zero and dumping on, so step (e)'s sum over the
+   couples' pulses shows in u;
+l. a Sun-centred frame for `sun` (the "-r if Sun-centred" branch), and one ephemeris lookup at t other than 0
+   (the epoch is `s.epoch` + t);
+m. boundaries, each from both sides: a pulse of exactly `min_on` and one ns below it; rho equal to `above`
+   while off and to `below` while on; |d1 x d2| just above and just below 1e-6 in `align`;
+n. `refusals`: 6 wheels and 12 couples accepted; a zero and a negative value of one `Value` field each; a
+   negative sigma; NaN in the gyro bias, in a station position and in a target quaternion; an axis norm just
+   inside 1e-9 accepted.
+Where the amendment does not say what a boundary does (m), take the reading its inequality gives literally and
+list it in the report.
 """
 accept = [
   "every test and case of the amendment's item 4 exists, each expected value hand-worked in a comment",
