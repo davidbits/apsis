@@ -636,13 +636,13 @@ extended-precision reference on the pinned DE440 kernel.
   is 5e-13 kg, not exactly 0. Then: validator and reviewer, `cargo xtask merge T-0293`.
 - T-0294 (merged): `Branch::configure` refuses (`BranchError::Spacecraft`, before any write) a config that adds
   or removes `mass_properties`; it panicked before (found by the T-0291 validator).
-- Open: T-0295 (tests, 200 lines, reviewed; one bound rederived) + T-0296 (numerics-engineer, running): the
-  joint 13-state segment of a body-axes burn (ADR 0049 T5 + T6). Lead decisions in the contracts: thrust exerts
-  no torque; force is q * `Thrust::force` with q as integrated; the joint system is its own state type chosen
-  in `restore`; `RawAttitude::h` is the checkpoint's `h` (not asserted by a test: ask the validator); refused
-  without an attitude or with `phi`. Test 6's bound (2.1e-3 m, 2.3e-6 m/s) rests on an assumed 50 steps:
-  T-0296 reports measured values, and the test author tightens any bound over 100 times its measurement
-  before the merge. Then validator and reviewer, `cargo xtask merge T-0296`.
+- T-0295 + T-0296 (merged, VALID): **the joint 13-state segment of a body-axes burn** (ADR 0049 T5 + T6), its
+  own state type chosen in `restore`; other segments +0.0007 % instructions. The force is (q / |q|) *
+  `Thrust::force` (the contract said q as integrated; the validator accepted the normalised form); thrust
+  exerts no torque; refused without an attitude or with `phi`; the engine's `Body` arm on the 6-state path is
+  `unreachable!` behind `restore`. Six bounds of `tests/body_burn.rs` are regression bounds at 10 to 20 times
+  the measured error: if one trips with no code change, loosen it toward the ceiling derived in its comment.
+  `apsis-sim` still refuses or fails a body burn: next contract.
 - Open tooling: twice a worker's stop-hook verify saw `twin_milestone` fail (unsupported snapshot version;
   476 of 516 inputs replayed) while a merge ran; the merges' own gates passed. Suspected: two verifies sharing
   one build directory or record file. Not confirmed; find the shared path before it hides a real failure.

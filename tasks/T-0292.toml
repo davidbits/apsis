@@ -60,6 +60,8 @@ n. `refusals`: 6 wheels and 12 couples accepted; a zero and a negative value of 
    inside 1e-9 accepted.
 Where the amendment does not say what a boundary does (m), take the reading its inequality gives literally and
 list it in the report.
+o. `slew` at s = 1/8, the truth on the reference: pins the rate and acceleration terms apart from s = 0.25.
+p. live wheels and couples, dumping off, a torque demand: every on_j 0, the wheels take u = -tau.
 """
 accept = [
   "every test and case of the amendment's item 4 exists, each expected value hand-worked in a comment",
