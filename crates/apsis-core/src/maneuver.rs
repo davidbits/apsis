@@ -133,6 +133,9 @@ impl ImpulsiveManeuver {
 
     /// d(state after) / d(state before), [r; v] order (ADR 0036): the identity for inertial and body axes.
     pub fn jacobian(&self, state: &CartesianState) -> Result<Matrix6<f64>, ManeuverError> {
+        if state.epoch != self.epoch {
+            return Err(ManeuverError::EpochMismatch);
+        }
         if self.axes != Axes::Body {
             self.apply(state)?;
         }
@@ -197,6 +200,12 @@ mod tests {
     #[test]
     fn apply_refuses_body_axes() {
         assert_eq!(maneuver(Axes::Body).apply(&state()), Err(ManeuverError::NoAttitude));
+    }
+
+    #[test]
+    fn body_jacobian_at_another_epoch_is_epoch_mismatch() {
+        let later = CartesianState { epoch: state().epoch + Unit::Second, ..state() };
+        assert_eq!(maneuver(Axes::Body).jacobian(&later), Err(ManeuverError::EpochMismatch));
     }
 
     #[test]
