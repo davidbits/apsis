@@ -613,14 +613,19 @@ extended-precision reference on the pinned DE440 kernel.
   a product or quotient by a sign, a comparison differing only at equality). Not measured: what the 15
   attitude tests add to the gate (each hourly row is a fresh run). Weak: the sub-step tiling unit test holds
   almost by construction.
-- Open: T-0287 (implementer): `SpacecraftConfig::mass_properties`, `SpacecraftState::attitude`,
-  `WorldError::Attitude`, 48 literals, snapshot `VERSION` 18, a new `LEO_DIGEST`. Nothing reads the fields yet.
-  After it, the pair that makes the run read them (the rest of ADR 0049 T7).
-- For item 1 below: `Axes::Body` is not local. It needs a precursor like T-0287 that adds the variant and
-  refuses it everywhere: `ImpulsiveManeuver::apply` (`ManeuverError::NoAttitude`), the propagator
-  (`InvalidConfig` until the joint segment), the scenario's `AxesDef` mirror, and the OPM writer, which today
-  would print a body-axes burn under the reference frame's name (`opm.rs:129`). After T-0287 (both own
-  `scenario.rs`).
+- T-0287 (merged): `SpacecraftConfig::mass_properties` and `SpacecraftState::attitude` (last fields),
+  `WorldError::Attitude` (one without the other), 48 literals, snapshot `VERSION` 18, a new `LEO_DIGEST`
+  (test renamed `leo_digest_is_pinned`). Nothing reads the fields yet. 255 lines against 180 set.
+- Open: T-0289 (implementer): `Axes::Body` refused by name at every site (`apply`: `ManeuverError::NoAttitude`;
+  the propagator: `InvalidConfig`; the scenario; the OPM writer, which would have printed it under the
+  reference frame's name), and `ImpulsiveManeuver::to_inertial`. Then the joint burn segment pair (item 1).
+- Open: T-0288 (architect): ADR 0053 amendment, the controller as a procedure (`new`, `command`, `drive` as
+  ordered steps, when the wheel momentum advances, hand-workable tests of `tests/control_law.rs`). The ADR's
+  85 lines left too much open to list the tests; the pair of item 3 waits for it.
+- Lesson: a field added to a widely built struct costs 5 lines for each one-line literal (rustfmt reflows it)
+  and about 20 for a pinned byte array: T-0279 269 against 200, T-0287 255 against 180. And an ADR whose
+  model is given in under about ten lines needs its "as a procedure" amendment before the test contract, not
+  after (0051, 0053).
 - **Next contracts to write**:
   1. ADR 0049 T5 + T6: `Axes::Body`, `ImpulsiveManeuver::to_inertial`, the joint 13-state burn segment
      (`maneuver.rs`, `propagator.rs`), with its test (7) first.
