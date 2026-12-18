@@ -235,11 +235,10 @@ struct Recovery {
     tol: f64,
 }
 
-#[test]
-fn each_control_is_recovered_from_a_displaced_guess() {
+fn recoveries() -> [Recovery; 5] {
     let (dv, shift) = (|x| impulse(600.0, [x, 0.0, 0.0], I), |t| impulse(t, [100.0, 0.0, 0.0], I));
     let b = |t, s, z| burn(t, s, 10.0, [1.0, 0.0, z]);
-    let cases = [
+    [
         Recovery {
             control: Control::DeltaV(0, 0),
             bounds: (0.0, 200.0),
@@ -295,8 +294,12 @@ fn each_control_is_recovered_from_a_displaced_guess() {
             s0: 886.7,
             tol: 1e-2,
         },
-    ];
-    for r in cases {
+    ]
+}
+
+#[test]
+fn each_control_is_recovered_from_a_displaced_guess() {
+    for r in recoveries() {
         let (q, t, (min, max)) = (r.component, r.read_at, r.bounds);
         let target = reached(plan(&["rv_c0"], vec![r.truth], at(t)))[0][q];
         let s = go(&case(
