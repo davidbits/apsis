@@ -695,15 +695,17 @@ mod tests {
         assert_eq!(sol.status, Status::Converged);
     }
 
-    // The maneuver is 0.05 s after the fork, so 0.1 s earlier would be refused (`Outside`): in a box narrower
-    // than h the forward difference is kept. A budget of 2 runs the guess and its Jacobian only.
+    // 0.05 s after the fork, 0.1 s earlier is refused (`Outside`): forward is kept where x + h reaches
+    // the max, not past it, and in a box narrower than h. A budget of 2: the guess and its Jacobian.
     #[test]
-    fn a_box_narrower_than_h_keeps_the_forward_difference() {
+    fn a_forward_step_to_the_max_or_in_a_box_narrower_than_h_is_kept() {
         let (s, fork) = fork(vec![maneuver(0.05, [0.0; 3])]);
         let mut p = problem(600.0, &[Control::Epoch(0)], &[(3, Bound::Equal(0.0))], 2);
-        (p.variables[0].min, p.variables[0].max) = (-0.05, 0.05);
-        let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
-        assert_eq!(sol.map(|s| s.status), Ok(Status::Budget));
+        for (min, max) in [(-0.1, 0.1), (-0.05, 0.05)] {
+            (p.variables[0].min, p.variables[0].max) = (min, max);
+            let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
+            assert_eq!(sol.map(|s| s.status), Ok(Status::Budget), "{max}");
+        }
     }
 
     // An impulse at 700 s cannot change the state at 600 s, where the branch ends: a variable on it is refused.
