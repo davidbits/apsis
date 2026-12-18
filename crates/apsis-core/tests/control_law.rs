@@ -94,6 +94,7 @@ struct In {
     propellant: f64,
     dumping: bool,
     mode: Option<Mode>,
+    frame: Option<FrameId>,
     y: Vector6<f64>,
 }
 
@@ -104,7 +105,7 @@ fn run(kernels: &[&str], c: &Control, i: In) -> Out {
     let controller = Controller::new(ephemeris(kernels), c.clone(), &m).expect("valid");
     let segment = Segment {
         epoch: epoch(),
-        frame: EARTH,
+        frame: frame.unwrap_or(EARTH),
         mass: 1.0,
         thrust: None,
         drag: None,
@@ -112,7 +113,7 @@ fn run(kernels: &[&str], c: &Control, i: In) -> Out {
         inertia: Some(m.at(0.0)),
         flight: None,
     };
-    let In { q, w, h, held, out, t, z, propellant, dumping, mode, y } = i;
+    let In { q, w, h, held, out, t, z, propellant, dumping, mode, frame, y } = i;
     let truth = Attitude { orientation: q, rate: w };
     let at = Sample {
         segment: &segment,
@@ -185,44 +186,53 @@ fn refusals() {
     let big = UnitQuaternion::new_unchecked(Quaternion::identity() * 1.000002);
     let tilted = Target::Align(axis(x, Sun), axis(Vector3::new(1.0, 1e-7, 0.0), Sun));
     let parallel = Couple { force: x, position: x, ..pairs()[0] };
+    let (v, a, sp, g) = (
+        || Some(ControlError::Value),
+        || Some(ControlError::Axis),
+        || Some(ControlError::Span),
+        || Some(ControlError::Gains),
+    );
+    let law = |bandwidth, damping| Law::Regulator { bandwidth, damping };
+    let nan = f64::NAN;
+    let nan_q =
+        Target::Inertial(UnitQuaternion::new_unchecked(Quaternion::new(nan, 0.0, 0.0, 0.0)));
+    let sensors = |attitude, bias| Sensors { attitude, bias, ..base().sensors };
+    let couple = |c: Couple| Control { couples: vec![c], ..base() };
     let rows = [
         ("base", base(), None),
-        ("7 wheels", Control { wheels: vec![wheel(x); 7], ..base() }, Some(ControlError::Value)),
+        ("7 wheels", Control { wheels: vec![wheel(x); 7], ..base() }, v()),
+        ("6 wheels", Control { wheels: [x, y, z, x, y, z].map(wheel).to_vec(), ..base() }, None),
+        ("13 couples", Control { couples: vec![pairs()[0]; 13], ..base() }, v()),
+        ("12 couples", Control { couples: [pairs(), pairs()].concat(), ..base() }, None),
+        ("dump no couple", Control { dump: dump(0.8, 0.2), ..base() }, v()),
+        ("NaN J_s", Control { wheels: w0(x, nan), ..base() }, v()),
+        ("J_s 0", Control { wheels: w0(x, 0.0), ..base() }, v()),
         (
-            "13 couples",
-            Control { couples: vec![pairs()[0]; 13], ..base() },
-            Some(ControlError::Value),
+            "u_max -1",
+            Control {
+                wheels: vec![Wheel { torque: -1.0, ..wheel(x) }, wheel(y), wheel(z)],
+                ..base()
+            },
+            v(),
         ),
-        ("dump no couple", Control { dump: dump(0.8, 0.2), ..base() }, Some(ControlError::Value)),
-        ("NaN J_s", Control { wheels: w0(x, f64::NAN), ..base() }, Some(ControlError::Value)),
-        (
-            "|g| 1 + 2e-9",
-            Control { wheels: w0(x * 1.000000002, 1.0), ..base() },
-            Some(ControlError::Axis),
-        ),
-        (
-            "|q| 1 + 2e-6",
-            Control { target: Target::Inertial(big), ..base() },
-            Some(ControlError::Axis),
-        ),
-        ("align x, n(1, 1e-7, 0)", Control { target: tilted, ..base() }, Some(ControlError::Axis)),
-        (
-            "wheels x, y",
-            Control { wheels: vec![wheel(x), wheel(y)], ..base() },
-            Some(ControlError::Span),
-        ),
-        ("r || F", Control { couples: vec![parallel], ..base() }, Some(ControlError::Span)),
-        ("J_s,x 101", Control { wheels: w0(x, 101.0), ..base() }, Some(ControlError::Span)),
-        (
-            "wn 0.6",
-            Control { law: Law::Regulator { bandwidth: 0.6, damping: 0.5 }, ..base() },
-            Some(ControlError::Gains),
-        ),
-        (
-            "below = above",
-            Control { couples: pairs(), dump: dump(0.5, 0.5), ..base() },
-            Some(ControlError::Gains),
-        ),
+        ("period 0", Control { period: Duration::ZERO, ..base() }, v()),
+        ("zeta -0.5", Control { law: law(0.1, -0.5), ..base() }, v()),
+        ("isp 0", couple(Couple { isp: 0.0, ..pairs()[0] }), v()),
+        ("min_on -0.01", couple(Couple { min_on: -0.01, ..pairs()[0] }), v()),
+        ("min_on 0", couple(Couple { min_on: 0.0, ..pairs()[0] }), None),
+        ("sigma_a -1e-3", Control { sensors: sensors(-1e-3, Vector3::zeros()), ..base() }, v()),
+        ("NaN bias", Control { sensors: sensors(0.0, Vector3::new(nan, 0.0, 0.0)), ..base() }, v()),
+        ("NaN station", towards(nan), v()),
+        ("NaN q", Control { target: nan_q, ..base() }, v()),
+        ("|g| 1 + 9e-10", Control { wheels: w0(x * 1.0000000009, 1.0), ..base() }, None),
+        ("|g| 1 + 2e-9", Control { wheels: w0(x * 1.000000002, 1.0), ..base() }, a()),
+        ("|q| 1 + 2e-6", Control { target: Target::Inertial(big), ..base() }, a()),
+        ("align x, n(1, 1e-7, 0)", Control { target: tilted, ..base() }, a()),
+        ("wheels x, y", Control { wheels: vec![wheel(x), wheel(y)], ..base() }, sp()),
+        ("r || F", couple(parallel), sp()),
+        ("J_s,x 101", Control { wheels: w0(x, 101.0), ..base() }, sp()),
+        ("wn 0.6", Control { law: law(0.6, 0.5), ..base() }, g()),
+        ("below = above", Control { couples: pairs(), dump: dump(0.5, 0.5), ..base() }, g()),
     ];
     let (e, m) = (ephemeris(&[]), mass(&base().wheels));
     let mut t = Vec::new();
@@ -237,14 +247,28 @@ fn refusals() {
 // H_w = h = (1, 2, 3) + (0.1, -0.2, 0.3) = (1.1, 1.8, 3.3); J' w = (1, 4, 0); w x (J' w + H_w) = (0.01, 0.02, 0)
 // x (2.1, 5.8, 3.3) = (0.066, -0.033, 0.016). tau = (-2 sin 0.1 - 0.1 + 0.066, -0.4 - 0.033, 0.016); u = -tau.
 // Error 2 atan2(sin 0.1, cos 0.1) = 0.2. Wrong K sign: u_x -0.1657; wrong gyro sign: u_y 0.367.
+// T 0.5 s with J_s 2 (J' is still diag(100, 200, 300): the dry inertia gains S): held (0.2, -0.4, 0.6) T is the same
+// (0.1, -0.2, 0.3), so the same h and u; with T 1 the h would be (1.2, 1.6, 3.6). -q: dq = q_r^-1 q_m has a negative
+// scalar part, and the sign that makes it >= 0 gives the same dq_v and error.
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn regulator() {
     let (q, w) = (about(Vector3::x(), 0.2), Vector3::new(0.01, 0.02, 0.0));
-    let (h, held) = (pad(&[1.0, 2.0, 3.0]), pad(&[0.1, -0.2, 0.3]));
-    let o = run(&[], &base(), In { q, w, h, held, ..input() });
+    let slow = Control {
+        period: Duration::from_seconds(0.5),
+        wheels: axes().map(|a| Wheel { inertia: 2.0, ..wheel(a) }).to_vec(),
+        ..base()
+    };
+    let go = |c: &Control, q, held: [f64; 3]| {
+        let o = run(&[], c, In { q, w, h: pad(&[1.0, 2.0, 3.0]), held: pad(&held), ..input() });
+        [eu(&o, 3), o.2.momentum[..3].to_vec()].concat()
+    };
     let want = [0.2, 2.0 * 0.1f64.sin() + 0.034, 0.433, -0.016, 1.1, 1.8, 3.3];
-    Rows::default().row(TOL, "", &[eu(&o, 3), o.2.momentum[..3].to_vec()].concat(), &want);
+    let negative = UnitQuaternion::new_unchecked(-q.into_inner());
+    let mut t = Rows::default();
+    t.row(TOL, "T 1", &go(&base(), q, [0.1, -0.2, 0.3]), &want);
+    t.row(TOL, "T 0.5, J_s 2", &go(&slow, q, [0.2, -0.4, 0.6]), &want);
+    t.row(TOL, "-q", &go(&base(), negative, [0.1, -0.2, 0.3]), &want);
 }
 
 // q = target = Rz(90). z_1..3 sigma_a / 2 = (0.01, 0, 0): dq = n(0.01, 0, 0; 1), N = sqrt(1.0001), error 2 atan
@@ -264,16 +288,20 @@ fn measurement() {
 
 // r x v = (0, 0, 4.9e10), w_o = (0, 0, 1e-3), r.v = 4.9e8, a_r = -2 (r.v) w_o / r^2 = (0, 0, -2e-8). C = [R, N x R, N]
 // = [y, -x, z] = Rz(90), q_r = Rz(90) (x) Rx(90) = (0.5, 0.5, 0.5, 0.5) = q: error 0. q maps x to y to z to x, so
-// q^-1 w_o = (0, 1e-3, 0) = w: dw = 0, w x w_rB = 0, w x J' w = 0; q^-1 a_r = (0, -2e-8, 0), tau = J' that =
-// (0, -4e-6, 0). Product order reversed: error 2 pi / 3; a_r sign: u_y -4e-6.
+// q^-1 w_o = w_rB = (0, 1e-3, 0): with w = w_rB, dw = 0, w x w_rB = 0, w x J' w = 0; q^-1 a_r = (0, -2e-8, 0), tau =
+// J' that = (0, -4e-6, 0). Product order reversed: error 2 pi / 3; a_r sign: u_y -4e-6.
+// w = (2e-3, 1e-3, 0): dw = (2e-3, 0, 0), -C dw = (-0.02, 0, 0); J' w = (0.2, 0.2, 0), w x J' w = (0, 0, 2e-4);
+// w x w_rB = (0, 0, 2e-6), J' (q^-1 a_r - that) = (0, -4e-6, -6e-4); tau = (-0.02, -4e-6, -4e-4), u = -tau.
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn rtn() {
     let q = UnitQuaternion::new_normalize(Quaternion::new(1.0, 1.0, 1.0, 1.0));
     let c = Control { target: Target::Rtn(about(Vector3::x(), Q)), ..base() };
     let y = Vector6::new(0.0, 7e6, 0.0, -7e3, 70.0, 0.0);
-    let o = run(&[], &c, In { q, w: Vector3::y() * 1e-3, y, ..In::default() });
-    Rows::default().row(TOL, "", &eu(&o, 3), &[0.0, 0.0, 4e-6, 0.0]);
+    let go = |w| eu(&run(&[], &c, In { q, w, y, ..In::default() }), 3);
+    let mut t = Rows::default();
+    t.row(TOL, "w on the axis", &go(Vector3::y() * 1e-3), &[0.0, 0.0, 4e-6, 0.0]);
+    t.row(TOL, "w off the axis", &go(Vector3::new(2e-3, 1e-3, 0.0)), &[0.0, 0.02, 4e-6, 4e-4]);
 }
 
 // TRIAD: B = [b1, n(b1 x b2), B_1 x B_2], F alike, q_r = quat(F B^T); K_z 6, K_y 4, C_z 30; w = 0, q = 1.
@@ -313,6 +341,11 @@ fn align() {
         [0.0, 0.0, 0.0, -0.03],
     );
     go("Mode z, x to z", Target::Mode(z, axis(x, Frame(z))), Some(mode), [Q, 0.0, 4.0 * H, -0.03]);
+    let near = |e: f64| {
+        Target::Align(axis(x, Frame(x)), axis(y, Frame(Vector3::new(1.0, 0.0, e).normalize())))
+    };
+    go("|d1 x d2| 1.1e-6", near(1.1e-6), None, [Q, -2.0 * H, 0.0, 0.0]);
+    go("|d1 x d2| 0.9e-6", near(0.9e-6), None, [0.0; 4]);
 }
 
 // q0 = 1, q1 = Rz(90): P = pi/2, ax = z, K_z 6, J'_zz 300. t = 0: s = 10 / 40 = 0.25, theta = P (s - sin(2 pi s) / 2 pi)
@@ -345,32 +378,41 @@ fn orbit() -> Vector6<f64> {
 }
 
 // The truth is the TRIAD of x to the apparent Sun (ADR 0018: the direction one light time back, the distance now;
-// a geometric Sun is 1e-4 rad off) less r, and z to z: error 0; w_r = 0, hence u = 0. Both forms of target.
+// a geometric Sun is 1e-4 rad off) less r, and z to z: error 0; w_r = 0, hence u = 0. Both forms of target. At t =
+// 3600 s the lookups are at epoch + t (the Sun moves 2.5e-3 rad). Sun-centred, the apparent Sun is the centre: -r.
 #[test]
 #[ignore = "dataset: de440s, gm_de440, pck00011"]
 fn sun() {
     let ([x, _, z], e) = (axes(), ephemeris(&["DE440S"]));
-    let at = |back: f64| {
-        e.state(10, EARTH, epoch() - Duration::from_seconds(back)).expect("DE440s").position
+    let from_earth = |t: f64| {
+        let at = |back: f64| {
+            let epoch = epoch() + Duration::from_seconds(t - back);
+            e.state(10, EARTH, epoch).expect("DE440s").position
+        };
+        let distance = at(0.0).norm();
+        let sun = at(distance / 299_792_458.0).normalize() * distance;
+        (sun - orbit().fixed_rows::<3>(0)).normalize()
     };
-    let distance = at(0.0).norm();
-    let sun = at(distance / 299_792_458.0).normalize() * distance - orbit().fixed_rows::<3>(0);
-    let q = triad([x, z], [sun.normalize(), z]);
-    let mut t = Rows::default();
+    let (align, mode) =
+        (Target::Align(axis(x, Sun), axis(z, Frame(z))), Target::Mode(x, axis(z, Frame(z))));
+    let (r, sun_centred) =
+        (Vector6::new(1e11, 5e10, 2e10, 0.0, 3e4, 0.0), FrameId { centre: 10, orientation: 1 });
     let rows = [
-        ("align x to Sun", Target::Align(axis(x, Sun), axis(z, Frame(z)))),
-        ("Mode x, z to z", Target::Mode(x, axis(z, Frame(z)))),
+        ("align x to Sun", align.clone(), None, 0.0, from_earth(0.0), orbit()),
+        ("Mode x, z to z", mode, None, 0.0, from_earth(0.0), orbit()),
+        ("t 3600", align.clone(), None, 3600.0, from_earth(3600.0), orbit()),
+        ("Sun-centred", align, Some(sun_centred), 0.0, -r.fixed_rows::<3>(0).normalize(), r),
     ];
-    for (case, target) in rows {
-        let c = Control { target, ..base() };
-        let o = run(&["DE440S"], &c, In { q, y: orbit(), ..In::default() });
+    let mut t = Rows::default();
+    for (case, target, frame, dt, d1, y) in rows {
+        let (q, c) = (triad([x, z], [d1, z]), Control { target, ..base() });
+        let o = run(&["DE440S"], &c, In { q, t: dt, frame, y, ..In::default() });
         t.row(TOL, case, &eu(&o, 3), &[0.0; 4]);
     }
 }
 
-fn turin() -> Control {
-    let location =
-        Geodetic { latitude: 45f64.to_radians(), longitude: 7.5f64.to_radians(), height: 300.0 };
+fn towards(latitude: f64) -> Control {
+    let location = Geodetic { latitude, longitude: 7.5f64.to_radians(), height: 300.0 };
     let station = Station { location, mask: vec![(0.0, 0.0)], availability: None };
     let [x, _, z] = axes();
     Control {
@@ -386,7 +428,11 @@ fn turin() -> Control {
 #[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
 fn station() {
     let ([x, _, z], y, kernels) = (axes(), orbit(), ["DE440S", "EARTH_BPC"]);
-    let Target::Align(Axis { to: Direction::Station(s), .. }, _) = turin().target else { panic!() };
+    let Target::Align(Axis { to: Direction::Station(s), .. }, _) =
+        towards(45f64.to_radians()).target
+    else {
+        panic!()
+    };
     let p = s.inertial(&ephemeris(&kernels), EARTH, epoch()).expect("orientation");
     let (rho, dv) =
         (p.fixed_rows::<3>(0) - y.fixed_rows::<3>(0), p.fixed_rows::<3>(3) - y.fixed_rows::<3>(3));
@@ -394,7 +440,7 @@ fn station() {
     let q = triad([x, z], [d, z]);
     let w_r = d.cross(&((dv - d * d.dot(&dv)) / rho.norm()));
     let u = -(q.inverse() * w_r).component_mul(&Vector3::new(10.0, 20.0, 30.0));
-    let o = run(&kernels, &turin(), In { q, y, ..In::default() });
+    let o = run(&kernels, &towards(45f64.to_radians()), In { q, y, ..In::default() });
     Rows::default().row(TOL, "", &eu(&o, 3), &[0.0, u.x, u.y, u.z]);
 }
 
@@ -402,7 +448,8 @@ fn station() {
 #[ignore = "dataset: de440s, gm_de440, pck00011"]
 fn no_coverage() {
     let (q, w) = (about(Vector3::x(), 0.2), Vector3::new(0.01, 0.02, 0.0));
-    let o = run(&["DE440S"], &turin(), In { q, w, y: orbit(), ..In::default() });
+    let o =
+        run(&["DE440S"], &towards(45f64.to_radians()), In { q, w, y: orbit(), ..In::default() });
     assert!(o.1.is_nan());
     Rows::default().row(TOL, "", &o.0.torque[..3], &[0.0; 3]);
 }
@@ -412,6 +459,10 @@ fn no_coverage() {
 // u = G^T S^-1 x = (0.82, -0.24, 0, 0.6 0.82 - 0.8 0.24 = 0.3). Limits, Omega = (0, -100.5, 0, 99.9), Omega_max 100:
 // wheel 1 only slows, u_1 in [0, 200.5] gives 0; wheel 3 u_3 <= (100 - 99.9) / 1 = 0.1; wheel 0 |u| <= 0.5.
 // (w_m in Omega: u_3 0.16.) Wheel 3 out: G = 1, u = x.
+// T 0.5, J_s 2, w = (-0.5, 0.1, 0), J_s / T = 4: w_m = (-0.4, 0.1, 0), tau = -0.1 (-40, 20, 0) = (4, -2, 0); the Gram
+// inverse of the xy block is [.82 -.24; -.24 .68], (-4, 2) gives (-3.76, 2.32), u = (-3.76, 2.32, 0, 0.6 (-3.76) +
+// 0.8 2.32 = -0.4). Omega_0 = -200/2 + 0.5 = -99.5: u_0 >= (-100 + 99.5) 4 = -2; Omega_1 = 199.7/2 - 0.1 = 99.75:
+// u_1 <= (100 - 99.75) 4 = 1; wheel 3 is inside its bounds. (Without w: u_0 0, u_1 0.6.)
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn wheels() {
@@ -421,16 +472,17 @@ fn wheels() {
     let mut limited = c.clone();
     limited.wheels.iter_mut().for_each(|w| w.speed = 100.0);
     limited.wheels[0].torque = 0.5;
+    let mut slow = c.clone();
+    slow.period = Duration::from_seconds(0.5);
+    slow.wheels.iter_mut().for_each(|w| (w.speed, w.inertia) = (100.0, 2.0));
     let u = |c: &Control, i: In| run(&[], c, i).0.torque[..4].to_vec();
+    let (h, w) = (pad(&[-200.0, 199.7]), Vector3::new(-0.5, 0.1, 0.0));
     let mut t = Rows::default();
     t.row(TOL, "free", &u(&c, input()), &[0.82, -0.24, 0.0, 0.3]);
-    t.row(
-        TOL,
-        "limits",
-        &u(&limited, In { h: pad(&[0.0, -100.5, 0.0, 99.9]), ..input() }),
-        &[0.5, 0.0, 0.0, 0.1],
-    );
+    let h_limits = pad(&[0.0, -100.5, 0.0, 99.9]);
+    t.row(TOL, "limits", &u(&limited, In { h: h_limits, ..input() }), &[0.5, 0.0, 0.0, 0.1]);
     t.row(TOL, "wheel 3 out", &u(&c, In { out: 8, ..input() }), &[1.0, 0.0, 0.0, 0.0]);
+    t.row(TOL, "T 0.5, J_s 2, w", &u(&slow, In { h, w, ..input() }), &[-2.0, 1.0, 0.0, -0.4]);
 }
 
 // Wheels out, so tau_c = tau = -J' w = (1/3, -1/7, 0.01); D = [x -x y -y z -z], D D^T = 2, f = D^T tau / 2 = (1/6,
@@ -441,6 +493,10 @@ fn wheels() {
 // = (1, 0.5) (0.5 s is a whole ns: TICK), 1 - 1.5 mdot = 0.99923521284027. Couple 0 out: A = {3, 4} after the drops,
 // f_3 = 1/7, 1 - 0.142857142 mdot = 0.99992716312808. 1e-4 kg: M = 2.4279e-4 > 1e-4, t = floor_ns(t 1e-4 / M) =
 // 0.1372931 (137293100.2 ns), 0.058839899 (58839899.8 ns); left 1e-4 - mdot (0.1372931 + 0.058839899) = 5.1e-13: TOL.
+// Couple 3 (-y) out: D_A = [x, -x, y, z, -z], D_A D_A^T = diag(2, 1, 2), f = (1/6, -1/6, -1/7, 0.005, -0.005); A = {0, 4}
+// gives f = (1/3, 0.01): on_0 = 0.333333333, on_4 below min_on, 1 - 0.333333333 mdot = 0.99983004729801. tau_x only
+// (w = -tau_x / 100): f_0 = tau_x, 0.0200000004 s floors to 20000000 ns = min_on, which fires (1 - 0.02 mdot =
+// 0.99998980283787); 0.0199999996 floors to 19999999 ns, below it: 0.
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn couples() {
@@ -463,6 +519,12 @@ fn couples() {
         &go(w1, 263, 1.0),
         &[0.0, 0.0, 0.0, 0.142857142, 0.0, 0.0, 0.99992716312808],
     );
+    t.row(
+        TOL,
+        "couple 3 out",
+        &go(w1, 7 + (1 << 11), 1.0),
+        &[0.333333333, 0.0, 0.0, 0.0, 0.0, 0.0, 0.99983004729801],
+    );
     t.row(TOL, "1e-4 kg", &go(w1, 7, 1e-4), &[0.1372931, 0.0, 0.0, 0.058839899, 0.0, 0.0, 0.0]);
     t.row(
         TICK,
@@ -470,12 +532,23 @@ fn couples() {
         &go([-0.02, 0.005, 0.0], 7, 1.0),
         &[1.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.99923521284027],
     );
+    let on = |tau_x: f64| go([-tau_x / 100.0, 0.0, 0.0], 7, 1.0);
+    t.row(
+        TOL,
+        "pulse = min_on",
+        &on(0.0200000004),
+        &[0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.99998980283787],
+    );
+    t.row(TOL, "pulse 1 ns below", &on(0.0199999996), &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
 }
 
 // Omega_0 = h_0 (w = 0), rho = h_0 / 1000: 0.9 > 0.8 starts, 0.5 keeps either state, 0.15 < 0.2 stops; wheel 0 out:
 // rho = 0 (wheels y, z at 0), off. tau_c = -0.001 (h_0, 0, 0); f = D^T tau_c / 2 drops +x (-h_0/2000 < 0), then
 // D_A D_A^T = diag(1, 2, 2) and f_1 (-x) = h_0 / 1000, the rest 0: on_1 = 0.9 s or 0.5 s (whole ns: TICK).
-// u_0 = (sum d t / T - tau)_x = -on_1 (tau = 0 with w = 0, q = 1).
+// u_0 = (sum d t / T - tau)_x = -on_1 (tau = 0 with w = 0, q = 1). rho 0.8 while off and 0.2 while on keep their state.
+// T 0.5, w = (0, 1e-3, 0), h = (912.3456789, 0, -123.4567891): tau = -J' w = (0, -0.2, 0), rho 0.9123 starts dumping,
+// tau_c = (-0.9123456789, 0, 0.1234567891), f_1 (-x) = 0.9123456789, f_4 (+z) = 0.1234567891; t = floor(f 5e8) ns =
+// 0.456172839, 0.061728394 s; u = sum d t / T - tau = (-0.912345678, 0.2, 0.123456788).
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn dumping() {
@@ -491,6 +564,12 @@ fn dumping() {
     t.row(TICK, "500 stays on", &go(500.0, 0, true), &[1.0, 0.5, -0.5]);
     t.row(TICK, "150 stops", &go(150.0, 0, true), &[0.0; 3]);
     t.row(TICK, "wheel 0 out", &go(900.0, 1, false), &[0.0; 3]);
+    t.row(TICK, "rho = above, off", &go(800.0, 0, false), &[0.0; 3]);
+    t.row(TICK, "rho = below, on", &go(200.0, 0, true), &[1.0, 0.2, -0.2]);
+    let fast = Control { period: Duration::from_seconds(0.5), ..c.clone() };
+    let i = In { h: pad(&[912.3456789, 0.0, -123.4567891]), w: Vector3::y() * 1e-3, ..input() };
+    let u = run(&[], &fast, i).0.torque;
+    t.row(TOL, "sum of pulses, T 0.5", &u[..3], &[-0.912345678, 0.2, 0.123456788]);
 }
 
 // S = x x^T + 2 g g^T, g = (0, 0.6, 0.8): [1 0 0; 0 0.72 0.96; 0 0.96 1.28]; U = 0.1 x - 0.2 g = (0.1, -0.12, -0.16).
