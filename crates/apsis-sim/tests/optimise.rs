@@ -57,7 +57,7 @@ fn plan(orbits: &[&str], events: Vec<Event>, end: Epoch) -> Plan {
     plan_with(orbits, 1_000_000, events, end)
 }
 
-fn plan_with(orbits: &[&str], max_steps: u32, events: Vec<Event>, end: Epoch) -> Plan {
+fn plan_with(orbits: &[&str], max_steps: usize, events: Vec<Event>, end: Epoch) -> Plan {
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
     let integrator = Integrator { method, max_steps };
     let (drag, radiation) = (None, None);
