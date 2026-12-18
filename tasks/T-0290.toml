@@ -1,0 +1,50 @@
+title = "Reference tests for attitude in the run"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/attitude.rs"]
+max_lines = 270
+goal = """
+Write the reference tests of attitude in `apsis_sim::run` before the run reads it (ADR 0049, the rest of its
+task T7: read all of `docs/adr/0049-rigid-body-attitude.md`). No public item changes: the stub
+`tasks/T-0291.stub/crates/apsis-sim/src/run.rs` is `main`'s file, and your tests are linted against it; they
+fail until T-0291, because today the run ignores `SpacecraftConfig::mass_properties` and
+`SpacecraftState::attitude`. Read `crates/apsis-sim/src/{world,run,branch,snapshot}.rs`,
+`crates/apsis-core/src/{attitude,propagator,force}.rs`, `crates/apsis-sim/tests/{run,burn,branch,snapshot}.rs`
+(how a plan is built, how a run is compared bit for bit with arcs chained through
+`apsis_core::propagator::Propagator`, how resume and snapshots are tested), and the `testing` skill.
+
+What T-0291 will make the run do (lead decisions where the ADR is silent):
+- A spacecraft with `mass_properties` and an `attitude` integrates its attitude; each segment is built with
+  `Segment::inertia = mass_properties.at(propellant at the segment's start)` and a `Checkpoint` whose attitude
+  is `RawAttitude { q: the state's orientation as stored (unit), rate, h: 0.0 }`; so the attitude is
+  renormalised exactly where a segment starts (the plan's start, each of the spacecraft's own events, a
+  burn's stop) and nowhere else.
+- Every sample's `SpacecraftState::attitude`, and the world returned by `finish`, is `Propagator::attitude(t)`
+  of that spacecraft's track (q / |q|, rate); an impulsive maneuver and a burn in inertial or RTN axes leave
+  the attitude continuous.
+- A spacecraft without the two fields keeps today's bits; the orbit, propellant and covariance of one with
+  them are the bits it has without them (the split integration never feeds back).
+The reference is the propagator itself, already validated (T-0284): chain `Propagator::restore` over the same
+segments by hand and compare bit for bit (`assert_eq!`), as `tests/burn.rs` does for the orbit.
+
+One behaviour per test:
+1. a coasting spacecraft under `PointMass` (gravity gradient): each sample's attitude equals the chained arc's;
+2. across an impulsive maneuver: equal to two chained arcs, the second started from the stored unit attitude;
+3. across a finite RTN burn that ends inside the run: equal to the chained arcs, each with
+   `mass_properties.at(propellant at its start)` (use a `per_kg` tensor that is not zero);
+4. the orbit and propellant at every sample are the same bits with and without the attitude, coasting;
+5. the same through the burn of 3;
+6. with a covariance: the sampled covariance is the same bits with and without the attitude;
+7. two spacecraft, one with an attitude: each equals itself run alone;
+8. resume from the checkpoint after every sample ends at the same world, attitude included;
+9. a snapshot written mid-run and read back resumes to the same world;
+10. a fork (`Run::fork`, drained) equals the run continued;
+11. `finish` returns the attitude at the plan's end, equal to the chained arc's.
+Use a tumbling body (rates of a degree a second on all three axes, distinct principal moments) so that a
+dropped term shows. Bounds are bit equality unless a test says why not.
+Do not switch a check off to meet the limit; report if 270 lines do not suffice and why.
+"""
+accept = [
+  "the eleven tests exist, one behaviour each, comparing bits with hand-chained propagator arcs",
+  "cargo xtask verify passes on task/T-0290 against the stub",
+  "the report lists any place where the decisions above or the ADR left a behaviour open",
+]

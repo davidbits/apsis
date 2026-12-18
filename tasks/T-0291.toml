@@ -1,0 +1,28 @@
+title = "Attitude in the run"
+agent = "numerics-engineer"
+tests = "T-0290"
+owns = ["crates/apsis-sim/src/run.rs", "crates/apsis-sim/src/branch.rs", "crates/apsis-sim/src/snapshot.rs"]
+max_lines = 130
+goal = """
+Make `apsis_sim::run` integrate a spacecraft's attitude (ADR 0049, the rest of its task T7: read the whole
+ADR). The fields exist (`SpacecraftConfig::mass_properties`, `SpacecraftState::attitude`, T-0287) and the
+propagator integrates an attitude given `Segment::inertia` and `Checkpoint::attitude` (T-0284). The reference
+tests are T-0290's `crates/apsis-sim/tests/attitude.rs`, which you do not edit: if one is wrong, report it.
+Read `tasks/T-0290.toml`: its "What T-0291 will make the run do" paragraph is the specification (the segment's
+inertia from the propellant at its start, the checkpoint's raw attitude from the stored unit attitude with
+h 0, samples and `finish` from `Propagator::attitude`, no feedback into the orbit, a spacecraft without the
+fields on today's path and bits).
+Also: resume and forks continue from `SpacecraftCheckpoint`'s `step_start`, whose `attitude` the propagator
+already writes, so restore must stay bit-identical; no encoded type changes, so `snapshot::VERSION` stays 18
+(if a pinned-bytes test moves, something encoded changed: report it instead of bumping). `branch.rs` and
+`snapshot.rs` are owned only in case a literal or a doc needs it.
+Not here: `Axes::Body` in events, scenario keys, trajectory columns, the wire.
+Private unit tests only where a reference test cannot reach. No `#[allow]`. Do not switch a check off to meet
+the limit; report if 130 lines do not suffice and why.
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/attitude.rs passes, and every other test is unchanged and passes",
+  "the report gives the instruction count of the point-mass prediction benchmark, or the run benchmark that exists, before and after, for a spacecraft without an attitude",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained",
+  "cargo xtask verify passes on task/T-0291",
+]
