@@ -88,3 +88,33 @@ the pad hits ground in 10 s. **Bound**: 25 m, 0.5 m/s at 37.38, 134.17, 195.36, 
   (F_vac - F_sl) / p0. Altitude or q triggers: state events. Hold-down: the run would need the pad's rotation.
 - `fusionspace-hpr-atmos` 0.1.0: 4809 lines, `glam`, `geographiclib-rs`. `icao-isa` 2.0.0: to 20 km. Own code: the
   crate (MIT OR Apache-2.0) has no dependencies. `international_standard_atmosphere`: Unlicense. Saturn V: no models.
+
+## Amendment: the force
+2026-12-18; Rust block unchanged. `Ascent::accelerate(s, t, y, a)`, J2000 as `Drag`; `flight: None` adds nothing, looks
+nothing up. e = `s.epoch` + t, t ET s (ADR 0043 scales the derivative, not t); (R, w) = `rotation(ITRF93, e)`, else NaN
+as `Drag`, as for a missing steering or aero index; (phi, lambda, h) = `geodetic(R r)`; local axes, ITRF93, turning
+with the Earth: U = (cos phi cos lambda, cos phi sin lambda, sin phi), E = (-sin lambda, cos lambda, 0), N = U x E.
+1. **Axis** x, unit, J2000. `Pitch`: tau = (`s.epoch.to_et_duration()` - `liftoff.to_et_duration()`).to_seconds() + t
+   ET s; theta(tau) linear between knots, held at both ends; x = R^T (cos theta (cos A N + sin A E) + sin theta U), A =
+   `azimuth` from the current north (its doc's "at the pad" goes), NESC's local Euler pitch and yaw. Knots are kinks,
+   not edges. `GravityTurn`: x = v_rel / |v_rel|; R^T U where |v_rel| = 0.
+2. **Thrust** F = max(0, `thrust` + `slope` t - p A_e) N along x, t from the piece's (the segment's) start; p =
+   `air(h).pressure` Pa, 0 above 86 km; none without a firing. Overexpanded, F < 0: 0, the mass still flows.
+3. **Air**, where `air(h)` is `Some` and v_rel != 0, else none: v_rel = v - w x r, u = v_rel / |v_rel|, M = |v_rel| /
+   `sound_speed` (US76 kinetic T at h); alpha = atan2(|x x u|, x . u) in [0, pi], exact at 0 and pi unlike acos; (C_D,
+   C_L) = `aero[flight.aero].coefficients(M, alpha)`; q = rho |v_rel|^2 / 2 Pa; D = -q S C_D u, L = q S C_L n, n =
+   unit(x - (x . u) u), normal to v_rel towards the axis; L = 0 at alpha 0 or pi (`try_normalize(0.0)` is `None`).
+4. **Sum** a += (F x + D + L) / `s.mass_at(t)`; no gravity or fictitious term; edge: `Drag`'s `Edge` at 86 km.
+5. **Impact** g = `geodetic(R r).height` m, NaN without R or for a non-finite t; the event is a part's first falling
+   root (+ to -): `run.rs` drops rising ones (the pad's); `max_check` 60 s as `Drag`'s heights.
+6. **Reference** `<scratch>/apsis-T-0281/proto.py` (RK4 0.01 s, J2, SIM 4's pitch at 10 Hz): 0.08, 0.57, 3.80, 3.79 m,
+   0.013 m/s at the four epochs; frozen at the pad: 13 km; geodetic vertical untested (equator). Data refetched to
+   `<scratch>/apsis-T-0281/data/`: nescacademy.nasa.gov/workshop/FlightSim/2015/atmos_scn_17/Atmos_17_sim_04.csv.
+7. **Tests** (4a: 10, 190 Rust lines; 4b, `Ascent`, `Impact`, `Edge`, doc: 120) `tests/ascent_force.rs` on `earth_bpc`,
+   1-5 by hand within 1e-12 relative unless given: `no_flight_adds_nothing` (bits), `overexpanded_thrust_is_zero`,
+   `nan_without_the_earth_orientation`, `vacuum_thrust_follows_pitch_and_azimuth` (30 deg N, 200 km, A_e 0.5, t 10 s),
+   `pitch_reads_et_seconds_since_liftoff` (liftoff + 5 s; knots (0, 90), (10, 50), (20, 30) deg; t 3: 58, t 20: 30),
+   `pad_at_rest_thrusts_less_sea_level_pressure` (1.7e7 N, A_e 0.5: 1.69493375e7 N), `nesc_sim4_aero_body_forces` (rows
+   1, 5, 10, 80 s, aero to 79.60 s, no firing, m = 3.14e5 - 4815.33 t kg: `aero_bodyForce` X, Z within 1e-3, SIM 4's
+   air being 3.7e-4 off), `gravity_turn_along_v_rel_or_up_at_rest`, `supersonic_drag_and_lift` (10 km, 600 m/s, theta 5
+   deg, aero 2 above: q 74432 Pa, D 179753 N, L 416818 N; theta 180: no L), `impact_is_the_wgs84_height` (1e-6 m; NaN).
