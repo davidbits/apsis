@@ -24,17 +24,28 @@ fn flux(distance: f64) -> f64 {
     SOLAR_LUMINOSITY / (4.0 * PI * distance * distance)
 }
 
-#[test]
-fn array_power_is_efficiency_area_flux_over_distance_squared_times_cosine_and_lit() {
-    let a = Array { area: 2.0, efficiency: 0.3 };
+// A unit `normal` is a precondition of `Array::power`: a non-unit normal is not tested.
+const ARRAY: Array = Array { area: 2.0, efficiency: 0.3 };
+
+/// Rows of (normal, Sun from the spacecraft, lit, power over the face-on power at 1 au).
+fn assert_power(rows: &[(Vector3<f64>, Vector3<f64>, f64, f64)]) {
     let face = 0.3 * 2.0 * flux(AU);
-    for (normal, sun, lit, ratio) in [
-        (x(1.0), x(AU), 1.0, 1.0),
-        (x(1.0), x(2.0 * AU), 1.0, 0.25),
+    for (normal, sun, lit, ratio) in rows {
+        let got = ARRAY.power(normal, sun, *lit);
+        assert_relative_eq!(got, ratio * face, max_relative = TIGHT, epsilon = 0.0);
+        assert!(got.is_sign_positive(), "{normal} {sun} {lit}: {got}");
+    }
+}
+
+#[test]
+fn array_power_face_on_at_one_au_is_efficiency_area_flux() {
+    assert_power(&[(x(1.0), x(AU), 1.0, 1.0)]);
+}
+
+#[test]
+fn array_power_follows_the_cosine_of_the_incidence_angle() {
+    assert_power(&[
         (x(1.0), Vector3::new(0.5, 3f64.sqrt() / 2.0, 0.0) * AU, 1.0, 0.5),
-        (x(1.0), x(AU), 0.25, 0.25),
-        (x(1.0), x(AU), 0.0, 0.0),
-        (-x(1.0), x(AU), 1.0, 0.0),
         // n = (1, 2, 2) / 3, sun along (2, 3, 6) / 7: cos = (2 + 6 + 12) / 21.
         (
             Vector3::new(1.0, 2.0, 2.0) / 3.0,
@@ -42,11 +53,26 @@ fn array_power_is_efficiency_area_flux_over_distance_squared_times_cosine_and_li
             1.0,
             20.0 / 21.0,
         ),
-    ] {
-        let got = a.power(&normal, &sun, lit);
-        assert_relative_eq!(got, ratio * face, max_relative = TIGHT, epsilon = 0.0);
-        assert!(got.is_sign_positive(), "{normal} {sun} {lit}: {got}");
-    }
+    ]);
+}
+
+#[test]
+fn array_power_falls_as_the_inverse_square_of_the_sun_length() {
+    let oblique = Vector3::new(2.0, 3.0, 6.0) / 7.0;
+    assert_power(&[
+        (x(1.0), x(2.0 * AU), 1.0, 0.25),
+        (Vector3::new(1.0, 2.0, 2.0) / 3.0, oblique * 0.5 * AU, 1.0, 4.0 * 20.0 / 21.0),
+    ]);
+}
+
+#[test]
+fn array_power_scales_with_the_lit_fraction() {
+    assert_power(&[(x(1.0), x(AU), 0.25, 0.25), (x(1.0), x(AU), 0.0, 0.0)]);
+}
+
+#[test]
+fn array_power_is_zero_and_not_negative_from_behind() {
+    assert_power(&[(-x(1.0), x(AU), 1.0, 0.0)]);
 }
 
 #[test]
@@ -57,6 +83,16 @@ fn battery_rate_scales_charge_by_the_charge_efficiency_and_discharge_by_the_inve
     for (net, want) in [(100.0, 90.0), (-100.0, -125.0), (-72.0, -90.0), (0.0, 0.0)] {
         assert_relative_eq!(b.rate(net), want, max_relative = TIGHT, epsilon = 0.0);
     }
+}
+
+#[test]
+fn battery_round_trip_loses_the_product_of_the_efficiencies() {
+    let b = Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 };
+    // 100 W in stores `stored` W; delivering `stored` W costs `drawn` W of the store. Of each watt put in, the
+    // fraction returned is stored/100 * stored/drawn = 0.9 * 0.8. A few f64 operations: TIGHT.
+    let stored = b.rate(100.0);
+    let drawn = -b.rate(-stored);
+    assert_relative_eq!(stored / 100.0 * (stored / drawn), 0.72, max_relative = TIGHT);
 }
 
 const THERMAL: Thermal =
@@ -74,20 +110,46 @@ fn thermal_rate_is_zero_at_the_equilibrium_temperature() {
     }
 }
 
-#[test]
-fn thermal_absorbs_by_lit_and_distance_not_direction_adds_heat_and_radiates_the_fourth_power() {
-    let t = THERMAL;
-    let sun = 0.3 * 1.5 * flux(AU) / 1e4;
-    for (s, lit, heat, temperature, want) in [
-        (x(AU), 1.0, 0.0, 0.0, sun),
-        (Vector3::new(1.0, -2.0, 2.0).normalize() * AU, 1.0, 0.0, 0.0, sun),
-        (x(2.0 * AU), 1.0, 0.0, 0.0, sun / 4.0),
-        (x(AU), 0.5, 0.0, 0.0, sun / 2.0),
-        (x(AU), 1.0, 40.0, 0.0, sun + 40.0 / 1e4),
-        (x(AU), 0.0, 0.0, 300.0, -0.8 * SIGMA * 2.0 * 300f64.powi(4) / 1e4),
-    ] {
-        assert_relative_eq!(t.rate(&s, lit, heat, temperature), want, max_relative = TIGHT);
+/// Rows of (Sun from the spacecraft, lit, heat, temperature, expected rate of the fixture, K/s).
+fn assert_rates(rows: &[(Vector3<f64>, f64, f64, f64, f64)]) {
+    for (s, lit, heat, temperature, want) in rows {
+        assert_relative_eq!(THERMAL.rate(s, *lit, *heat, *temperature), want, max_relative = TIGHT);
     }
+}
+
+/// Absorbed solar term over the heat capacity at 1 au, lit: 0.3 * 1.5 m^2 * flux / 1e4 J/K.
+fn sun() -> f64 {
+    0.3 * 1.5 * flux(AU) / 1e4
+}
+
+#[test]
+fn thermal_absorbs_the_sun_over_the_heat_capacity() {
+    assert_rates(&[(x(AU), 1.0, 0.0, 0.0, sun())]);
+}
+
+#[test]
+fn thermal_absorption_does_not_depend_on_the_sun_direction() {
+    assert_rates(&[(Vector3::new(1.0, -2.0, 2.0).normalize() * AU, 1.0, 0.0, 0.0, sun())]);
+}
+
+#[test]
+fn thermal_absorption_falls_as_the_inverse_square_of_the_distance() {
+    assert_rates(&[(x(2.0 * AU), 1.0, 0.0, 0.0, sun() / 4.0)]);
+}
+
+#[test]
+fn thermal_absorption_scales_with_the_lit_fraction() {
+    assert_rates(&[(x(AU), 0.5, 0.0, 0.0, sun() / 2.0)]);
+}
+
+#[test]
+fn thermal_heat_adds_heat_over_the_capacity() {
+    assert_rates(&[(x(AU), 1.0, 40.0, 0.0, sun() + 40.0 / 1e4)]);
+}
+
+#[test]
+fn thermal_unlit_and_unheated_radiates_the_fourth_power_of_the_temperature() {
+    assert_rates(&[(x(AU), 0.0, 0.0, 300.0, -0.8 * SIGMA * 2.0 * 300f64.powi(4) / 1e4)]);
 }
 
 /// Rows of `subsystem_sunlight.csv`: ET s, region (0 umbra, 1 penumbra, 2 light), position, Sun from it (m), lit.
