@@ -1,7 +1,7 @@
 title = "Reference tests for the array, battery, thermal node and sunlight"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/subsystem.rs", "crates/apsis-core/tests/data/subsystem_*"]
-max_lines = 230
+max_lines = 290
 goal = """
 Write the reference tests of `apsis_core::subsystem` before the model exists (ADR 0050, its task T1: read all
 of `docs/adr/0050-subsystems-modes-commands-failures.md`). The exact API is the stub
@@ -28,6 +28,20 @@ test; every expected number is worked by hand in the test or comes from a commit
    leaves 0 and 1.
    `None` when `s.frame.centre` is not the centre given to `new`, never a wrong Sun. Built for the Sun itself (10,
    a heliocentric cruise): the Sun is -r, lit is 1 and `edges` is empty, as `radiation.rs` treats that centre.
+
+Resumed after review (lead, 2026-12-18). The branch `task/T-0273` exists with its worktree
+`.claude/worktrees/agent-a55f418e05658f098` under the main checkout: continue there, add commits, rewrite none.
+The model T-0274 is stacked on it and passes the tests as they are: change no expected value and no tolerance.
+Fix exactly these, do not switch a check off to meet the limit:
+a. `thermal_absorbs_by_lit_and_distance_not_direction_adds_heat_and_radiates_the_fourth_power` holds four
+   behaviours and the array test at line 27 four (cosine, 1/d^2, `lit`, the clamp): one test per behaviour,
+   named for it, tables kept where a behaviour has several rows.
+b. "The round trip loses the product" is only a comment: add a named test that charges with x W and discharges
+   with the stored rate, asserting the ratio `charge * discharge` (0.72 for the fixture's efficiencies), the
+   tolerance justified.
+c. "The Sun's length matters" is tested only at 2 au with one direction: add a row with the direction of an
+   existing row at another length, expected by 1/d^2. Lead decision: a unit `normal` is a precondition of
+   `Array::power`; a non-unit normal is not tested. Say so in a comment at the array tests.
 """
 accept = [
   "each of the four groups is tested with its tolerance justified in a comment",

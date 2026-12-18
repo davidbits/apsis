@@ -31,6 +31,21 @@ its header) with its CSV:
    a first guess whose run fails is the error.
 6. The same bits on 1 and 8 threads and on a repeat, for case 2: `x`, `values`, `events`.
 7. `events` is the solved schedule: running it from the start meets the conditions to their tolerance.
+
+Resumed after review (lead, 2026-12-18). The branch `task/T-0275` exists with its worktree
+`.claude/worktrees/agent-a82bc0eae89c72da1` under the main checkout: continue there, add commits, rewrite none.
+The model T-0276 is stacked on it and passes all tests as they are: change no expected value and no tolerance.
+Fix exactly these, do not switch a check off to meet the limit:
+a. `a_first_guess_whose_run_fails_is_the_error` builds a plan with `case(..)` and throws it away, and rebuilds
+   the `World` only to lower `max_steps`: build the plan once (end 100 s, `max_steps` 10) and put it with the
+   problem into a `Case` directly. The comment must say that the branch is extended to 7200 s and 10 steps
+   cannot reach it.
+b. `optimise_reference.py` writes five rows no test reads (`hohmann_tof`, `bielliptic_tof1`, `bielliptic_tof2`,
+   `rv_t1`, `q_period`): drop their `put` calls, regenerate the CSV and its header hash, and check that every
+   remaining row is bit for bit what it was (`git diff` shows only removed lines and the hash). Correct the
+   docstring if it names them.
+c. The case table of `each_control_is_recovered_from_a_displaced_guess` has nine positional fields: a small
+   private struct with named fields, or drop the columns that repeat.
 """
 accept = [
   "each of the seven groups is tested with its bound justified in a comment, the generator and CSV beside the tests",
