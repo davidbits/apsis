@@ -1,0 +1,28 @@
+title = "Body-axes maneuvers and burns in the run"
+agent = "numerics-engineer"
+tests = "T-0299"
+owns = ["crates/apsis-sim/src/run.rs", "crates/apsis-sim/src/branch.rs"]
+max_lines = 70
+goal = """
+Make `apsis_sim::run` execute maneuvers and burns given in `Axes::Body` (ADR 0049: read the whole ADR). The
+propagator integrates a body thrust as a joint segment (T-0296) and `ImpulsiveManeuver::to_inertial` exists
+(T-0289). The reference tests are T-0299's `crates/apsis-sim/tests/body.rs`, which you do not edit: if one is
+wrong, report it. Read `tasks/T-0299.toml`: its "What T-0300 will make the run do" paragraph is the
+specification (a body impulse applied as `to_inertial(&q).apply` with the attitude at its epoch; a body burn's
+segment carrying the thrust as given; `RunError::InvalidPlan` before any step for a body event without an
+attitude and for a body burn with a covariance, also on resume and when a branch starts).
+Also fixed:
+- A plan without body-axes events keeps today's path, bits and instruction count: the check is one pass over
+  the events when the run is built, nothing per step.
+- No encoded type changes: `snapshot::VERSION` stays 18 (if a pinned-bytes test moves, report it).
+- `branch.rs` is owned only if the start path needs the same check; scenario files still refuse `axes = "body"`
+  (their task is next).
+Private unit tests only where a reference test cannot reach. No `#[allow]`. Do not switch a check off to meet
+the limit; report if 70 lines do not suffice and why.
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/body.rs passes, and every other test is unchanged and passes",
+  "the report gives the instruction count of the prediction benchmark before and after",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained",
+  "cargo xtask verify passes on task/T-0300",
+]
