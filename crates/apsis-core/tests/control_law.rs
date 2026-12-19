@@ -240,12 +240,8 @@ fn more_refusal_rows() -> Vec<Row> {
     let still = vec![Wheel { speed: 0.0, ..wheel(x) }, wheel(y), wheel(z)];
     let long_body = Target::Align(axis(x * 1.000000002, Frame(x)), axis(y, Frame(y)));
     let nan = Vector3::new(f64::NAN, 0.0, 0.0);
-    let (v, a, sp, g) = (
-        || Some(ControlError::Value),
-        || Some(ControlError::Axis),
-        || Some(ControlError::Span),
-        || Some(ControlError::Gains),
-    );
+    let (v, a, g) =
+        (|| Some(ControlError::Value), || Some(ControlError::Axis), || Some(ControlError::Gains));
     let dump = |above, below, gain| Some(Dump { above, below, gain });
     let with_dump = |dump| Control { couples: pairs(), dump, ..base() };
     let big = UnitQuaternion::new_unchecked(Quaternion::identity() * 1.000002);
