@@ -720,14 +720,27 @@ extended-precision reference on the pinned DE440 kernel.
   estimate); a model worker that reaches its turn limit should be told to commit as it goes and to report
   BLOCKED on test defects; hand estimates in an untested reference test fail on the model's first run, which
   is the cheapest review of them.
-- Open: T-0310 (implementer): constraints in scenario files (ADR 0054 T9), with the two coverage-gap tests.
-  ADR 0050's `Event::Command`/`Failure` wait for it: a new variant breaks the match at `scenario.rs:1349`
-  (also `schedule.rs` 2 sites, `run.rs` 2, `optimise.rs` 4, `campaign.rs` 1, `apsis-io/tests/attitude.rs` 1,
-  the wire's proto oneof); the ADR does not say what `Run::new` does with them: refuse as `InvalidPlan`.
+- T-0310 (merged 2026-12-19): **constraints in scenario files** (ADR 0054 T9). `constraints = [...]` with
+  `altitude`, `element`, `range`, `energy`/`data`/`temperature` (parsed, refused by the run today), `gap`,
+  `eclipse`, `contact`; `ConstraintTerm`/`ConstraintKind` in `Physics`, serialised only when not empty (old
+  digests unmoved); `Scenario::constraints`; the run's refusals found by one `Run::constrain` call at load,
+  reported at `constraints`; gap, contact and eclipse get the detectors' ephemeris coverage checks;
+  `scenarios/leo-constraints.toml`. Both coverage gaps of T-0309 closed (per-day contact over a window edge
+  from a UTC start, 1e-5 s; range across a maneuver against the run's samples, 1e-3 s: an offset error of
+  1 microsecond trips it). Accepted: `wh * 3600.0` is unobservable until subsystem levels run (2 missed
+  mutants at `scenario.rs:1296`: test it in ADR 0050's run task). Sized 380, landed 696.
+  Lesson: ADR line estimates have been low by about two every time this session (T-0301, T-0308, T-0310):
+  size from the scout's counts of keys, refusals and tests, and own every file with a literal of a struct
+  that gains a field.
+- Nothing is open. Next: ADR 0050's `Event::Command`/`Failure` (a new variant breaks the matches at
+  `scenario.rs` `changeable`, `schedule.rs` 2 sites, `run.rs` 2, `optimise.rs` 4, `campaign.rs` 1,
+  `apsis-io/tests/attitude.rs` 1, the wire's proto oneof); the ADR does not say what `Run::new` does with
+  them: refuse as `InvalidPlan`. Beside it, on disjoint files: ADR 0054 T10 (constraint CSVs, the CLI calling
+  `constrain`), if its files (`trajectory.rs`, `apps/apsis-cli`) do not match on `Event`.
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
-  1. After T-0309: ADR 0054 T9 (scenario constraints, digest), T10 (CSV, CLI), then T11 to T15.
+  1. ADR 0054 T10 (CSV, CLI), then T11 to T15.
   2. ADR 0050 rest of T3 (`Event::Command`, `Event::Failure`, the wire), then T4 tests and T5
      `Run::with_subsystems` (`apsis-sim`), disjoint from 1.
   3. Then one at a time on `run.rs`: ADR 0051 task 5 (launch), ADR 0053 T4 (the controller in the run; refuse
