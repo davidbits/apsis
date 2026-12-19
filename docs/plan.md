@@ -720,7 +720,10 @@ extended-precision reference on the pinned DE440 kernel.
   estimate); a model worker that reaches its turn limit should be told to commit as it goes and to report
   BLOCKED on test defects; hand estimates in an untested reference test fail on the model's first run, which
   is the cheapest review of them.
-- Nothing is open. `run.rs` is free.
+- Open: T-0310 (implementer): constraints in scenario files (ADR 0054 T9), with the two coverage-gap tests.
+  ADR 0050's `Event::Command`/`Failure` wait for it: a new variant breaks the match at `scenario.rs:1349`
+  (also `schedule.rs` 2 sites, `run.rs` 2, `optimise.rs` 4, `campaign.rs` 1, `apsis-io/tests/attitude.rs` 1,
+  the wire's proto oneof); the ADR does not say what `Run::new` does with them: refuse as `InvalidPlan`.
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:

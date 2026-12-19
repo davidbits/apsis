@@ -1,0 +1,59 @@
+title = "Constraints in scenario files"
+agent = "implementer"
+owns = [
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/tests/constraints.rs",
+  "scenarios/leo-constraints.toml",
+]
+max_lines = 380
+goal = """
+Let a scenario file declare mission constraints (ADR 0054, task T9: read the whole of
+`docs/adr/0054-mission-constraints.md`: the Rust block's `ConstraintTerm` and `ConstraintKind`, the TOML block
+and its comments, the "Refused" sentence's "file:" part, and the amendment's items 2 and 8). The run evaluates
+them (T-0309: `Run::constrain`, `violations`, `least`; `apsis_sim::constraint::{Level, Limit, Constraint}`).
+Read `crates/apsis-io/src/scenario.rs` (`Physics` and how `process_noise` stays out of old digests with
+`skip_serializing_if`; `DetectorTerm`, `DetectorKind`, `fn detectors` and `fn stations`: how a station name
+becomes an `Access` and an eclipse an `Eclipse`; `check`; `parse_in`, which validates with `Run::new`),
+`crates/apsis-io/tests/{detectors,stations,attitude}.rs` as models, `crates/apsis-sim/tests/{constraints,
+passes}.rs` (worlds and the tables' stations you may copy).
+
+Fixed (lead decisions where the ADR is silent):
+- `pub struct ConstraintTerm` and `pub enum ConstraintKind` as the ADR's block gives them; `Physics` gains
+  `constraints: Vec<ConstraintTerm>`, serialised only when not empty, so a file without the key digests as
+  before (`leo_digest_is_pinned` and the pinned physics text do not move; `SCHEMA` stays 2; no snapshot bump);
+  two files differing only in a constraint digest differently.
+- `Scenario` gains `pub constraints: Vec<Constraint>`, in the file's order (a `Violation.constraint` is the
+  place in the file); the names are `physics.constraints[i].name`.
+- Keys exactly as the ADR's TOML block and its comments: `altitude` (`at_least_m`, `at_most_m`, one may be
+  absent: an infinite bound), `element` (`quantity` one of `semi_major_axis_m`, `eccentricity`,
+  `inclination_deg`; `at_least`, `at_most` in the quantity's unit, degrees turned to rad), `range` (`to`,
+  `at_least_m`, `at_most_m`), `energy`/`data`/`temperature` (`_wh`, `_bit`, `_k`: parsed, then refused, since
+  the run refuses a subsystem level today), `gap` (`stations`, `at_most_s`), `eclipse` (`body`, `shadow`,
+  `at_most_s`), `contact` (`stations`, `at_least_s`).
+- Refused with `ScenarioError::Invalid` at `constraints[i].<kind>.<key>`, one reason each: a name not unique or
+  not `[A-Za-z0-9_-]+`; unknown `spacecraft`, `to`, station; no bound given; `stations` empty or repeated; an
+  element or altitude without what it needs (mu; the radius: "needs ephemeris and pck"). `at_least_s` on a gap
+  or eclipse and `at_most_s` on a contact are unknown keys, so parse errors by `deny_unknown_fields`: test
+  them as that. Every refusal of `Run::constrain` is found by calling it once in `parse_in` after `Run::new`
+  and reported at `constraints`: do not duplicate the run's checks in the file layer.
+- `scenarios/leo-constraints.toml`: no dataset (so `element` and `range` only), two spacecraft, one maneuver on
+  one of them inside a range violation, commented like `leo-24h.toml`; it must pass the shipped-scenario tests.
+Tests in `crates/apsis-io/tests/constraints.rs`, one behaviour each (a table whose rows name their case is fine
+for refusals): each kind loads to the `Limit` and bounds given (units converted); names and order kept; the
+digest rules above; each refusal at its key; a file without the key has no constraints;
+`leo-constraints.toml` loads, runs with `Run::constrain`, and its violations equal those of the same world
+built by hand; and the two cases the run's validator found untested (datasets as needed, `#[ignore =
+"dataset: ..."]`): a `contact` constraint on a plan of more than one day whose `epoch_utc` is not a whole ET
+day, with a pass crossing a window edge (windows are ET days from the plan start: compare the per-day totals
+with the passes cut by hand at the edges); and a `range` constraint whose two spacecraft have segments
+starting at different epochs (the maneuver in `leo-constraints.toml`: the violation's ends against the same
+run's samples interpolated, or a closed form if the orbits allow one; say the bound and why).
+Left out: output files and the CLI (T10), campaigns, the wire.
+Do not switch a check off to meet the limit; report if 380 lines do not suffice and why.
+"""
+accept = [
+  "the tests above exist and pass; leo_digest_is_pinned and the pinned physics text are unchanged",
+  "each file-level refusal removed by hand in turn fails a named row (list them in the report)",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained",
+  "cargo xtask verify passes on task/T-0310",
+]
