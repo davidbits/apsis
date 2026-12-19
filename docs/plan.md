@@ -660,14 +660,23 @@ extended-precision reference on the pinned DE440 kernel.
   and about 20 for a pinned byte array (T-0279 269 against 200, T-0287 255 against 180). A test file is sized
   by cases, not names: T-0292 was 13 names, about 40 cases, 545 lines against 340 set. An ADR whose model is
   given in under about ten lines needs its "as a procedure" amendment before the test contract (0051, 0053).
+- T-0299 + T-0300 (merged 2026-12-19, VALID): **body axes in the run**. A body impulse is applied as
+  `to_inertial(&q).apply` with the attitude at the end of the arc that reaches its epoch (jacobian I, so a
+  covariance is allowed); a body burn's segment carries its thrust as given (this already worked); `InvalidPlan`
+  when a run is built or resumed (so also at `Branch::start`) for a body event without an attitude and for a
+  body burn with a covariance. 12 lines in `run.rs`. Scenario files still refuse `axes = "body"`.
+- Open: T-0297 (tests, APPROVE, 134 lines) + T-0298 (numerics-engineer, running): `pieces` in `propagator.rs`
+  (ADR 0054 T1 + T2). Lead decisions in T-0297's contract: cuts are `roots`' times and the pieces tile the
+  span; `least` refines the least sample by golden section to 1e-3 s; an end is returned exactly. Then
+  validator and reviewer, `cargo xtask merge T-0298`.
+- Tooling to change: the simplifier removed nothing, or one line, from every test-only branch this session
+  (seven runs); make the dispatch rule skip it for branches that add only tests.
 - **Next contracts to write**:
-  1. ADR 0049 T5 + T6: the joint 13-state burn segment for a body-axes thrust (`maneuver.rs`,
-     `propagator.rs`), its test (7) first; then the run passing the attitude to a `Body` impulse
-     (`to_inertial`) and the scenario accepting `axes = "body"`.
-  2. After T-0296: the run passing the attitude to a `Body` impulse and burn, the scenario accepting it.
-  3. Attitude in scenario files, trajectory columns and the wire (ADR 0049 T8).
-  4. Then, one at a time on `world.rs` and `run.rs`: ADR 0050 T3, ADR 0051 task 5, the controller in the run
-     (ADR 0053 T4 on, after T-0293). ADR 0054 T1 + T2 (`pieces`, `propagator.rs`) after 1.
+  1. ADR 0049 T8: `[[spacecraft]]` keys `inertia_kg_m2`, `propellant_inertia_m2`, `attitude`; `axes = "body"`
+     accepted with an attitude; trajectory columns; the CLI; `scenarios/leo-tumble.toml` (`apsis-io`, CLI).
+  2. One at a time on `world.rs` and `run.rs`: ADR 0050 T3 (subsystems in the run), ADR 0051 task 5 (launch),
+     ADR 0053 T4 (the controller in the run; refuse a control without `mass_properties`).
+  3. ADR 0054 T3 on, after T-0298 (`apsis-sim` `constraint.rs`, then `run.rs`).
 - Tooling: the reviewer also names, for every branch, early return or `unreachable!` a diff adds, what the new
   path skips (after the T-0289 miss).
 - Tooling: the reviewer now adds one line per accept item naming the line that meets it (three approvals after
