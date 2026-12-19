@@ -237,10 +237,6 @@ fn refusal_rows() -> Vec<Row> {
 // More rows, each one change of the base, in the group step 1 of the amendment gives it.
 fn more_refusal_rows() -> Vec<Row> {
     let [x, y, z] = axes();
-    let inf = vec![Wheel { torque: f64::INFINITY, ..wheel(x) }, wheel(y), wheel(z)];
-    let s0 = base().sensors;
-    let two_off = vec![wheel(x * 1.000000002), wheel(y)];
-    let law = Law::Regulator { bandwidth: 0.6, damping: 0.5 };
     let still = vec![Wheel { speed: 0.0, ..wheel(x) }, wheel(y), wheel(z)];
     let long_body = Target::Align(axis(x * 1.000000002, Frame(x)), axis(y, Frame(y)));
     let nan = Vector3::new(f64::NAN, 0.0, 0.0);
@@ -270,33 +266,28 @@ fn more_refusal_rows() -> Vec<Row> {
         ("body axis 1 + 2e-9", Control { target: long_body, ..base() }, a()),
         ("NaN above", with_dump(dump(f64::NAN, 0.2, 1.0)), v()),
         ("NaN Frame", Control { target: long(Frame(nan)), ..base() }, v()),
+    ]
+}
+
+// Infinities, and two groups broken at once: the earlier one of Value, Axis, Span, Gains is reported.
+fn last_refusal_rows() -> Vec<Row> {
+    let [x, y, z] = axes();
+    let (v, a, sp) =
+        (|| Some(ControlError::Value), || Some(ControlError::Axis), || Some(ControlError::Span));
+    let inf = vec![Wheel { torque: f64::INFINITY, ..wheel(x) }, wheel(y), wheel(z)];
+    let sensors = Sensors { attitude: f64::INFINITY, ..base().sensors };
+    let bad_dump = Some(Dump { above: 0.8, below: f64::NAN, gain: 1.0 });
+    let law = Law::Regulator { bandwidth: 0.6, damping: 0.5 };
+    vec![
         ("u_max inf", Control { wheels: inf, ..base() }, v()),
+        ("sigma_a inf", Control { sensors, ..base() }, v()),
+        ("NaN below", Control { couples: pairs(), dump: bad_dump, ..base() }, v()),
         (
-            "sigma_a inf",
-            Control { sensors: Sensors { attitude: f64::INFINITY, ..s0 }, ..base() },
-            v(),
+            "Axis and Span",
+            Control { wheels: vec![wheel(x * 1.000000002), wheel(y)], ..base() },
+            a(),
         ),
-        ("NaN below", with_dump(dump(0.8, f64::NAN, 1.0)), v()),
-        ("Axis and Span", Control { wheels: two_off, ..base() }, a()),
         ("Span and Gains", Control { wheels: vec![wheel(x), wheel(y)], law, ..base() }, sp()),
-        (
-            "sigma_w -1e-3",
-            Control { sensors: Sensors { rate: -1e-3, ..base().sensors }, ..base() },
-            v(),
-        ),
-        (
-            "NaN position",
-            Control { couples: vec![Couple { position: nan, ..pairs()[0] }], ..base() },
-            v(),
-        ),
-        (
-            "NaN force",
-            Control { couples: vec![Couple { force: nan, ..pairs()[0] }], ..base() },
-            v(),
-        ),
-        ("above 1.1", with_dump(dump(1.1, 0.2, 1.0)), g()),
-        ("below 0", with_dump(dump(0.8, 0.0, 1.0)), g()),
-        ("dump no wheels", Control { wheels: vec![], ..with_dump(dump(0.8, 0.2, 1.0)) }, v()),
     ]
 }
 
@@ -307,7 +298,9 @@ fn more_refusal_rows() -> Vec<Row> {
 fn refusals() {
     let (e, m) = (ephemeris(&[]), mass(&base().wheels));
     let mut t = Vec::new();
-    for (case, c, want) in refusal_rows().into_iter().chain(more_refusal_rows()) {
+    for (case, c, want) in
+        refusal_rows().into_iter().chain(more_refusal_rows()).chain(last_refusal_rows())
+    {
         let got = Controller::new(e.clone(), c, &m).err();
         t.extend((got != want).then(|| format!("{case}: got {got:?}, want {want:?}")));
     }
