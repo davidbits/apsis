@@ -350,9 +350,6 @@ macro_rules! bands {
             #[serde(rename = $hi)]
             most: Option<f64>,
         }
-        impl $spec {
-            const LEAST: &'static str = $lo;
-        }
     )*};
 }
 
@@ -1264,11 +1261,8 @@ fn kind(
     let known = stations(f)?;
     let stations = |names: &[String]| {
         let distinct = names.iter().enumerate().all(|(j, n)| !names[..j].contains(n));
-        check(
-            !names.is_empty() && distinct,
-            key("stations"),
-            "must be non-empty, without repeats",
-        )?;
+        let why = "must be non-empty, without repeats";
+        check(!names.is_empty() && distinct, key("stations"), why)?;
         let find = |n| known.iter().find(|k| k.0 == n).map(|k| k.1.clone());
         let found = names.iter().map(find).collect::<Option<_>>();
         found.ok_or_else(|| invalid(key("stations"), "names no station"))
@@ -1279,7 +1273,7 @@ fn kind(
             let radius = ephemeris.and_then(|e| e.radius(frame.centre).ok());
             let radius =
                 radius.ok_or_else(|| invalid(key("spacecraft"), "needs ephemeris and pck"))?;
-            band(Level::Altitude(radius), [s.least, s.most], same, key(AltitudeSpec::LEAST))?
+            band(Level::Altitude(radius), [s.least, s.most], same, key("at_least_m"))?
         }
         ConstraintSpec::Element(s) => {
             let (element, scale): (_, fn(f64) -> f64) = match s.quantity.as_str() {
@@ -1289,24 +1283,24 @@ fn kind(
                 _ => return Err(invalid(key("quantity"), "is unknown")),
             };
             let mu = mu.ok_or_else(|| invalid(key("quantity"), "needs a GM"))?;
-            band(Level::Element(element, mu), [s.least, s.most], scale, key(ElementSpec::LEAST))?
+            band(Level::Element(element, mu), [s.least, s.most], scale, key("at_least"))?
         }
         ConstraintSpec::Range(s) => {
             let other =
                 spacecraft_id(f, &s.to).ok_or_else(|| invalid(key("to"), "names no spacecraft"))?;
-            band(Level::Range(other), [s.least, s.most], same, key(RangeSpec::LEAST))?
+            band(Level::Range(other), [s.least, s.most], same, key("at_least_m"))?
         }
         ConstraintSpec::Energy(s) => {
             let level = Level::Subsystem(Quantity::Energy);
-            band(level, [s.least, s.most], |wh| wh * 3600.0, key(EnergySpec::LEAST))?
+            band(level, [s.least, s.most], |wh| wh * 3600.0, key("at_least_wh"))?
         }
         ConstraintSpec::Data(s) => {
             let level = Level::Subsystem(Quantity::Data);
-            band(level, [s.least, s.most], same, key(DataSpec::LEAST))?
+            band(level, [s.least, s.most], same, key("at_least_bit"))?
         }
         ConstraintSpec::Temperature(s) => {
             let level = Level::Subsystem(Quantity::Temperature);
-            band(level, [s.least, s.most], same, key(TemperatureSpec::LEAST))?
+            band(level, [s.least, s.most], same, key("at_least_k"))?
         }
         ConstraintSpec::Gap(s) => ConstraintKind::LongestGap(stations(&s.stations)?, s.at_most_s),
         ConstraintSpec::Eclipse(s) => ConstraintKind::LongestEclipse(s.body, s.shadow, s.at_most_s),
@@ -1414,9 +1408,7 @@ fn sight(
     let covered = |at| e.rotation(3000, at).is_ok();
     let axes = e.radii(l.body).is_ok_and(|r| r != Vector3::repeat(r.x));
     check(!axes || covered(start) && covered(end), key("ephemeris"), "must cover ITRF93")?;
-    let id = |n: &String| {
-        f.spacecraft.iter().zip(0..).find_map(|(s, i)| (s.name == *n).then_some(SpacecraftId(i)))
-    };
+    let id = |n: &String| spacecraft_id(f, n);
     let ids = match &l.between[..] {
         [a, b] if a != b => id(a).zip(id(b)),
         _ => None,
