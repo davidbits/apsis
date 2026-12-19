@@ -279,9 +279,16 @@ fn last_refusal_rows() -> Vec<Row> {
     let sensors = Sensors { attitude: f64::INFINITY, ..base().sensors };
     let bad_dump = Some(Dump { above: 0.8, below: f64::NAN, gain: 1.0 });
     let law = Law::Regulator { bandwidth: 0.6, damping: 0.5 };
+    let rate = Sensors { rate: -1e-3, ..base().sensors };
+    let nan = Vector3::new(f64::NAN, 0.0, 0.0);
+    let at_nan = Couple { position: nan, ..pairs()[0] };
+    let pushed_nan = Couple { force: nan, ..pairs()[0] };
     vec![
         ("u_max inf", Control { wheels: inf, ..base() }, v()),
         ("sigma_a inf", Control { sensors, ..base() }, v()),
+        ("sigma_w -1e-3", Control { sensors: rate, ..base() }, v()),
+        ("NaN position", Control { couples: vec![at_nan], ..base() }, v()),
+        ("NaN force", Control { couples: vec![pushed_nan], ..base() }, v()),
         ("above 1.1", with_dump(dump(1.1, 0.2)), g()),
         ("below 0", with_dump(dump(0.8, 0.0)), g()),
         ("dump no wheels", Control { wheels: vec![], ..with_dump(dump(0.8, 0.2)) }, v()),
