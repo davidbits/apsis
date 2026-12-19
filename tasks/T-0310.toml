@@ -3,9 +3,10 @@ agent = "implementer"
 owns = [
   "crates/apsis-io/src/scenario.rs",
   "crates/apsis-io/tests/constraints.rs",
+  "crates/apsis-io/tests/scenario.rs",
   "scenarios/leo-constraints.toml",
 ]
-max_lines = 380
+max_lines = 600
 goal = """
 Let a scenario file declare mission constraints (ADR 0054, task T9: read the whole of
 `docs/adr/0054-mission-constraints.md`: the Rust block's `ConstraintTerm` and `ConstraintKind`, the TOML block
@@ -48,8 +49,9 @@ day, with a pass crossing a window edge (windows are ET days from the plan start
 with the passes cut by hand at the edges); and a `range` constraint whose two spacecraft have segments
 starting at different epochs (the maneuver in `leo-constraints.toml`: the violation's ends against the same
 run's samples interpolated, or a closed form if the orbits allow one; say the bound and why).
+`crates/apsis-io/tests/scenario.rs` is owned only for its two `Physics` literals (`constraints: vec![]`).
 Left out: output files and the CLI (T10), campaigns, the wire.
-Do not switch a check off to meet the limit; report if 380 lines do not suffice and why.
+Do not switch a check off to meet the limit; report if 600 lines do not suffice and why.
 """
 accept = [
   "the tests above exist and pass; leo_digest_is_pinned and the pinned physics text are unchanged",
