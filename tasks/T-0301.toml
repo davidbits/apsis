@@ -1,0 +1,59 @@
+title = "Subsystems and their state on the world's structs"
+agent = "implementer"
+owns = [
+  "crates/apsis-sim/src/world.rs",
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/src/branch.rs",
+  "crates/apsis-sim/src/optimise.rs",
+  "crates/apsis-sim/tests/*.rs",
+  "crates/apsis-sim/benches/prediction.rs",
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/src/trajectory.rs",
+  "crates/apsis-io/tests/*.rs",
+]
+max_lines = 210
+goal = """
+Give the world's structs the fields of ADR 0050 (the data part of its task T3), ahead of the run integrating
+them, so that the later tasks change no literal and no snapshot version. Read the Rust block of
+`docs/adr/0050-subsystems-modes-commands-failures.md` (the comment line "apsis_sim: subsystems: ... on
+SpacecraftConfig, ... on SpacecraftState, -Checkpoint" and "new, resume refuse subsystems: InvalidPlan"),
+`crates/apsis-core/src/subsystem.rs`, `crates/apsis-sim/src/{world,run}.rs`, and how T-0287 did the same for
+the attitude (`git log --grep T-0287`). Nothing integrates the new fields yet: no trajectory, sample or event
+may change by one bit.
+
+1. `SpacecraftConfig` gains, as its last field, `pub subsystems: Option<Subsystems>`
+   (`apsis_core::subsystem::Subsystems`), documented (`None`: no subsystem is integrated).
+2. `SpacecraftState` gains, as its last field, `pub subsystems: Option<SubsystemState>`, documented: the mode
+   and the stored energy, data and temperature at the state's epoch. `SpacecraftCheckpoint` (`run.rs`) gains,
+   as its last field, `pub subsystems: Option<SubsystemState>`: their values at `step_start`. The run copies the
+   state's value through unchanged for now (a spacecraft never has one in a run: item 4).
+3. `WorldError` gains `Subsystems` ("a spacecraft's subsystem state does not match its subsystems");
+   `World::new` returns it, after the attitude check, when a spacecraft has one of the two without the other,
+   when `energy`, `data` or `temperature` is `Some` without its part (`battery`, `storage`, `thermal`) or `None`
+   with it, or when `mode` is not an index of `modes`. Unit tests in `world.rs`, one behaviour each: config
+   without state; state without config; each of the three parts on each side (a table whose rows name their
+   case in the failure message is fine here); a mode out of range; a matching pair accepted; `Attitude` still
+   wins when both mismatch.
+4. `Run::new` and `Run::resume` return `RunError::InvalidPlan` for a plan in which any spacecraft has
+   subsystems (ADR 0050: only the coming `Run::with_subsystems` runs them); one test in
+   `crates/apsis-sim/tests/run.rs` for each. A branch's `configure` with subsystems added is already
+   `BranchError::Spacecraft` through `World::new`: one test in `tests/branch.rs` pins it.
+5. Every literal of the three structs in the workspace sets the new field to `None` (`apsis-sim` src, tests and
+   bench, `apsis-io` src and tests; literals with `..` need nothing). `apsis-io` writes `None`: no scenario key
+   in this task. Do not add a constructor or `Default`.
+6. The structs are in `postcard(plan)` and in the checkpoint: `apsis_sim::snapshot::VERSION` goes from 18 to 19
+   with its pinned bytes and `crates/apsis-sim/tests/snapshot.rs` (assert 19, 18 in the refused list), and the
+   pinned `LEO_DIGEST` in `crates/apsis-io/tests/scenario.rs` is replaced (say in the commit message that it
+   moved because the encoded plan grew by `None` tags, and nothing else).
+Left out by decision: `Event::Command` and `Event::Failure`, `Crossing`, `Change`, `Run::with_subsystems`,
+`RunError::ModeLoop`, any integration, scenario keys, trajectory columns, the wire.
+If a crate outside `owns` builds one of the three structs with a full literal, stop and report the file.
+Do not switch a check off to meet the limit; report if 210 lines do not suffice and why.
+"""
+accept = [
+  "the unit tests of items 3 and 4 exist and pass",
+  "no file under tests/data and no trajectory value changes; only snapshot VERSION 19, its pinned bytes and LEO_DIGEST do, and the report says which bytes of the pinned snapshot differ",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; each clause of the World::new check removed by hand fails a named test",
+  "cargo xtask verify passes on task/T-0301",
+]
