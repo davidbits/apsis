@@ -181,7 +181,7 @@ fn a_range_between_segments_starting_at_different_epochs_ends_where_the_samples_
 {
     // The burn gives the chaser a segment from 3600 s the leader does not have. Each 60 s interval of the samples is a
     // cubic Hermite curve of the relative position (error h^4/384 |x''''| = 7e-4 m): its crossings of 25 km, over a
-    // range rate of 1 m/s or more, are the ends to 1e-3 s.
+    // range rate of about 6 m/s (1.5 n da, da = 2 a dv / v), are the ends to 2e-4 s, under the 1e-3 s bound.
     let s = ok(FILE);
     let (got, _, samples) = go(&s, &s.constraints);
     let d = |i: usize| {
