@@ -6,15 +6,15 @@ owns = [
   "crates/apsis-sim/src/optimise.rs",
   "crates/apsis-sim/src/campaign.rs",
   "crates/apsis-sim/src/twin.rs",
-  "crates/apsis-sim/tests/run.rs",
-  "crates/apsis-sim/tests/branch.rs",
+  "crates/apsis-sim/tests/*.rs",
+  "crates/apsis-sim/benches/prediction.rs",
   "crates/apsis-io/src/scenario.rs",
   "crates/apsis-io/tests/attitude.rs",
   "crates/apsis-net/proto/apsis.proto",
   "crates/apsis-net/src/wire.rs",
   "crates/apsis-net/tests/service.rs",
 ]
-max_lines = 240
+max_lines = 330
 goal = """
 Give `apsis_sim::schedule::Event` the two variants of ADR 0050 (the rest of its task T3: read the Rust block
 of `docs/adr/0050-subsystems-modes-commands-failures.md` and its sentences on commands and failures):
@@ -50,8 +50,9 @@ among the old; `tests/run.rs`: `InvalidPlan` for a command, for a failure, on `n
 `tests/branch.rs`: a branch scheduling a command fails at `start`; `tests/service.rs`: each wire refusal as a
 row of the existing `invalid()` table, a valid command and failure decode to the events (through the public
 path the existing tests use), and the service's answer to scheduling one.
-If a site outside `owns` fails to build, stop and report the file.
-Do not switch a check off to meet the limit; report if 240 lines do not suffice and why.
+Test and bench files of `apsis-sim` that match on `Event` without a wildcard (`tests/campaign.rs` at about 197
+and 249, any other) get named arms the same way. If a site outside `owns` fails to build, stop and report it.
+Do not switch a check off to meet the limit; report if 330 lines do not suffice and why.
 """
 accept = [
   "the tests above exist and pass; pinned snapshot bytes and leo_digest_is_pinned are unchanged",
