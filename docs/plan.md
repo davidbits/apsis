@@ -696,12 +696,21 @@ extended-precision reference on the pinned DE440 kernel.
   decisions on its open points: constraints reach the digest through io's `ConstraintTerm`s in `Physics` (T9),
   no change; no `rising` on `Piece` for now; a level dip under one 60 s part may show only as a negative
   `least` with no violation (known limit: promoting it would make rounding-size values at roots violations).
-- Open: T-0306 (test-author) + T-0307 (numerics-engineer): the tally core (`constraint.rs`), amendment T3 + T5.
-  Then T4 tests on T6's stub and T6 (`run.rs`, `branch.rs`, `snapshot.rs`, margins).
+- T-0306 + T-0307 (merged 2026-12-19, VALID): **the constraint tally** (`apsis_sim::constraint`): `Level`,
+  `Limit`, `Constraint`, `Violation`, `Fold`, `Tally::{fold, close, least}`. Lead decisions: `Tally` stores a
+  first epoch, the open run, `least` and the window's contact, and derives the window from each piece's start
+  (accepted in place of the amendment's item 7 list: calls must tile the plan to the ns, the plan start is ET);
+  a from == to piece is skipped entirely, also for `least`; epochs truncate, which floors for t >= 0 only (the
+  run gives no negative segment time). Two mutants on the day-window loop time out (infinite loop): the
+  refusals of `Run::constrain` (finite, positive L) keep real input out of it.
+  Lesson: a "clone gives the same" test of a `Copy` type is a tautology; ask for serialise-restore against
+  the uninterrupted run instead.
+- Open: T-0308 (test-author) + T-0309 (numerics-engineer): constraints in the run (amendment T4 + T6), stubs
+  for `run.rs` and `branch.rs`. Nothing else on `run.rs` until they merge.
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
-  1. ADR 0054 T4 + T6 after T-0307 (owns `run.rs`: nothing else on `run.rs` beside it).
+  1. After T-0309: ADR 0054 T9 (scenario constraints, digest), T10 (CSV, CLI), then T11 to T15.
   2. ADR 0050 rest of T3 (`Event::Command`, `Event::Failure`, the wire), then T4 tests and T5
      `Run::with_subsystems` (`apsis-sim`), disjoint from 1.
   3. Then one at a time on `run.rs`: ADR 0051 task 5 (launch), ADR 0053 T4 (the controller in the run; refuse

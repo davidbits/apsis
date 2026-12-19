@@ -1,0 +1,39 @@
+title = "Constraints in the run"
+agent = "numerics-engineer"
+tests = "T-0308"
+owns = [
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/branch.rs",
+  "crates/apsis-sim/src/snapshot.rs",
+  "crates/apsis-sim/src/constraint.rs",
+  "crates/apsis-sim/tests/snapshot.rs",
+]
+max_lines = 230
+goal = """
+Make the run evaluate mission constraints (ADR 0054, task T6 of its "Amendment: the tally": read the whole
+ADR; the amendment's items 2, 3 (the sign), 6, 7 and 8 are the specification). The stubs
+`tasks/T-0309.stub/crates/apsis-sim/src/{run,branch}.rs` are the exact API; the reference tests are T-0308's
+`crates/apsis-sim/tests/{constraints,passes}.rs`, which you do not edit: if one is wrong, report it. The tally
+core is merged (`constraint.rs`: `Fold`, `Tally::{fold, close, least}`); `apsis_core::propagator::pieces`
+cuts a step at a margin's roots (60 s parts).
+Also fixed:
+- A run without constraints keeps today's path, bits and instruction count: nothing per step but one empty
+  check.
+- Margins (item 2) go in `constraint.rs`; `Access` and `Eclipse` are evaluated through `EventFunction::value`
+  on the step's dense output, as `Track::locate` evaluates detectors.
+- `Tally` stores a first epoch and derives the day window from each piece's start (as merged, accepted by the
+  lead in place of item 7's list): so the calls given to one tally must tile the plan to the nanosecond, a new
+  segment's first epoch equal to the previous one's last, and the plan start given to `Fold::Daily` is ET.
+- `Subsystem` levels are refused for now (item 8: the run refuses subsystems).
+- `RunCheckpoint::constraints` is in the snapshot: `snapshot::VERSION` goes from 19 to 20 with its pinned
+  bytes and `tests/snapshot.rs` (assert 20, 19 refused); say which bytes of the pinned snapshot differ.
+- `Prediction` (apsis-net) is not touched: a later task.
+Private unit tests only where a reference test cannot reach. No `#[allow]`. Do not switch a check off to meet
+the limit; report if 230 lines do not suffice and why.
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/constraints.rs and passes.rs passes (datasets fetched), and every other test is unchanged and passes",
+  "the report gives the instruction count of the prediction benchmark before and after, and the measured value beside each bound of the reference tests",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; each refusal of Run::constrain removed by hand fails a named row",
+  "cargo xtask verify passes on task/T-0309",
+]

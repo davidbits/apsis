@@ -1,0 +1,54 @@
+title = "Reference tests for constraints in the run"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/constraints.rs", "crates/apsis-sim/tests/passes.rs"]
+max_lines = 350
+goal = """
+Write the reference tests of mission constraints in the run before the run evaluates them (ADR 0054, task T4
+of its "Amendment: the tally": read the whole of `docs/adr/0054-mission-constraints.md`; its Decision gives
+each test's reference and bound, the amendment's items 2, 6, 7 and 8 what the run does). The stubs
+`tasks/T-0309.stub/crates/apsis-sim/src/{run,branch}.rs` are the exact API: `Run::constrain`,
+`Run::violations`, `Run::least`, `RunCheckpoint::constraints`, `Branch::constrain`. `apsis_sim::constraint`
+(`Level`, `Limit`, `Constraint`, `Violation`, `Fold`, `Tally`) is merged. Your tests are linted against the
+stubs and cannot run until T-0309. Read `crates/apsis-sim/src/{run,branch,constraint}.rs`,
+`crates/apsis-sim/tests/{events,run,tally}.rs` (helpers you may copy: `world`, `plan`, `drive`),
+`crates/apsis-core/tests/{eclipse,access}.rs` with `tests/data/eclipse_events.csv`, `access_passes.csv` (the
+CSPICE `gfoclt` and `gfposc` tables and how those tests build their `Eclipse` and `Access`), and the
+`testing` and `numerics-validation` skills.
+
+`crates/apsis-sim/tests/constraints.rs`, no dataset, two-body worlds, each reference worked in a comment:
+1. `altitude_band_matches_kepler`: the ADR's orbit (2500 km, e 0.2) with a band it leaves above and below;
+   violation ends against Kepler's equation to 1e-6 s, worst against perigee and apogee to 1e-5 m, `at` to
+   1e-2 s; several revolutions, so several violations in order;
+2. `inclination_opens_at_burn`: a band on inclination that an out-of-plane impulse leaves: the violation
+   starts at the maneuver's epoch (to the ns label), end `None` after the last sample, worst to 1e-12 rad;
+3. `range_matches_circles`: two coplanar circular orbits, a band on `Range`: ends to 1e-6 s and worst to
+   1e-5 m against the closed form of their separation;
+4. `longest_eclipse_at_zero_beta`: needs the Sun, so it belongs to passes.rs unless an `Eclipse` can be built
+   without an ephemeris: read `event.rs` and place it accordingly (bound 1e-3 s against the cylinder or the
+   reference the ADR's Decision names);
+5. `no_bit_changes`: a run with constraints gives the same samples, events and checkpoints (all fields but
+   `constraints`) as the same run without;
+6. `resume_at_every_sample`: resumed from the checkpoint after every sample, the violations delivered from
+   there on and the final `least` equal the uninterrupted run's, bit for bit; and a fork at each sample,
+   started with `constrain`, counts from the fork (start `None` when it forks inside a violation);
+7. `Run::least` per kind: `None` before any piece and as the amendment's items 4 to 6 say;
+8. violations arrive with the `next_sample` call whose point first reaches their end, ordered by constraint
+   place then emission, and a violation open at the end arrives with the call that returns `None`;
+9. refusals of `Run::constrain`, one row each of the amendment's item 8 (a table whose rows name their case
+   is fine), each `RunError::InvalidPlan` unless the stub names another variant.
+`crates/apsis-sim/tests/passes.rs`, `#[ignore = "dataset: ..."]` as the core tests name theirs:
+10. `eclipse_matches_gfoclt`: `LongestEclipse` with L below the table's eclipses: each violation's start is
+    the table's ingress + L and its end the egress, to the core test's bound (ADR: 1e-6 s off CSPICE);
+11. `gap_and_contact_match_gfposc`: `LongestGap` and `LeastContactPerDay` over the table's station: gaps and
+    the per-day contact totals against the table's passes, same bound.
+Facts the model will be held to (from the tally's validator): the plan start given to `Fold::Daily` is ET like
+the segment epochs; a new segment's first epoch equals the previous one's last to the nanosecond, so no window
+is skipped at a maneuver: put a maneuver inside a constrained span in test 5 or 6 and a day edge in 11.
+List in the report every expected value the ADR and amendment did not decide, with the reading you pinned.
+Do not switch a check off to meet the limit; report if 350 lines do not suffice and why.
+"""
+accept = [
+  "the eleven tests exist, one behaviour each, each reference and bound worked in a comment",
+  "cargo xtask verify passes on task/T-0308 against the stubs",
+  "the report lists every reading left open and which tests need which datasets",
+]
