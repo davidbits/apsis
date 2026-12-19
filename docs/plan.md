@@ -740,6 +740,9 @@ extended-precision reference on the pinned DE440 kernel.
     if `apps/apsis-cli/tests/{replay,slice,session}.rs`, `apsis-net/tests/session.rs` or
     `apsis-io/tests/{scenario,session}.rs` fail to build, it reports them. On DONE: reviewer, then
     `cargo xtask merge T-0311`.
+    Reported DONE after the pause (not reviewed, not merged): three commits, verify passing with datasets,
+    mutants 13 caught, 20 unviable, 0 missed, 1 timeout (the step loop never ends); no CLI or io test file
+    needed a change; a scheduled command is accepted by the service and `Twin::fork` then gives `InvalidPlan`.
   - T-0312 (implementer, branch `task/T-0312`): ADR 0054 T10, `<stem>.violations.csv`, `<stem>.margins.csv`,
     exit 3 `Violated(n)`, resume keeps the files whole. No report yet. On DONE: reviewer (over 150 lines),
     then `cargo xtask merge T-0312`.
