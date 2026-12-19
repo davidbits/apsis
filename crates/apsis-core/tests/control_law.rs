@@ -317,7 +317,8 @@ fn last_refusal_rows() -> Vec<Row> {
 // side (`None`) and checks that no other row reaches.
 fn gap_refusal_rows() -> Vec<Row> {
     let [x, y, z] = axes();
-    let (a, sp) = (|| Some(ControlError::Axis), || Some(ControlError::Span));
+    let (v, a, sp) =
+        (|| Some(ControlError::Value), || Some(ControlError::Axis), || Some(ControlError::Span));
     let big = |n: f64| UnitQuaternion::new_unchecked(Quaternion::identity() * n);
     let (q0, e, d) = (UnitQuaternion::identity(), epoch(), Duration::from_seconds(40.0));
     let off = 1.000000002;
