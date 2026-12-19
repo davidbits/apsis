@@ -1,7 +1,7 @@
 title = "Reference tests for the attitude control law"
 agent = "test-author"
 owns = ["crates/apsis-core/tests/control_law.rs"]
-max_lines = 720
+max_lines = 740
 goal = """
 Write the reference tests of `apsis_core::control::Controller` before it exists (ADR 0053, its task T1: read
 all of `docs/adr/0053-attitude-control.md`; the section "Amendment: the controller" gives `new`, `command` and
@@ -66,6 +66,10 @@ q. `refusals` rows for the checks of `new` that had none: no actuators at all; a
    off unit length; a slew quaternion off unit length; a slew duration 0 and negative; `Damper` gain, dump gain
    and Omega_max 0; sigma_w negative; NaN in a couple's position and force; `above` over 1, `below` 0; `dump`
    without wheels.
+   Later rounds of q (validator, passes two to four), limit 740: "wn 0", "body axis 1 + 2e-9", "NaN above",
+   "NaN Frame", "Omega_max 0" alone; "u_max inf", "sigma_a inf", "NaN below"; the order rows "Axis and Span",
+   "Span and Gains" and one for `Value` before `Axis`; a period of 2 s with wn 0.3 (`Gains`: only wn T is over
+   0.5); a `Mode` target whose normal is parallel to its body axis (`Axis`).
 """
 accept = [
   "every test and case of the amendment's item 4 exists, each expected value hand-worked in a comment",
