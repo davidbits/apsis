@@ -6,7 +6,7 @@ owns = [
   "crates/apsis-io/tests/scenario.rs",
   "scenarios/leo-constraints.toml",
 ]
-max_lines = 660
+max_lines = 700
 goal = """
 Let a scenario file declare mission constraints (ADR 0054, task T9: read the whole of
 `docs/adr/0054-mission-constraints.md`: the Rust block's `ConstraintTerm` and `ConstraintKind`, the TOML block
