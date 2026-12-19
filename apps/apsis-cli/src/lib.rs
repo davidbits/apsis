@@ -18,6 +18,7 @@ use apsis_net::catalogue::{CELESTRAK, Group, Query};
 use apsis_sim::branch::predict;
 use apsis_sim::campaign::{CampaignError, Outcome, record, summarize};
 use apsis_sim::clock::ClockMode;
+use apsis_sim::constraint::Violation;
 use apsis_sim::run::{Run, RunError, StateEvent};
 use apsis_sim::snapshot;
 use apsis_sim::world::{SpacecraftState as State, World, WorldState};
@@ -26,6 +27,18 @@ use hifitime::{Duration, Epoch};
 use std::sync::{OnceLock, atomic::AtomicBool};
 use std::{ffi::OsString, fs, fs::File, io::Write, num::NonZeroUsize, path::Path, path::PathBuf};
 use std::{thread::available_parallelism, time::Instant};
+
+/// A run ended with this many violations of its constraints (ADR 0054); every file was written, and `apsis` exits 3.
+#[derive(Debug)]
+pub struct Violated(pub usize);
+
+impl std::fmt::Display for Violated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} constraint violations", self.0)
+    }
+}
+
+impl std::error::Error for Violated {}
 
 #[derive(Parser)]
 #[command(name = "apsis", version)]
@@ -291,15 +304,46 @@ fn read_events(s: &Scenario, path: &Path) -> anyhow::Result<Vec<StateEvent>> {
         .with_context(|| path.display().to_string())
 }
 
-fn write_tracks(
-    out: &Output,
-    s: &Scenario,
-    tracks: &[Vec<State>],
-    events: &[StateEvent],
-) -> anyhow::Result<()> {
-    let mut files = vec![(events_path(out), encode_events(s, events)?)];
-    for (name, states) in names(s).iter().zip(tracks) {
+/// The violations and margins files of `out`.
+fn constraint_paths(out: &Output) -> [PathBuf; 2] {
+    ["violations.csv", "margins.csv"].map(|e| out.path.with_extension(e))
+}
+
+fn encode_constraints(s: &Scenario, p: &Product) -> anyhow::Result<[Vec<u8>; 2]> {
+    let (mut violations, mut margins) = (vec![], vec![]);
+    let terms = &s.physics.constraints;
+    trajectory::write_constraints_csv(
+        &mut violations,
+        &mut margins,
+        &names(s),
+        terms,
+        &p.violations,
+        &p.least,
+    )?;
+    Ok([violations, margins])
+}
+
+fn read_violations(s: &Scenario, path: &Path) -> anyhow::Result<Vec<Violation>> {
+    let file = File::open(path).with_context(|| path.display().to_string())?;
+    trajectory::read_violations_csv(file, &s.physics.constraints)
+        .with_context(|| path.display().to_string())
+}
+
+/// What a run produces: the samples of each spacecraft, its events, and its constraints' results.
+struct Product {
+    tracks: Vec<Vec<State>>,
+    events: Vec<StateEvent>,
+    violations: Vec<Violation>,
+    least: Vec<Option<(f64, Epoch)>>,
+}
+
+fn write_tracks(out: &Output, s: &Scenario, p: &Product) -> anyhow::Result<()> {
+    let mut files = vec![(events_path(out), encode_events(s, &p.events)?)];
+    for (name, states) in names(s).iter().zip(&p.tracks) {
         files.push((track_path(out, name), encode(out, frame(s), states)?));
+    }
+    if !s.constraints.is_empty() {
+        files.extend(constraint_paths(out).into_iter().zip(encode_constraints(s, p)?));
     }
     for (path, bytes) in files {
         fs::write(&path, bytes).with_context(|| path.display().to_string())?;
@@ -312,51 +356,67 @@ fn next_due(every: f64, elapsed: f64) -> f64 {
     ((elapsed / every).floor() + 1.0) * every
 }
 
+/// Takes from the files of `out` the first `k` samples of each track and what was delivered by the last of them.
+fn load_record(s: &Scenario, out: &Output, k: usize, p: &mut Product) -> anyhow::Result<()> {
+    for (name, track) in names(s).iter().zip(&mut p.tracks) {
+        let path = track_path(out, name);
+        *track = read_track(out, &path)?;
+        if track.len() < k {
+            bail!("{} holds fewer than {k} samples", path.display());
+        }
+        track.truncate(k);
+    }
+    let cut = p.tracks[0].last().map(|t| t.orbit.epoch);
+    p.events = read_events(s, &events_path(out))?;
+    p.events.retain(|e| cut.is_some_and(|c| e.state.epoch <= c));
+    if !s.constraints.is_empty() {
+        p.violations = read_violations(s, &constraint_paths(out)[0])?;
+        p.violations.retain(|v| v.end.zip(cut).is_some_and(|(e, c)| e <= c));
+    }
+    Ok(())
+}
+
 fn propagate(
     s: &Scenario,
     out: &Output,
     from: Option<&Path>,
     speed: Option<f64>,
     every: Option<f64>,
-) -> anyhow::Result<(Vec<Vec<State>>, Vec<StateEvent>)> {
+) -> anyhow::Result<Product> {
     let start = s.plan.world.state().spacecraft[0].orbit;
     let clock = speed.map_or(ClockMode::Unbounded, |factor| ClockMode::Accelerated { factor });
-    let mut tracks = vec![vec![]; s.plan.world.config().len()];
-    let mut events = vec![];
+    let mut p = Product {
+        tracks: vec![vec![]; s.plan.world.config().len()],
+        events: vec![],
+        violations: vec![],
+        least: vec![],
+    };
     let mut run = match from {
         None => Run::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs)?,
         Some(path) => {
             let file = File::open(path).with_context(|| path.display().to_string())?;
             let at = snapshot::read(file, &s.plan, &s.physics)
                 .with_context(|| path.display().to_string())?;
-            let k = usize::try_from(at.next_sample)?;
-            for (name, track) in names(s).iter().zip(&mut tracks) {
-                let path = track_path(out, name);
-                *track = read_track(out, &path)?;
-                if track.len() < k {
-                    bail!("{} holds fewer than {k} samples", path.display());
-                }
-                track.truncate(k);
-            }
-            let cut = tracks[0].last().map(|t| t.orbit.epoch);
-            events = read_events(s, &events_path(out))?;
-            events.retain(|e| cut.is_some_and(|c| e.state.epoch <= c));
+            load_record(s, out, usize::try_from(at.next_sample)?, &mut p)?;
             Run::resume(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, at)?
         }
     };
+    run.constrain(&s.constraints)?;
     let elapsed = |t: &State| (t.orbit.epoch - start.epoch).to_seconds();
-    let mut due = every.map(|e| (e, next_due(e, tracks[0].last().map_or(0.0, elapsed))));
+    let mut due = every.map(|e| (e, next_due(e, p.tracks[0].last().map_or(0.0, elapsed))));
     let (began, mut origin) = (Instant::now(), None);
     while let Some(sample) = run.next_sample()? {
         let epoch = sample.spacecraft[0].orbit.epoch;
         if let Some(at) = clock.release_at(epoch - *origin.get_or_insert(epoch)) {
             std::thread::sleep(at.saturating_sub(began.elapsed()));
         }
-        tracks.iter_mut().zip(&sample.spacecraft).for_each(|(t, s)| t.push(*s));
-        events.extend_from_slice(run.events());
+        p.tracks.iter_mut().zip(&sample.spacecraft).for_each(|(t, s)| t.push(*s));
+        p.events.extend_from_slice(run.events());
+        p.violations.extend_from_slice(run.violations());
         let now = (epoch - start.epoch).to_seconds();
         if let Some((e, _)) = due.filter(|&(_, d)| now >= d) {
-            write_tracks(out, s, &tracks, &events)?;
+            p.least = run.least();
+            write_tracks(out, s, &p)?;
             let at = run.checkpoint();
             let path = out.path.with_extension(format!("{}.snp", at.next_sample));
             let file = File::create(&path).with_context(|| path.display().to_string())?;
@@ -365,13 +425,15 @@ fn propagate(
             due = Some((e, next_due(e, now)));
         }
     }
-    events.extend_from_slice(run.events());
-    if tracks[0].last().is_some_and(|last| last.orbit.epoch < s.plan.end) {
+    p.events.extend_from_slice(run.events());
+    p.violations.extend_from_slice(run.violations());
+    p.least = run.least();
+    if p.tracks[0].last().is_some_and(|last| last.orbit.epoch < s.plan.end) {
         let last = run.finish()?;
-        tracks.iter_mut().zip(&last.state().spacecraft).for_each(|(t, s)| t.push(*s));
+        p.tracks.iter_mut().zip(&last.state().spacecraft).for_each(|(t, s)| t.push(*s));
     }
-    eprintln!("propagated {} samples in {:?}", tracks[0].len(), began.elapsed());
-    Ok((tracks, events))
+    eprintln!("propagated {} samples in {:?}", p.tracks[0].len(), began.elapsed());
+    Ok(p)
 }
 
 fn run(
@@ -390,13 +452,16 @@ fn run(
             bail!("--hours {h} ends after the scenario's end");
         }
         s.plan.end = end;
+        // Constraints are for `run`; a prediction leaves them to its campaign (ADR 0054).
+        s.constraints.clear();
     }
-    let (tracks, events) = propagate(&s, out, from, speed, every)?;
-    write_tracks(out, &s, &tracks, &events)?;
+    let p = propagate(&s, out, from, speed, every)?;
+    write_tracks(out, &s, &p)?;
+    let tracks = &p.tracks;
     if hours.is_some() && tracks.iter().flatten().any(|t| t.covariance.is_some()) {
         let names = names(&s);
         let rows = (0..tracks[0].len())
-            .flat_map(|k| names.iter().zip(&tracks).map(move |(n, t)| (n.as_str(), &t[k])));
+            .flat_map(|k| names.iter().zip(tracks).map(move |(n, t)| (n.as_str(), &t[k])));
         let path = out.path.with_extension("covariance.csv");
         let file = File::create(&path).with_context(|| path.display().to_string())?;
         trajectory::write_covariance_csv(file, frame(&s), rows)?;
@@ -412,7 +477,14 @@ fn run(
     if hours.is_some() {
         writeln!(stdout, "no process noise (ADR 0036)")?;
     }
-    Ok(())
+    if s.constraints.is_empty() {
+        return Ok(());
+    }
+    writeln!(stdout, "{} violations", p.violations.len())?;
+    match p.violations.len() {
+        0 => Ok(()),
+        n => Err(Violated(n).into()),
+    }
 }
 
 /// Runs the scenario's campaign of `n` branches (ADR 0039); no file is written unless every branch succeeds.
@@ -510,8 +582,8 @@ fn replay(
     stdout: &mut impl Write,
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
-    let (tracks, events) = propagate(&s, record, from, None, None)?;
-    for (name, states) in names(&s).iter().zip(&tracks) {
+    let p = propagate(&s, record, from, None, None)?;
+    for (name, states) in names(&s).iter().zip(&p.tracks) {
         let want = encode(record, frame(&s), states)?;
         let old = |p: &Path| read_track(record, p);
         let key = |t: &State| key(&t.orbit, &[t.propellant_mass]);
@@ -519,8 +591,19 @@ fn replay(
     }
     let key = |e: &StateEvent| ((e.spacecraft.0, e.detector, e.rising), key(&e.state, &[]));
     let old = |p: &Path| read_events(&s, p);
-    let want = encode_events(&s, &events)?;
-    verify(&events_path(record), &want, &events, old, key, "event", stdout)
+    let want = encode_events(&s, &p.events)?;
+    verify(&events_path(record), &want, &p.events, old, key, "event", stdout)?;
+    if s.constraints.is_empty() {
+        return Ok(());
+    }
+    let old = |path: &Path| read_violations(&s, path);
+    let [violations, margins] = constraint_paths(record);
+    let [want_violations, want_margins] = encode_constraints(&s, &p)?;
+    verify(&violations, &want_violations, &p.violations, old, |v| *v, "violation", stdout)?;
+    if fs::read(&margins).with_context(|| margins.display().to_string())? != want_margins {
+        bail!("{} differs", margins.display());
+    }
+    Ok(writeln!(stdout, "identical {} {} constraints", margins.display(), p.least.len())?)
 }
 
 /// Folds the session record `file` through a new twin of the scenario and fails at the first input whose
