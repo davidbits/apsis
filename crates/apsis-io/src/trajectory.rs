@@ -1,7 +1,10 @@
 //! Trajectory export as CSV and fixed-record binary, bit-exact on read-back (ADR 0010, 0024): each sample
 //! is a spacecraft's orbit, its propellant mass and, if it has one, its attitude at the sample epoch. Also the state events of a run as CSV.
 
-use apsis_core::{attitude::Attitude, frame::FrameId, state::CartesianState};
+use crate::scenario::{ConstraintKind, ConstraintTerm};
+use apsis_core::{attitude::Attitude, frame::FrameId, state::CartesianState, subsystem};
+use apsis_sim::constraint::{Level, Violation};
+use apsis_sim::optimise::Element;
 use apsis_sim::run::StateEvent;
 use apsis_sim::world::{SpacecraftId, SpacecraftState};
 use hifitime::{Duration, Epoch};
@@ -14,9 +17,14 @@ pub const VERSION: u16 = 3;
 /// The version of the events file the writer writes and the reader accepts.
 pub const EVENTS_VERSION: u16 = 2;
 
+/// The version of the violations and margins files the writer writes and the reader accepts.
+pub const CONSTRAINTS_VERSION: u16 = 1;
+
 const MAGIC: &[u8; 8] = b"APSISTRJ";
 const CSV_TAG: &str = "# apsis-trajectory";
 const EVENTS_TAG: &str = "# apsis-events";
+const VIOLATIONS_TAG: &str = "# apsis-violations";
+const MARGINS_TAG: &str = "# apsis-margins";
 const CSV_COLUMNS: [&str; 8] =
     ["et_ns", "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s", "propellant_kg"];
 const ATTITUDE_COLUMNS: [&str; 7] = ["qx", "qy", "qz", "qw", "wx_rad_s", "wy_rad_s", "wz_rad_s"];
@@ -62,20 +70,28 @@ pub enum TrajectoryError {
     AttitudeMismatch,
 }
 
+fn et_ns(epoch: Epoch) -> Result<i64, TrajectoryError> {
+    i64::try_from(epoch.to_et_duration().total_nanoseconds())
+        .map_err(|_| TrajectoryError::EpochOutOfRange)
+}
+
+fn epoch(et_ns: i64) -> Epoch {
+    Epoch::from_et_duration(Duration::from_truncated_nanoseconds(et_ns))
+}
+
 /// The epoch as `i64` ET nanoseconds since J2000, after checking the sample is in `frame`.
 fn checked_et_ns(frame: FrameId, s: &CartesianState) -> Result<i64, TrajectoryError> {
     if s.frame != frame {
         return Err(TrajectoryError::FrameMismatch { expected: frame, found: s.frame });
     }
-    i64::try_from(s.epoch.to_et_duration().total_nanoseconds())
-        .map_err(|_| TrajectoryError::EpochOutOfRange)
+    et_ns(s.epoch)
 }
 
 /// `a` is the quaternion `(qx, qy, qz, qw)` then the rate, as written: the quaternion is not renormalised.
 fn sample(frame: FrameId, et_ns: i64, v: [f64; 7], a: Option<[f64; 7]>) -> SpacecraftState {
     SpacecraftState {
         orbit: CartesianState {
-            epoch: Epoch::from_et_duration(Duration::from_truncated_nanoseconds(et_ns)),
+            epoch: epoch(et_ns),
             frame,
             position: [v[0], v[1], v[2]].into(),
             velocity: [v[3], v[4], v[5]].into(),
@@ -319,6 +335,94 @@ pub fn read_events_csv(
                 other: (!other.is_empty())
                     .then(|| id(spacecraft, &other).map(SpacecraftId))
                     .transpose()?,
+            })
+        })
+        .collect()
+}
+
+fn open_ns(e: Option<Epoch>) -> Result<Option<i64>, TrajectoryError> {
+    e.map(et_ns).transpose()
+}
+
+fn unit(kind: &ConstraintKind) -> &'static str {
+    use {
+        Element::{Eccentricity, SemiMajorAxis},
+        subsystem::Quantity::{Data, Energy, Temperature},
+    };
+    let ConstraintKind::Band(level, ..) = kind else { return "s" };
+    match level {
+        Level::Altitude(_) | Level::Range(_) | Level::Element(SemiMajorAxis, _) => "m",
+        Level::Element(Eccentricity, _) => "1",
+        Level::Element(..) => "rad",
+        Level::Subsystem(Energy) => "J",
+        Level::Subsystem(Data) => "bit",
+        Level::Subsystem(Temperature) => "K",
+    }
+}
+
+/// Writes the violations file (`# apsis-violations 1`, then `constraint,spacecraft,start_et_ns,end_et_ns,worst,
+/// worst_et_ns`, a row each in the order given; an open start or end is an empty field) and the margins file
+/// (`# apsis-margins 1`, then `constraint,spacecraft,unit,least,least_et_ns,violations`, a row per term; no
+/// least: two empty fields). `names[id]` is a spacecraft's name, `v[k].constraint` and `least[i]` index `terms`.
+/// Margins are in the unit of the row: m, rad, s, `1` (eccentricity), J, bit, K.
+pub fn write_constraints_csv(
+    mut violations: impl Write,
+    mut margins: impl Write,
+    names: &[String],
+    terms: &[ConstraintTerm],
+    v: &[Violation],
+    least: &[Option<(f64, Epoch)>],
+) -> Result<(), TrajectoryError> {
+    let term = |i: usize| terms.get(i).ok_or_else(|| TrajectoryError::UnknownName(i.to_string()));
+    writeln!(violations, "{VIOLATIONS_TAG} {CONSTRAINTS_VERSION}")?;
+    writeln!(margins, "{MARGINS_TAG} {CONSTRAINTS_VERSION}")?;
+    let mut csv = csv::Writer::from_writer(violations);
+    csv.write_record([
+        "constraint",
+        "spacecraft",
+        "start_et_ns",
+        "end_et_ns",
+        "worst",
+        "worst_et_ns",
+    ])?;
+    for x in v {
+        let t = term(x.constraint)?;
+        let sc = name(names, t.spacecraft.0)?;
+        csv.serialize((&t.name, sc, open_ns(x.start)?, open_ns(x.end)?, x.worst, et_ns(x.at)?))?;
+    }
+    csv.flush()?;
+    let mut csv = csv::Writer::from_writer(margins);
+    csv.write_record(["constraint", "spacecraft", "unit", "least", "least_et_ns", "violations"])?;
+    for (i, (t, l)) in terms.iter().zip(least).enumerate() {
+        let count = v.iter().filter(|x| x.constraint == i).count();
+        let (value, at) = (l.map(|l| l.0), open_ns(l.map(|l| l.1))?);
+        csv.serialize((&t.name, name(names, t.spacecraft.0)?, unit(&t.kind), value, at, count))?;
+    }
+    Ok(csv.flush()?)
+}
+
+/// Reads a violations file back, bit for bit, mapping each constraint name to its place in `terms`.
+pub fn read_violations_csv(
+    input: impl Read,
+    terms: &[ConstraintTerm],
+) -> Result<Vec<Violation>, TrajectoryError> {
+    let mut input = BufReader::new(input);
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    if line != format!("{VIOLATIONS_TAG} {CONSTRAINTS_VERSION}\n") {
+        return Err(TrajectoryError::NotTrajectory);
+    }
+    csv::Reader::from_reader(input)
+        .deserialize::<(String, String, Option<i64>, Option<i64>, f64, i64)>()
+        .map(|row| {
+            let (constraint, _, start, end, worst, at) = row?;
+            let place = terms.iter().position(|t| t.name == constraint);
+            Ok(Violation {
+                constraint: place.ok_or(TrajectoryError::UnknownName(constraint))?,
+                start: start.map(epoch),
+                end: end.map(epoch),
+                worst,
+                at: epoch(at),
             })
         })
         .collect()
