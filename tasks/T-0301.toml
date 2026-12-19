@@ -12,7 +12,7 @@ owns = [
   "crates/apsis-io/src/trajectory.rs",
   "crates/apsis-io/tests/*.rs",
 ]
-max_lines = 210
+max_lines = 345
 goal = """
 Give the world's structs the fields of ADR 0050 (the data part of its task T3), ahead of the run integrating
 them, so that the later tasks change no literal and no snapshot version. Read the Rust block of
