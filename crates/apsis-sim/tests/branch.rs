@@ -4,6 +4,7 @@ use apsis_core::attitude::{Attitude, MassProperties};
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver as Burn};
 use apsis_core::propagator::{Integrator, Method};
+use apsis_core::subsystem::Subsystems;
 use apsis_core::{
     ephemeris::Ephemeris, frame::FrameId, sight::LineOfSight, state::CartesianState as State,
 };
@@ -41,6 +42,7 @@ fn plan(burn_dv: f64) -> Plan {
         radiation: None,
         integrator: Integrator { method, max_steps: 1_000_000 },
         mass_properties: None,
+        subsystems: None,
     };
     let epoch = start() + 97 * Unit::Minute + 20_500 * Unit::Millisecond;
     let events = [(0, [0.0, burn_dv, 0.0]), (2, [1.0, 5.0, -4.0])].map(|(id, dv)| {
@@ -51,6 +53,7 @@ fn plan(burn_dv: f64) -> Plan {
         propellant_mass: 0.0,
         covariance: None,
         attitude: None,
+        subsystems: None,
     });
     let world = World::new(vec![one; 3].into(), WorldState { spacecraft: spacecraft.into() })
         .expect("lengths");
@@ -211,4 +214,24 @@ fn configure_refuses_mass_properties_added_without_an_attitude() {
 #[test]
 fn configure_refuses_mass_properties_removed_from_a_spacecraft_with_an_attitude() {
     assert_eq!(refused(true), (Err(BranchError::Spacecraft), true));
+}
+
+#[test]
+fn configure_refuses_subsystems_added_without_a_state() {
+    let (f, plan) = (forces(), plan(10.0));
+    let subsystems = Subsystems {
+        array: None,
+        battery: None,
+        storage: None,
+        thermal: None,
+        modes: vec![],
+        rules: vec![],
+    };
+    let config =
+        SpacecraftConfig { subsystems: Some(subsystems), ..plan.world.config()[0].clone() };
+    let mut run = Run::new(plan, &f, &[], &[]).expect("valid plan");
+    (0..3).for_each(|_| _ = run.next_sample().expect("propagates"));
+    let (mut b, untouched) = (run.fork().expect("after a sample"), run.fork().expect("fork"));
+    assert_eq!(b.configure(SpacecraftId(0), config, 0.0), Err(BranchError::Spacecraft));
+    assert_eq!(branch_drain(b), branch_drain(untouched));
 }

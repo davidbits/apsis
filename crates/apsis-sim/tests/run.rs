@@ -3,6 +3,7 @@
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver as Burn};
 use apsis_core::propagator::{Integrator, Method};
+use apsis_core::subsystem::{Mode, SubsystemState, Subsystems};
 use apsis_core::{frame::FrameId, kepler, state::CartesianState as State};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
@@ -57,6 +58,7 @@ fn world(orbits: &[State], method: Method) -> World {
             radiation: None,
             integrator,
             mass_properties: None,
+            subsystems: None,
         })
         .collect();
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState {
@@ -64,6 +66,7 @@ fn world(orbits: &[State], method: Method) -> World {
         propellant_mass: 0.0,
         covariance: None,
         attitude: None,
+        subsystems: None,
     });
     World::new(config, WorldState { spacecraft: spacecraft.collect() }).expect("equal lengths")
 }
@@ -403,6 +406,47 @@ fn invalid_plans_are_rejected() {
     for (k, e) in errors.into_iter().enumerate() {
         assert_eq!(e, Some(RunError::InvalidPlan), "case {k}");
     }
+}
+
+/// `plan` with one mode and no part on its spacecraft: a valid world that only `Run::with_subsystems` may run (ADR 0050).
+fn with_subsystems(mut plan: Plan) -> Plan {
+    let mode = Mode {
+        name: "nominal".into(),
+        load: 0.0,
+        data: 0.0,
+        pointing: None,
+        thrust: true,
+        transmit: false,
+    };
+    let subsystems = Subsystems {
+        array: None,
+        battery: None,
+        storage: None,
+        thermal: None,
+        modes: vec![mode],
+        rules: vec![],
+    };
+    let mut configs = plan.world.config().to_vec();
+    let mut state = plan.world.state().clone();
+    configs[0].subsystems = Some(subsystems);
+    state.spacecraft[0].subsystems =
+        Some(SubsystemState { mode: 0, energy: None, data: None, temperature: None });
+    plan.world = World::new(configs.into(), state).expect("paired");
+    plan
+}
+
+#[test]
+fn new_refuses_a_plan_with_subsystems() {
+    let err = Run::new(with_subsystems(day_plan(secs(60))), &forces(1), &[], &[]).err();
+    assert_eq!(err, Some(RunError::InvalidPlan));
+}
+
+#[test]
+fn resume_refuses_a_plan_with_subsystems() {
+    let (plain, f) = (day_plan(secs(60)), forces(1));
+    let at = Run::new(plain, &f, &[], &[]).expect("valid plan").checkpoint();
+    let err = Run::resume(with_subsystems(day_plan(secs(60))), &f, &[], &[], at).err();
+    assert_eq!(err, Some(RunError::InvalidPlan));
 }
 
 #[test]
