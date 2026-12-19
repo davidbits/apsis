@@ -303,8 +303,7 @@ fn constrain_refuses_lengths_it_cannot_judge() {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn least_is_none_until_a_run_ends_or_a_window_is_judged_and_where_no_margin_exists() {
-    // Items 4 to 6: sample 0 folds nothing; the eclipse has a least once the table's first exit is folded, the contact
-    // once its window is judged at the plan's end. Outside the kernels' coverage the margin is NaN: no least.
+    // Items 4 to 6: sample 0 folds nothing; no least before a run ends or a window is judged, or without coverage (NaN).
     let (e, t0) = (ephemeris(&["DE440S", "EARTH_BPC"]), 795_700_800.0);
     let access = || turin(&e);
     let umbra = Eclipse::new(e.clone(), 399, Shadow::Umbra).expect("radius known");

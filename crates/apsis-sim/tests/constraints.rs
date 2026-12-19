@@ -247,7 +247,6 @@ impl EventFunction for Z {
     }
 }
 
-/// The kick of `busy`, s after the start.
 const KICK: f64 = 1800.5;
 
 /// Two spacecraft, 12 000 s. The first, 2 % over circular speed, leaves the 450 to 560 km band at about 600 s (E = 0.65
@@ -316,10 +315,8 @@ fn resume_at_every_sample() {
         let (forked, whole) =
             (violations(&calls(branch.start().expect("starts"))), violations(&full[j + 1..]));
         assert_eq!(forked.len(), whole.len(), "fork after call {j}");
-        // First call of the retaken step, per spacecraft: constraint 0 (one track) starts there exactly. The range's first
-        // call starts somewhere in the overlap of the two retaken steps, not known from the API: a start older than
-        // 2000 s (steps are at most 1363 s, apsis-core's eclipse test, 42 000 km) must be `None`, one after both steps'
-        // starts must be kept, and in between either is allowed.
+        // Constraint 0 starts at its track's step start. The range starts in the two steps' overlap, unknown to the API:
+        // `None` is required older than 2000 s (steps are at most 1363 s), a start is kept after both step starts.
         let steps: Vec<_> =
             c.cp.spacecraft
                 .iter()
