@@ -12,7 +12,7 @@ use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
 use apsis_core::force::{ForceModel, Segment};
-use apsis_core::maneuver::{ManeuverError, Thrust};
+use apsis_core::maneuver::{Axes, ManeuverError, Thrust};
 use apsis_core::propagator::{
     Checkpoint, EventFunction, PropagationError, Propagator, RawAttitude, roots,
 };
@@ -75,8 +75,9 @@ pub enum RunError {
     /// The end is before the start, the output interval is not positive, an event is outside the run or
     /// names a spacecraft not in the world, the world is empty, its orbit epochs differ, the forces, the
     /// detectors (unless empty) or a resumed checkpoint do not have one entry per spacecraft, two burns of
-    /// one spacecraft overlap, a burn names a spacecraft whose dry mass is not positive, or a pair names a
-    /// spacecraft not in the world or one spacecraft twice.
+    /// one spacecraft overlap, a burn names a spacecraft whose dry mass is not positive, a body-axes event
+    /// names one without an attitude, a body-axes burn one with a covariance, or a pair names a spacecraft not
+    /// in the world or one spacecraft twice.
     #[error("invalid plan")]
     InvalidPlan,
     /// The propagator failed.
@@ -311,6 +312,7 @@ impl Track<'_> {
             {
                 match e {
                     Event::Maneuver(_, m) => {
+                        let m = a.map_or(*m, |a| m.to_inertial(&a.orientation));
                         phi = phi.map(|phi| m.jacobian(&s).map(|j| j * phi)).transpose()?;
                         s = m.apply(&s)?;
                     }
@@ -430,7 +432,15 @@ fn track<'a>(
         .filter_map(|e| if let Event::Burn(_, b) = e { Some(b) } else { None })
         .collect();
     let overlap = burns.windows(2).any(|w| w[1].start < w[0].start + w[0].duration);
-    if overlap || (!burns.is_empty() && config.dry_mass <= 0.0) {
+    // Body axes need an attitude; a body burn's joint segment carries no Phi (ADR 0049).
+    let unfit = |axes, burn: bool| {
+        axes == Axes::Body && (orbit.attitude.is_none() || burn && orbit.covariance.is_some())
+    };
+    let body = events.iter().any(|e| match e {
+        Event::Maneuver(_, m) => unfit(m.axes, false),
+        Event::Burn(_, b) => unfit(b.thrust.axes, true),
+    });
+    if overlap || body || (!burns.is_empty() && config.dry_mass <= 0.0) {
         return Err(RunError::InvalidPlan);
     }
     // The plan start is Phi's origin (ADR 0036).
@@ -681,7 +691,7 @@ impl<'a> Run<'a> {
 mod tests {
     use super::*;
     use crate::world::{SpacecraftConfig, SpacecraftState};
-    use apsis_core::maneuver::{Axes, FiniteBurn};
+    use apsis_core::maneuver::FiniteBurn;
     use apsis_core::{
         force::PointMass,
         frame::FrameId,
