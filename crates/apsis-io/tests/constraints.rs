@@ -242,19 +242,59 @@ fn passes(s: &Scenario) -> Vec<(f64, f64)> {
     passes
 }
 
+/// `LEO` without its burn, on the ephemeris, with Turin and `entry` as its constraint, then the `edits`.
+fn on_ephemeris(entry: &str, edits: &[(&str, &str)]) -> String {
+    let eph = "central_body = { naif_id = 399 }\n\
+        ephemeris = { kernels = [\"de440s\", \"earth_bpc\"], gm = \"gm_de440\", pck = \"pck00011\" }";
+    let text = LEO.replace("central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }", eph);
+    let text = text.replace("maneuvers =", "# ");
+    let text =
+        text.replace("[[spacecraft]]", &format!("{TURIN}constraints = [{entry}]\n[[spacecraft]]"));
+    edits.iter().fold(text, |t, (from, to)| t.replace(from, to))
+}
+
+// The orientation (earth_bpc) covers 1970 to 2120 here, the kernels (de440s) the Sun and Earth but not Jupiter.
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn the_ephemeris_must_cover_the_run_and_the_body_have_radii() {
+    let gap =
+        r#"{ gap = { name = "g", spacecraft = "leo", stations = ["turin"], at_most_s = 1.0 } }"#;
+    let e = |b| {
+        format!(
+            r#"{{ eclipse = {{ name = "x", spacecraft = "leo", body = {b}, shadow = "umbra", at_most_s = 1.0 }} }}"#
+        )
+    };
+    let long = [("duration_s = 86400.0", "duration_s = 3.5e9")];
+    let early = [("2025-06-01", "1960-06-01"), ("duration_s = 86400.0", "duration_s = 8.64e8")];
+    #[rustfmt::skip]
+    let rows = [
+        ("a gap the orientation covers", gap.to_string(), &[][..], None),
+        ("an eclipse of the Earth", e(399), &[], None),
+        ("an eclipse of the Sun", e(10), &[], Some("body")),
+        ("an eclipse of a body without radii", e(5), &[], Some("body")),
+        ("an eclipse of a body the kernels lack", e(599), &[], Some("body")),
+        ("a gap to a run past the orientation", gap.to_string(), &long[..], Some("ephemeris")),
+        ("a gap from a run before it", gap.to_string(), &early[..], Some("ephemeris")),
+    ];
+    for (case, entry, edits, key) in rows {
+        let text = on_ephemeris(&entry, edits);
+        let Some(key) = key else {
+            ok(&text);
+            continue;
+        };
+        let ScenarioError::Invalid { key: got, .. } = refusal(&text) else {
+            panic!("{case}: not Invalid")
+        };
+        assert!(got.ends_with(key), "{case}: {got}");
+    }
+}
+
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn contact_windows_run_from_the_plan_start_and_cut_a_pass_at_their_edge() {
     // The plan starts at 12:00 UTC, not a whole ET day, and runs 2.5 days: two windows. Passes cut by hand: 1e-5 s.
-    let eph = "central_body = { naif_id = 399 }\n\
-        ephemeris = { kernels = [\"de440s\", \"earth_bpc\"], gm = \"gm_de440\", pck = \"pck00011\" }";
     let entry = r#"{ contact = { name = "d", spacecraft = "leo", stations = ["turin"], at_least_s = 86400.0 } }"#;
-    let text = LEO.replace("central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }", eph);
-    let text =
-        text.replace("duration_s = 86400.0", "duration_s = 216000.0").replace("maneuvers =", "# ");
-    let text =
-        text.replace("[[spacecraft]]", &format!("{TURIN}constraints = [{entry}]\n[[spacecraft]]"));
-    let s = ok(&text);
+    let s = ok(&on_ephemeris(entry, &[("duration_s = 86400.0", "duration_s = 216000.0")]));
     let (day, passes) = (86_400.0, passes(&s));
     assert!(
         passes.iter().any(|p| p.0 < day && day < p.1),
