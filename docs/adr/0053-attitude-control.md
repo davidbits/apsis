@@ -133,3 +133,10 @@ Hamilton; n() normalised; +-dq: sign so dq_4 >= 0; [x: v]: a wrong x gives v; l_
    -0.04) a piece; torque (0.1, -0.12, -0.16); couples (1, 1, 0), y, 0; spin [1, 0, 0; 0, 0.72, 0.96; 0, 0.96, 1.28].
 5. **Rust**: `command(&self, at: &Sample, state: &mut ControlState) -> (Command, f64)`, `Sample<'a>`: the rest and
    `held: Command`, pub (clippy's `too_many_arguments`; (a) needs `held`). Sizes: T1 265 (15 behaviours), T2 70, T3 170.
+6. **Settled while building** (T-0292, T-0293; 2026-12-19). "None on ... r x v = 0" binds only a target on the RTN
+   axes (`Rtn`, an `Align` with an `Rtn` direction, a `Mode` that points); the others keep theirs. A non-finite
+   number anywhere is `Value`, before `Axis`; a non-finite I - S is `Span`. A pulse equal to `min_on` fires; rho
+   equal to `above` stays off, equal to `below` stays on. Pulses are floored to whole ns with no rounding guard,
+   so one on the grid may come out 1 ns short, and the propellant after a cut may be 5e-13 kg, not 0. A `Slew`
+   with P = 0 holds q0 for every s. `command` needs the segment's inertia: without it J' is NaN and the clamp
+   gives -u_max, so T4 and T11 refuse a control without `mass_properties` before it is reached.

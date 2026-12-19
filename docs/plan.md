@@ -628,32 +628,19 @@ extended-precision reference on the pinned DE440 kernel.
   the sample at the plan's start is the stored attitude bit for bit; a sample on one of the spacecraft's own
   event epochs is taken after the event. No encoded type changed (`VERSION` 18). A 24 h point-mass run without
   attitude: +0.0003 % instructions. Not done: scenario keys, trajectory columns, the wire.
-- **Paused 2026-12-18 at the user's request.** `main` is green; the only open pair is T-0292 + T-0293 (the
-  `Controller`, ADR 0053 T1 to T3). To resume:
-  1. State at the pause: `task/T-0292` (tests, 691 lines of 720, worktree `agent-a08704c0251050003`) is final as
-     far as known: 14 tests, items a to q of its contract, plus four refusal rows ("wn 0", "body axis 1 + 2e-9",
-     "NaN above", "NaN Frame") and "Omega_max 0" changing one thing (not yet written into the contract: add them
-     to item q). `task/T-0293` (model, 299 lines of 320, worktree `agent-aafc543cb3f944152`) was being rebased
-     onto it and verified, and its worker was to hand-perturb the four checks those rows guard. Check with
-     `git -C <worktree> status` and `log` that the rebase finished and the tree is clean; if the worker's last
-     report is lost, run `cargo xtask verify` there yourself.
-     Done after the pause was recorded: the worker's last report says the rebase is finished (head 2c2cef6),
-     all rows pass (1039 tests), verify passes, each of the four checks removed by hand fails its named row,
-     and nothing is left running. One verify failed once at `deny` on a 503 from the advisory database; the
-     rerun passed. So start at step 2.
-  2. Validator, third pass (a fresh one if the old agent is gone; prompt `Task T-0293. Worktree <path>.`): it
-     judged the control law correct twice and was INVALID only on missing `refusals` rows; 12 missed mutants are
-     all equivalent (listed in the worker's reports and `target/xtask/mutants.log`).
-  3. `cargo xtask merge T-0293`, only with nothing else running in that worktree (see the race below), and read
-     the log's `merged` line before recording it.
-  4. Then amend ADR 0053 (lead, one commit) with the decisions: r x v = 0 gives no target only for targets on
-     the RTN axes; NaN anywhere is `Value` before `Axis`; a pulse equal to `min_on` fires; rho equal to `above`
-     stays off, to `below` stays on; pulses floored to ns, no rounding guard, the propellant after a cut is
-     5e-13 kg, not 0; a `Slew` with P = 0 holds q0.
-  For the run's contract (ADR 0053 T4): refuse a controller on a spacecraft without `mass_properties`; with no
-  inertia J' is NaN and the wheel clamp then commands -u_max, not NaN (validator).
-- Lesson: cargo-mutants never mutates `new`, so a constructor's test contract must list one refusal row per
-  check up front (T-0292 needed three rounds, 19 rows, found by a validator reading the checks by hand).
+- T-0292 + T-0293 (merged 2026-12-19, VALID on the sixth pass): **the attitude controller**,
+  `apsis_core::control::{Sample, Controller}` (`new`, `command`, `drive`), ADR 0053 T1 to T3. 14 tests,
+  72 refusal rows, worst error 5.7e-15 against 1e-12; 12 missed mutants, all equivalent. Every operand,
+  comparison and arm of `new` was removed in turn (106 lines: 101 fail a named row, 5 equivalent;
+  `<scratch>/apsis-T-0293/perturb.md` with its harness `perturb.py`). The decisions made on the way are ADR
+  0053's item 6. One model defect was found by the added rows (a NaN station position accepted).
+  Open from it, for the contracts of ADR 0053 T4 (run) and T11 (scenario): each needs a refusal test that a
+  control without `mass_properties` never reaches `command`.
+- Lesson: cargo-mutants never mutates `new`. Reading a constructor for untested checks took a validator five
+  passes and still missed lines; removing every operand in turn with a script found the rest in one. So the
+  model contract of anything with a checking constructor asks for that table (one line per operand,
+  comparison and arm, the row that fails), and the test contract sizes about 1.5 rows per check, each side of
+  each tolerance. Open tooling: move the harness into `cargo xtask` so it is not rewritten per task.
 - T-0294 (merged): `Branch::configure` refuses (`BranchError::Spacecraft`, before any write) a config that adds
   or removes `mass_properties`; it panicked before (found by the T-0291 validator).
 - T-0295 + T-0296 (merged, VALID; the first merge failed on the race below, the second passed): **the joint 13-state segment of a body-axes burn** (ADR 0049 T5 + T6), its
