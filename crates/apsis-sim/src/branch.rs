@@ -1,5 +1,6 @@
 //! Prediction branches (ADR 0035): a run's plan and checkpoint, started as [`Run::resume`], so unchanged it is the run.
 
+use crate::constraint::Constraint;
 use crate::run::{
     Detector, PairDetector, Plan, Run, RunCheckpoint, RunError, segment_at, transition_at,
 };
@@ -64,6 +65,7 @@ pub struct Branch<'a> {
     pub(crate) forces: &'a [Vec<Box<dyn ForceModel>>],
     pub(crate) detectors: &'a [Vec<Detector>],
     pub(crate) pairs: &'a [PairDetector],
+    pub(crate) constraints: &'a [Constraint],
     pub(crate) provenance: Provenance,
     pub(crate) t0: Epoch,
 }
@@ -186,6 +188,12 @@ impl<'a> Branch<'a> {
         self.restart(id, self.plan.world.config()[i].clone(), &state)
     }
 
+    /// Watches these constraints from the fork on, with empty tallies (ADR 0054).
+    pub fn constrain(&mut self, c: &'a [Constraint]) {
+        self.constraints = c;
+        self.at.constraints.clear();
+    }
+
     /// Where the branch came from; read before [`Branch::start`].
     #[must_use]
     pub fn provenance(&self) -> Provenance {
@@ -195,6 +203,7 @@ impl<'a> Branch<'a> {
     /// The branch as a run, from the fork on.
     pub fn start(self) -> Result<Run<'a>, RunError> {
         Run::resume(self.plan, self.forces, self.detectors, self.pairs, self.at)
+            .and_then(|mut run| run.constrain(self.constraints).map(|()| run))
     }
 }
 

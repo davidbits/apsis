@@ -6,8 +6,10 @@
 //! and holds them until a call to [`Run::next_sample`] delivers them. With a [`PairDetector`] the tracks step
 //! interleaved, the one whose step ends earliest first, and each pair is searched on the overlap of its two
 //! current steps whenever one of them steps (ADR 0033).
+//! Constraints (ADR 0054) are cut on the same steps and overlaps and folded by the call that reaches a cut's end.
 
 use crate::branch::{Branch, BranchError, Origin, Provenance};
+use crate::constraint::{Call, Constraint, Fold, Limit, Tally, Violation};
 use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
@@ -18,7 +20,7 @@ use apsis_core::propagator::{
 };
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::SubsystemState;
-use hifitime::{Duration, Epoch};
+use hifitime::{Duration, Epoch, TimeScale};
 use nalgebra::{Matrix6, UnitQuaternion};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -70,6 +72,8 @@ pub struct RunCheckpoint {
     pub spacecraft: Vec<SpacecraftCheckpoint>,
     /// Index k of the next sample to yield; one past the last sample once `next_sample` has returned `None`.
     pub next_sample: u64,
+    /// One tally per constraint given to [`Run::constrain`], in its order; empty without constraints.
+    pub constraints: Vec<Tally>,
 }
 
 /// Why a run cannot start or continue.
@@ -153,11 +157,38 @@ pub struct Run<'a> {
     /// Located pair events not yet delivered, with their pair's place, by epoch and then that place.
     paired: Vec<(usize, StateEvent)>,
     cancel: Option<&'a AtomicBool>,
+    constraints: &'a [Constraint],
+    tallies: Vec<Tally>,
+    violations: Vec<Violation>,
+    sampled: bool,
+    /// Calls ending by this epoch are in the tallies: the last delivery before a resume that kept them.
+    folded: Option<Epoch>,
 }
 
 /// Sample `k`'s epoch.
 fn sample_epoch(plan: &Plan, start: Epoch, k: u64) -> Epoch {
     start + plan.output * i64::try_from(k).unwrap_or(i64::MAX)
+}
+
+type States = Result<[CartesianState; 2], PropagationError>;
+
+/// The overlap [lo, hi] of tracks `ids`' current steps, in the first's segment seconds u, with that segment and
+/// the two states at u; `None` unless both have a step and these overlap.
+#[expect(clippy::type_complexity, reason = "a closure borrowing both tracks")]
+fn overlap<'t>(
+    tracks: &'t mut [Track],
+    ids: [SpacecraftId; 2],
+) -> Result<Option<(Segment, [f64; 2], impl FnMut(f64) -> States + 't)>, RunError> {
+    let [a, b] =
+        tracks.get_disjoint_mut(ids.map(|id| id.0 as usize)).map_err(|_| RunError::InvalidPlan)?;
+    let (Some([a0, a1]), Some([b0, b1])) = (a.span(), b.span()) else { return Ok(None) };
+    let (seg, offset) = (a.at.segment, (a.at.segment.epoch - b.at.segment.epoch).to_seconds());
+    let (lo, hi) = (a0.max(b0 - offset), a1.min(b1 - offset));
+    let states = move |u: f64| {
+        let epoch = seg.epoch + Duration::from_seconds(u);
+        Ok([a.interpolate(u, epoch)?, b.interpolate((u + offset).clamp(b0, b1), epoch)?])
+    };
+    Ok((lo < hi).then_some((seg, [lo, hi], states)))
 }
 
 /// The events of `pair` on the overlap of its two tracks' current steps, in the first's segment seconds u, the
@@ -166,19 +197,7 @@ fn sample_epoch(plan: &Plan, start: Epoch, k: u64) -> Epoch {
 /// position, picoseconds), not bit for bit, so a root that close to a step end may be reported twice or not at
 /// all; a restore repeats the same evaluations, so it reports the same.
 fn search(tracks: &mut [Track], pair: &PairDetector) -> Result<Vec<StateEvent>, RunError> {
-    let ids = pair.pair.map(|id| id.0 as usize);
-    let [a, b] = tracks.get_disjoint_mut(ids).map_err(|_| RunError::InvalidPlan)?;
-    let (Some([a0, a1]), Some([b0, b1])) = (a.span(), b.span()) else { return Ok(vec![]) };
-    let (start, offset) =
-        (a.at.segment.epoch, (a.at.segment.epoch - b.at.segment.epoch).to_seconds());
-    let (lo, hi) = (a0.max(b0 - offset), a1.min(b1 - offset));
-    if lo >= hi {
-        return Ok(vec![]);
-    }
-    let mut states = |u: f64| -> Result<_, PropagationError> {
-        let epoch = start + Duration::from_seconds(u);
-        Ok([a.interpolate(u, epoch)?, b.interpolate((u + offset).clamp(b0, b1), epoch)?])
-    };
+    let Some((_, [lo, hi], mut states)) = overlap(tracks, pair.pair)? else { return Ok(vec![]) };
     let g = &pair.function;
     let found = roots(lo, hi, g.max_check(), |u| states(u).map(|[x, y]| g.value(&x, &y)))?;
     let event = |(u, rising)| {
@@ -198,6 +217,9 @@ struct Track<'a> {
     events: Vec<Event>,
     propagator: Propagator<'a>,
     at: SpacecraftCheckpoint,
+    constraints: &'a [Constraint],
+    /// Calls not yet folded, its own and its ranges', in time order per constraint.
+    calls: Vec<Call>,
 }
 
 /// Where the segment ends: the next event's epoch, the stop of the active burn or the plan's end, first of them.
@@ -353,7 +375,23 @@ impl Track<'_> {
             self.at.step_start = before;
         }
         self.propagator.step()?;
-        self.locate()
+        self.locate()?;
+        self.margins()
+    }
+
+    /// Keeps one call of each of its constraints but ranges on the step just taken.
+    fn margins(&mut self) -> Result<(), PropagationError> {
+        let (seg, Some(span), id) = (self.at.segment, self.span(), self.id) else { return Ok(()) };
+        let own = self.constraints.iter().enumerate();
+        for (c, k) in own.filter(|(_, k)| k.spacecraft == id && k.range().is_none()) {
+            let g = |t| {
+                let x = self.interpolate(t, seg.epoch + Duration::from_seconds(t))?;
+                Ok(k.margin(&seg, t, &x, None))
+            };
+            let call = Call::new(k, c, seg.epoch, span, g)?;
+            self.calls.push(call);
+        }
+        Ok(())
     }
 
     /// The state at `t` s since the segment epoch, within the current step, labelled `epoch`.
@@ -477,7 +515,8 @@ fn track<'a>(
     );
     let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
     let propagator = restore((plan, id), forces, &at)?;
-    Ok(Track { id, forces, detectors, pending: vec![], events, propagator, at })
+    let (pending, constraints, calls) = (vec![], &[][..], vec![]);
+    Ok(Track { id, forces, detectors, pending, events, propagator, at, constraints, calls })
 }
 
 /// Spacecraft `i`'s Phi at `epoch` in the step its checkpoint `at` holds, that step retaken.
@@ -543,6 +582,7 @@ impl<'a> Run<'a> {
         if invalid {
             return Err(RunError::InvalidPlan);
         }
+        let tallies = at.as_ref().map_or(vec![], |a| a.constraints.clone());
         let (world, tracked, next_sample) = match at {
             Some(a) => (World::new(config.clone(), a.world), Some(a.spacecraft), a.next_sample),
             None => (Ok(plan.world.clone()), None, 0),
@@ -574,6 +614,11 @@ impl<'a> Run<'a> {
             digest,
             paired: vec![],
             cancel: None,
+            constraints: &[],
+            tallies,
+            violations: vec![],
+            sampled: false,
+            folded: delivered,
         })
     }
 
@@ -586,6 +631,8 @@ impl<'a> Run<'a> {
             return Err(RunError::Cancelled);
         }
         self.events.clear();
+        self.violations.clear();
+        self.sampled = true;
         if self.done {
             return Ok(None);
         }
@@ -601,6 +648,9 @@ impl<'a> Run<'a> {
         let due = tracks.chain(self.paired.drain(..m).map(|e| e.1));
         self.events.extend(due.filter(|e| from.is_none_or(|d| e.state.epoch > d)));
         self.events.sort_by_key(|e| e.state.epoch);
+        if !self.constraints.is_empty() {
+            self.deliver(point, past);
+        }
         (self.next_sample, self.delivered, self.done) = (self.next_sample + 1, Some(point), past);
         Ok((!past).then(|| self.world.state()))
     }
@@ -631,6 +681,54 @@ impl<'a> Run<'a> {
         &self.events
     }
 
+    /// Watches these constraints from here on (ADR 0054); refused after a [`Run::next_sample`] call.
+    pub fn constrain(&mut self, c: &'a [Constraint]) -> Result<(), RunError> {
+        let frames: Vec<_> =
+            self.plan.world.state().spacecraft.iter().map(|s| s.orbit.frame).collect();
+        let tallied = self.tallies.is_empty() || self.tallies.len() == c.len();
+        let fine = c.iter().all(|k| k.valid(self.plan.end - self.start, &frames));
+        if self.sampled || !tallied || !fine {
+            return Err(RunError::InvalidPlan);
+        }
+        if self.tallies.is_empty() {
+            (self.tallies, self.folded) = (vec![Tally::default(); c.len()], None);
+        }
+        self.constraints = c;
+        self.tracks.iter_mut().for_each(|t| t.constraints = c);
+        Ok(())
+    }
+
+    /// The violations the last [`Run::next_sample`] call ended, by constraint, then as emitted.
+    #[must_use]
+    pub fn violations(&self) -> &[Violation] {
+        &self.violations
+    }
+
+    /// Each constraint's least margin and its epoch, as of the last [`Run::next_sample`] call.
+    #[must_use]
+    pub fn least(&self) -> Vec<Option<(f64, Epoch)>> {
+        self.tallies.iter().map(Tally::least).collect()
+    }
+
+    /// Folds by constraint each call ending by `point`, but retaken ones the tallies hold; `past`: closes them.
+    fn deliver(&mut self, point: Epoch, past: bool) {
+        let tracks = self.tracks.iter_mut();
+        let calls: Vec<_> =
+            tracks.flat_map(|t| t.calls.extract_if(.., |c| c.end <= point)).collect();
+        let (start, from) = (self.start.to_time_scale(TimeScale::ET), self.folded);
+        for (c, (k, tally)) in self.constraints.iter().zip(&mut self.tallies).enumerate() {
+            let f = match k.limit {
+                Limit::Band(..) => Fold::Level,
+                Limit::LongestGap(_, l) | Limit::LongestEclipse(_, l) => Fold::Longest(l),
+                Limit::LeastContactPerDay(_, l) => Fold::Daily(l, start),
+            };
+            for x in calls.iter().filter(|x| x.place == c && from.is_none_or(|d| x.end > d)) {
+                self.violations.extend(tally.fold(f, c, x.epoch, x.negative, &x.pieces));
+            }
+            self.violations.extend(past.then(|| tally.close(f, c, self.plan.end)).flatten());
+        }
+    }
+
     /// Where the run is, to [`Run::resume`] from.
     #[must_use]
     pub fn checkpoint(&self) -> RunCheckpoint {
@@ -638,6 +736,7 @@ impl<'a> Run<'a> {
             world: self.world.state().clone(),
             spacecraft: self.tracks.iter().map(|t| t.at).collect(),
             next_sample: self.next_sample,
+            constraints: self.tallies.clone(),
         }
     }
 
@@ -658,6 +757,7 @@ impl<'a> Run<'a> {
             forces: self.forces,
             detectors: self.detectors,
             pairs: self.pairs,
+            constraints: self.constraints,
             provenance: Provenance { origin: self.origin(), until: None },
         })
     }
@@ -679,7 +779,7 @@ impl<'a> Run<'a> {
     /// Advances every spacecraft to `epoch`, tracks in id order once [`Run::interleave`] has stepped them
     /// for any pairs, and writes its orbit into the world.
     fn advance(&mut self, epoch: Epoch) -> Result<(), RunError> {
-        if !self.pairs.is_empty() {
+        if !self.pairs.is_empty() || self.constraints.iter().any(|k| k.range().is_some()) {
             self.interleave(epoch)?;
         }
         let config = Arc::clone(self.world.config());
@@ -692,7 +792,7 @@ impl<'a> Run<'a> {
     }
 
     /// Steps the track whose step ends earliest, s from the start and ties to the lower id, while that end is
-    /// before `epoch`, and after each step searches the pairs of the track that stepped.
+    /// before `epoch`, and after each step searches the pairs and cuts the ranges of the track that stepped.
     fn interleave(&mut self, epoch: Epoch) -> Result<(), RunError> {
         loop {
             let due = self.tracks.iter().enumerate().filter_map(|(i, t)| {
@@ -707,6 +807,16 @@ impl<'a> Run<'a> {
                 self.paired.extend(search(&mut self.tracks, pair)?.into_iter().map(|e| (k, e)));
             }
             self.paired.sort_by_key(|(k, e)| (e.state.epoch, *k));
+            let ranges = self.constraints.iter().enumerate();
+            let ranges = ranges.filter_map(|(c, k)| Some((c, k, [k.spacecraft, k.range()?])));
+            for (c, k, ids) in ranges.filter(|r| r.2.contains(&id)) {
+                let Some((seg, span, mut states)) = overlap(&mut self.tracks, ids)? else {
+                    continue;
+                };
+                let g = move |u| states(u).map(|[x, y]| k.margin(&seg, u, &x, Some(&y)));
+                let call = Call::new(k, c, seg.epoch, span, g)?;
+                self.tracks[ids[0].0 as usize].calls.push(call);
+            }
         }
     }
 }
