@@ -9,7 +9,7 @@ use apsis_core::{
     ephemeris::Ephemeris, frame::FrameId, sight::LineOfSight, state::CartesianState as State,
 };
 use apsis_sim::branch::{Branch, BranchError, Provenance};
-use apsis_sim::run::{PairDetector, Plan, Run, StateEvent};
+use apsis_sim::run::{PairDetector, Plan, Run, RunError, StateEvent};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{read, write};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
@@ -168,6 +168,17 @@ fn provenance_is_current_for_the_live_fork_until_the_plan_or_the_changed_epoch_m
     for (t, now, want) in [(live + ns, &next, true), (live, &next, false), (fork + ns, &at, true)] {
         assert_eq!(until(t).current(now), want);
     }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_branch_scheduling_a_command_fails_at_start() {
+    let (f, p) = (forces(), pairs());
+    let mut run = live(&f, &p);
+    run.next_sample().expect("propagates");
+    let mut b = run.fork().expect("after a sample");
+    b.schedule(Event::Command(SpacecraftId(0), start() + 2 * Unit::Hour, 1)).expect("scheduled");
+    assert_eq!(b.start().err(), Some(RunError::InvalidPlan));
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver as Burn};
 use apsis_core::propagator::{Integrator, Method};
-use apsis_core::subsystem::{Mode, SubsystemState, Subsystems};
+use apsis_core::subsystem::{Failure, Mode, SubsystemState, Subsystems};
 use apsis_core::{frame::FrameId, kepler, state::CartesianState as State};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
@@ -447,6 +447,31 @@ fn resume_refuses_a_plan_with_subsystems() {
     let at = Run::new(plain, &f, &[], &[]).expect("valid plan").checkpoint();
     let err = Run::resume(with_subsystems(day_plan(secs(60))), &f, &[], &[], at).err();
     assert_eq!(err, Some(RunError::InvalidPlan));
+}
+
+/// `day_plan` with a command or a failure of spacecraft 0 a minute in.
+fn with_event(failure: bool) -> Plan {
+    let mut p = day_plan(secs(60));
+    let mut events = p.schedule.events().to_vec();
+    let (id, at) = (SpacecraftId(0), start() + 1 * Unit::Minute);
+    events.push(if failure {
+        Event::Failure(id, at, Failure::Thruster)
+    } else {
+        Event::Command(id, at, 0)
+    });
+    p.schedule = Schedule::new(events);
+    p
+}
+
+#[test]
+fn new_and_resume_refuse_a_plan_scheduling_a_command_or_a_failure() {
+    let f = forces(1);
+    let at = Run::new(day_plan(secs(60)), &f, &[], &[]).expect("valid plan").checkpoint();
+    for failure in [false, true] {
+        let new = Run::new(with_event(failure), &f, &[], &[]).err();
+        let resume = Run::resume(with_event(failure), &f, &[], &[], at.clone()).err();
+        assert_eq!((new, resume), (Some(RunError::InvalidPlan), Some(RunError::InvalidPlan)));
+    }
 }
 
 #[test]
