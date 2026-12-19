@@ -237,6 +237,10 @@ fn refusal_rows() -> Vec<Row> {
 // More rows, each one change of the base, in the group step 1 of the amendment gives it.
 fn more_refusal_rows() -> Vec<Row> {
     let [x, y, z] = axes();
+    let inf = vec![Wheel { torque: f64::INFINITY, ..wheel(x) }, wheel(y), wheel(z)];
+    let s0 = base().sensors;
+    let two_off = vec![wheel(x * 1.000000002), wheel(y)];
+    let law = Law::Regulator { bandwidth: 0.6, damping: 0.5 };
     let still = vec![Wheel { speed: 0.0, ..wheel(x) }, wheel(y), wheel(z)];
     let long_body = Target::Align(axis(x * 1.000000002, Frame(x)), axis(y, Frame(y)));
     let nan = Vector3::new(f64::NAN, 0.0, 0.0);
@@ -262,6 +266,15 @@ fn more_refusal_rows() -> Vec<Row> {
         ("body axis 1 + 2e-9", Control { target: long_body, ..base() }, a()),
         ("NaN above", with_dump(dump(f64::NAN, 0.2, 1.0)), v()),
         ("NaN Frame", Control { target: long(Frame(nan)), ..base() }, v()),
+        ("u_max inf", Control { wheels: inf, ..base() }, v()),
+        (
+            "sigma_a inf",
+            Control { sensors: Sensors { attitude: f64::INFINITY, ..s0 }, ..base() },
+            v(),
+        ),
+        ("NaN below", with_dump(dump(0.8, f64::NAN, 1.0)), v()),
+        ("Axis and Span", Control { wheels: two_off, ..base() }, a()),
+        ("Span and Gains", Control { wheels: vec![wheel(x), wheel(y)], law, ..base() }, sp()),
         (
             "sigma_w -1e-3",
             Control { sensors: Sensors { rate: -1e-3, ..base().sensors }, ..base() },
