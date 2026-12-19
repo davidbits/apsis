@@ -133,6 +133,71 @@ pub fn roots(
     Ok(found.into_iter().map(|(_, far, rises)| (far, rises)).collect())
 }
 
+/// One stretch of [t0, t1] between consecutive cuts of [`pieces`], on which a margin keeps its sign.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Piece {
+    /// Start, s: `t0` or a time [`roots`] returns.
+    pub from: f64,
+    /// End, s: the next piece's `from`, or `t1`.
+    pub to: f64,
+    /// Where `value` was taken, s: `from` without `least`; with it, where `g` is least on the piece.
+    pub at: f64,
+    /// g(`at`) in the margin's unit: of the piece's sign without `least`; with it, the piece's least.
+    pub value: f64,
+}
+
+/// [`t0`, `t1`] cut at the sign changes of `g` that [`roots`] finds, in order. With `least`, each piece's least
+/// sample (its ends and the part ends [`roots`] reads inside), or if lower the middle of a golden-section bracket
+/// under 1e-3 s between that sample's neighbours: |g''| 1.25e-7 s^2 above a least unimodal there (ADR 0054).
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
+pub fn pieces(
+    t0: f64,
+    t1: f64,
+    max_check: f64,
+    least: bool,
+    mut g: impl FnMut(f64) -> Result<f64, PropagationError>,
+) -> Result<Vec<Piece>, PropagationError> {
+    let cuts = Propagator::brackets(t0, t1, max_check, &mut g)?;
+    let n = if max_check > 0.0 { ((t1 - t0).abs() / max_check).ceil() as usize } else { 1 }.max(1);
+    let at = cuts.iter().map(|c| c.1);
+    std::iter::once(t0)
+        .chain(at.clone())
+        .zip(at.chain([t1]))
+        .map(|(from, to)| {
+            let parts = (1..n).map(|k| t0 + k as f64 * (t1 - t0) / n as f64);
+            let inside = parts.filter(|&t| (t - from) * (to - t) > 0.0);
+            let (at, value) =
+                if least { lowest(&mut g, from, inside.chain([to]))? } else { (from, g(from)?) };
+            Ok(Piece { from, to, at, value })
+        })
+        .collect()
+}
+
+/// [`pieces`]' least of `g` over `from`, then `ts` in order.
+fn lowest(
+    g: &mut impl FnMut(f64) -> Res<f64>,
+    from: f64,
+    ts: impl Iterator<Item = f64>,
+) -> Res<(f64, f64)> {
+    let mut read = |t: f64| g(t).map(|v| (t, v));
+    let (mut near, mut a, mut best, mut b) = (from, from, read(from)?, None);
+    for t in ts {
+        let s = read(t)?;
+        (a, best, b) = if s.1 < best.1 { (near, s, None) } else { (a, best, b.or(Some(t))) };
+        near = t;
+    }
+    let mut b = b.unwrap_or(best.0);
+    // Golden section on the bracket's width alone, so a flat g stops; `x` the inner point kept.
+    let mut x = read(a + (b - a) * (5f64.sqrt() - 1.0) / 2.0)?;
+    while (b - a).abs() >= 1e-3 {
+        let y = read(a + b - x.0)?;
+        let (u, v) = if (y.0 - x.0) * (b - a) > 0.0 { (x, y) } else { (y, x) };
+        (a, b, x) = if u.1 < v.1 { (a, v.0, u) } else { (u.0, b, v) };
+    }
+    let m = read(f64::midpoint(a, b))?;
+    Ok(if m.1 < best.1 { m } else { best })
+}
+
 /// A scalar function of time and state whose sign change is an event.
 pub trait EventFunction: Send + Sync {
     /// Value at `s.epoch + t` s for y = [r; v] in `s.frame`.
@@ -1332,6 +1397,26 @@ mod tests {
                 );
                 assert_eq!(got, Err(E::StepSizeUnderflow), "{method:?}, k = {k}");
             }
+        }
+    }
+
+    #[test]
+    fn least_reads_each_part_end_once_a_piece_and_refines_between_neighbours() {
+        // (t - 24)(t - 28)(t + 8) on [20, 32], parts of 2: `brackets` reads 20, 22.. 32, cuts on 24 and 28
+        // and reads each an ulp before; each piece its ends and part ends, then golden section between the
+        // least sample's neighbours in 2 + ceil(log_phi(w / 1e-3)) reads, w its width: 2 + 18 + 20 + 18 off
+        // the part ends. One part: no cut, 20 and 32, then (20, 32) in 22 reads. All of them in (22, 30).
+        let cut = [20, 22, 24, 26, 28, 30, 32, 20, 22, 24, 24, 26, 28, 28, 30, 32].map(f64::from);
+        for (c, ends, count) in [(2.0, &cut[..], 58), (0.0, &[20.0, 32.0, 20.0, 32.0], 22)] {
+            let mut reads = Vec::new();
+            pieces(20.0, 32.0, c, true, |t| {
+                reads.push(t);
+                Ok((t - 24.0) * (t - 28.0) * (t + 8.0))
+            })
+            .expect("finite");
+            let (on, inner): (Vec<f64>, Vec<f64>) = reads.into_iter().partition(|t| t % 2.0 == 0.0);
+            assert_eq!((&on[..], inner.len()), (ends, count));
+            assert!(inner.iter().all(|t| 22.0 < *t && *t < 30.0), "{inner:?}");
         }
     }
 }
