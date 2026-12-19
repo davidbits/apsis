@@ -1,0 +1,29 @@
+title = "pieces: a margin cut at its sign changes, with each piece's least"
+agent = "numerics-engineer"
+tests = "T-0297"
+owns = ["crates/apsis-core/src/propagator.rs"]
+max_lines = 85
+goal = """
+Implement `apsis_core::propagator::{Piece, pieces}` (ADR 0054, its task T2: read the whole ADR). The exact API is
+the stub `tasks/T-0298.stub/crates/apsis-core/src/propagator.rs`; the reference tests are T-0297's
+`crates/apsis-core/tests/pieces.rs`, which you do not edit: if one is wrong, report it. Read
+`tasks/T-0297.toml`: its "What T-0298 will do" paragraph is the specification (the cuts are `roots`' times and
+the pieces tile the span; `least` false gives (from, g(from)); `least` true gives the least sample refined by
+golden section to a bracket under 1e-3 s; an end is returned exactly; errors pass through; t0 = t1).
+Also fixed:
+- Reuse `Propagator::brackets` (or `roots`) for the cuts: no second root finder, and `roots` and `locate`
+  keep their bits and their instruction counts. If the least needs the samples `brackets` already takes, change
+  `brackets` to hand them back only if no existing caller pays for it; else sample again and say what it costs.
+- Pure: no allocation beyond the returned `Vec` and what `brackets` already allocates; deterministic; the same
+  `g` evaluations in the same order for the same input.
+- Golden section stops on the bracket width, not on values (g may be flat); it never evaluates g outside the
+  piece.
+Document `Piece` and `pieces` with units and what `at` and `value` mean for each `least`. No `#[allow]`. Do not
+switch a check off to meet the limit; report if 85 lines do not suffice and why.
+"""
+accept = [
+  "every test of crates/apsis-core/tests/pieces.rs passes, and every other test is unchanged and passes",
+  "the report gives the measured value beside each bound of pieces.rs and the number of g evaluations for tests 2 and 4",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained",
+  "cargo xtask verify passes on task/T-0298",
+]
