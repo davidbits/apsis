@@ -3,13 +3,14 @@
 //! built by hand. A runtime per test, built by hand. Only the deadline test waits on a timer. What the ADR leaves open
 //! and the tests assume is marked `ASSUMES`.
 
+use apsis_core::subsystem::Failure;
 use apsis_core::{estimate::*, filter::*, frame::FrameId, maneuver::*, state::CartesianState};
 use apsis_io::scenario::{Format, Scenario, parse};
 use apsis_io::{
     session::{Frame, read},
     telemetry::Counts,
 };
-use apsis_net::proto::{self, input::Input as Msg, observe::Measurement as Meas};
+use apsis_net::proto::{self, failure::Part, input::Input as Msg, observe::Measurement as Meas};
 use apsis_net::proto::{event::Event as Ev, outcome::Outcome as Out, twin_client::TwinClient};
 use apsis_net::session::{CAPACITY, Reply, Session, spawn};
 use apsis_net::wire::{self, WireError};
@@ -99,6 +100,10 @@ fn rng() -> proto::Range {
 
 fn man() -> proto::Maneuver {
     proto::Maneuver { epoch: t0() + 4000 * SECOND, delta_v: vec![0.0, 0.01, 0.0] }
+}
+
+fn com() -> proto::Command {
+    proto::Command { epoch: t0() + 4000 * SECOND, mode: 65_535 }
 }
 
 fn burn() -> proto::Burn {
@@ -288,8 +293,20 @@ fn invalid() -> Vec<(&'static str, proto::Input)> {
         |f: fn(&mut proto::Maneuver)| msg(Msg::Schedule(event(0, Ev::Maneuver(tweak(man(), f)))));
     let cb = |f: fn(&mut proto::Burn)| msg(Msg::Schedule(event(0, Ev::Burn(tweak(burn(), f)))));
     let cv = |f: fn(&mut proto::Event)| msg(Msg::Cancel(tweak(event(0, Ev::Maneuver(man())), f)));
+    let cc =
+        |f: fn(&mut proto::Command)| msg(Msg::Schedule(event(0, Ev::Command(tweak(com(), f)))));
+    let cf = |part| msg(Msg::Schedule(event(0, Ev::Failure(proto::Failure { epoch: 0, part }))));
     vec![
         ("Input.input", proto::Input { input: None }),
+        ("Command.mode", cc(|x| x.mode = 65_536)),
+        ("Failure.part", cf(None)),
+        ("Failure.array", cf(Some(Part::Array(1.0)))),
+        ("Failure.array", cf(Some(Part::Array(-0.5)))),
+        ("Failure.array", cf(Some(Part::Array(f64::NAN)))),
+        ("Failure.battery", cf(Some(Part::Battery(1.5)))),
+        ("Failure.battery", cf(Some(Part::Battery(f64::INFINITY)))),
+        ("Failure.transmitter", cf(Some(Part::Transmitter(false)))),
+        ("Failure.thruster", cf(Some(Part::Thruster(false)))),
         ("Estimate.state", ce(|x| x.state = None)),
         ("State.frame", ce(|x| x.state.as_mut().expect("state").frame = None)),
         ("Observe.frame", co(|x| x.frame = None)),
@@ -339,6 +356,44 @@ fn an_invalid_message_is_invalid_argument_naming_its_field_and_is_not_recorded()
     });
     let frames = finish(rt, client, session, &file, &s);
     assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), [expected]);
+}
+
+#[test]
+fn a_valid_command_and_failure_decode_to_their_events() {
+    let (id, epoch) = (SpacecraftId(1), at(t0() + 4000 * SECOND));
+    let cases = [
+        (Ev::Command(com()), Event::Command(id, epoch, u16::MAX)),
+        (fail(Part::Array(0.25)), Event::Failure(id, epoch, Failure::Array(0.25))),
+        (fail(Part::Battery(0.0)), Event::Failure(id, epoch, Failure::Battery(0.0))),
+        (fail(Part::Transmitter(true)), Event::Failure(id, epoch, Failure::Transmitter)),
+        (fail(Part::Thruster(true)), Event::Failure(id, epoch, Failure::Thruster)),
+    ];
+    let (s, session, file, rt, mut client) = live("decode");
+    rt.block_on(async {
+        for (ev, _) in &cases {
+            submit(&mut client, msg(Msg::Schedule(event(1, ev.clone())))).await;
+        }
+    });
+    let frames = finish(rt, client, session, &file, &s);
+    let want: Vec<_> = cases.iter().map(|c| Input::Schedule(c.1)).collect();
+    assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), want);
+}
+
+fn fail(part: Part) -> Ev {
+    Ev::Failure(proto::Failure { epoch: t0() + 4000 * SECOND, part: Some(part) })
+}
+
+#[test]
+fn a_scheduled_command_is_accepted_and_its_plan_cannot_start_a_run() {
+    // ASSUMES: the twin takes any in-range event; the plan then fails as an invalid plan when its run starts.
+    let (s, session, file, rt, mut client) = live("command");
+    let scheduled = msg(Msg::Schedule(event(0, Ev::Command(com()))));
+    let outcome = rt.block_on(submit(&mut client, scheduled));
+    let plan = session.estimate.borrow().clone();
+    assert_eq!(outcome, Some(Out::Plan(plan.1.to_vec())));
+    let twin = Twin::new(plan.0.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+    assert_eq!(twin.fork().err(), Some(RunError::InvalidPlan));
+    finish(rt, client, session, &file, &s);
 }
 
 #[test]

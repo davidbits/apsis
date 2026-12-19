@@ -2,13 +2,16 @@
 //! ET nanoseconds past J2000; a covariance is the lower triangle by rows (ADR 0044).
 
 use crate::ingest::Health;
-use crate::proto::{self, event::Event as Ev, input::Input as Msg, observe::Measurement as Meas};
+use crate::proto::{
+    self, event::Event as Ev, failure::Part, input::Input as Msg, observe::Measurement as Meas,
+};
 use crate::session::Prediction;
 use apsis_core::estimate::{Covariance, CovarianceError, EstimatedState, Provenance};
 use apsis_core::filter::{Measurement, Observation};
 use apsis_core::frame::FrameId;
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::state::CartesianState;
+use apsis_core::subsystem::Failure;
 use apsis_sim::run::{Plan, RunError, StateEvent};
 use apsis_sim::schedule::Event;
 use apsis_sim::twin::Input;
@@ -35,6 +38,15 @@ pub enum WireError {
     /// An axes value the schema does not name.
     #[error("Event.axes {0} is unknown")]
     Axes(i32),
+    /// A command's mode does not fit a `u16`.
+    #[error("Command.mode is over 65535")]
+    Mode,
+    /// A failure's fraction is not in [0, 1).
+    #[error("{0} must be in [0, 1)")]
+    Fraction(&'static str),
+    /// A failure's flag is false: no failure.
+    #[error("{0} must be true")]
+    Flag(&'static str),
     /// The 21 values are not a covariance.
     #[error(transparent)]
     Covariance(#[from] CovarianceError),
@@ -153,6 +165,26 @@ fn event(e: &proto::Event) -> Result<Event, WireError> {
             let duration = Duration::from_total_nanoseconds(b.duration.into());
             let thrust = Thrust { force, isp, axes };
             Event::Burn(id, FiniteBurn { start: epoch(b.start), duration, thrust })
+        }
+        Ev::Command(c) => {
+            let mode = u16::try_from(c.mode).map_err(|_| WireError::Mode)?;
+            Event::Command(id, epoch(c.epoch), mode)
+        }
+        Ev::Failure(f) => {
+            let fraction = |field, x| {
+                finite(field, x).and_then(|x| {
+                    (0.0..1.0).contains(&x).then_some(x).ok_or(WireError::Fraction(field))
+                })
+            };
+            let failure = match f.part.ok_or(WireError::Missing("Failure.part"))? {
+                Part::Array(x) => Failure::Array(fraction("Failure.array", x)?),
+                Part::Battery(x) => Failure::Battery(fraction("Failure.battery", x)?),
+                Part::Transmitter(true) => Failure::Transmitter,
+                Part::Thruster(true) => Failure::Thruster,
+                Part::Transmitter(false) => return Err(WireError::Flag("Failure.transmitter")),
+                Part::Thruster(false) => return Err(WireError::Flag("Failure.thruster")),
+            };
+            Event::Failure(id, epoch(f.epoch), failure)
         }
     })
 }
