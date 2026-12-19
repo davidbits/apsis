@@ -800,6 +800,26 @@ fn spacecraft(
     ))
 }
 
+type Built1 = (Vec<SpacecraftConfig>, Vec<SpacecraftState>, Vec<Event>);
+
+/// Every spacecraft of the file, in order, as `spacecraft` builds one with its profile's integrator.
+fn all(
+    list: Vec<Spacecraft>,
+    area: &[(Option<DragArea>, Option<RadiationArea>)],
+    (integrators, of): (&[(Integrator, &str)], &[usize]),
+    (mu, frame, span): (Option<f64>, FrameId, (Epoch, Epoch)),
+) -> Res<Built1> {
+    let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
+    for (n, s) in list.into_iter().enumerate() {
+        let (c, state, events) =
+            spacecraft(s, n, &config, area[n], (mu, frame, span, integrators[of[n]].0))?;
+        config.push(c);
+        states.push(state);
+        schedule.extend(events);
+    }
+    Ok((config, states, schedule))
+}
+
 /// Each spacecraft's `process_noise_m2_s3`, 0 when absent.
 fn process_noise(spacecraft: &[Spacecraft]) -> Res<Vec<f64>> {
     let q = |(n, s): (usize, &Spacecraft)| {
@@ -1219,7 +1239,14 @@ fn windows(list: &[Pair<String>], key: &str) -> Res<Vec<Range<Epoch>>> {
     Ok(out)
 }
 
-fn datasets(f: &File, kernels: Vec<String>, field: bool, record: bool) -> Vec<String> {
+fn datasets(
+    f: &File,
+    kernels: Vec<String>,
+    (profiles, of, terms): (&[Profile], &[usize], &[Vec<ForceTerm>]),
+) -> Vec<String> {
+    let field = of.iter().any(|&k| profiles[k].forces.iter().any(is_field));
+    let record = ForceTerm::Drag { model: AtmosphereModel::Nrlmsise00, activity: None };
+    let record = of.iter().any(|&k| terms[k].contains(&record));
     let manifest = dataset::manifest();
     let named = (f.ephemeris.iter()).flat_map(|e| [e.gm.as_str(), e.pck.as_str()]);
     let named = named.chain(field.then_some("egm2008")).chain(record.then_some("space_weather"));
@@ -1421,7 +1448,8 @@ pub fn parse(text: &str, format: Format) -> Result<Scenario, ScenarioError> {
     parse_in(text, format, Path::new(""))
 }
 
-fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, ScenarioError> {
+/// The file, parsed, at schema `SCHEMA`, with its start epoch; the run's length and output step are checked.
+fn read(text: &str, format: Format) -> Res<(File, Epoch)> {
     let found = de::<Header>(text, format)?.schema;
     if found != SCHEMA {
         return Err(ScenarioError::Version { found });
@@ -1434,6 +1462,12 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     // A point mass needs an inertial frame; NAIF id 1 is J2000.
     check(f.frame_orientation == 1, "frame_orientation", "must be 1 (J2000)")?;
     check(!f.spacecraft.is_empty(), "spacecraft", "must name at least one spacecraft")?;
+    Ok((f, start))
+}
+
+fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, ScenarioError> {
+    let (f, start) = read(text, format)?;
+    let duration_s = f.duration_s;
     let frame = FrameId { centre: f.central_body.naif_id, orientation: f.frame_orientation };
     let (profiles, of) = resolve(&f, frame)?;
     let (given, key) = (f.central_body.mu_m3_s2, "central_body.mu_m3_s2");
@@ -1449,20 +1483,11 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let (detectors, pairs, watched) = detectors(&f, ephemeris.as_ref(), frame, span)?;
     let central = ephemeris.as_ref().is_none_or(|e| e.covers(frame.centre, start, end));
     check(central, "central_body.naif_id", "is not covered by the ephemeris")?;
-    let field = of.iter().any(|&k| profiles[k].forces.iter().any(is_field));
-    let record = ForceTerm::Drag { model: AtmosphereModel::Nrlmsise00, activity: None };
-    let record = of.iter().any(|&k| terms[k].contains(&record));
-    let datasets = datasets(&f, kernels, field, record);
+    let datasets = datasets(&f, kernels, (&profiles, &of, &terms));
     let integrators: Vec<_> = profiles.iter().map(|p| p.integrator.parts()).collect();
     let process_noise = process_noise(&f.spacecraft)?;
-    let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
-    for (n, s) in f.spacecraft.into_iter().enumerate() {
-        let at = (mu, frame, span, integrators[of[n]].0);
-        let (c, state, events) = spacecraft(s, n, &config, area[n], at)?;
-        config.push(c);
-        states.push(state);
-        schedule.extend(events);
-    }
+    let at = (mu, frame, span);
+    let (config, states, schedule) = all(f.spacecraft, &area, (&integrators, &of), at)?;
     for (p, (integrator, bad)) in profiles.iter().zip(&integrators) {
         let valid = Propagator::new(&states[0].orbit, 1.0, None, &[], integrator, duration_s);
         let key = format!("{}integrator.{bad}", p.at);
@@ -1475,14 +1500,27 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let plan = Plan {
         world: world.map_err(|_| RunError::InvalidPlan)?,
         end,
-        output: Duration::from_seconds(step_s),
+        output: Duration::from_seconds(f.output_step_s),
         schedule: Schedule::new(schedule),
     };
     Run::new(plan.clone(), &forces, &detectors, &pairs)?;
-    let terms = of.iter().map(|&k| terms[k].clone()).collect();
-    let physics = Physics { forces: terms, datasets, detectors: watched, bodies, process_noise };
-    let process_noise = physics.process_noise.clone();
-    Ok(Scenario { plan, forces, mu, physics, detectors, pairs, campaign, process_noise })
+    let physics = Physics {
+        forces: of.iter().map(|&k| terms[k].clone()).collect(),
+        datasets,
+        detectors: watched,
+        bodies,
+        process_noise,
+    };
+    Ok(Scenario {
+        plan,
+        forces,
+        mu,
+        process_noise: physics.process_noise.clone(),
+        physics,
+        detectors,
+        pairs,
+        campaign,
+    })
 }
 
 /// Reads, parses and validates a scenario file: `.toml` or `.json`; a relative user kernel path is
