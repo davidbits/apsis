@@ -267,8 +267,14 @@ fn more_refusal_rows() -> Vec<Row> {
 // Infinities, and two groups broken at once: the earlier one of Value, Axis, Span, Gains is reported.
 fn last_refusal_rows() -> Vec<Row> {
     let [x, y, z] = axes();
-    let (v, a, sp) =
-        (|| Some(ControlError::Value), || Some(ControlError::Axis), || Some(ControlError::Span));
+    let (v, a, sp, g) = (
+        || Some(ControlError::Value),
+        || Some(ControlError::Axis),
+        || Some(ControlError::Span),
+        || Some(ControlError::Gains),
+    );
+    let dump = |above, below| Some(Dump { above, below, gain: 1.0 });
+    let with_dump = |dump| Control { couples: pairs(), dump, ..base() };
     let inf = vec![Wheel { torque: f64::INFINITY, ..wheel(x) }, wheel(y), wheel(z)];
     let sensors = Sensors { attitude: f64::INFINITY, ..base().sensors };
     let bad_dump = Some(Dump { above: 0.8, below: f64::NAN, gain: 1.0 });
@@ -276,6 +282,9 @@ fn last_refusal_rows() -> Vec<Row> {
     vec![
         ("u_max inf", Control { wheels: inf, ..base() }, v()),
         ("sigma_a inf", Control { sensors, ..base() }, v()),
+        ("above 1.1", with_dump(dump(1.1, 0.2)), g()),
+        ("below 0", with_dump(dump(0.8, 0.0)), g()),
+        ("dump no wheels", Control { wheels: vec![], ..with_dump(dump(0.8, 0.2)) }, v()),
         ("NaN below", Control { couples: pairs(), dump: bad_dump, ..base() }, v()),
         (
             "Axis and Span",
