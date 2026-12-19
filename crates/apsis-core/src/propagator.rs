@@ -1403,22 +1403,45 @@ mod tests {
     }
 
     #[test]
-    fn least_reads_each_part_end_once_a_piece_and_refines_between_neighbours() {
-        // (t - 24)(t - 28)(t + 8) on [20, 32], parts of 2: `brackets` reads 20, 22.. 32, cuts on 24 and 28
-        // and reads each an ulp before; each piece its ends and part ends, then golden section between the
-        // least sample's neighbours in 2 + ceil(log_phi(w / 1e-3)) reads, w its width: 2 + 18 + 20 + 18 off
-        // the part ends. One part: no cut, 20 and 32, then (20, 32) in 22 reads. All of them in (22, 30).
-        let cut = [20, 22, 24, 26, 28, 30, 32, 20, 22, 24, 24, 26, 28, 28, 30, 32].map(f64::from);
-        for (c, ends, count) in [(2.0, &cut[..], 58), (0.0, &[20.0, 32.0, 20.0, 32.0], 22)] {
-            let mut reads = Vec::new();
-            pieces(20.0, 32.0, c, true, |t| {
-                reads.push(t);
-                Ok((t - 24.0) * (t - 28.0) * (t + 8.0))
-            })
-            .expect("finite");
-            let (on, inner): (Vec<f64>, Vec<f64>) = reads.into_iter().partition(|t| t % 2.0 == 0.0);
-            assert_eq!((&on[..], inner.len()), (ends, count));
-            assert!(inner.iter().all(|t| 22.0 < *t && *t < 30.0), "{inner:?}");
+    fn least_reads_each_part_end_once_a_piece_then_only_between_the_least_samples_neighbours() {
+        // (t - 24)(t - 28)(t + 8) on [20, 32], parts of 2: `brackets` reads 20, 22.. 32, 24 and 28 less an ulp; each
+        // piece then its ends and part ends, and golden section between the least's neighbours, 22 to 24, 24 to 28...
+        let (mut reads, g) = (Vec::new(), |t: f64| (t - 24.0) * (t - 28.0) * (t + 8.0));
+        pieces(20.0, 32.0, 2.0, true, |t| Ok(g(t)).inspect(|_| reads.push(t))).expect("finite");
+        let mut rest = reads[9..].iter().peekable();
+        for (e, lo, hi) in [(20.0, 22.0, 24.0), (24.0, 24.0, 28.0), (28.0, 28.0, 30.0)] {
+            assert!(rest.by_ref().take(3).eq(&[e, e + 2.0, e + 4.0]), "from {e}");
+            let golden: Vec<_> = std::iter::from_fn(|| rest.next_if(|t| *t % 2.0 != 0.0)).collect();
+            assert!(golden.len() > 2 && golden.iter().all(|t| lo < **t && **t < hi), "{golden:?}");
         }
+        assert_eq!(rest.next(), None);
+    }
+
+    #[test]
+    fn golden_section_stops_once_its_bracket_is_under_1e_3_s() {
+        // (t - 0.3)^2 on [0, 1] in one part: 2 reads in `brackets`, 2 ends, 1 + ceil(log_phi(1 / 1e-3) = 14.36) to
+        // shrink (0, 1) by 1 / phi under 1e-3 s, the middle: 21 (a 4e-3 s stop 18, 1e-4 s 26); within 5e-4 s.
+        let mut reads = 0;
+        let p = pieces(0.0, 1.0, 0.0, true, |t| Ok((t - 0.3).powi(2)).inspect(|_| reads += 1));
+        assert_eq!(reads, 21);
+        assert!((p.expect("finite")[0].at - 0.3).abs() < 5e-4);
+    }
+
+    #[test]
+    fn a_backward_span_is_cut_from_t0_down_with_each_least() {
+        // (t - a)^2 - 1 on [10, 0]: roots a + 1 then a - 1 going down, three pieces from 10 to 0; the middle one's
+        // least is -1 at a, within 1e-3 s and |g''| 1.25e-7 = 2.5e-7 (ADR 0054).
+        let a = 5.3456789;
+        let p = pieces(10.0, 0.0, 1.0, true, |t| Ok((t - a).powi(2) - 1.0)).expect("finite");
+        assert_eq!((p.len(), p[0].from, p[2].to), (3, 10.0, 0.0));
+        assert!((p[0].to - a - 1.0).abs() < 1e-12 && (p[1].to - a + 1.0).abs() < 1e-12, "{p:?}");
+        assert!((p[1].at - a).abs() < 1e-3 && p[1].value + 1.0 <= 2.5e-7, "{p:?}");
+    }
+
+    #[test]
+    fn a_flat_margin_stops_on_width_and_keeps_its_first_sample() {
+        // g = 1: the samples tie, so the first, t0; golden section on (0, 1) stops on width, its middle no lower.
+        let want = Piece { from: 0.0, to: 3.0, at: 0.0, value: 1.0 };
+        assert_eq!(pieces(0.0, 3.0, 1.0, true, |_| Ok(1.0)), Ok(vec![want]));
     }
 }
