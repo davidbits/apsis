@@ -206,30 +206,24 @@ fn violations_carry_the_constraint_place_from_fold_and_from_close() {
     for f in [LEVEL, LONG, day(86400.0)] {
         assert_eq!(play(f, 7, &CALLS).1.iter().map(|x| x.constraint).collect::<Vec<_>>(), [7]);
     }
+    // Daily has no `close` case: its `close` returns None.
     for f in [LEVEL, LONG] {
         let closed = play(f, 7, &CALLS[..1]).0.close(f, 7, e(30.0));
         assert_eq!(closed.map(|x| x.constraint), Some(7));
     }
 }
 
-fn rest(f: Fold, t: &mut Tally) -> (Vec<Violation>, Option<Violation>, Tally) {
-    (t.fold(f, 0, e(0.0), true, &pieces(CALLS[1].2)), t.close(f, 0, e(1e5)), *t)
-}
-
 #[test]
-fn a_tally_copied_between_two_calls_and_fed_the_same_rest_agrees() {
+fn a_tally_resumed_from_postcard_between_two_calls_agrees_with_the_uninterrupted_play()
+-> Result<(), postcard::Error> {
     for f in [LEVEL, LONG, day(86400.0)] {
-        let mut a = play(f, 0, &CALLS[..1]).0;
-        let mut b = a;
-        assert_eq!(rest(f, &mut a), rest(f, &mut b));
-    }
-}
-
-#[test]
-fn a_tally_equals_itself_after_a_postcard_round_trip_mid_run() -> Result<(), postcard::Error> {
-    for f in [LEVEL, LONG, day(86400.0)] {
-        let a = play(f, 0, &CALLS[..1]).0;
-        assert_eq!(postcard::from_bytes::<Tally>(&postcard::to_stdvec(&a)?)?, a);
+        let (mut whole, folds) = play(f, 0, &CALLS);
+        assert_eq!(folds.len(), 1);
+        let mut t =
+            postcard::from_bytes::<Tally>(&postcard::to_stdvec(&play(f, 0, &CALLS[..1]).0)?)?;
+        assert_eq!(t.fold(f, 0, e(0.0), true, &pieces(CALLS[1].2)), folds);
+        assert_eq!(t.close(f, 0, e(1e5)), whole.close(f, 0, e(1e5)));
+        assert_eq!(t.least(), whole.least());
     }
     Ok(())
 }
