@@ -689,13 +689,19 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0303 (merged 2026-12-19): **attitude in trajectory files**, `VERSION` 3 (ADR 0024 amendment): flag byte at
   header offset 18, 120-byte records, seven CSV columns, `AttitudeMismatch`, no reader for version 2. The CLI
   source did not change. Second review found the header read before the version check (fixed).
-- This closes ADR 0049 but for a CLI test of `leo-tumble.toml` (T-0305).
-- Open: T-0304 (architect): "Amendment: the tally" for ADR 0054, the procedure T3 to T6 need before their
-  contracts. On DONE: read its open points, decide, merge, then write T3's test contract from its task list.
+- T-0305 (merged 2026-12-19): CLI tests of `leo-tumble.toml` (attitude columns, CSV and binary agree, replay).
+  **ADR 0049 is complete.**
+- T-0304 (merged 2026-12-19): ADR 0054 "Amendment: the tally" (architect): `Fold`, `Tally::{fold, close,
+  least}`, margins, sign by `negative` and flips, level, longest, daily, delivery, refusals, tasks. Lead
+  decisions on its open points: constraints reach the digest through io's `ConstraintTerm`s in `Physics` (T9),
+  no change; no `rising` on `Piece` for now; a level dip under one 60 s part may show only as a negative
+  `least` with no violation (known limit: promoting it would make rounding-size values at roots violations).
+- Open: T-0306 (test-author) + T-0307 (numerics-engineer): the tally core (`constraint.rs`), amendment T3 + T5.
+  Then T4 tests on T6's stub and T6 (`run.rs`, `branch.rs`, `snapshot.rs`, margins).
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
-  1. ADR 0054 T3 to T6 from T-0304's task list (`apsis-sim` `constraint.rs`, then `run.rs`).
+  1. ADR 0054 T4 + T6 after T-0307 (owns `run.rs`: nothing else on `run.rs` beside it).
   2. ADR 0050 rest of T3 (`Event::Command`, `Event::Failure`, the wire), then T4 tests and T5
      `Run::with_subsystems` (`apsis-sim`), disjoint from 1.
   3. Then one at a time on `run.rs`: ADR 0051 task 5 (launch), ADR 0053 T4 (the controller in the run; refuse

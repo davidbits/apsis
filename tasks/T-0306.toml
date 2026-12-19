@@ -1,0 +1,54 @@
+title = "Reference tests for the constraint tally"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/tally.rs"]
+max_lines = 200
+goal = """
+Write the reference tests of the pure core of mission constraints, `apsis_sim::constraint::Tally`, before it
+exists (ADR 0054, task T3 of its "Amendment: the tally": read the whole of
+`docs/adr/0054-mission-constraints.md`; the amendment's items 1 and 3 to 6 are the specification, and every
+sentence marked "chosen" is decided). The stub `tasks/T-0307.stub/crates/apsis-sim/src/constraint.rs` is the
+exact API (`Fold`, `Tally::{fold, close, least}`, `Violation`); your tests are linted against it and cannot run
+until T-0307. Read `crates/apsis-core/src/propagator.rs` (`Piece`, `pieces`) and the `testing` skill.
+
+No run, no propagator: every test builds `Piece`s by hand and feeds them as calls
+(`fold(f, c, epoch, negative, &pieces)`, then `close`), with epochs chosen so that every expected `Epoch` and
+f64 is exact; compare with `==`. E(t) = `epoch + Duration::from_seconds(t)` floored to the nanosecond, as the
+amendment's first lines say: use times that are whole nanoseconds, and one test with a time that is not, to pin
+the floor. One behaviour per test, each expected value worked in a comment from the amendment's sentence.
+Level (`Fold::Level`):
+1. negative pieces in a row, within one call and across two calls, are one violation: start E(from) of the
+   first, end E(from) of the next met piece, worst the least `value`, at its E(`at`);
+2. the sign comes from `negative` and flips at each cut, never from `value`: a met piece with a `value` of
+   -1e-12 opens nothing, a negative piece with a `value` of +1e-12 or 0 is in its run (and a run whose worst
+   is not below 0 is not emitted);
+3. a piece with from == to is skipped and does not flip the sign;
+4. a run open at the tally's first epoch has start `None`; one open at `close` has end `None` and comes from
+   `close`; a run closed earlier gives `None` from `close`;
+5. ties in worst keep the first; `least` is the least `value` of all pieces, met ones included, with its epoch,
+   and `None` before any piece and when every value is NaN.
+Longest (`Fold::Longest(L)`):
+6. a run of length over L violates from start + L to its end, worst L minus the length, at the run's end; a run
+   of exactly L and a shorter one do not;
+7. a run open at the first epoch has start `None` and still counts its length from there; a run open at
+   `close` ends at `close`'s `end` with end `None`;
+8. `least` is the least L minus length over ended runs (the open one too after `close`), `None` with no run.
+Daily (`Fold::Daily(L, s)`):
+9. met pieces add their overlap to each window W_k, split at a window edge; a window whose total is under L
+   violates with start and end the window's, worst total minus L, at its end; one with exactly L does not;
+10. a window is judged only once a piece reaches its end, and only if the first epoch is at or before its
+    start: a tally starting inside W_0 judges W_1 but never W_0; `close` gives `None` and judges no partial
+    window;
+11. `least` is the least total minus L over judged windows, `None` before one is judged.
+All kinds:
+12. `fold` with the constraint place `c` writes it to `Violation.constraint`; a `Tally` cloned between two
+    calls and fed the same rest gives the same violations and `least` (the resume property); a `Tally` equals
+    itself after a serde round trip mid-run (use the crate's existing dev-dependencies only; if none can
+    encode it, compare the clone only and say so).
+List in the report every place where the amendment did not decide an expected value, with the reading you
+pinned. Do not switch a check off to meet the limit; report if 200 lines do not suffice and why.
+"""
+accept = [
+  "the twelve tests exist, one behaviour each, every expected value exact and worked in a comment",
+  "cargo xtask verify passes on task/T-0306 against the stub",
+  "the report lists every reading the amendment left open",
+]
