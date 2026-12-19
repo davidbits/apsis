@@ -322,6 +322,10 @@ fn gap_refusal_rows() -> Vec<Row> {
     let (q0, e, d) = (UnitQuaternion::identity(), epoch(), Duration::from_seconds(40.0));
     let off = 1.000000002;
     let target = |t| Control { target: t, ..base() };
+    let wheels = |w: Vec<Wheel>| Control { wheels: w, ..base() };
+    let frames = |t: Axis, u: Axis| target(Target::Align(t, u));
+    let law = Law::Regulator { bandwidth: 0.5, damping: 0.5 };
+    let dump = Some(Dump { above: 1.0, below: 0.2, gain: 1.0 });
     // |x cross b2| is exactly 1e-6 in f64 (b2 is unit to 1e-16).
     let b2 = Vector3::new((1.0 - 1e-12f64).sqrt(), 1e-6, 0.0);
     assert_eq!(x.cross(&b2).norm(), 1e-6);
@@ -334,41 +338,17 @@ fn gap_refusal_rows() -> Vec<Row> {
     vec![
         ("Rtn |q| 1 + 2e-6", target(Target::Rtn(big(1.000002))), a()),
         ("slew q1 1 + 2e-6", target(Target::Slew([q0, big(1.000002)], e, d)), a()),
-        (
-            "Align d2 1 + 2e-9",
-            target(Target::Align(axis(x, Frame(x)), axis(y, Frame(y * off)))),
-            a(),
-        ),
+        ("Align d2 1 + 2e-9", frames(axis(x, Frame(x)), axis(y, Frame(y * off))), a()),
         ("Mode d 1 + 2e-9", target(Target::Mode(z, axis(x, Frame(z * off)))), a()),
-        (
-            "Align b2 1 + 2e-9",
-            target(Target::Align(axis(x, Frame(x)), axis(y * off, Frame(y)))),
-            a(),
-        ),
-        ("couples only", Control { wheels: vec![], couples: pairs(), ..base() }, None),
+        ("Align b2 1 + 2e-9", frames(axis(x, Frame(x)), axis(y * off, Frame(y))), a()),
+        ("couples only", Control { couples: pairs(), ..wheels(vec![]) }, None),
         ("|q| 1 + 5e-7", target(Target::Inertial(big(1.0000005))), None),
         ("align x, n(1, 2e-6, 0)", target(align(Vector3::new(1.0, 2e-6, 0.0).normalize())), None),
         ("|b1 x b2| = 1e-6", target(align(b2)), None),
-        (
-            "l_min 1.8e-9",
-            Control { wheels: vec![wheel(x), wheel(y), wheel(tilted)], ..base() },
-            sp(),
-        ),
-        ("S overflows", Control { wheels: huge.to_vec(), ..base() }, sp()),
-        (
-            "wn 0.5",
-            Control { law: Law::Regulator { bandwidth: 0.5, damping: 0.5 }, ..base() },
-            None,
-        ),
-        (
-            "above 1",
-            Control {
-                couples: pairs(),
-                dump: Some(Dump { above: 1.0, below: 0.2, gain: 1.0 }),
-                ..base()
-            },
-            None,
-        ),
+        ("l_min 1.8e-9", wheels(vec![wheel(x), wheel(y), wheel(tilted)]), sp()),
+        ("S overflows", wheels(huge.to_vec()), sp()),
+        ("wn 0.5", Control { law, ..base() }, None),
+        ("above 1", Control { couples: pairs(), dump, ..base() }, None),
     ]
 }
 
