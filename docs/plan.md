@@ -705,8 +705,22 @@ extended-precision reference on the pinned DE440 kernel.
   refusals of `Run::constrain` (finite, positive L) keep real input out of it.
   Lesson: a "clone gives the same" test of a `Copy` type is a tautology; ask for serialise-restore against
   the uninterrupted run instead.
-- Open: T-0308 (test-author) + T-0309 (numerics-engineer): constraints in the run (amendment T4 + T6), stubs
-  for `run.rs` and `branch.rs`. Nothing else on `run.rs` until they merge.
+- T-0308 + T-0309 (merged 2026-12-19, VALID): **constraints in the run** (ADR 0054 amendment T4 + T6).
+  `Run::constrain`, `violations`, `least`, `RunCheckpoint::constraints`, `Branch::constrain`; margins in
+  `constraint.rs`; snapshot `VERSION` 20. Measured / bound: altitude ends 5.0e-9 / 1e-6 s, worst 1.04e-6 /
+  1e-5 m; inclination 1.9e-16 / 1e-12 rad; range ends 2.0e-9 / 1e-6 s; gfoclt edges 6.7e-6 / 1e-5 s (the
+  closest); gfposc gap edges 9.3e-8 / 1e-6 s. A run without constraints costs +0.0022 % instructions (about
+  18 a sample and one check a step: accepted). Lead decisions: a branch with emptied tallies folds its
+  retaken steps whole, a resume with kept tallies drops calls already delivered; Moon-centred segments are
+  compared in ET; an interior day-window edge is not tested in the run (the tally's tests cover the split).
+  Coverage gaps for T9's tests: the ET conversion of a UTC plan start for `LeastContactPerDay` (a multi-day
+  run with a pass over a window edge), and a `Range` constraint whose two segments start at different epochs
+  (a maneuver on one spacecraft): today only `sight`'s pair test guards that offset.
+  Lessons: tests sized 350 landed at 815 (count cases, worked references and hand-built worlds, not the ADR's
+  estimate); a model worker that reaches its turn limit should be told to commit as it goes and to report
+  BLOCKED on test defects; hand estimates in an untested reference test fail on the model's first run, which
+  is the cheapest review of them.
+- Nothing is open. `run.rs` is free.
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
