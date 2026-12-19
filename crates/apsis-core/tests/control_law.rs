@@ -220,7 +220,7 @@ fn refusal_rows() -> Vec<Row> {
         ("min_on 0", couple(Couple { min_on: 0.0, ..pairs()[0] }), None),
         ("sigma_a -1e-3", Control { sensors: sensors(-1e-3, Vector3::zeros()), ..base() }, v()),
         ("NaN bias", Control { sensors: sensors(0.0, Vector3::new(nan, 0.0, 0.0)), ..base() }, v()),
-        ("NaN station", towards(nan), v()),
+        ("NaN station", towards(Geodetic { latitude: nan, ..turin() }), v()),
         ("NaN q", Control { target: nan_q, ..base() }, v()),
         ("|g| 1 + 9e-10", Control { wheels: w0(x * 1.0000000009, 1.0), ..base() }, None),
         ("|g| 1 + 2e-9", Control { wheels: w0(x * 1.000000002, 1.0), ..base() }, a()),
@@ -349,6 +349,10 @@ fn gap_refusal_rows() -> Vec<Row> {
         ("S overflows", wheels(huge.to_vec()), sp()),
         ("wn 0.5", Control { law, ..base() }, None),
         ("above 1", Control { couples: pairs(), dump, ..base() }, None),
+        ("NaN longitude", towards(Geodetic { longitude: f64::NAN, ..turin() }), v()),
+        ("NaN height", towards(Geodetic { height: f64::NAN, ..turin() }), v()),
+        ("wheel x 1 - 2e-9", wheels(vec![wheel(x * 0.999999998), wheel(y), wheel(z)]), a()),
+        ("|q| 1 - 2e-6", target(Target::Inertial(big(0.999998))), a()),
     ]
 }
 
@@ -368,6 +372,21 @@ fn refusals() {
         let got = Controller::new(e.clone(), c, &m).err();
         t.extend((got != want).then(|| format!("{case}: got {got:?}, want {want:?}")));
     }
+    // Beside the table, which has one mass: I_dry = diag(101, 201, 301), per kg of propellant 10 1 (diag(10, 0, 0)
+    // breaks the triangle inequality, so the whole diagonal), wheel x with J_s 101: I_dry - S has a zero in x, so
+    // `Span`; with any propellant aboard the x entry would be 101 + 10 m - 101 > 0 and the control accepted.
+    let dry = Matrix3::from_diagonal(&Vector3::new(101.0, 201.0, 301.0));
+    let heavy = MassProperties::new(dry, Matrix3::identity() * 10.0).expect("physical");
+    let c = Control {
+        wheels: vec![
+            Wheel { inertia: 101.0, ..wheel(Vector3::x()) },
+            wheel(Vector3::y()),
+            wheel(Vector3::z()),
+        ],
+        ..base()
+    };
+    let got = Controller::new(e, c, &heavy).err();
+    t.extend((got != Some(ControlError::Span)).then(|| format!("dry inertia: got {got:?}")));
     assert!(t.is_empty(), "{t:#?}");
 }
 
@@ -547,8 +566,11 @@ fn sun() {
     }
 }
 
-fn towards(latitude: f64) -> Control {
-    let location = Geodetic { latitude, longitude: 7.5f64.to_radians(), height: 300.0 };
+fn turin() -> Geodetic {
+    Geodetic { latitude: 45f64.to_radians(), longitude: 7.5f64.to_radians(), height: 300.0 }
+}
+
+fn towards(location: Geodetic) -> Control {
     let station = Station { location, mask: vec![(0.0, 0.0)], availability: None };
     let [x, _, z] = axes();
     Control {
@@ -564,9 +586,7 @@ fn towards(latitude: f64) -> Control {
 #[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
 fn station() {
     let ([x, _, z], y, kernels) = (axes(), orbit(), ["DE440S", "EARTH_BPC"]);
-    let Target::Align(Axis { to: Direction::Station(s), .. }, _) =
-        towards(45f64.to_radians()).target
-    else {
+    let Target::Align(Axis { to: Direction::Station(s), .. }, _) = towards(turin()).target else {
         panic!()
     };
     let p = s.inertial(&ephemeris(&kernels), EARTH, epoch()).expect("orientation");
@@ -576,7 +596,7 @@ fn station() {
     let q = triad([x, z], [d, z]);
     let w_r = d.cross(&((dv - d * d.dot(&dv)) / rho.norm()));
     let u = -(q.inverse() * w_r).component_mul(&Vector3::new(10.0, 20.0, 30.0));
-    let o = run(&kernels, &towards(45f64.to_radians()), In { q, y, ..In::default() });
+    let o = run(&kernels, &towards(turin()), In { q, y, ..In::default() });
     Rows::default().row(TOL, "", &eu(&o, 3), &[0.0, u.x, u.y, u.z]);
 }
 
@@ -584,8 +604,7 @@ fn station() {
 #[ignore = "dataset: de440s, gm_de440, pck00011"]
 fn no_coverage() {
     let (q, w) = (about(Vector3::x(), 0.2), Vector3::new(0.01, 0.02, 0.0));
-    let o =
-        run(&["DE440S"], &towards(45f64.to_radians()), In { q, w, y: orbit(), ..In::default() });
+    let o = run(&["DE440S"], &towards(turin()), In { q, w, y: orbit(), ..In::default() });
     assert!(o.1.is_nan());
     Rows::default().row(TOL, "", &o.0.torque[..3], &[0.0; 3]);
 }
