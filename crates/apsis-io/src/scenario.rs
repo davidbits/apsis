@@ -6,6 +6,7 @@ use apsis_core::access::{Access, Station};
 use apsis_core::atmosphere::{
     Activity, Atmosphere, Drag, DragArea, Exponential, Nrlmsise00, Weather,
 };
+use apsis_core::attitude::{Attitude, InertiaError, MassProperties};
 use apsis_core::elements::{KeplerianElements, to_cartesian};
 use apsis_core::ephemeris::{Body, Ephemeris, EphemerisError};
 use apsis_core::estimate::{Covariance, CovarianceError};
@@ -25,7 +26,7 @@ use apsis_sim::run::{Detector, PairDetector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
-use nalgebra::{Matrix6, Vector3};
+use nalgebra::{Matrix3, Matrix6, Quaternion, UnitQuaternion, Vector3, Vector4};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::ops::Range;
 use std::{fs, io, io::BufReader, path::Path, path::PathBuf, sync::Arc};
@@ -459,6 +460,16 @@ struct Spacecraft {
     radiation_area_m2: Option<f64>,
     covariance: Option<Vec<Vec<f64>>>,
     process_noise_m2_s3: Option<f64>,
+    inertia_kg_m2: Option<[[f64; 3]; 3]>,
+    propellant_inertia_m2: Option<[[f64; 3]; 3]>,
+    attitude: Option<AttitudeSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttitudeSpec {
+    quaternion: Vector4<f64>,
+    rate_deg_s: Vector3<f64>,
 }
 
 #[derive(Deserialize)]
@@ -598,6 +609,8 @@ fn de<T: DeserializeOwned>(text: &str, format: Format) -> Res<T> {
     })
 }
 
+const BODY_NEEDS: &str = "body axes need an attitude";
+
 /// The maneuvers and burns of spacecraft `n` as events, each inside the run `[start, end]`.
 fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
     let id = SpacecraftId(u32::try_from(n).map_err(|_| RunError::InvalidPlan)?);
@@ -608,7 +621,7 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
         let epoch = utc(format!("{key}.epoch_utc"), &m.epoch_utc)?;
         check(m.delta_v_m_s.norm().is_finite(), format!("{key}.delta_v_m_s"), "must be finite")?;
         check(inside(epoch, epoch), format!("{key}.epoch_utc"), "is outside the run")?;
-        check(m.axes != Axes::Body, format!("{key}.axes"), "body axes need an attitude")?;
+        check(m.axes != Axes::Body || s.attitude.is_some(), format!("{key}.axes"), BODY_NEEDS)?;
         let maneuver = ImpulsiveManeuver { epoch, delta_v: m.delta_v_m_s, axes: m.axes };
         events.push(Event::Maneuver(id, maneuver));
     }
@@ -616,7 +629,9 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
     for (i, b) in s.burns.iter().enumerate() {
         let key = format!("spacecraft[{n}].burns[{i}]");
         let start = utc(format!("{key}.start_utc"), &b.start_utc)?;
-        check(b.axes != Axes::Body, format!("{key}.axes"), "body axes need an attitude")?;
+        check(b.axes != Axes::Body || s.attitude.is_some(), format!("{key}.axes"), BODY_NEEDS)?;
+        let covariant = b.axes == Axes::Body && s.covariance.is_some();
+        check(!covariant, format!("{key}.axes"), "body axes cannot burn with a covariance")?;
         check(positive(b.duration_s), format!("{key}.duration_s"), "must be finite and positive")?;
         check(positive(b.isp_s), format!("{key}.isp_s"), "must be finite and positive")?;
         check(positive(b.thrust_n.norm()), format!("{key}.thrust_n"), "must be finite, nonzero")?;
@@ -633,6 +648,43 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
         events.push(Event::Burn(id, FiniteBurn { start, duration, thrust }));
     }
     Ok(events)
+}
+
+/// A spacecraft's mass properties and attitude: both or neither, each number finite.
+fn attitude(s: &Spacecraft, key: &str) -> Res<Option<(MassProperties, Attitude)>> {
+    let present = [
+        ("inertia_kg_m2", s.inertia_kg_m2.is_some()),
+        ("propellant_inertia_m2", s.propellant_inertia_m2.is_some()),
+        ("attitude", s.attitude.is_some()),
+    ];
+    let (Some(dry), Some(a)) = (s.inertia_kg_m2, &s.attitude) else {
+        return match present.iter().find(|p| p.1) {
+            Some((name, _)) => {
+                Err(invalid(format!("{key}.{name}"), "needs inertia_kg_m2 and attitude"))
+            }
+            None => Ok(None),
+        };
+    };
+    let tensor = |rows: [[f64; 3]; 3], name: &str| {
+        let finite = rows.iter().flatten().all(|x| x.is_finite());
+        check(finite, format!("{key}.{name}"), "must be finite")
+            .map(|()| Matrix3::from(rows).transpose())
+    };
+    let per_kg = s
+        .propellant_inertia_m2
+        .map_or(Ok(Matrix3::zeros()), |r| tensor(r, "propellant_inertia_m2"))?;
+    let reason = |e| match e {
+        InertiaError::NotSymmetric => "must be symmetric",
+        InertiaError::NotPositiveDefinite => "must be positive definite",
+        InertiaError::Triangle => "must satisfy the triangle inequality",
+    };
+    let mass = MassProperties::new(tensor(dry, "inertia_kg_m2")?, per_kg)
+        .map_err(|e| invalid(format!("{key}.inertia_kg_m2"), reason(e)))?;
+    let (q, w) = (a.quaternion, a.rate_deg_s);
+    let sound = q.iter().chain(&w).all(|x| x.is_finite()) && (q.norm() - 1.0).abs() <= 1e-6;
+    check(sound, format!("{key}.attitude"), "needs a finite unit quaternion and a finite rate")?;
+    let orientation = UnitQuaternion::from_quaternion(Quaternion::from_vector(q));
+    Ok(Some((mass, Attitude { orientation, rate: w.map(f64::to_radians) })))
 }
 
 /// A spacecraft's `covariance` rows: 6 x 6, finite, then as `Covariance::new` checks.
@@ -719,6 +771,7 @@ fn spacecraft(
     let propellant_mass = s.propellant_mass_kg;
     let usable = propellant_mass.is_finite() && propellant_mass >= 0.0;
     check(usable, format!("{key}.propellant_mass_kg"), "must be finite, >= 0")?;
+    let mass_attitude = attitude(&s, &key)?;
     let events = events(&s, n, (start, end))?;
     let covariance = (s.covariance.as_deref())
         .map(|rows| covariance(rows, &format!("{key}.covariance")))
@@ -730,12 +783,18 @@ fn spacecraft(
         drag,
         radiation,
         integrator,
-        mass_properties: None,
+        mass_properties: mass_attitude.map(|m| m.0),
         subsystems: None,
     };
     Ok((
         config,
-        SpacecraftState { orbit, propellant_mass, covariance, attitude: None, subsystems: None },
+        SpacecraftState {
+            orbit,
+            propellant_mass,
+            covariance,
+            attitude: mass_attitude.map(|m| m.1),
+            subsystems: None,
+        },
         events,
     ))
 }

@@ -1,0 +1,25 @@
+# A tumbling body in the orbit of leo-24h for six hours, with one maneuver and one burn along its body axes.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"
+duration_s = 21600.0
+output_step_s = 60.0
+frame_orientation = 1
+forces = ["point_mass"]
+central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+
+[[spacecraft]]
+name = "tumbler"
+dry_mass_kg = 500.0
+propellant_mass_kg = 50.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.01, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+# Dry inertia about the centre of mass in body axes, kg m^2: three different principal moments.
+inertia_kg_m2 = [[100.0, 0.0, 0.0], [0.0, 150.0, 0.0], [0.0, 0.0, 200.0]]
+# Inertia per kg of propellant, m^2 (default all zero).
+propellant_inertia_m2 = [[0.01, 0.0, 0.0], [0.0, 0.01, 0.0], [0.0, 0.0, 0.01]]
+# Body to frame at the epoch (unit quaternion, x y z w), and the body's rate in body axes: about 1 deg/s, off every principal axis.
+attitude = { quaternion = [0.0, 0.0, 0.0, 1.0], rate_deg_s = [0.5, 0.6, 0.62] }
+# Body axes turn with the attitude: the maneuver at the epoch's attitude, the burn along the tumbling body z.
+maneuvers = [{ epoch_utc = "2025-06-01T14:00:00Z", axes = "body", delta_v_m_s = [0.0, 0.0, 1.0] }]
+burns = [{ start_utc = "2025-06-01T16:00:00Z", duration_s = 300.0, axes = "body", thrust_n = [0.0, 0.0, 20.0], isp_s = 300.0 }]
