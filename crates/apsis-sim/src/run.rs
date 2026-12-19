@@ -376,14 +376,14 @@ impl Track<'_> {
         }
         self.propagator.step()?;
         self.locate()?;
-        self.margins()
+        if self.constraints.is_empty() { Ok(()) } else { self.margins() }
     }
 
     /// Keeps one call of each of its constraints but ranges on the step just taken.
     fn margins(&mut self) -> Result<(), PropagationError> {
-        let (seg, Some(span), id) = (self.at.segment, self.span(), self.id) else { return Ok(()) };
-        let own = self.constraints.iter().enumerate();
+        let (own, id) = (self.constraints.iter().enumerate(), self.id);
         for (c, k) in own.filter(|(_, k)| k.spacecraft == id && k.range().is_none()) {
+            let (seg, Some(span)) = (self.at.segment, self.span()) else { break };
             let g = |t| {
                 let x = self.interpolate(t, seg.epoch + Duration::from_seconds(t))?;
                 Ok(k.margin(&seg, t, &x, None))

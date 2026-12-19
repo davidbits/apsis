@@ -9,7 +9,7 @@
 //! - [`Fold::Longest`]: a run longer than L violates from its start + L, worst L minus its length.
 //! - [`Fold::Daily`]: a whole 86 400 s window with met time under L violates, worst that time minus L.
 //!
-//! Margins (item 2): a band's min(q - min, max - q), with each piece's least; else by sign only.
+//! Margins (ADR 0054): a band's min(q - min, max - q), with each piece's least; else by sign only.
 
 use crate::optimise::Element;
 use crate::world::SpacecraftId;
