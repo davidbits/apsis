@@ -112,6 +112,22 @@ fn each_refusal_is_at_its_key() {
 }
 
 #[test]
+fn an_element_without_a_gm_is_refused_at_its_quantity() {
+    let orbit = "initial_state.cartesian = { position_m = [7e6, 0.0, 0.0], velocity_m_s = [0.0, 7000.0, 0.0] }";
+    let entry = r#"{ element = { name = "k", spacecraft = "leo", quantity = "eccentricity", at_most = 0.1 } }"#;
+    let text = with(entry).replace(
+        "central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }",
+        "central_body = { naif_id = 399 }",
+    );
+    let text = text.replace("forces = [\"point_mass\"]", "forces = []");
+    let lines = text.lines().filter(|l| !l.contains("raan_deg"));
+    let lines: Vec<_> = lines.map(|l| if l.contains("keplerian") { orbit } else { l }).collect();
+    let cartesian = lines.join("\n");
+    let ScenarioError::Invalid { key, .. } = refusal(&cartesian) else { panic!("not Invalid") };
+    assert_eq!(key, "constraints[0].element.quantity");
+}
+
+#[test]
 fn a_bound_in_the_wrong_unit_is_an_unknown_key() {
     #[rustfmt::skip]
     let rows = [
