@@ -1,16 +1,16 @@
 //! Mission constraints in the run (ADR 0054, "Amendment: the tally") against closed forms, in two-body worlds.
 
-use apsis_core::force::{ForceModel, PointMass};
+use apsis_core::force::{ForceModel, PointMass, Segment};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
-use apsis_core::propagator::{Integrator, Method};
-use apsis_core::{frame::FrameId, kepler, state::CartesianState as State};
-use apsis_sim::constraint::{Constraint, Level, Limit, Violation};
+use apsis_core::propagator::{EventFunction, Integrator, Method};
+use apsis_core::{frame::FrameId, kepler, state::CartesianState as State, subsystem::Quantity};
+use apsis_sim::constraint::{Constraint, Level, Limit, Tally, Violation};
 use apsis_sim::optimise::Element;
-use apsis_sim::run::{Detector, Plan, Run, RunCheckpoint, StateEvent};
+use apsis_sim::run::{Detector, Plan, Run, RunCheckpoint, RunError, StateEvent};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
-use nalgebra::Vector3;
+use nalgebra::{Vector3, Vector6};
 use std::f64::consts::PI;
 
 const MU: f64 = 3.986004418e14;
@@ -235,5 +235,200 @@ fn range_matches_circles() {
             "{g:?} about {centre}"
         );
         assert!((g.worst - worst).abs() < 1e-5, "{g:?} against {worst}");
+    }
+}
+
+/// z of the state: two roots per orbit of an inclined one.
+struct Z;
+
+impl EventFunction for Z {
+    fn value(&self, _: &Segment, _: f64, y: &Vector6<f64>) -> f64 {
+        y[2]
+    }
+}
+
+/// Two spacecraft, 12 000 s: a 100 m/s kick of the first at 1000.5 s, inside its altitude violation and the range one.
+fn busy() -> (Plan, Vec<Constraint>) {
+    let kick = ImpulsiveManeuver {
+        epoch: start() + Duration::from_seconds(1000.5),
+        delta_v: [0.0, 100.0, 0.0].into(),
+        axes: Axes::Rtn,
+    };
+    let orbits =
+        [circ(6.878e6, 0.0, 51.6_f64.to_radians()), circ(26.56e6, 0.0, 55.0_f64.to_radians())];
+    let p = plan(&orbits, 12_000.0, DOP, vec![Event::Maneuver(SpacecraftId(0), kick)]);
+    (
+        p,
+        vec![
+            band(0, Level::Altitude(6.378e6), 450e3, 560e3),
+            band(0, Level::Range(SpacecraftId(1)), 0.0, 25e6),
+        ],
+    )
+}
+
+#[test]
+fn no_bit_changes() {
+    let (p, cs) = busy();
+    let (f, dets) = (forces(2, MU), vec![vec![Detector { id: 0, function: Box::new(Z) }], vec![]]);
+    let (with, without) =
+        (calls(begin(&p, &f, &cs, &dets, None)), calls(begin(&p, &f, &[], &dets, None)));
+    assert!(violations(&with).len() >= 2 && with.iter().any(|c| !c.events.is_empty()));
+    assert_eq!(with.last().expect("calls").cp.constraints.len(), 2);
+    let bare = |c: &Call| {
+        (c.sample.clone(), c.events.clone(), RunCheckpoint { constraints: vec![], ..c.cp.clone() })
+    };
+    assert_eq!(
+        with.iter().map(bare).collect::<Vec<_>>(),
+        without.iter().map(bare).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn resume_at_every_sample() {
+    // From the checkpoint after call j the calls j + 1 on equal the whole run's, violations and least. A fork there,
+    // started with `constrain`, counts from the fork: each violation of the whole run still to come ends where it
+    // did, starts as it did unless it began before the retaken step, then `None` with the worst of what is left.
+    let (p, cs) = busy();
+    let f = forces(2, MU);
+    let full = calls(begin(&p, &f, &cs, &[], None));
+    assert!(violations(&full).len() >= 3);
+    let tail =
+        |c: &[Call]| c.iter().map(|c| (c.violations.clone(), c.least.clone())).collect::<Vec<_>>();
+    let mut opened_before = 0;
+    for (j, c) in full.iter().enumerate().take(full.len() - 1) {
+        let resumed = calls(begin(&p, &f, &cs, &[], Some(c.cp.clone())));
+        assert_eq!(tail(&resumed), tail(&full[j + 1..]), "resumed after call {j}");
+        let mut branch =
+            begin(&p, &f, &[], &[], Some(c.cp.clone())).fork().expect("after a sample");
+        branch.constrain(&cs);
+        let (forked, whole) =
+            (violations(&calls(branch.start().expect("starts"))), violations(&full[j + 1..]));
+        assert_eq!(forked.len(), whole.len(), "fork after call {j}");
+        // Steps are at most 1363 s (apsis-core's eclipse test, a 42 000 km orbit): older starts are before the step.
+        let fork = c.sample.as_ref().expect("sample").spacecraft[0].orbit.epoch
+            - Duration::from_seconds(2000.0);
+        for (g, w) in forked.iter().zip(&whole) {
+            assert_eq!((g.constraint, g.end), (w.constraint, w.end), "fork after call {j}");
+            if w.start.is_some_and(|s| s < fork) {
+                assert_eq!(g.start, None, "fork after call {j} inside {w:?}");
+                opened_before += 1;
+            }
+            if g.start.is_none() {
+                assert!(g.worst >= w.worst, "fork after call {j}: {g:?} against {w:?}");
+            } else {
+                assert_eq!(g, w, "fork after call {j}");
+            }
+        }
+    }
+    assert!(opened_before > 0, "some fork must be inside a violation");
+}
+
+#[test]
+fn least_is_none_until_a_piece_folds_then_the_least_margin() {
+    // A floor 100 km under perigee is never violated: g = altitude - floor, least 100 km at the first perigee, 3/4 T in.
+    // 1e-5 m and 1e-2 s as the band test (ADR 0054). Sample 0 folds no piece.
+    let floor = A * (1.0 - E) - R_MOON - 100e3;
+    let cs = [band(0, Level::Altitude(R_MOON), floor, f64::INFINITY)];
+    let (p, f) = (lunar(DOP, 0.75 * period() + 1500.0), forces(1, MOON));
+    let run = begin(&p, &f, &cs, &[], None);
+    assert_eq!(run.least(), [None]);
+    let all = calls(run);
+    assert!(violations(&all).is_empty() && all[0].least == [None]);
+    let (value, epoch) = all.last().expect("calls").least[0].expect("pieces");
+    assert!(
+        (value - 100e3).abs() < 1e-5 && near(Some(epoch), Some(perigee(1.0)), 1e-2),
+        "{value} at {epoch}"
+    );
+}
+
+#[test]
+fn violations_arrive_with_the_call_that_reaches_their_end_by_place_and_the_open_one_with_none() {
+    // Floors of 501 and 500 km, in this order: perigee k ends at (k - 1/4) T + since_perigee(floor), 3.75 s apart in one
+    // call for k = 1 and 2, so place order differs from time order; k = 3 is open at the end. Rk4 steps of 20 s divide
+    // the 60 s output, so a call whose point first reaches an end also reaches its step: the point is ceil(end / 60) minutes,
+    // the first one at or past END for the open violations.
+    let floors = [501e3, 500e3];
+    let cs = floors.map(|lo| band(0, Level::Altitude(R_MOON), lo, f64::INFINITY));
+    let f = forces(1, MOON);
+    let run = begin(&lunar(Method::Rk4 { step: 20.0 }, END), &f, &cs, &[], None);
+    let all = calls(run).into_iter().zip(0_u32..);
+    let got: Vec<_> = all
+        .flat_map(|(c, k)| {
+            c.violations.into_iter().map(move |v| (f64::from(k) * 60.0, v.constraint, v.end))
+        })
+        .collect();
+    let mut want = vec![];
+    for k in 1..=3 {
+        for (place, lo) in floors.iter().enumerate() {
+            let end = perigee(f64::from(k)) + since_perigee(*lo);
+            want.push(((end.min(END) / 60.0).ceil() * 60.0, place, (end < END).then_some(end)));
+        }
+    }
+    want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(&want) {
+        assert!((g.0, g.1) == (w.0, w.1) && near(g.2, w.2, 1e-3), "{g:?} against {w:?}");
+    }
+}
+
+#[test]
+fn constrain_refuses_what_the_amendment_lists() {
+    let other = FrameId { centre: 301, orientation: 1 };
+    let orbits =
+        [circ(7e6, 0.0, 0.0), circ(7.5e6, 1.0, 0.0), State { frame: other, ..circ(8e6, 2.0, 0.0) }];
+    let (p, f) = (plan(&orbits, 3600.0, DOP, vec![]), forces(3, MU));
+    let (alt, range) = (Level::Altitude(6.378e6), |b| Level::Range(SpacecraftId(b)));
+    let (inc, nan, inf) = (|mu| Level::Element(Element::Inclination, mu), f64::NAN, f64::INFINITY);
+    let refused = [
+        ("unknown spacecraft", band(3, alt, 0.0, 1.0)),
+        ("range to an unknown spacecraft", band(0, range(3), 0.0, 1.0)),
+        ("range to itself", band(0, range(0), 0.0, 1.0)),
+        ("range across frames", band(0, range(2), 0.0, 1.0)),
+        ("min equals max", band(0, alt, 1.0, 1.0)),
+        ("min over max", band(0, alt, 2.0, 1.0)),
+        ("NaN min", band(0, alt, nan, 1.0)),
+        ("NaN max", band(0, alt, 0.0, nan)),
+        ("both infinite", band(0, alt, -inf, inf)),
+        ("angle that is not i", band(0, Level::Element(Element::Raan, MU), 0.0, 1.0)),
+        ("mu zero", band(0, inc(0.0), 0.0, 1.0)),
+        ("mu negative", band(0, inc(-MU), 0.0, 1.0)),
+        ("mu NaN", band(0, inc(nan), 0.0, 1.0)),
+        ("mu infinite", band(0, inc(inf), 0.0, 1.0)),
+        ("radius zero", band(0, Level::Altitude(0.0), 0.0, 1.0)),
+        ("radius negative", band(0, Level::Altitude(-1.0), 0.0, 1.0)),
+        ("radius NaN", band(0, Level::Altitude(nan), 0.0, 1.0)),
+        ("radius infinite", band(0, Level::Altitude(inf), 0.0, 1.0)),
+        ("subsystem", band(0, Level::Subsystem(Quantity::Energy), 0.0, 1.0)),
+        (
+            "no access",
+            Constraint { spacecraft: SpacecraftId(0), limit: Limit::LongestGap(vec![], 60.0) },
+        ),
+    ];
+    let accepted = [
+        band(0, alt, 0.0, 1e9),
+        band(0, range(1), 0.0, 1e9),
+        band(0, inc(MU), 0.0, inf),
+        band(1, alt, -inf, 0.0),
+    ];
+    let bad = [band(0, range(0), 0.0, 1.0)];
+    let new = || Run::new(p.clone(), &f, &[], &[]).expect("valid plan");
+    for (name, c) in &refused {
+        assert_eq!(new().constrain(std::slice::from_ref(c)), Err(RunError::InvalidPlan), "{name}");
+    }
+    assert_eq!(new().constrain(&accepted), Ok(()), "the controls");
+    let mut late = new();
+    assert!(late.next_sample().expect("propagates").is_some());
+    assert_eq!(late.constrain(&accepted), Err(RunError::InvalidPlan), "after a sample");
+    let mut b = late.fork().expect("after a sample");
+    b.constrain(&bad);
+    assert_eq!(b.start().err(), Some(RunError::InvalidPlan), "a branch refuses at start");
+    let mut b = late.fork().expect("after a sample");
+    b.constrain(&accepted);
+    assert!(b.start().is_ok());
+    for (tallies, ok) in [(0, true), (4, true), (1, false), (3, false), (5, false)] {
+        let cp =
+            RunCheckpoint { constraints: vec![Tally::default(); tallies], ..late.checkpoint() };
+        let mut resumed = Run::resume(p.clone(), &f, &[], &[], cp).expect("valid");
+        assert_eq!(resumed.constrain(&accepted).is_ok(), ok, "{tallies} tallies for 4 constraints");
     }
 }
