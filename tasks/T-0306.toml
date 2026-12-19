@@ -1,7 +1,7 @@
 title = "Reference tests for the constraint tally"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/tally.rs"]
-max_lines = 200
+max_lines = 235
 goal = """
 Write the reference tests of the pure core of mission constraints, `apsis_sim::constraint::Tally`, before it
 exists (ADR 0054, task T3 of its "Amendment: the tally": read the whole of
