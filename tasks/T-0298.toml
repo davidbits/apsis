@@ -2,7 +2,7 @@ title = "pieces: a margin cut at its sign changes, with each piece's least"
 agent = "numerics-engineer"
 tests = "T-0297"
 owns = ["crates/apsis-core/src/propagator.rs"]
-max_lines = 85
+max_lines = 115
 goal = """
 Implement `apsis_core::propagator::{Piece, pieces}` (ADR 0054, its task T2: read the whole ADR). The exact API is
 the stub `tasks/T-0298.stub/crates/apsis-core/src/propagator.rs`; the reference tests are T-0297's
