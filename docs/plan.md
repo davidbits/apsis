@@ -732,9 +732,21 @@ extended-precision reference on the pinned DE440 kernel.
   Lesson: ADR line estimates have been low by about two every time this session (T-0301, T-0308, T-0310):
   size from the scout's counts of keys, refusals and tests, and own every file with a literal of a struct
   that gains a field.
-- Open, side by side on disjoint files: T-0311 (implementer): `Event::Command`/`Failure`, refused by
-  `Run::new` as `InvalidPlan` until `Run::with_subsystems`, on the wire; T-0312 (implementer): ADR 0054 T10,
-  `<stem>.violations.csv`, `<stem>.margins.csv`, exit 3 `Violated(n)`, resume keeps the files whole.
+- **Paused 2026-12-19 at the user's request.** Two workers were still running; nothing was merging. To resume:
+  - T-0311 (implementer, branch `task/T-0311`): `Event::Command`/`Failure`, refused by `Run::new` as
+    `InvalidPlan` until `Run::with_subsystems`, on the wire. It was BLOCKED once (the contract missed
+    `apsis-sim/tests/campaign.rs`; now owns `apsis-sim/tests/*.rs`, limit 330) and was resumed to add the
+    arms, split its one commit into atomic ones and run the gate. It must not edit the CLI or io test areas:
+    if `apps/apsis-cli/tests/{replay,slice,session}.rs`, `apsis-net/tests/session.rs` or
+    `apsis-io/tests/{scenario,session}.rs` fail to build, it reports them. On DONE: reviewer, then
+    `cargo xtask merge T-0311`.
+  - T-0312 (implementer, branch `task/T-0312`): ADR 0054 T10, `<stem>.violations.csv`, `<stem>.margins.csv`,
+    exit 3 `Violated(n)`, resume keeps the files whole. No report yet. On DONE: reviewer (over 150 lines),
+    then `cargo xtask merge T-0312`.
+  - Check each branch with `git log main..task/<id>` and `git -C <worktree> status` before sending anything:
+    a worker may have finished or stopped at its turn limit while paused.
+  Lesson: for a new enum variant, the list of match sites comes from a compile, not a search: own the whole
+  test tree of every crate that matches on the type.
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
