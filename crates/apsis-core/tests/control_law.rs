@@ -313,6 +313,65 @@ fn last_refusal_rows() -> Vec<Row> {
     ]
 }
 
+// Gaps found by removing each operand of `new`: rows that pin a tolerance or an operator from the accepted
+// side (`None`) and checks that no other row reaches.
+fn gap_refusal_rows() -> Vec<Row> {
+    let [x, y, z] = axes();
+    let (a, sp) = (|| Some(ControlError::Axis), || Some(ControlError::Span));
+    let big = |n: f64| UnitQuaternion::new_unchecked(Quaternion::identity() * n);
+    let (q0, e, d) = (UnitQuaternion::identity(), epoch(), Duration::from_seconds(40.0));
+    let off = 1.000000002;
+    let target = |t| Control { target: t, ..base() };
+    // |x cross b2| is exactly 1e-6 in f64 (b2 is unit to 1e-16).
+    let b2 = Vector3::new((1.0 - 1e-12f64).sqrt(), 1e-6, 0.0);
+    assert_eq!(x.cross(&b2).norm(), 1e-6);
+    // x, y and g = (0, cos 6e-5, sin 6e-5): the (y, z) block of the sum of g g^T is [1 + c^2, cs; cs, s^2], trace
+    // 2, determinant s^2, so l_min = 1 - sqrt(1 - s^2) = 1.8e-9, against 1e-9 tr = 3e-9 (without tr: accepted).
+    let tilted = Vector3::new(0.0, 6e-5f64.cos(), 6e-5f64.sin());
+    // Six wheels of 1e308: S = diag(2e308, ...) overflows to infinity.
+    let huge = [x, y, z, x, y, z].map(|axis| Wheel { inertia: 1e308, ..wheel(axis) });
+    let align = |b: Vector3<f64>| Target::Align(axis(x, Sun), axis(b, Sun));
+    vec![
+        ("Rtn |q| 1 + 2e-6", target(Target::Rtn(big(1.000002))), a()),
+        ("slew q1 1 + 2e-6", target(Target::Slew([q0, big(1.000002)], e, d)), a()),
+        (
+            "Align d2 1 + 2e-9",
+            target(Target::Align(axis(x, Frame(x)), axis(y, Frame(y * off)))),
+            a(),
+        ),
+        ("Mode d 1 + 2e-9", target(Target::Mode(z, axis(x, Frame(z * off)))), a()),
+        (
+            "Align b2 1 + 2e-9",
+            target(Target::Align(axis(x, Frame(x)), axis(y * off, Frame(y)))),
+            a(),
+        ),
+        ("couples only", Control { wheels: vec![], couples: pairs(), ..base() }, None),
+        ("|q| 1 + 5e-7", target(Target::Inertial(big(1.0000005))), None),
+        ("align x, n(1, 2e-6, 0)", target(align(Vector3::new(1.0, 2e-6, 0.0).normalize())), None),
+        ("|b1 x b2| = 1e-6", target(align(b2)), None),
+        (
+            "l_min 1.8e-9",
+            Control { wheels: vec![wheel(x), wheel(y), wheel(tilted)], ..base() },
+            sp(),
+        ),
+        ("S overflows", Control { wheels: huge.to_vec(), ..base() }, sp()),
+        (
+            "wn 0.5",
+            Control { law: Law::Regulator { bandwidth: 0.5, damping: 0.5 }, ..base() },
+            None,
+        ),
+        (
+            "above 1",
+            Control {
+                couples: pairs(),
+                dump: Some(Dump { above: 1.0, below: 0.2, gain: 1.0 }),
+                ..base()
+            },
+            None,
+        ),
+    ]
+}
+
 // Checks run in the order Value, Axis, Span, Gains; a NaN J_s breaks Value and Span: the first is reported.
 // The base is accepted, so each other row fails for its change alone.
 #[test]
@@ -320,8 +379,11 @@ fn last_refusal_rows() -> Vec<Row> {
 fn refusals() {
     let (e, m) = (ephemeris(&[]), mass(&base().wheels));
     let mut t = Vec::new();
-    for (case, c, want) in
-        refusal_rows().into_iter().chain(more_refusal_rows()).chain(last_refusal_rows())
+    for (case, c, want) in refusal_rows()
+        .into_iter()
+        .chain(more_refusal_rows())
+        .chain(last_refusal_rows())
+        .chain(gap_refusal_rows())
     {
         let got = Controller::new(e.clone(), c, &m).err();
         t.extend((got != want).then(|| format!("{case}: got {got:?}, want {want:?}")));
