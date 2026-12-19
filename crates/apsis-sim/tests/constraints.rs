@@ -26,26 +26,26 @@ fn start() -> Epoch {
     Epoch::from_et_seconds(1e8)
 }
 
-/// The epoch `t` s of TT after `start()`: the run advances in TT (ADR 0043), which drifts 3e-10 from ET.
+/// `t` s after `start()` in TT, which an Earth-centred segment advances in; `et` for a Moon-centred one (ADR 0043).
 fn at(t: f64) -> Epoch {
     Epoch::from_tt_duration(start().to_tt_duration() + Duration::from_seconds(t))
 }
 
-fn near(got: Option<Epoch>, want: Option<f64>, tol: f64) -> bool {
-    got.zip(want).is_some_and(|(g, w)| (g - at(w)).to_seconds().abs() < tol)
+fn et(t: f64) -> Epoch {
+    start() + Duration::from_seconds(t)
+}
+
+fn near(got: Option<Epoch>, want: Option<f64>, tol: f64, scale: fn(f64) -> Epoch) -> bool {
+    got.zip(want).is_some_and(|(g, w)| (g - scale(w)).to_seconds().abs() < tol)
         || got.is_none() && want.is_none()
 }
 
 /// A circular orbit of radius `r` m about the centre, at angle `phi` from the node, inclination `i` rad.
 fn circ(r: f64, phi: f64, i: f64) -> State {
     let ((s, c), (si, ci), v) = (phi.sin_cos(), i.sin_cos(), (MU / r).sqrt());
-    let position = Vector3::new(c, s * ci, s * si) * r;
-    State {
-        epoch: start(),
-        frame: FrameId::EARTH_J2000,
-        position,
-        velocity: Vector3::new(-s, c * ci, c * si) * v,
-    }
+    let (position, velocity) =
+        (Vector3::new(c, s * ci, s * si) * r, Vector3::new(-s, c * ci, c * si) * v);
+    State { epoch: start(), frame: FrameId::EARTH_J2000, position, velocity }
 }
 
 fn plan(orbits: &[State], end: f64, method: Method, events: Vec<Event>) -> Plan {
@@ -80,7 +80,6 @@ fn band(spacecraft: u32, level: Level, min: f64, max: f64) -> Constraint {
     Constraint { spacecraft: SpacecraftId(spacecraft), limit: Limit::Band(level, min, max) }
 }
 
-/// What one `next_sample` call returned and left.
 #[derive(Debug, PartialEq)]
 struct Call {
     sample: Option<WorldState>,
@@ -90,7 +89,6 @@ struct Call {
     cp: RunCheckpoint,
 }
 
-/// A run of `p`, from `from` if given, watching `cs` if any.
 fn begin<'a>(
     p: &Plan,
     f: &'a [Vec<Box<dyn ForceModel>>],
@@ -109,7 +107,6 @@ fn begin<'a>(
     run
 }
 
-/// Every call up to the first `None`, which is included.
 fn calls(mut run: Run) -> Vec<Call> {
     let mut out: Vec<Call> = vec![];
     while out.last().is_none_or(|c| c.sample.is_some()) {
@@ -145,7 +142,9 @@ fn lunar(method: Method, end: f64) -> Plan {
     let (r, v) = (A * (1.0 - E), (MOON * (1.0 + E) / (A * (1.0 - E))).sqrt());
     let perigee =
         State { epoch: start(), frame, position: Vector3::x() * r, velocity: Vector3::y() * v };
-    plan(&[kepler::propagate(&perigee, MOON, period() / 4.0)], end, method, vec![])
+    // `propagate` advances the epoch too; the plan starts at `start()`.
+    let orbit = State { epoch: start(), ..kepler::propagate(&perigee, MOON, period() / 4.0) };
+    plan(&[orbit], end, method, vec![])
 }
 
 fn perigee(k: f64) -> f64 {
@@ -154,9 +153,9 @@ fn perigee(k: f64) -> f64 {
 
 #[test]
 fn altitude_band_matches_kepler() {
-    // Band [500, 1000] km: below it within +-since_perigee(500 km) of a perigee, above it from since_perigee(1000 km)
-    // to T minus that. Worst there: rp - R - 500 km at perigee, 1000 km - (ra - R) at apogee. Ends 1e-6 s, ADR 0054's
-    // bound for roots; worst 1e-5 m and its epoch 1e-2 s (golden section to 1e-3 s).
+    // Band [500, 1000] km: below it within +-since_perigee(500 km) of a perigee, above it from since_perigee(1000 km) to
+    // T minus that; worst rp - R - 500 km at perigee, 1000 km - (ra - R) at apogee. Ends 1e-6 s (ET: a Moon-centred
+    // segment), worst 1e-5 m, its epoch 1e-2 s (ADR 0054).
     let (lo, hi, half) = (since_perigee(500e3), since_perigee(1000e3), period() / 2.0);
     let (rp, ra) = (A * (1.0 - E), A * (1.0 + E));
     let mut want = vec![];
@@ -171,9 +170,12 @@ fn altitude_band_matches_kepler() {
     assert_eq!(got.len(), want.len());
     for (g, &(s, e, worst, t)) in got.iter().zip(&want) {
         let end = (e < END).then_some(e);
-        assert!(near(g.start, Some(s), 1e-6) && near(g.end, end, 1e-6), "{g:?} against {s}, {e}");
         assert!(
-            (g.worst - worst).abs() < 1e-5 && near(Some(g.at), Some(t), 1e-2),
+            near(g.start, Some(s), 1e-6, et) && near(g.end, end, 1e-6, et),
+            "{g:?} against {s}, {e}"
+        );
+        assert!(
+            (g.worst - worst).abs() < 1e-5 && near(Some(g.at), Some(t), 1e-2, et),
             "{g:?} against {worst} at {t}"
         );
     }
@@ -231,14 +233,13 @@ fn range_matches_circles() {
     for (g, (centre, half, worst)) in got.iter().zip(want) {
         let t = |x: f64| Some((1.0 + centre + x) / w);
         assert!(
-            near(g.start, t(-half), 1e-6) && near(g.end, t(half), 1e-6),
+            near(g.start, t(-half), 1e-6, at) && near(g.end, t(half), 1e-6, at),
             "{g:?} about {centre}"
         );
         assert!((g.worst - worst).abs() < 1e-5, "{g:?} against {worst}");
     }
 }
 
-/// z of the state: two roots per orbit of an inclined one.
 struct Z;
 
 impl EventFunction for Z {
@@ -252,23 +253,18 @@ const KICK: f64 = 1800.5;
 /// Two spacecraft, 12 000 s. The first, 2 % over circular speed, leaves the 450 to 560 km band at about 600 s (E = 0.65
 /// rad); the range passes 25 000 km at about 1300 s (1.22 rad at 9.3e-4 rad/s). The kick at `KICK` is inside both.
 fn busy() -> (Plan, Vec<Constraint>) {
-    let kick = ImpulsiveManeuver {
-        epoch: start() + Duration::from_seconds(KICK),
-        delta_v: [0.0, 100.0, 0.0].into(),
-        axes: Axes::Rtn,
-    };
+    let kick =
+        ImpulsiveManeuver { epoch: et(KICK), delta_v: [0.0, 100.0, 0.0].into(), axes: Axes::Rtn };
     let fast = circ(6.878e6, 0.0, 51.6_f64.to_radians());
     let orbits = [
         State { velocity: fast.velocity * 1.02, ..fast },
         circ(26.56e6, 0.0, 55.0_f64.to_radians()),
     ];
-    let p = plan(&orbits, 12_000.0, DOP, vec![Event::Maneuver(SpacecraftId(0), kick)]);
+    let events = vec![Event::Maneuver(SpacecraftId(0), kick)];
+    let (alt, range) = (Level::Altitude(6.378e6), Level::Range(SpacecraftId(1)));
     (
-        p,
-        vec![
-            band(0, Level::Altitude(6.378e6), 450e3, 560e3),
-            band(0, Level::Range(SpacecraftId(1)), 0.0, 25e6),
-        ],
+        plan(&orbits, 12_000.0, DOP, events),
+        vec![band(0, alt, 450e3, 560e3), band(0, range, 0.0, 25e6)],
     )
 }
 
@@ -280,11 +276,22 @@ fn no_bit_changes() {
         (calls(begin(&p, &f, &cs, &dets, None)), calls(begin(&p, &f, &[], &dets, None)));
     assert!(violations(&with).len() >= 2 && with.iter().any(|c| !c.events.is_empty()));
     assert_eq!(with.last().expect("calls").cp.constraints.len(), 2);
-    let kick = start() + Duration::from_seconds(KICK);
-    let across =
-        |v: &&Violation| v.start.is_some_and(|s| s < kick) && v.end.is_none_or(|e| e > kick);
-    let crossing: Vec<_> = violations(&with).iter().filter(across).map(|v| v.constraint).collect();
-    assert_eq!(crossing, [0, 1], "a violation of each constraint open across the kick");
+    let kick = et(KICK);
+    // After the kick the first spacecraft's perigee is 691.7 km, over the 560 km ceiling, so its altitude violation
+    // (open since about 600 s) stays open to the end: end `None`. The range one ends at 5927 s. Each constraint has
+    // exactly one violation starting before the kick and ending after it or never.
+    for place in 0..2 {
+        let across = |v: &&Violation| {
+            v.constraint == place
+                && v.start.is_some_and(|s| s < kick)
+                && v.end.is_none_or(|e| e > kick)
+        };
+        assert_eq!(
+            violations(&with).iter().filter(across).count(),
+            1,
+            "constraint {place} across the kick"
+        );
+    }
     let bare = |c: &Call| {
         (c.sample.clone(), c.events.clone(), RunCheckpoint { constraints: vec![], ..c.cp.clone() })
     };
@@ -317,11 +324,10 @@ fn resume_at_every_sample() {
         assert_eq!(forked.len(), whole.len(), "fork after call {j}");
         // Constraint 0 starts at its track's step start. The range starts in the two steps' overlap, unknown to the API:
         // `None` is required older than 2000 s (steps are at most 1363 s), a start is kept after both step starts.
-        let steps: Vec<_> =
-            c.cp.spacecraft
-                .iter()
-                .map(|t| t.segment.epoch + Duration::from_seconds(t.step_start.t))
-                .collect();
+        let step = |t: &apsis_sim::run::SpacecraftCheckpoint| {
+            t.segment.epoch + Duration::from_seconds(t.step_start.t)
+        };
+        let steps = [step(&c.cp.spacecraft[0]), step(&c.cp.spacecraft[1])];
         let (ns, old) = (Duration::from_nanoseconds(1.0), Duration::from_seconds(2000.0));
         let point = c.sample.as_ref().expect("sample").spacecraft[0].orbit.epoch;
         for (g, w) in forked.iter().zip(&whole) {
@@ -331,10 +337,10 @@ fn resume_at_every_sample() {
                 (0, Some(s)) => (s < steps[0] - ns, s > steps[0] + ns),
                 (_, Some(s)) => (s < point - old, s > steps[0].max(steps[1]) + ns),
             };
-            assert!(!none || g.start.is_none(), "fork after call {j} inside {w:?}: {g:?}");
-            assert!(!some || g == w, "fork after call {j}: {g:?} against {w:?}");
+            let why = format!("fork after call {j}: {g:?} against {w:?}");
+            assert!((!none || g.start.is_none()) && (!some || g == w), "{why}");
             opened_before += usize::from(none && w.start.is_some());
-            assert!(g.start.is_some() || g.worst >= w.worst, "fork after call {j}: {g:?}, {w:?}");
+            assert!(g.start.is_some() || g.worst >= w.worst, "{why}");
         }
     }
     assert!(opened_before > 0, "some fork must be inside a violation");
@@ -342,8 +348,7 @@ fn resume_at_every_sample() {
 
 #[test]
 fn least_is_none_until_a_piece_folds_then_the_least_margin() {
-    // A floor 100 km under perigee is never violated: g = altitude - floor, least 100 km at the first perigee, 3/4 T in.
-    // 1e-5 m and 1e-2 s as the band test (ADR 0054). Sample 0 folds no piece.
+    // A floor 100 km under perigee is never violated: least 100 km at the first perigee, 3/4 T in (bounds as the band test).
     let floor = A * (1.0 - E) - R_MOON - 100e3;
     let cs = [band(0, Level::Altitude(R_MOON), floor, f64::INFINITY)];
     let (p, f) = (lunar(DOP, 0.75 * period() + 1500.0), forces(1, MOON));
@@ -353,17 +358,16 @@ fn least_is_none_until_a_piece_folds_then_the_least_margin() {
     assert!(violations(&all).is_empty() && all[0].least == [None]);
     let (value, epoch) = all.last().expect("calls").least[0].expect("pieces");
     assert!(
-        (value - 100e3).abs() < 1e-5 && near(Some(epoch), Some(perigee(1.0)), 1e-2),
+        (value - 100e3).abs() < 1e-5 && near(Some(epoch), Some(perigee(1.0)), 1e-2, et),
         "{value} at {epoch}"
     );
 }
 
 #[test]
 fn violations_arrive_with_the_call_that_reaches_their_end_by_place_and_the_open_one_with_none() {
-    // Floors of 501 and 500 km, in this order: perigee k ends at (k - 1/4) T + since_perigee(floor), 3.75 s apart in one
-    // call for k = 1 and 2, so place order differs from time order; k = 3 is open at the end. Rk4 steps of 20 s divide
-    // the 60 s output, so a call whose point first reaches an end also reaches its step: the point is ceil(end / 60) minutes,
-    // the first one at or past END for the open violations.
+    // Floors of 501 and 500 km: perigee k ends at (k - 1/4) T + since_perigee(floor), 3.75 s apart in one call for k = 1
+    // and 2, so place order differs from time order; k = 3 is open at the end. Rk4 steps of 20 s divide the 60 s output, so
+    // the delivering point is ceil(end / 60) minutes, the first one at or past END for the open violations.
     let floors = [501e3, 500e3];
     let cs = floors.map(|lo| band(0, Level::Altitude(R_MOON), lo, f64::INFINITY));
     let f = forces(1, MOON);
@@ -384,7 +388,7 @@ fn violations_arrive_with_the_call_that_reaches_their_end_by_place_and_the_open_
     want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     assert_eq!(got.len(), want.len());
     for (g, w) in got.iter().zip(&want) {
-        assert!((g.0, g.1) == (w.0, w.1) && near(g.2, w.2, 1e-3), "{g:?} against {w:?}");
+        assert!((g.0, g.1) == (w.0, w.1) && near(g.2, w.2, 1e-3, et), "{g:?} against {w:?}");
     }
 }
 
