@@ -5,7 +5,7 @@ owns = [
   "crates/apsis-io/tests/trajectory.rs",
   "apps/apsis-cli/src/lib.rs",
 ]
-max_lines = 220
+max_lines = 240
 goal = """
 Write and read a spacecraft's attitude in trajectory files (the trajectory part of task T8 of
 `docs/adr/0049-rigid-body-attitude.md`: "attitude adds `qx`, `qy`, `qz`, `qw`, `wx_rad_s`, `wy_rad_s`,
