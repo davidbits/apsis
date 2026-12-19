@@ -665,18 +665,31 @@ extended-precision reference on the pinned DE440 kernel.
   covariance is allowed); a body burn's segment carries its thrust as given (this already worked); `InvalidPlan`
   when a run is built or resumed (so also at `Branch::start`) for a body event without an attitude and for a
   body burn with a covariance. 12 lines in `run.rs`. Scenario files still refuse `axes = "body"`.
-- Open: T-0297 (tests, APPROVE, 134 lines) + T-0298 (numerics-engineer, running): `pieces` in `propagator.rs`
-  (ADR 0054 T1 + T2). Lead decisions in T-0297's contract: cuts are `roots`' times and the pieces tile the
-  span; `least` refines the least sample by golden section to 1e-3 s; an end is returned exactly. Then
-  validator and reviewer, `cargo xtask merge T-0298`.
-- Tooling to change: the simplifier removed nothing, or one line, from every test-only branch this session
-  (seven runs); make the dispatch rule skip it for branches that add only tests.
+- T-0301 (merged 2026-12-19): **subsystem fields** (data part of ADR 0050 T3). `SpacecraftConfig::subsystems`,
+  `SpacecraftState::subsystems`, `SpacecraftCheckpoint::subsystems` (values at `step_start`),
+  `WorldError::Subsystems` from `World::new` (one without the other, a part without its value or the reverse,
+  a mode out of range; after the attitude check), `Run::new` and `resume` refuse a plan with subsystems
+  (`InvalidPlan`) until `Run::with_subsystems` exists. Snapshot `VERSION` 19, `LEO_DIGEST` moved. Nothing
+  integrates them. Sized 210, landed 336: about 130 lines were rustfmt opening one-line literals. Lesson: have
+  a scout count the literals still on one line before sizing a field-adding task.
+- Open: T-0297 (tests, APPROVE) + T-0298 (numerics-engineer): `pieces` in `propagator.rs` (ADR 0054 T1 + T2).
+  Validator VALID; reviewer CHANGES sent back (dead `.max(1)`; one helper for the part times shared with
+  `brackets`; a backward-span test, backward spans are in scope; split the unit test, keep a pin on the 1e-3 s
+  stop; a flat-g test); limit 115. On DONE: reviewer again, then `cargo xtask merge T-0298`.
+  For ADR 0054 T5: with `least` true a piece ending at a root may report a value of 0 or of rounding size and
+  the other sign; never read a piece's sign from it.
+- Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
+  from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
   1. ADR 0049 T8: `[[spacecraft]]` keys `inertia_kg_m2`, `propellant_inertia_m2`, `attitude`; `axes = "body"`
      accepted with an attitude; trajectory columns; the CLI; `scenarios/leo-tumble.toml` (`apsis-io`, CLI).
-  2. One at a time on `world.rs` and `run.rs`: ADR 0050 T3 (subsystems in the run), ADR 0051 task 5 (launch),
-     ADR 0053 T4 (the controller in the run; refuse a control without `mass_properties`).
-  3. ADR 0054 T3 on, after T-0298 (`apsis-sim` `constraint.rs`, then `run.rs`).
+     Scout facts: `scenario.rs:445` `Spacecraft`, `:706` `spacecraft()`, `:611`/`:619` the body refusals;
+     `trajectory.rs` `VERSION` 2, `RECORD` 64; optional keys must not move the digest of files without them.
+  2. ADR 0050 rest of T3 (`Event::Command`, `Event::Failure`, the wire), then T4 tests and T5
+     `Run::with_subsystems` (`apsis-sim`), disjoint from 1.
+  3. Then one at a time on `run.rs`: ADR 0051 task 5 (launch), ADR 0053 T4 (the controller in the run; refuse
+     a control without `mass_properties`).
+  4. ADR 0054 T3 on, after T-0298 (`apsis-sim` `constraint.rs`, then `run.rs`).
 - Tooling: the reviewer also names, for every branch, early return or `unreachable!` a diff adds, what the new
   path skips (after the T-0289 miss).
 - Tooling: the reviewer now adds one line per accept item naming the line that meets it (three approvals after
