@@ -1243,10 +1243,11 @@ fn limit(
         ConstraintKind::LongestEclipse(body, shadow, l) => {
             let e = need()?;
             let covered = e.covers(*body, start, end) && e.covers(10, start, end);
-            let usable = *body != 10 && Eclipse::new(Arc::clone(e), *body, *shadow).is_ok();
+            let eclipse = Eclipse::new(Arc::clone(e), *body, *shadow);
+            let usable = *body != 10 && eclipse.is_ok();
             let why = "must have radii, not be the Sun, and be covered by the ephemeris";
             check(usable && covered, key("body"), why)?;
-            Limit::LongestEclipse(Eclipse::new(Arc::clone(e), *body, *shadow)?, *l)
+            Limit::LongestEclipse(eclipse?, *l)
         }
     })
 }
