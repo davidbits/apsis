@@ -86,6 +86,16 @@ fn go(e: &Ephemeris, p: Plan, cs: &[Constraint]) -> (Vec<Violation>, Vec<Option<
     (found, run.least())
 }
 
+/// A mask-0 station at Turin, 45 N 7.5 E, 300 m (`access_reference.py`).
+fn turin(e: &Arc<Ephemeris>) -> Access {
+    let location = Geodetic {
+        latitude: 45.0_f64.to_radians(),
+        longitude: 7.5_f64.to_radians(),
+        height: 300.0,
+    };
+    Access::new(e.clone(), Station { location, mask: vec![(0.0, 0.0)], availability: None })
+}
+
 fn within(got: Option<Epoch>, want: Option<Epoch>, tol: f64) -> bool {
     got.zip(want).is_some_and(|(g, w)| (g - w).to_seconds().abs() < tol)
         || got.is_none() && want.is_none()
@@ -209,13 +219,7 @@ fn gap_and_contact_match_gfposc() {
     // 6000 s, worst total - 6000. 1e-6 s an edge (gfposc, ADR 0026), so 2e-6 s a gap and 16 edges for the total.
     let (e, t0, gap, least_contact) =
         (ephemeris(&["DE440S", "EARTH_BPC"]), 802_048_000.0, 500.0, 6000.0);
-    let location = Geodetic {
-        latitude: 45.0_f64.to_radians(),
-        longitude: 7.5_f64.to_radians(),
-        height: 300.0,
-    };
-    let access =
-        || Access::new(e.clone(), Station { location, mask: vec![(0.0, 0.0)], availability: None });
+    let access = || turin(&e);
     let limits = [
         Limit::LongestGap(vec![access()], gap),
         Limit::LeastContactPerDay(vec![access()], least_contact),
@@ -261,9 +265,7 @@ fn gap_and_contact_match_gfposc() {
 #[ignore = "dataset: de440s, earth_bpc"]
 fn constrain_refuses_lengths_it_cannot_judge() {
     let e = ephemeris(&["DE440S", "EARTH_BPC"]);
-    let location = Geodetic { latitude: 0.7, longitude: 0.1, height: 300.0 };
-    let access =
-        || Access::new(e.clone(), Station { location, mask: vec![(0.0, 0.0)], availability: None });
+    let access = || turin(&e);
     let limit = |kind: &str, l: f64| match kind {
         "gap" => Limit::LongestGap(vec![access()], l),
         "contact" => Limit::LeastContactPerDay(vec![access()], l),
@@ -301,17 +303,10 @@ fn constrain_refuses_lengths_it_cannot_judge() {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn least_is_none_until_a_run_ends_or_a_window_is_judged_and_where_no_margin_exists() {
-    // Amendment items 4 to 6: sample 0 folds no piece; `LongestEclipse` has a least once its first run has ended (the
-    // table's first exit; a call folds whole steps up to its point, so none before); `LeastContactPerDay` once its
-    // window is judged, at the plan's end. Outside the kernels' coverage the margin is NaN: no run, no least.
+    // Items 4 to 6: sample 0 folds nothing; the eclipse has a least once the table's first exit is folded, the contact
+    // once its window is judged at the plan's end. Outside the kernels' coverage the margin is NaN: no least.
     let (e, t0) = (ephemeris(&["DE440S", "EARTH_BPC"]), 795_700_800.0);
-    let location = Geodetic {
-        latitude: 45.0_f64.to_radians(),
-        longitude: 7.5_f64.to_radians(),
-        height: 300.0,
-    };
-    let access =
-        || Access::new(e.clone(), Station { location, mask: vec![(0.0, 0.0)], availability: None });
+    let access = || turin(&e);
     let umbra = Eclipse::new(e.clone(), 399, Shadow::Umbra).expect("radius known");
     let limits = [
         Limit::LongestGap(vec![access()], 500.0),

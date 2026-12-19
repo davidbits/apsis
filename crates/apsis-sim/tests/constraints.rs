@@ -250,9 +250,8 @@ impl EventFunction for Z {
 /// The kick of `busy`, s after the start.
 const KICK: f64 = 1800.5;
 
-/// Two spacecraft, 12 000 s. The first starts 2 % over circular speed, so its altitude leaves the 450 to 560 km band
-/// at about 600 s (hand estimate: 60 km of the 289 km half-range, E = 0.65 rad); the range to the second passes 25 000 km
-/// at about 1300 s (angle 1.22 rad at 9.3e-4 rad/s). A 100 m/s kick of the first at `KICK` is inside both violations.
+/// Two spacecraft, 12 000 s. The first, 2 % over circular speed, leaves the 450 to 560 km band at about 600 s (E = 0.65
+/// rad); the range passes 25 000 km at about 1300 s (1.22 rad at 9.3e-4 rad/s). The kick at `KICK` is inside both.
 fn busy() -> (Plan, Vec<Constraint>) {
     let kick = ImpulsiveManeuver {
         epoch: start() + Duration::from_seconds(KICK),
