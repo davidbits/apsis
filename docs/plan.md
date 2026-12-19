@@ -680,23 +680,26 @@ extended-precision reference on the pinned DE440 kernel.
   The reference tests alone still pass with the stop at 4e-3 s: the unit test pinning 21 reads holds it.
   For ADR 0054 T5: with `least` true a piece ending at a root may report a value of 0 or of rounding size and
   the other sign; never read a piece's sign from it.
-- Open: T-0302 (scenario keys `inertia_kg_m2`, `propellant_inertia_m2`, `attitude`, `axes = "body"`,
-  `scenarios/leo-tumble.toml`) and T-0303 (trajectory `VERSION` 3, flag byte at header offset 18, 120-byte
-  records, `AttitudeMismatch`), both implementer, both back from review with fixes. After both merge: add
-  the worker's sentence on version 3 to ADR 0024 (it also reaches the covariance CSV's header line), and a
-  CLI test running `leo-tumble.toml` to a trajectory with attitude columns.
+- T-0302 (merged 2026-12-19): **attitude in scenario files**. `[[spacecraft]]` keys `inertia_kg_m2`,
+  `propellant_inertia_m2` (default zero), `attitude = { quaternion, rate_deg_s }`; refusals at their keys
+  (one of the keys without inertia and attitude both, non-finite, |q| off 1 by over 1e-6 at
+  `attitude.quaternion`, `InertiaError` at `inertia_kg_m2` for either tensor, body axes without attitude, a
+  body burn with a covariance); `axes = "body"` accepted with an attitude; `scenarios/leo-tumble.toml`. Files
+  without the keys keep their digest. A tensor or quaternion of the wrong shape is a parse error, not `Invalid`.
+- T-0303 (merged 2026-12-19): **attitude in trajectory files**, `VERSION` 3 (ADR 0024 amendment): flag byte at
+  header offset 18, 120-byte records, seven CSV columns, `AttitudeMismatch`, no reader for version 2. The CLI
+  source did not change. Second review found the header read before the version check (fixed).
+- This closes ADR 0049 but for a CLI test of `leo-tumble.toml` (T-0305).
+- Open: T-0304 (architect): "Amendment: the tally" for ADR 0054, the procedure T3 to T6 need before their
+  contracts. On DONE: read its open points, decide, merge, then write T3's test contract from its task list.
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
-  1. ADR 0049 T8: `[[spacecraft]]` keys `inertia_kg_m2`, `propellant_inertia_m2`, `attitude`; `axes = "body"`
-     accepted with an attitude; trajectory columns; the CLI; `scenarios/leo-tumble.toml` (`apsis-io`, CLI).
-     Scout facts: `scenario.rs:445` `Spacecraft`, `:706` `spacecraft()`, `:611`/`:619` the body refusals;
-     `trajectory.rs` `VERSION` 2, `RECORD` 64; optional keys must not move the digest of files without them.
+  1. ADR 0054 T3 to T6 from T-0304's task list (`apsis-sim` `constraint.rs`, then `run.rs`).
   2. ADR 0050 rest of T3 (`Event::Command`, `Event::Failure`, the wire), then T4 tests and T5
      `Run::with_subsystems` (`apsis-sim`), disjoint from 1.
   3. Then one at a time on `run.rs`: ADR 0051 task 5 (launch), ADR 0053 T4 (the controller in the run; refuse
      a control without `mass_properties`).
-  4. ADR 0054 T3 on (`apsis-sim` `constraint.rs`, then `run.rs`): unblocked.
 - Tooling: the reviewer also names, for every branch, early return or `unreachable!` a diff adds, what the new
   path skips (after the T-0289 miss).
 - Tooling: the reviewer now adds one line per accept item naming the line that meets it (three approvals after

@@ -1,0 +1,24 @@
+title = "CLI test: a tumbling scenario writes its attitude"
+agent = "implementer"
+owns = ["apps/apsis-cli/tests/attitude.rs"]
+max_lines = 70
+goal = """
+Close ADR 0049 with the CLI's end-to-end test of attitude output. Scenario files give an attitude (T-0302) and
+trajectory files carry it (T-0303, ADR 0024's amendment); `apps/apsis-cli/src/lib.rs` needed no change. Read
+`scenarios/leo-tumble.toml`, `apps/apsis-cli/tests/{slice,replay,predict}.rs` (how they run the binary and
+where they write: `CARGO_TARGET_TMPDIR`, a file name of this test's own), `crates/apsis-io/src/trajectory.rs`.
+Tests in `apps/apsis-cli/tests/attitude.rs`, one behaviour each, no dataset:
+1. `run scenarios/leo-tumble.toml --out <file>.csv` exits 0 and the CSV's column line ends with the seven
+   attitude columns; every row has 15 fields;
+2. the same run to `.bin`: `read_binary` gives samples that all have an attitude, the first equal to the
+   scenario's (`scenario::load`), the last different from the first, every quaternion of norm 1 within 1e-12;
+3. the CSV and the binary of one run read back to the same samples, bit for bit;
+4. `run` of `scenarios/leo-24h.toml` to `.bin` has flag byte 0 at offset 18 and no sample has an attitude;
+5. `replay` of test 2's file (as `tests/replay.rs` does it) reports it identical.
+If any of these fails, the defect is in code you do not own: stop and report the failing output verbatim.
+Do not switch a check off to meet the limit; report if 70 lines do not suffice and why.
+"""
+accept = [
+  "the five tests exist and pass",
+  "cargo xtask verify passes on task/T-0305",
+]

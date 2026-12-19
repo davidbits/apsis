@@ -58,3 +58,12 @@ re-shadowed detector: `PlanMismatch`. Samples equal those without detectors; 0.1
 - Mass as written now: 300 kg through the burn. A mass file: a second time column. Total mass: dry is constant. A
   `Run::propellant` accessor: a sample world that is not the world at the sample. Schema 3: every file migrates for a
   key whose absence means what it did. Reading version 1 with NaN mass: cannot resume or replay.
+
+## Amendment: trajectory version 3 (ADR 0049, T-0303)
+Trajectory `VERSION` 3 adds attitude: the binary header gains a flag byte at offset 18, after the orientation (19
+bytes; 0: 64-byte records; 1: 120-byte records with `qx`, `qy`, `qz`, `qw`, `wx_rad_s`, `wy_rad_s`, `wz_rad_s` as f64
+after the propellant at byte 56; else `NotTrajectory`), and the CSV gains those seven columns after `propellant_kg`
+when the first sample has an attitude. A sample that differs from the first in having one is
+`TrajectoryError::AttitudeMismatch` from the writer. The quaternion is written and read as stored, not renormalised,
+so a round trip keeps its bits. Version 2 files are `UnsupportedVersion(2)`: no reader for old files. The covariance
+CSV's header line carries the same version.
