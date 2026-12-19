@@ -301,6 +301,11 @@ fn no_bit_changes() {
     );
 }
 
+/// The violations and least margin each call delivered.
+fn tail(c: &[Call]) -> Vec<(Vec<Violation>, Vec<Option<(f64, Epoch)>>)> {
+    c.iter().map(|c| (c.violations.clone(), c.least.clone())).collect()
+}
+
 #[test]
 fn resume_at_every_sample() {
     // From the checkpoint after call j the calls j + 1 on equal the whole run's, violations and least. A fork there,
@@ -310,8 +315,6 @@ fn resume_at_every_sample() {
     let f = forces(2, MU);
     let full = calls(begin(&p, &f, &cs, &[], None));
     assert!(violations(&full).len() >= 3);
-    let tail =
-        |c: &[Call]| c.iter().map(|c| (c.violations.clone(), c.least.clone())).collect::<Vec<_>>();
     let mut opened_before = 0;
     for (j, c) in full.iter().enumerate().take(full.len() - 1) {
         let resumed = calls(begin(&p, &f, &cs, &[], Some(c.cp.clone())));
@@ -451,5 +454,20 @@ fn constrain_refuses_what_the_amendment_lists() {
             RunCheckpoint { constraints: vec![Tally::default(); tallies], ..late.checkpoint() };
         let mut resumed = Run::resume(p.clone(), &f, &[], &[], cp).expect("valid");
         assert_eq!(resumed.constrain(&accepted).is_ok(), ok, "{tallies} tallies for 4 constraints");
+    }
+}
+
+#[test]
+fn resume_keeps_tallies_when_steps_end_on_samples() {
+    // Rk4 steps of 20 s divide the 60 s output, so every third sample is also a step end. Resumed with the checkpoint's
+    // tallies, such a call ends exactly at the last delivery: it is delivered already, and folding it again (`end >=`
+    // for `end >` in the drop) would repeat its pieces. Floor 500 km: the perigee violation ends between samples.
+    let (f, cs) = (forces(1, MOON), [band(0, Level::Altitude(R_MOON), 500e3, f64::INFINITY)]);
+    let p = lunar(Method::Rk4 { step: 20.0 }, 12_000.0);
+    let full = calls(begin(&p, &f, &cs, &[], None));
+    assert_eq!(violations(&full).len(), 1, "perigee at 8413 s");
+    for (j, c) in full.iter().enumerate().take(full.len() - 1) {
+        let resumed = calls(begin(&p, &f, &cs, &[], Some(c.cp.clone())));
+        assert_eq!(tail(&resumed), tail(&full[j + 1..]), "resumed after call {j}");
     }
 }
