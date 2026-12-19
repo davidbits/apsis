@@ -22,8 +22,9 @@ const CSV_COLUMNS: [&str; 8] =
 const ATTITUDE_COLUMNS: [&str; 7] = ["qx", "qy", "qz", "qw", "wx_rad_s", "wy_rad_s", "wz_rad_s"];
 const EVENT_COLUMNS: &str =
     "et_ns,spacecraft,other,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s";
-/// Bytes of a binary record without attitude, and the attitude's seven f64 added to it.
+/// Bytes of a binary record without attitude.
 const RECORD: usize = 64;
+/// Bytes the attitude's seven f64 add to a binary record.
 const ATTITUDE_BYTES: usize = 56;
 
 /// Why a trajectory cannot be written or read.
@@ -71,13 +72,6 @@ fn checked_et_ns(frame: FrameId, s: &CartesianState) -> Result<i64, TrajectoryEr
 }
 
 /// `a` is the quaternion `(qx, qy, qz, qw)` then the rate, as written: the quaternion is not renormalised.
-/// Peeks whether the trajectory has attitude: its first sample does.
-fn has_attitude<'a, I: Iterator<Item = &'a SpacecraftState>>(
-    samples: &mut std::iter::Peekable<I>,
-) -> bool {
-    samples.peek().is_some_and(|s| s.attitude.is_some())
-}
-
 fn sample(frame: FrameId, et_ns: i64, v: [f64; 7], a: Option<[f64; 7]>) -> SpacecraftState {
     SpacecraftState {
         orbit: CartesianState {
@@ -124,7 +118,7 @@ pub fn write_csv<'a>(
     samples: impl IntoIterator<Item = &'a SpacecraftState>,
 ) -> Result<(), TrajectoryError> {
     let mut samples = samples.into_iter().peekable();
-    let has = has_attitude(&mut samples);
+    let has = samples.peek().is_some_and(|s| s.attitude.is_some());
     writeln!(out, "{CSV_TAG} {VERSION} {} {}", frame.centre, frame.orientation)?;
     let mut csv = csv::Writer::from_writer(out);
     csv.write_record(CSV_COLUMNS.iter().chain(ATTITUDE_COLUMNS.iter().filter(|_| has)))?;
@@ -207,7 +201,7 @@ pub fn write_binary<'a>(
     samples: impl IntoIterator<Item = &'a SpacecraftState>,
 ) -> Result<(), TrajectoryError> {
     let mut samples = samples.into_iter().peekable();
-    let has = has_attitude(&mut samples);
+    let has = samples.peek().is_some_and(|s| s.attitude.is_some());
     let mut out = BufWriter::new(out);
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;

@@ -331,6 +331,22 @@ fn csv_row_with_a_non_numeric_field_is_an_error() {
 }
 
 #[test]
+fn csv_column_line_of_14_columns_is_not_a_trajectory() {
+    let text = "# apsis-trajectory 3 399 1\n1,2,3,4,5,6,7,8,9,10,11,12,13,14\n";
+    assert!(matches!(read_csv(text.as_bytes()), Err(TrajectoryError::NotTrajectory)));
+}
+
+#[test]
+fn csv_rows_of_the_other_width_than_the_column_line_are_csv_errors() {
+    let plain = "1500000000,1.0,2.0,3.0,0.5,-0.25,0.0,12.5";
+    let full = format!("{plain},0.5,0.5,0.5,0.5,0.125,-0.5,0.0");
+    for (header, row) in [(HEADER, &full), (ATTITUDE_HEADER, &plain.to_string())] {
+        let r = read_csv(format!("{header}{row}\n").as_bytes());
+        assert!(matches!(r, Err(TrajectoryError::Csv(_))), "{r:?}");
+    }
+}
+
+#[test]
 fn csv_row_with_7_fields_is_a_csv_error() {
     let text = format!("{HEADER}1500000000,1.0,2.0,3.0,0.5,-0.25,0.0\n");
     assert!(matches!(read_csv(text.as_bytes()), Err(TrajectoryError::Csv(_))));
