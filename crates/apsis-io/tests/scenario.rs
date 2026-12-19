@@ -556,7 +556,8 @@ fn leo_physics_is_the_point_mass_without_datasets_and_pins_its_text() {
             datasets: vec![],
             detectors: vec![],
             bodies: vec![],
-            process_noise: vec![0.0]
+            process_noise: vec![0.0],
+            constraints: vec![]
         }
     );
     assert_eq!(serde_json::to_string(&leo).unwrap(), LEO_PHYSICS);
@@ -582,6 +583,7 @@ fn geo_pair_physics_names_the_ephemeris_gms_and_manifest_hashes_in_both_formats(
             detectors: vec![],
             bodies: vec![],
             process_noise: vec![0.0; 2],
+            constraints: vec![],
         }
     );
     assert_eq!(json, toml);

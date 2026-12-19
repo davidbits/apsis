@@ -20,8 +20,11 @@ use apsis_core::radiation::{RadiationArea, SolarRadiation};
 use apsis_core::sight::LineOfSight;
 use apsis_core::space_weather::{SpaceWeather, SpaceWeatherError};
 use apsis_core::state::CartesianState;
+use apsis_core::subsystem::Quantity;
 use apsis_core::time::{TimeError, format_utc, parse_utc};
 use apsis_sim::campaign::{Campaign, Scale, Variation};
+use apsis_sim::constraint::{Constraint, Level, Limit};
+use apsis_sim::optimise::Element;
 use apsis_sim::run::{Detector, PairDetector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
@@ -65,6 +68,9 @@ pub struct Scenario {
     /// Process noise q of each spacecraft, m^2/s^3, in order (`process_noise[i]` is `SpacecraftId(i)`'s): the
     /// spacecraft's `process_noise_m2_s3`, 0 without the key (ADR 0045).
     pub process_noise: Vec<f64>,
+    /// The file's `constraints` for `Run::constrain`, in order: a violation's `constraint` is the place, its name
+    /// `physics.constraints[i].name` (ADR 0054).
+    pub constraints: Vec<Constraint>,
 }
 
 /// A serialisable description of everything in a scenario that changes the physics and is not in its
@@ -86,10 +92,37 @@ pub struct Physics {
     /// without the key digests as it did before the field existed (ADR 0019).
     #[serde(skip_serializing_if = "no_noise")]
     pub process_noise: Vec<f64>,
+    /// The file's `constraints`, in order; serialised only when not empty, so older digests hold (ADR 0054).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<ConstraintTerm>,
 }
 
 fn no_noise(q: &[f64]) -> bool {
     q.iter().all(|&q| q == 0.0)
+}
+
+/// One constraint of a scenario: its place in the list is its [`Violation`](apsis_sim::constraint::Violation)'s.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ConstraintTerm {
+    /// The name in the output files: unique among the constraints, `[A-Za-z0-9_-]+`.
+    pub name: String,
+    /// The spacecraft whose margin is taken.
+    pub spacecraft: SpacecraftId,
+    /// What it requires.
+    pub kind: ConstraintKind,
+}
+
+/// What a scenario's constraint requires, in SI and radians (ADR 0054).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum ConstraintKind {
+    /// A level stays in [min, max], in its unit.
+    Band(Level, f64, f64),
+    /// No stretch without access to any of the stations is longer than this, s.
+    LongestGap(Vec<Station>, f64),
+    /// No eclipse of the NAIF body's shadow is longer than this, s.
+    LongestEclipse(i32, Shadow, f64),
+    /// Each whole 86 400 s window from the plan start has at least this much access, s.
+    LeastContactPerDay(Vec<Station>, f64),
 }
 
 /// One detector of a scenario: its place in the list is its id, its name labels its events.
@@ -285,6 +318,97 @@ struct File {
     profiles: Vec<ProfileSpec>,
     spacecraft: Vec<Spacecraft>,
     monte_carlo: Option<MonteCarlo>,
+    #[serde(default)]
+    constraints: Vec<ConstraintSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ConstraintSpec {
+    Altitude(AltitudeSpec),
+    Element(ElementSpec),
+    Range(RangeSpec),
+    Energy(EnergySpec),
+    Data(DataSpec),
+    Temperature(TemperatureSpec),
+    Gap(GapSpec),
+    Eclipse(EclipseLimitSpec),
+    Contact(ContactSpec),
+}
+
+/// A band's spec: the two bound keys differ by unit, so each kind has its own struct.
+macro_rules! bands {
+    ($($spec:ident($lo:literal, $hi:literal) { $($extra:ident: $t:ty),* })*) => {$(
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $spec {
+            name: String,
+            spacecraft: String,
+            $($extra: $t,)*
+            #[serde(rename = $lo)]
+            least: Option<f64>,
+            #[serde(rename = $hi)]
+            most: Option<f64>,
+        }
+        impl $spec {
+            const LEAST: &'static str = $lo;
+        }
+    )*};
+}
+
+bands! {
+    AltitudeSpec("at_least_m", "at_most_m") {}
+    ElementSpec("at_least", "at_most") { quantity: String }
+    RangeSpec("at_least_m", "at_most_m") { to: String }
+    EnergySpec("at_least_wh", "at_most_wh") {}
+    DataSpec("at_least_bit", "at_most_bit") {}
+    TemperatureSpec("at_least_k", "at_most_k") {}
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GapSpec {
+    name: String,
+    spacecraft: String,
+    stations: Vec<String>,
+    at_most_s: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EclipseLimitSpec {
+    name: String,
+    spacecraft: String,
+    body: i32,
+    #[serde(with = "ShadowDef")]
+    shadow: Shadow,
+    at_most_s: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContactSpec {
+    name: String,
+    spacecraft: String,
+    stations: Vec<String>,
+    at_least_s: f64,
+}
+
+impl ConstraintSpec {
+    /// The kind's key word, the constraint's name and its spacecraft's.
+    fn head(&self) -> (&'static str, &str, &str) {
+        match self {
+            Self::Altitude(s) => ("altitude", &s.name, &s.spacecraft),
+            Self::Element(s) => ("element", &s.name, &s.spacecraft),
+            Self::Range(s) => ("range", &s.name, &s.spacecraft),
+            Self::Energy(s) => ("energy", &s.name, &s.spacecraft),
+            Self::Data(s) => ("data", &s.name, &s.spacecraft),
+            Self::Temperature(s) => ("temperature", &s.name, &s.spacecraft),
+            Self::Gap(s) => ("gap", &s.name, &s.spacecraft),
+            Self::Eclipse(s) => ("eclipse", &s.name, &s.spacecraft),
+            Self::Contact(s) => ("contact", &s.name, &s.spacecraft),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1086,6 +1210,140 @@ fn build(
     Ok((forces, terms))
 }
 
+/// A band over `level` from the file's optional bounds, `scale`d into SI; one bound at least.
+fn band(
+    level: Level,
+    [lo, hi]: [Option<f64>; 2],
+    scale: fn(f64) -> f64,
+    key: String,
+) -> Res<ConstraintKind> {
+    check(lo.or(hi).is_some(), key, "needs at_least or at_most")?;
+    let bound = |x: Option<f64>, open| x.map_or(open, scale);
+    Ok(ConstraintKind::Band(level, bound(lo, f64::NEG_INFINITY), bound(hi, f64::INFINITY)))
+}
+
+/// What the run evaluates for `kind`: a station or eclipse constraint needs the ephemeris to cover the run, as
+/// the detectors of the same kinds do.
+fn limit(
+    kind: &ConstraintKind,
+    ephemeris: Option<&Arc<Ephemeris>>,
+    frame: FrameId,
+    (start, end): (Epoch, Epoch),
+    key: &dyn Fn(&str) -> String,
+) -> Res<Limit> {
+    let need = || ephemeris.ok_or_else(|| invalid(key("ephemeris"), "needs an ephemeris"));
+    let access = |s: &[Station]| {
+        let e = need()?;
+        let covered = |at| e.rotation(3000, at).is_ok() && e.state(399, frame, at).is_ok();
+        let why = "must cover the Earth's orientation and position";
+        check(covered(start) && covered(end), key("ephemeris"), why)?;
+        Ok::<_, ScenarioError>(s.iter().map(|s| Access::new(Arc::clone(e), s.clone())).collect())
+    };
+    Ok(match kind {
+        ConstraintKind::Band(level, lo, hi) => Limit::Band(*level, *lo, *hi),
+        ConstraintKind::LongestGap(s, l) => Limit::LongestGap(access(s)?, *l),
+        ConstraintKind::LeastContactPerDay(s, l) => Limit::LeastContactPerDay(access(s)?, *l),
+        ConstraintKind::LongestEclipse(body, shadow, l) => {
+            let e = need()?;
+            let covered = e.covers(*body, start, end) && e.covers(10, start, end);
+            let usable = *body != 10 && Eclipse::new(Arc::clone(e), *body, *shadow).is_ok();
+            let why = "must have radii, not be the Sun, and be covered by the ephemeris";
+            check(usable && covered, key("body"), why)?;
+            Limit::LongestEclipse(Eclipse::new(Arc::clone(e), *body, *shadow)?, *l)
+        }
+    })
+}
+
+/// The kind of the file's constraint `c`, refused at `constraints[i].<kind>.<key>`.
+fn kind(
+    c: &ConstraintSpec,
+    key: &dyn Fn(&str) -> String,
+    f: &File,
+    (ephemeris, mu, frame): (Option<&Arc<Ephemeris>>, Option<f64>, FrameId),
+) -> Res<ConstraintKind> {
+    let known = stations(f)?;
+    let stations = |names: &[String]| {
+        let distinct = names.iter().enumerate().all(|(j, n)| !names[..j].contains(n));
+        check(
+            !names.is_empty() && distinct,
+            key("stations"),
+            "must be non-empty, without repeats",
+        )?;
+        let find = |n| known.iter().find(|k| k.0 == n).map(|k| k.1.clone());
+        let found = names.iter().map(find).collect::<Option<_>>();
+        found.ok_or_else(|| invalid(key("stations"), "names no station"))
+    };
+    let same = |x| x;
+    Ok(match c {
+        ConstraintSpec::Altitude(s) => {
+            let radius = ephemeris.and_then(|e| e.radius(frame.centre).ok());
+            let radius =
+                radius.ok_or_else(|| invalid(key("spacecraft"), "needs ephemeris and pck"))?;
+            band(Level::Altitude(radius), [s.least, s.most], same, key(AltitudeSpec::LEAST))?
+        }
+        ConstraintSpec::Element(s) => {
+            let (element, scale): (_, fn(f64) -> f64) = match s.quantity.as_str() {
+                "semi_major_axis_m" => (Element::SemiMajorAxis, same),
+                "eccentricity" => (Element::Eccentricity, same),
+                "inclination_deg" => (Element::Inclination, f64::to_radians),
+                _ => return Err(invalid(key("quantity"), "is unknown")),
+            };
+            let mu = mu.ok_or_else(|| invalid(key("quantity"), "needs a GM"))?;
+            band(Level::Element(element, mu), [s.least, s.most], scale, key(ElementSpec::LEAST))?
+        }
+        ConstraintSpec::Range(s) => {
+            let other =
+                spacecraft_id(f, &s.to).ok_or_else(|| invalid(key("to"), "names no spacecraft"))?;
+            band(Level::Range(other), [s.least, s.most], same, key(RangeSpec::LEAST))?
+        }
+        ConstraintSpec::Energy(s) => {
+            let level = Level::Subsystem(Quantity::Energy);
+            band(level, [s.least, s.most], |wh| wh * 3600.0, key(EnergySpec::LEAST))?
+        }
+        ConstraintSpec::Data(s) => {
+            let level = Level::Subsystem(Quantity::Data);
+            band(level, [s.least, s.most], same, key(DataSpec::LEAST))?
+        }
+        ConstraintSpec::Temperature(s) => {
+            let level = Level::Subsystem(Quantity::Temperature);
+            band(level, [s.least, s.most], same, key(TemperatureSpec::LEAST))?
+        }
+        ConstraintSpec::Gap(s) => ConstraintKind::LongestGap(stations(&s.stations)?, s.at_most_s),
+        ConstraintSpec::Eclipse(s) => ConstraintKind::LongestEclipse(s.body, s.shadow, s.at_most_s),
+        ConstraintSpec::Contact(s) => {
+            ConstraintKind::LeastContactPerDay(stations(&s.stations)?, s.at_least_s)
+        }
+    })
+}
+
+fn spacecraft_id(f: &File, name: &str) -> Option<SpacecraftId> {
+    f.spacecraft.iter().zip(0..).find_map(|(s, i)| (s.name == name).then_some(SpacecraftId(i)))
+}
+
+/// The file's constraints as terms and as the run's, in order; the run's own refusals come after `Run::new`.
+fn constraints(
+    f: &File,
+    ephemeris: Option<&Arc<Ephemeris>>,
+    mu: Option<f64>,
+    frame: FrameId,
+    span: (Epoch, Epoch),
+) -> Res<(Vec<ConstraintTerm>, Vec<Constraint>)> {
+    let (mut terms, mut limits): (Vec<ConstraintTerm>, Vec<Constraint>) = (vec![], vec![]);
+    for (i, c) in f.constraints.iter().enumerate() {
+        let (what, name, own) = c.head();
+        let key = |k: &str| format!("constraints[{i}].{what}.{k}");
+        let unique = terms.iter().all(|t| t.name != name);
+        check(unique && valid_name(name), key("name"), "must be unique, of [A-Za-z0-9_-]")?;
+        let spacecraft = spacecraft_id(f, own)
+            .ok_or_else(|| invalid(key("spacecraft"), "names no spacecraft"))?;
+        let kind = kind(c, &key, f, (ephemeris, mu, frame))?;
+        let limit = limit(&kind, ephemeris, frame, span, &key)?;
+        limits.push(Constraint { spacecraft, limit });
+        terms.push(ConstraintTerm { name: name.to_owned(), spacecraft, kind });
+    }
+    Ok((terms, limits))
+}
+
 type Detectors = (Vec<Vec<Detector>>, Vec<PairDetector>, Vec<DetectorTerm>);
 
 /// The file's detectors for every spacecraft, and each one's description from the same values.
@@ -1486,6 +1744,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let datasets = datasets(&f, kernels, (&profiles, &of, &terms));
     let integrators: Vec<_> = profiles.iter().map(|p| p.integrator.parts()).collect();
     let process_noise = process_noise(&f.spacecraft)?;
+    let (constraint_terms, constraints) = constraints(&f, ephemeris.as_ref(), mu, frame, span)?;
     let at = (mu, frame, span);
     let (config, states, schedule) = all(f.spacecraft, &area, (&integrators, &of), at)?;
     for (p, (integrator, bad)) in profiles.iter().zip(&integrators) {
@@ -1503,13 +1762,16 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
         output: Duration::from_seconds(f.output_step_s),
         schedule: Schedule::new(schedule),
     };
-    Run::new(plan.clone(), &forces, &detectors, &pairs)?;
+    let mut run = Run::new(plan.clone(), &forces, &detectors, &pairs)?;
+    run.constrain(&constraints).map_err(|_| invalid("constraints", "refused by the run"))?;
+    drop(run);
     let physics = Physics {
         forces: of.iter().map(|&k| terms[k].clone()).collect(),
         datasets,
         detectors: watched,
         bodies,
         process_noise,
+        constraints: constraint_terms,
     };
     Ok(Scenario {
         plan,
@@ -1520,6 +1782,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
         detectors,
         pairs,
         campaign,
+        constraints,
     })
 }
 
