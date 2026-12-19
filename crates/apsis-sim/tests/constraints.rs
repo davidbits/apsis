@@ -80,12 +80,15 @@ fn band(spacecraft: u32, level: Level, min: f64, max: f64) -> Constraint {
     Constraint { spacecraft: SpacecraftId(spacecraft), limit: Limit::Band(level, min, max) }
 }
 
+/// Each constraint's least margin and its epoch.
+type Least = Vec<Option<(f64, Epoch)>>;
+
 #[derive(Debug, PartialEq)]
 struct Call {
     sample: Option<WorldState>,
     events: Vec<StateEvent>,
     violations: Vec<Violation>,
-    least: Vec<Option<(f64, Epoch)>>,
+    least: Least,
     cp: RunCheckpoint,
 }
 
@@ -302,7 +305,7 @@ fn no_bit_changes() {
 }
 
 /// The violations and least margin each call delivered.
-fn tail(c: &[Call]) -> Vec<(Vec<Violation>, Vec<Option<(f64, Epoch)>>)> {
+fn tail(c: &[Call]) -> Vec<(Vec<Violation>, Least)> {
     c.iter().map(|c| (c.violations.clone(), c.least.clone())).collect()
 }
 
