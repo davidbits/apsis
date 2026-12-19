@@ -247,15 +247,23 @@ impl EventFunction for Z {
     }
 }
 
-/// Two spacecraft, 12 000 s: a 100 m/s kick of the first at 1000.5 s, inside its altitude violation and the range one.
+/// The kick of `busy`, s after the start.
+const KICK: f64 = 1800.5;
+
+/// Two spacecraft, 12 000 s. The first starts 2 % over circular speed, so its altitude leaves the 450 to 560 km band
+/// at about 600 s (hand estimate: 60 km of the 289 km half-range, E = 0.65 rad); the range to the second passes 25 000 km
+/// at about 1300 s (angle 1.22 rad at 9.3e-4 rad/s). A 100 m/s kick of the first at `KICK` is inside both violations.
 fn busy() -> (Plan, Vec<Constraint>) {
     let kick = ImpulsiveManeuver {
-        epoch: start() + Duration::from_seconds(1000.5),
+        epoch: start() + Duration::from_seconds(KICK),
         delta_v: [0.0, 100.0, 0.0].into(),
         axes: Axes::Rtn,
     };
-    let orbits =
-        [circ(6.878e6, 0.0, 51.6_f64.to_radians()), circ(26.56e6, 0.0, 55.0_f64.to_radians())];
+    let fast = circ(6.878e6, 0.0, 51.6_f64.to_radians());
+    let orbits = [
+        State { velocity: fast.velocity * 1.02, ..fast },
+        circ(26.56e6, 0.0, 55.0_f64.to_radians()),
+    ];
     let p = plan(&orbits, 12_000.0, DOP, vec![Event::Maneuver(SpacecraftId(0), kick)]);
     (
         p,
@@ -274,6 +282,11 @@ fn no_bit_changes() {
         (calls(begin(&p, &f, &cs, &dets, None)), calls(begin(&p, &f, &[], &dets, None)));
     assert!(violations(&with).len() >= 2 && with.iter().any(|c| !c.events.is_empty()));
     assert_eq!(with.last().expect("calls").cp.constraints.len(), 2);
+    let kick = start() + Duration::from_seconds(KICK);
+    let across =
+        |v: &&Violation| v.start.is_some_and(|s| s < kick) && v.end.is_none_or(|e| e > kick);
+    let crossing: Vec<_> = violations(&with).iter().filter(across).map(|v| v.constraint).collect();
+    assert_eq!(crossing, [0, 1], "a violation of each constraint open across the kick");
     let bare = |c: &Call| {
         (c.sample.clone(), c.events.clone(), RunCheckpoint { constraints: vec![], ..c.cp.clone() })
     };
@@ -304,20 +317,28 @@ fn resume_at_every_sample() {
         let (forked, whole) =
             (violations(&calls(branch.start().expect("starts"))), violations(&full[j + 1..]));
         assert_eq!(forked.len(), whole.len(), "fork after call {j}");
-        // Steps are at most 1363 s (apsis-core's eclipse test, a 42 000 km orbit): older starts are before the step.
-        let fork = c.sample.as_ref().expect("sample").spacecraft[0].orbit.epoch
-            - Duration::from_seconds(2000.0);
+        // First call of the retaken step, per spacecraft: constraint 0 (one track) starts there exactly. The range's first
+        // call starts somewhere in the overlap of the two retaken steps, not known from the API: a start older than
+        // 2000 s (steps are at most 1363 s, apsis-core's eclipse test, 42 000 km) must be `None`, one after both steps'
+        // starts must be kept, and in between either is allowed.
+        let steps: Vec<_> =
+            c.cp.spacecraft
+                .iter()
+                .map(|t| t.segment.epoch + Duration::from_seconds(t.step_start.t))
+                .collect();
+        let (ns, old) = (Duration::from_nanoseconds(1.0), Duration::from_seconds(2000.0));
+        let point = c.sample.as_ref().expect("sample").spacecraft[0].orbit.epoch;
         for (g, w) in forked.iter().zip(&whole) {
             assert_eq!((g.constraint, g.end), (w.constraint, w.end), "fork after call {j}");
-            if w.start.is_some_and(|s| s < fork) {
-                assert_eq!(g.start, None, "fork after call {j} inside {w:?}");
-                opened_before += 1;
-            }
-            if g.start.is_none() {
-                assert!(g.worst >= w.worst, "fork after call {j}: {g:?} against {w:?}");
-            } else {
-                assert_eq!(g, w, "fork after call {j}");
-            }
+            let (none, some) = match (w.constraint, w.start) {
+                (_, None) => (true, false),
+                (0, Some(s)) => (s < steps[0] - ns, s > steps[0] + ns),
+                (_, Some(s)) => (s < point - old, s > steps[0].max(steps[1]) + ns),
+            };
+            assert!(!none || g.start.is_none(), "fork after call {j} inside {w:?}: {g:?}");
+            assert!(!some || g == w, "fork after call {j}: {g:?} against {w:?}");
+            opened_before += usize::from(none && w.start.is_some());
+            assert!(g.start.is_some() || g.worst >= w.worst, "fork after call {j}: {g:?}, {w:?}");
         }
     }
     assert!(opened_before > 0, "some fork must be inside a violation");
