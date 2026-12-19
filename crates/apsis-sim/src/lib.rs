@@ -6,6 +6,7 @@
 pub mod branch;
 pub mod campaign;
 pub mod clock;
+pub mod constraint;
 pub mod optimise;
 pub mod random;
 pub mod run;

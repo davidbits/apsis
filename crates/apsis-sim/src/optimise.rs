@@ -42,7 +42,7 @@ pub struct Variable {
 }
 
 /// A Keplerian element, m or rad.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Element {
     /// Semi-major axis, m.
     SemiMajorAxis,
