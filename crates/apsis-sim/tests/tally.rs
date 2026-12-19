@@ -11,6 +11,7 @@ const NEG: P = (5.0, 10.0, 7.0, -2.0); // negative, E(5) to E(10), least -2 at E
 const MET2: P = (10.0, 20.0, 10.0, 3.0);
 const LEVEL: Fold = Fold::Level;
 const LONG: Fold = Fold::Longest(10.0);
+const LONGRUN: [P; 3] = [MET, (5.0, 30.0, 20.0, -4.0), (30.0, 40.0, 30.0, 1.0)]; // 25 s run
 
 fn day(l: f64) -> Fold {
     Fold::Daily(l, e(0.0))
@@ -55,7 +56,7 @@ fn level_run_starts_and_ends_at_piece_edges_within_a_call_and_across_two() {
 
 #[test]
 fn level_sign_comes_from_negative_never_from_value() {
-    // A met piece of -1e-12 opens nothing. A negative piece of +1e-12 or 0 at E(2) is in its run to E(10), worst -3 at E(8); alone it is not emitted.
+    // A met piece of -1e-12 opens nothing. A negative piece of +1e-12 or 0 at E(2) is in its run to E(10), worst -3 at E(8).
     assert_eq!(run1(LEVEL, false, &[(0.0, 5.0, 0.0, -1e-12)]), []);
     for value in [1e-12, 0.0] {
         let calls: [Call; 2] = [
@@ -63,15 +64,23 @@ fn level_sign_comes_from_negative_never_from_value() {
             (0.0, true, &[(5.0, 10.0, 8.0, -3.0), MET2]),
         ];
         assert_eq!(play(LEVEL, 0, &calls).1, [v(Some(2.0), Some(10.0), -3.0, 8.0)]);
+    }
+}
+
+#[test]
+fn level_run_whose_worst_is_not_below_zero_is_not_emitted() {
+    // The only negative piece reads +1e-12 or 0: worst is not below 0.
+    for value in [1e-12, 0.0] {
         assert_eq!(run1(LEVEL, false, &[MET, (5.0, 10.0, 5.0, value), MET2]), []);
     }
 }
 
 #[test]
 fn level_piece_with_equal_ends_is_skipped_and_does_not_flip_the_sign() {
-    // The empty piece (value -9) is ignored: met, skipped, negative, met is E(5) to E(10), worst -2 at E(7).
+    // The empty piece (value -9) is ignored: met, skipped, negative, met is E(5) to E(10), worst -2 at E(7); its -9 never enters `least`, -2 at E(7).
     let ps = [MET, (5.0, 5.0, 5.0, -9.0), NEG, MET2];
     assert_eq!(run1(LEVEL, false, &ps), [v(Some(5.0), Some(10.0), -2.0, 7.0)]);
+    assert_eq!(least(LEVEL, &[(0.0, false, &ps)]), Some((-2.0, e(7.0))));
 }
 
 #[test]
@@ -94,11 +103,15 @@ fn level_ties_keep_the_first_in_worst_and_least() {
 }
 
 #[test]
-fn level_least_is_over_all_pieces_met_ones_included_and_none_without_a_number() {
-    // Met values 1 at E(0) then 0.5 at E(7): least 0.5 at E(7). None before a piece and when every value is NaN.
-    assert_eq!(Tally::default().least(), None);
+fn level_least_is_over_all_pieces_met_ones_included() {
+    // Met values 1 at E(0) then 0.5 at E(7): least 0.5 at E(7).
     let calls: [Call; 2] = [(0.0, false, &[MET]), (0.0, false, &[(5.0, 10.0, 7.0, 0.5)])];
     assert_eq!(least(LEVEL, &calls), Some((0.5, e(7.0))));
+}
+
+#[test]
+fn level_least_is_none_before_a_piece_and_when_every_value_is_nan() {
+    assert_eq!(Tally::default().least(), None);
     assert_eq!(least(LEVEL, &[(0.0, false, &[(0.0, 5.0, 1.0, f64::NAN)])]), None);
 }
 
@@ -110,10 +123,18 @@ fn level_epochs_are_floored_to_the_nanosecond() {
 }
 
 #[test]
+fn close_gives_none_when_the_run_closed_earlier() {
+    for (f, ps) in [(LEVEL, [MET, NEG, MET2]), (LONG, LONGRUN)] {
+        let (mut t, folds) = play(f, 0, &[(0.0, false, &ps)]);
+        assert_eq!(folds.len(), 1);
+        assert_eq!(t.close(f, 0, e(50.0)), None);
+    }
+}
+
+#[test]
 fn longest_run_over_the_limit_violates_from_start_plus_limit_exact_or_shorter_does_not() {
     // Run E(5) to E(30) is 25 s > 10: from E(15) to E(30), worst 10 - 25 = -15 at E(30). Of 10 s or 3 s: none.
-    let ps = [MET, (5.0, 30.0, 20.0, -4.0), (30.0, 40.0, 30.0, 1.0)];
-    assert_eq!(run1(LONG, false, &ps), [v(Some(15.0), Some(30.0), -15.0, 30.0)]);
+    assert_eq!(run1(LONG, false, &LONGRUN), [v(Some(15.0), Some(30.0), -15.0, 30.0)]);
     for to in [15.0, 8.0] {
         assert_eq!(run1(LONG, false, &[MET, (5.0, to, 6.0, -4.0), (to, 40.0, to, 1.0)]), []);
     }
@@ -133,7 +154,12 @@ fn longest_run_open_at_the_first_epoch_counts_from_there_and_one_open_at_close_e
 #[test]
 fn longest_least_is_the_least_limit_minus_length_over_ended_runs() {
     // Runs of 25 s (-15, ended E(30)) and 4 s (+6, ended E(39)): -15 at E(30). The open run is not counted before `close`.
-    let ps = [(5.0, 30.0, 20.0, -4.0), (30.0, 35.0, 30.0, 1.0), (35.0, 39.0, 36.0, -1.0), MET2];
+    let ps = [
+        (5.0, 30.0, 20.0, -4.0),
+        (30.0, 35.0, 30.0, 1.0),
+        (35.0, 39.0, 36.0, -1.0),
+        (39.0, 49.0, 40.0, 1.0),
+    ];
     assert_eq!(least(LONG, &[(0.0, true, &ps)]), Some((-15.0, e(30.0))));
     assert_eq!(least(LONG, &[(0.0, false, &[MET, (5.0, 12.0, 8.0, -4.0)])]), None);
 }
@@ -180,21 +206,30 @@ fn violations_carry_the_constraint_place_from_fold_and_from_close() {
     for f in [LEVEL, LONG, day(86400.0)] {
         assert_eq!(play(f, 7, &CALLS).1.iter().map(|x| x.constraint).collect::<Vec<_>>(), [7]);
     }
-    let closed = play(LEVEL, 7, &CALLS[..1]).0.close(LEVEL, 7, e(30.0));
-    assert_eq!(closed.map(|x| x.constraint), Some(7));
+    for f in [LEVEL, LONG] {
+        let closed = play(f, 7, &CALLS[..1]).0.close(f, 7, e(30.0));
+        assert_eq!(closed.map(|x| x.constraint), Some(7));
+    }
+}
+
+fn rest(f: Fold, t: &mut Tally) -> (Vec<Violation>, Option<Violation>, Tally) {
+    (t.fold(f, 0, e(0.0), true, &pieces(CALLS[1].2)), t.close(f, 0, e(1e5)), *t)
 }
 
 #[test]
-fn a_tally_copied_or_decoded_mid_run_and_fed_the_same_rest_agrees() -> Result<(), postcard::Error> {
+fn a_tally_copied_between_two_calls_and_fed_the_same_rest_agrees() {
     for f in [LEVEL, LONG, day(86400.0)] {
         let mut a = play(f, 0, &CALLS[..1]).0;
-        let mut b = postcard::from_bytes::<Tally>(&postcard::to_stdvec(&a)?)?;
-        assert_eq!(b, a);
-        let ps = pieces(CALLS[1].2);
-        let rest = |t: &mut Tally| (t.fold(f, 0, e(0.0), true, &ps), t.close(f, 0, e(1e5)), *t);
-        let (mut c, want) = (a, rest(&mut a));
-        assert_eq!(rest(&mut b), want);
-        assert_eq!(rest(&mut c), want);
+        let mut b = a;
+        assert_eq!(rest(f, &mut a), rest(f, &mut b));
+    }
+}
+
+#[test]
+fn a_tally_equals_itself_after_a_postcard_round_trip_mid_run() -> Result<(), postcard::Error> {
+    for f in [LEVEL, LONG, day(86400.0)] {
+        let a = play(f, 0, &CALLS[..1]).0;
+        assert_eq!(postcard::from_bytes::<Tally>(&postcard::to_stdvec(&a)?)?, a);
     }
     Ok(())
 }
