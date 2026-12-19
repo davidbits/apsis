@@ -71,11 +71,11 @@ impl Constraint {
                 b != own && frame(b) == frame(own) && band(lo, hi)
             }
             Limit::Band(Level::Subsystem(_), ..) => false,
-            Limit::LongestEclipse(_, l) => positive(l),
-            Limit::LongestGap(ref a, l) => !a.is_empty() && positive(l),
-            Limit::LeastContactPerDay(ref a, l) => {
-                !a.is_empty() && positive(l) && l <= DAY.to_seconds() && span >= DAY
+            Limit::LongestGap(ref a, _) | Limit::LeastContactPerDay(ref a, _) if a.is_empty() => {
+                false
             }
+            Limit::LongestGap(_, l) | Limit::LongestEclipse(_, l) => positive(l),
+            Limit::LeastContactPerDay(_, l) => positive(l) && l <= DAY.to_seconds() && span >= DAY,
         };
         ok && frame(own).is_some()
     }
