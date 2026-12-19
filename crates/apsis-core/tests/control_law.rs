@@ -279,11 +279,22 @@ fn last_refusal_rows() -> Vec<Row> {
     let sensors = Sensors { attitude: f64::INFINITY, ..base().sensors };
     let bad_dump = Some(Dump { above: 0.8, below: f64::NAN, gain: 1.0 });
     let law = Law::Regulator { bandwidth: 0.6, damping: 0.5 };
+    let slow = Law::Regulator { bandwidth: 0.3, damping: 0.5 };
+    let negative = Law::Regulator { bandwidth: 0.1, damping: -0.5 };
+    let parallel = Target::Mode(x, axis(x, Frame(z)));
+    let off_unit = vec![wheel(x * 1.000000002), wheel(y), wheel(z)];
     let rate = Sensors { rate: -1e-3, ..base().sensors };
     let nan = Vector3::new(f64::NAN, 0.0, 0.0);
     let at_nan = Couple { position: nan, ..pairs()[0] };
     let pushed_nan = Couple { force: nan, ..pairs()[0] };
     vec![
+        (
+            "T 2 s, wn 0.3",
+            Control { period: Duration::from_seconds(2.0), law: slow, ..base() },
+            g(),
+        ),
+        ("Mode axes parallel", Control { target: parallel, ..base() }, a()),
+        ("Value and Axis", Control { wheels: off_unit, law: negative, ..base() }, v()),
         ("u_max inf", Control { wheels: inf, ..base() }, v()),
         ("sigma_a inf", Control { sensors, ..base() }, v()),
         ("sigma_w -1e-3", Control { sensors: rate, ..base() }, v()),
