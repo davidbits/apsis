@@ -107,7 +107,7 @@ fn sun(e: &Ephemeris, epoch: Epoch) -> Vector3<f64> {
 #[test]
 #[ignore = "dataset: de440s"]
 fn longest_eclipse_at_zero_beta() {
-    // A circular 6878 km orbit through the Sun's direction at the start, perpendicular to the ecliptic's z: beta is 0
+    // A circular 6878 km orbit through the Sun's direction at the start, with the velocity along the J2000 pole crossed with it, so the plane contains the Sun's direction and beta is 0
     // (to 0.04 deg in the 5677 s). ADR 0018's umbra edge is c = b - a (`Discs::umbra` = 0); its roots by bisection on
     // the Kepler orbit and the apparent Sun give ingress and egress. Violation: start ingress + L, end egress,
     // worst L - length, at egress; 1e-3 s (ADR 0054).
@@ -202,6 +202,7 @@ fn eclipse_matches_gfoclt() {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn gap_and_contact_match_gfposc() {
+    // A pass split by an interior window edge is not run here (the table is 24 h); the tally's tests cover the split.
     // Turin's mask-0 passes over the table's 24 h. Gaps run between them from the start to the end: those over L = 500 s
     // violate, from their start + L (`None` for the first, open at the first epoch) to the next pass, worst L - length at
     // its start. The one window is the whole run, so its edge is the plan's end: contact is the passes' total, under
@@ -295,4 +296,50 @@ fn constrain_refuses_lengths_it_cannot_judge() {
         let want = if ok { Ok(()) } else { Err(RunError::InvalidPlan) };
         assert_eq!(run.constrain(&cs), want, "{kind} with L {l} over {end} s");
     }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn least_is_none_until_a_run_ends_or_a_window_is_judged_and_where_no_margin_exists() {
+    // Amendment items 4 to 6: sample 0 folds no piece; `LongestEclipse` has a least once its first run has ended (the
+    // table's first exit; a call folds whole steps up to its point, so none before); `LeastContactPerDay` once its
+    // window is judged, at the plan's end. Outside the kernels' coverage the margin is NaN: no run, no least.
+    let (e, t0) = (ephemeris(&["DE440S", "EARTH_BPC"]), 795_700_800.0);
+    let location = Geodetic {
+        latitude: 45.0_f64.to_radians(),
+        longitude: 7.5_f64.to_radians(),
+        height: 300.0,
+    };
+    let access =
+        || Access::new(e.clone(), Station { location, mask: vec![(0.0, 0.0)], availability: None });
+    let umbra = Eclipse::new(e.clone(), 399, Shadow::Umbra).expect("radius known");
+    let limits = [
+        Limit::LongestGap(vec![access()], 500.0),
+        Limit::LongestEclipse(umbra, 1000.0),
+        Limit::LeastContactPerDay(vec![access()], 6000.0),
+    ];
+    let cs = limits.map(|limit| Constraint { spacecraft: SpacecraftId(0), limit });
+    let exit = et(t0 + table(EVENTS, "leo,apparent,umbra,")[1].1);
+    let f: Vec<Vec<Box<dyn ForceModel>>> =
+        vec![vec![Box::new(PointMass { mu: e.gm(399).expect("GM") })]];
+    let mut run = Run::new(plan(state(t0, LEO), DAY), &f, &[], &[]).expect("valid plan");
+    run.constrain(&cs).expect("valid constraints");
+    assert_eq!(run.least(), [None, None, None], "before any call");
+    let mut rows = vec![];
+    loop {
+        let point = run.next_sample().expect("propagates").map(|w| w.spacecraft[0].orbit.epoch);
+        rows.push((point, run.least()));
+        if point.is_none() {
+            break;
+        }
+    }
+    assert_eq!(rows[0].1, [None, None, None], "after sample 0");
+    for (point, least) in &rows[..rows.len() - 1] {
+        let point = point.expect("samples");
+        assert!(point >= exit || least[1].is_none(), "eclipse least at {point}");
+        assert!(point >= et(t0 + DAY) || least[2].is_none(), "contact least at {point}");
+    }
+    assert!(rows.last().expect("calls").1[1..].iter().all(Option::is_some));
+    let (got, least) = go(&e, plan(state(1e10, LEO), 3600.0), &cs[1..2]);
+    assert!(got.is_empty() && least == [None], "{got:?} {least:?}");
 }
