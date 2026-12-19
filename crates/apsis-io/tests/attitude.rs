@@ -42,6 +42,14 @@ fn the_keys_load_to_the_mass_properties_and_attitude_given() {
 }
 
 #[test]
+fn a_quaternion_off_unit_within_tolerance_is_normalised() {
+    let s = load_text(&edited("0.0, 0.0, 0.0, 1.0", "0.0, 0.0, 0.0, 1.0000005"));
+    let loaded = s.plan.world.state().spacecraft[0].attitude.unwrap().orientation;
+    assert_eq!(loaded, UnitQuaternion::new_normalize(Quaternion::new(1.0000005, 0.0, 0.0, 0.0)));
+    assert!((loaded.norm() - 1.0).abs() < 1e-15);
+}
+
+#[test]
 fn propellant_inertia_defaults_to_zero() {
     let s = load_text(&edited(PER_KG, ""));
     let mass = MassProperties::new(diag(100.0, 150.0, 200.0), Matrix3::zeros()).unwrap();

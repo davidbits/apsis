@@ -20,6 +20,7 @@ inertia_kg_m2 = [[100.0, 0.0, 0.0], [0.0, 150.0, 0.0], [0.0, 0.0, 200.0]]
 propellant_inertia_m2 = [[0.01, 0.0, 0.0], [0.0, 0.01, 0.0], [0.0, 0.0, 0.01]]
 # Body to frame at the epoch (unit quaternion, x y z w), and the body's rate in body axes: about 1 deg/s, off every principal axis.
 attitude = { quaternion = [0.0, 0.0, 0.0, 1.0], rate_deg_s = [0.5, 0.6, 0.62] }
-# Body axes turn with the attitude: the maneuver at the epoch's attitude, the burn along the tumbling body z.
+# Body axes follow the tumble: the maneuver is turned by the attitude the body has at its own epoch, and the burn
+# thrust follows the body through its duration.
 maneuvers = [{ epoch_utc = "2025-06-01T14:00:00Z", axes = "body", delta_v_m_s = [0.0, 0.0, 1.0] }]
 burns = [{ start_utc = "2025-06-01T16:00:00Z", duration_s = 300.0, axes = "body", thrust_n = [0.0, 0.0, 20.0], isp_s = 300.0 }]
