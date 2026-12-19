@@ -1,19 +1,21 @@
-//! Trajectory export against the byte layout of ADR 0010 and 0024 (version 2): hand-built CSV and binary,
+//! Trajectory export against the byte layout of ADR 0010 and 0024 (version 3): hand-built CSV and binary,
 //! bit-exact round trips, errors.
 
-use apsis_core::{estimate::Covariance, frame::FrameId, state::CartesianState};
+use apsis_core::{attitude::Attitude, estimate::Covariance, frame::FrameId, state::CartesianState};
 use apsis_io::trajectory::{
     TrajectoryError, read_binary, read_csv, write_binary, write_covariance_csv, write_csv,
 };
 use apsis_sim::world::SpacecraftState;
 use hifitime::{Duration, Epoch};
-use nalgebra::Vector3;
+use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use proptest::prelude::*;
 use std::io::ErrorKind;
 
 const FRAME: FrameId = FrameId::EARTH_J2000;
 const HEADER: &str =
-    "# apsis-trajectory 2 399 1\net_ns,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s,propellant_kg\n";
+    "# apsis-trajectory 3 399 1\net_ns,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s,propellant_kg\n";
+const ATTITUDE_HEADER: &str = "# apsis-trajectory 3 399 1\net_ns,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s,propellant_kg,\
+    qx,qy,qz,qw,wx_rad_s,wy_rad_s,wz_rad_s\n";
 type Write = fn(&mut Vec<u8>, FrameId, &[SpacecraftState]) -> Result<(), TrajectoryError>;
 type Read = fn(&[u8]) -> Result<Vec<SpacecraftState>, TrajectoryError>;
 const CSV: (Write, Read) = (|o, f, s| write_csv(o, f, s), |i| read_csv(i));
@@ -36,6 +38,21 @@ fn state(et_ns: i64, frame: FrameId, v: [f64; 7]) -> SpacecraftState {
     }
 }
 
+/// Attitude `qx, qy, qz, qw, wx, wy, wz`; the quaternion is stored as given, whatever its norm.
+fn with_attitude(s: &SpacecraftState, a: [f64; 7]) -> SpacecraftState {
+    let attitude = Attitude {
+        orientation: UnitQuaternion::new_unchecked(Quaternion::new(a[3], a[0], a[1], a[2])),
+        rate: Vector3::new(a[4], a[5], a[6]),
+    };
+    SpacecraftState { attitude: Some(attitude), ..*s }
+}
+
+const ATTITUDES: [[f64; 7]; 2] =
+    [[0.5, 0.5, 0.5, 0.5, 0.125, -0.5, 0.0], [0.0, 0.0, 0.6, 0.8, 1e-3, 2.0, -3.0]];
+fn attitude_samples() -> Vec<SpacecraftState> {
+    samples().into_iter().zip(ATTITUDES).map(|(s, a)| with_attitude(&s, a)).collect()
+}
+
 const ROWS: [(i64, [f64; 7]); 2] = [
     (1_500_000_000, [1.0, 2.0, 3.0, 0.5, -0.25, 0.0, 12.5]),
     (-2_000_000_000, [4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.25]),
@@ -53,11 +70,13 @@ fn written(format: (Write, Read), frame: FrameId, states: &[SpacecraftState]) ->
     out
 }
 
-/// Epoch ET duration, frame and every float bit, propellant last: what a lossless round trip must keep.
+/// Epoch ET duration, frame and every float bit, propellant then attitude last: what a lossless round trip
+/// must keep.
 fn bits(states: &[SpacecraftState]) -> Vec<(Duration, FrameId, Vec<u64>)> {
     let key = |s: &SpacecraftState| {
         let orbit = s.orbit.to_vector();
-        let floats = orbit.iter().chain([&s.propellant_mass]).map(|x| x.to_bits());
+        let attitude = s.attitude.iter().flat_map(|a| a.orientation.coords.iter().chain(&a.rate));
+        let floats = orbit.iter().chain([&s.propellant_mass]).chain(attitude).map(|x| x.to_bits());
         (s.orbit.epoch.to_et_duration(), s.orbit.frame, floats.collect())
     };
     states.iter().map(key).collect()
@@ -84,15 +103,51 @@ fn csv_of_two_samples_matches_adr_0024() {
 #[test]
 fn binary_of_two_samples_matches_adr_0024_layout() {
     let mut want = b"APSISTRJ".to_vec();
-    want.extend([2, 0]);
+    want.extend([3, 0]);
     want.extend(399_i32.to_le_bytes());
     want.extend(1_i32.to_le_bytes());
+    want.push(0);
     for (et_ns, v) in ROWS {
         want.extend(et_ns.to_le_bytes());
         want.extend(v.iter().flat_map(|x| x.to_le_bytes()));
     }
-    assert_eq!(want.len(), 18 + 64 * 2);
+    assert_eq!(want.len(), 19 + 64 * 2);
     assert_eq!(written(BINARY, FRAME, &samples()), want);
+}
+
+#[test]
+fn csv_of_two_samples_with_attitude_has_the_seven_columns_after_propellant() {
+    let rows = "1500000000,1.0,2.0,3.0,0.5,-0.25,0.0,12.5,0.5,0.5,0.5,0.5,0.125,-0.5,0.0\n\
+        -2000000000,4.0,5.0,6.0,7.0,8.0,9.0,0.25,0.0,0.0,0.6,0.8,0.001,2.0,-3.0\n";
+    let text = format!("{ATTITUDE_HEADER}{rows}").into_bytes();
+    assert_eq!(written(CSV, FRAME, &attitude_samples()), text);
+}
+
+#[test]
+fn binary_of_two_samples_with_attitude_has_flag_1_and_120_byte_records() {
+    let mut want = b"APSISTRJ".to_vec();
+    want.extend([3, 0]);
+    want.extend(399_i32.to_le_bytes());
+    want.extend(1_i32.to_le_bytes());
+    want.push(1);
+    for ((et_ns, v), a) in ROWS.into_iter().zip(ATTITUDES) {
+        want.extend(et_ns.to_le_bytes());
+        want.extend(v.iter().chain(&a).flat_map(|x| x.to_le_bytes()));
+    }
+    assert_eq!(want.len(), 19 + 120 * 2);
+    assert_eq!(written(BINARY, FRAME, &attitude_samples()), want);
+}
+
+#[test]
+fn binary_without_attitude_differs_from_version_2_only_in_the_version_and_the_flag_byte() {
+    let mut v2 = b"APSISTRJ\x02\x00\x8f\x01\x00\x00\x01\x00\x00\x00".to_vec();
+    for (et_ns, v) in ROWS {
+        v2.extend(et_ns.to_le_bytes());
+        v2.extend(v.iter().flat_map(|x| x.to_le_bytes()));
+    }
+    v2[8] = 3;
+    v2.insert(18, 0);
+    assert_eq!(written(BINARY, FRAME, &samples()), v2);
 }
 
 #[test]
@@ -106,6 +161,17 @@ fn extreme_floats_and_epochs_round_trip_bit_exactly() {
     let row = |i: usize| std::array::from_fn(|k| floats[(i + k) % floats.len()]);
     let states: Vec<_> =
         (0..floats.len()).map(|i| state(epochs[i % epochs.len()], FRAME, row(i))).collect();
+    assert_round_trip(FRAME, &states);
+}
+
+#[test]
+fn attitude_extremes_round_trip_bit_exactly_without_renormalising() {
+    let floats = [0.0, -0.0, 5e-324, f64::MAX, -f64::MAX, f64::INFINITY, 0.1 + 0.2, 1e300];
+    let states: Vec<_> = (0..floats.len())
+        .map(|i| {
+            with_attitude(&state(7, FRAME, [1.0; 7]), std::array::from_fn(|k| floats[(i + k) % 8]))
+        })
+        .collect();
     assert_round_trip(FRAME, &states);
 }
 
@@ -130,13 +196,32 @@ proptest! {
         let states: Vec<_> = rows.iter().map(|&(ns, v)| state(ns, frame, v.map(f64::from_bits))).collect();
         assert_round_trip(frame, &states);
     }
+
+    #[test]
+    fn arbitrary_trajectories_with_attitude_round_trip_bit_exactly(
+        rows in prop::collection::vec(
+            (any::<i64>(), prop::array::uniform7(any::<u64>()), prop::array::uniform7(any::<u64>())),
+            1..8,
+        ),
+    ) {
+        let finite = |v: &[u64; 7]| v.iter().all(|b| !f64::from_bits(*b).is_nan());
+        prop_assume!(rows.iter().all(|(_, v, a)| finite(v) && finite(a)));
+        let states: Vec<_> = rows
+            .iter()
+            .map(|&(ns, v, a)| with_attitude(&state(ns, FRAME, v.map(f64::from_bits)), a.map(f64::from_bits)))
+            .collect();
+        assert_round_trip(FRAME, &states);
+    }
 }
 
 #[test]
 fn empty_trajectory_writes_the_header_only_and_reads_back_empty() {
     assert_eq!(written(CSV, FRAME, &[]), HEADER.as_bytes());
-    // Magic, version 2, centre 399 = 0x018f, orientation 1.
-    assert_eq!(written(BINARY, FRAME, &[]), b"APSISTRJ\x02\x00\x8f\x01\x00\x00\x01\x00\x00\x00");
+    // Magic, version 3, centre 399 = 0x018f, orientation 1, flag 0.
+    assert_eq!(
+        written(BINARY, FRAME, &[]),
+        b"APSISTRJ\x03\x00\x8f\x01\x00\x00\x01\x00\x00\x00\x00"
+    );
     assert_round_trip(FRAME, &[]);
 }
 
@@ -146,6 +231,16 @@ fn sample_in_another_frame_is_a_frame_mismatch() {
     for err in write_errors(FRAME, &[samples()[0], state(0, other, [0.0; 7])]) {
         let TrajectoryError::FrameMismatch { expected, found } = err else { panic!("{err:?}") };
         assert_eq!((expected, found), (FRAME, other));
+    }
+}
+
+#[test]
+fn a_second_sample_that_lacks_or_gains_an_attitude_is_an_attitude_mismatch() {
+    let [with, without] = [attitude_samples()[0], samples()[1]];
+    for pair in [[with, without], [without, with]] {
+        for err in write_errors(FRAME, &pair) {
+            assert!(matches!(err, TrajectoryError::AttitudeMismatch), "{err:?}");
+        }
     }
 }
 
@@ -183,13 +278,15 @@ fn binary_of_version(version: u16, records: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn versions_other_than_2_are_unsupported_in_both_formats() {
+fn versions_other_than_3_are_unsupported_in_both_formats() {
     let v1_record: Vec<u8> =
         [V1_ROW.0.to_le_bytes().to_vec(), V1_ROW.1.iter().flat_map(|x| x.to_le_bytes()).collect()]
             .concat();
     let v1_csv = "# apsis-trajectory 1 399 1\net_ns,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s\n\
         1500000000,1.0,2.0,3.0,0.5,-0.25,0.0\n";
-    for (version, csv) in [(1, v1_csv), (3, "# apsis-trajectory 3 399 1\n")] {
+    for (version, csv) in
+        [(1, v1_csv), (2, "# apsis-trajectory 2 399 1\n"), (4, "# apsis-trajectory 4 399 1\n")]
+    {
         let binary = binary_of_version(version, &v1_record);
         for r in [read_csv(csv.as_bytes()), read_binary(&binary[..])] {
             assert!(
@@ -203,11 +300,28 @@ fn versions_other_than_2_are_unsupported_in_both_formats() {
 #[test]
 fn binary_cut_inside_a_record_is_unexpected_eof() {
     let bytes = written(BINARY, FRAME, &samples());
-    // 56 bytes is a whole version 1 record, still short of a version 2 one.
-    for len in [18 + 64 + 1, 18 + 64 + 63, 18 + 56, bytes.len() - 1] {
+    // 56 bytes is a whole version 1 record, still short of a 64-byte one.
+    for len in [19 + 64 + 1, 19 + 64 + 63, 19 + 56, bytes.len() - 1] {
         let Err(TrajectoryError::Io(e)) = read_binary(&bytes[..len]) else { panic!("{len}") };
         assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
     }
+}
+
+#[test]
+fn binary_with_attitude_cut_inside_a_120_byte_record_is_unexpected_eof() {
+    let bytes = written(BINARY, FRAME, &attitude_samples());
+    // 64 bytes is a whole record without attitude, still short of one with.
+    for len in [19 + 120 + 1, 19 + 120 + 64, 19 + 64, bytes.len() - 1] {
+        let Err(TrajectoryError::Io(e)) = read_binary(&bytes[..len]) else { panic!("{len}") };
+        assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
+    }
+}
+
+#[test]
+fn a_flag_byte_other_than_0_or_1_is_refused() {
+    let mut bytes = written(BINARY, FRAME, &samples());
+    bytes[18] = 2;
+    assert!(matches!(read_binary(&bytes[..]), Err(TrajectoryError::NotTrajectory)));
 }
 
 #[test]
@@ -234,7 +348,7 @@ fn the_covariance_file_has_one_row_per_sample_that_has_one_and_parses_back_to_th
     let mut out = vec![];
     write_covariance_csv(&mut out, FRAME, [("a", &full), ("b", &bare), ("c b", &full)])
         .expect("write");
-    let want = "# apsis-trajectory 2 399 1\n\
+    let want = "# apsis-trajectory 3 399 1\n\
         et_ns,spacecraft,c11,c12,c13,c14,c15,c16,c22,c23,c24,c25,c26,c33,c34,c35,c36,c44,c45,c46,c55,c56,c66\n\
         1500000000,a,0.1,0.025,0,0,0,0,0.1,0,0,0,0,0.1,0,0,0,0.1,0,0,0.1,0,0.000000001\n\
         1500000000,c b,0.1,0.025,0,0,0,0,0.1,0,0,0,0,0.1,0,0,0,0.1,0,0,0.1,0,0.000000001\n";

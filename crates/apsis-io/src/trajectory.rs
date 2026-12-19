@@ -1,14 +1,15 @@
 //! Trajectory export as CSV and fixed-record binary, bit-exact on read-back (ADR 0010, 0024): each sample
-//! is a spacecraft's orbit and its propellant mass at the sample epoch. Also the state events of a run as CSV.
+//! is a spacecraft's orbit, its propellant mass and, if it has one, its attitude at the sample epoch. Also the state events of a run as CSV.
 
-use apsis_core::{frame::FrameId, state::CartesianState};
+use apsis_core::{attitude::Attitude, frame::FrameId, state::CartesianState};
 use apsis_sim::run::StateEvent;
 use apsis_sim::world::{SpacecraftId, SpacecraftState};
 use hifitime::{Duration, Epoch};
+use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 
 /// The format version both writers write and both readers accept.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// The version of the events file the writer writes and the reader accepts.
 pub const EVENTS_VERSION: u16 = 2;
@@ -18,9 +19,12 @@ const CSV_TAG: &str = "# apsis-trajectory";
 const EVENTS_TAG: &str = "# apsis-events";
 const CSV_COLUMNS: [&str; 8] =
     ["et_ns", "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s", "propellant_kg"];
+const ATTITUDE_COLUMNS: [&str; 7] = ["qx", "qy", "qz", "qw", "wx_rad_s", "wy_rad_s", "wz_rad_s"];
 const EVENT_COLUMNS: &str =
     "et_ns,spacecraft,other,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s";
+/// Bytes of a binary record without attitude, and the attitude's seven f64 added to it.
 const RECORD: usize = 64;
+const ATTITUDE_BYTES: usize = 56;
 
 /// Why a trajectory cannot be written or read.
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +56,9 @@ pub enum TrajectoryError {
     /// to be written.
     #[error("unknown spacecraft or detector {0}")]
     UnknownName(String),
+    /// Some samples have an attitude and others do not.
+    #[error("samples differ in having an attitude")]
+    AttitudeMismatch,
 }
 
 /// The epoch as `i64` ET nanoseconds since J2000, after checking the sample is in `frame`.
@@ -63,7 +70,15 @@ fn checked_et_ns(frame: FrameId, s: &CartesianState) -> Result<i64, TrajectoryEr
         .map_err(|_| TrajectoryError::EpochOutOfRange)
 }
 
-fn sample(frame: FrameId, et_ns: i64, v: [f64; 7]) -> SpacecraftState {
+/// `a` is the quaternion `(qx, qy, qz, qw)` then the rate, as written: the quaternion is not renormalised.
+/// Peeks whether the trajectory has attitude: its first sample does.
+fn has_attitude<'a, I: Iterator<Item = &'a SpacecraftState>>(
+    samples: &mut std::iter::Peekable<I>,
+) -> bool {
+    samples.peek().is_some_and(|s| s.attitude.is_some())
+}
+
+fn sample(frame: FrameId, et_ns: i64, v: [f64; 7], a: Option<[f64; 7]>) -> SpacecraftState {
     SpacecraftState {
         orbit: CartesianState {
             epoch: Epoch::from_et_duration(Duration::from_truncated_nanoseconds(et_ns)),
@@ -73,7 +88,10 @@ fn sample(frame: FrameId, et_ns: i64, v: [f64; 7]) -> SpacecraftState {
         },
         propellant_mass: v[6],
         covariance: None,
-        attitude: None,
+        attitude: a.map(|a| Attitude {
+            orientation: UnitQuaternion::new_unchecked(Quaternion::new(a[3], a[0], a[1], a[2])),
+            rate: Vector3::new(a[4], a[5], a[6]),
+        }),
         subsystems: None,
     }
 }
@@ -98,19 +116,28 @@ fn read_header(
 }
 
 /// Writes `samples`, whose orbits are all in `frame`, as CSV: the `# apsis-trajectory` line, the column line
-/// (`et_ns,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s,propellant_kg`), one row each.
+/// (`et_ns,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s,propellant_kg`, then `qx,qy,qz,qw,wx_rad_s,wy_rad_s,wz_rad_s` if
+/// the first sample has an attitude), one row each. Every sample must match the first in having an attitude.
 pub fn write_csv<'a>(
     mut out: impl Write,
     frame: FrameId,
     samples: impl IntoIterator<Item = &'a SpacecraftState>,
 ) -> Result<(), TrajectoryError> {
+    let mut samples = samples.into_iter().peekable();
+    let has = has_attitude(&mut samples);
     writeln!(out, "{CSV_TAG} {VERSION} {} {}", frame.centre, frame.orientation)?;
     let mut csv = csv::Writer::from_writer(out);
-    csv.write_record(CSV_COLUMNS)?;
+    csv.write_record(CSV_COLUMNS.iter().chain(ATTITUDE_COLUMNS.iter().filter(|_| has)))?;
     for s in samples {
-        let (p, v) = (s.orbit.position, s.orbit.velocity);
+        let (p, v, m) = (s.orbit.position, s.orbit.velocity, s.propellant_mass);
         let et_ns = checked_et_ns(frame, &s.orbit)?;
-        csv.serialize((et_ns, p.x, p.y, p.z, v.x, v.y, v.z, s.propellant_mass))?;
+        match s.attitude {
+            None if !has => csv.serialize((et_ns, p.x, p.y, p.z, v.x, v.y, v.z, m))?,
+            Some(Attitude { orientation: q, rate: w }) if has => csv.serialize((
+                et_ns, p.x, p.y, p.z, v.x, v.y, v.z, m, q.i, q.j, q.k, q.w, w.x, w.y, w.z,
+            ))?,
+            _ => return Err(TrajectoryError::AttitudeMismatch),
+        }
     }
     csv.flush()?;
     Ok(())
@@ -145,44 +172,66 @@ pub fn write_covariance_csv<'a>(
     Ok(csv.flush()?)
 }
 
-/// Reads a CSV trajectory back, bit for bit.
+/// Reads a CSV trajectory back, bit for bit; the column line says whether it has attitude.
 pub fn read_csv(input: impl Read) -> Result<Vec<SpacecraftState>, TrajectoryError> {
     let mut input = BufReader::new(input);
     let frame = read_header(&mut input, (CSV_TAG, VERSION))?;
-    csv::Reader::from_reader(input)
-        .deserialize()
+    let mut csv = csv::Reader::from_reader(input);
+    let has = match csv.headers()?.len() {
+        8 => false,
+        15 => true,
+        _ => return Err(TrajectoryError::NotTrajectory),
+    };
+    csv.into_records()
         .map(|row| {
-            let (ns, x, y, z, vx, vy, vz, m) = row?;
-            Ok(sample(frame, ns, [x, y, z, vx, vy, vz, m]))
+            let row = row?;
+            if has {
+                let (ns, x, y, z, vx, vy, vz, m, qx, qy, qz, qw, wx, wy, wz) =
+                    row.deserialize(None)?;
+                Ok(sample(frame, ns, [x, y, z, vx, vy, vz, m], Some([qx, qy, qz, qw, wx, wy, wz])))
+            } else {
+                let (ns, x, y, z, vx, vy, vz, m) = row.deserialize(None)?;
+                Ok(sample(frame, ns, [x, y, z, vx, vy, vz, m], None))
+            }
         })
         .collect()
 }
 
-/// Writes `samples`, whose orbits are all in `frame`, as the 18-byte header and one 64-byte little-endian
-/// record each: ET nanoseconds, position, velocity, then propellant at byte 56.
+/// Writes `samples`, whose orbits are all in `frame`, as the 19-byte header (magic, version, centre,
+/// orientation, then byte 18: 1 if the first sample has an attitude, else 0) and one little-endian record each:
+/// ET nanoseconds, position, velocity, propellant at byte 56 (64 bytes), and with attitude `qx, qy, qz, qw,
+/// wx, wy, wz` after it (120 bytes). Every sample must match the first in having an attitude.
 pub fn write_binary<'a>(
     out: impl Write,
     frame: FrameId,
     samples: impl IntoIterator<Item = &'a SpacecraftState>,
 ) -> Result<(), TrajectoryError> {
+    let mut samples = samples.into_iter().peekable();
+    let has = has_attitude(&mut samples);
     let mut out = BufWriter::new(out);
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
     out.write_all(&frame.centre.to_le_bytes())?;
     out.write_all(&frame.orientation.to_le_bytes())?;
+    out.write_all(&[u8::from(has)])?;
     for s in samples {
+        if s.attitude.is_some() != has {
+            return Err(TrajectoryError::AttitudeMismatch);
+        }
         out.write_all(&checked_et_ns(frame, &s.orbit)?.to_le_bytes())?;
-        for x in s.orbit.to_vector().iter().chain([&s.propellant_mass]) {
+        let attitude =
+            s.attitude.iter().flat_map(|a| a.orientation.as_vector().iter().chain(&a.rate));
+        for x in s.orbit.to_vector().iter().chain([&s.propellant_mass]).chain(attitude) {
             out.write_all(&x.to_le_bytes())?;
         }
     }
     Ok(out.flush()?)
 }
 
-/// Reads a binary trajectory back, bit for bit.
+/// Reads a binary trajectory back, bit for bit; byte 18 of the header says whether it has attitude.
 pub fn read_binary(input: impl Read) -> Result<Vec<SpacecraftState>, TrajectoryError> {
     let mut input = BufReader::new(input);
-    let mut header = [0; 18];
+    let mut header = [0; 19];
     input.read_exact(&mut header)?;
     if &header[..8] != MAGIC {
         return Err(TrajectoryError::NotTrajectory);
@@ -193,20 +242,28 @@ pub fn read_binary(input: impl Read) -> Result<Vec<SpacecraftState>, TrajectoryE
     }
     let word = |at: usize| i32::from_le_bytes(std::array::from_fn(|i| header[at + i]));
     let frame = FrameId { centre: word(10), orientation: word(14) };
+    let has = match header[18] {
+        0 => false,
+        1 => true,
+        _ => return Err(TrajectoryError::NotTrajectory),
+    };
+    let size = RECORD + if has { ATTITUDE_BYTES } else { 0 };
     let mut states = Vec::new();
-    let mut record = Vec::with_capacity(RECORD);
+    let mut record = Vec::with_capacity(size);
     loop {
         record.clear();
-        input.by_ref().take(RECORD as u64).read_to_end(&mut record)?;
-        match record.len() {
-            0 => return Ok(states),
-            RECORD => {}
-            _ => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
+        input.by_ref().take(size as u64).read_to_end(&mut record)?;
+        if record.is_empty() {
+            return Ok(states);
+        }
+        if record.len() != size {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
         let field = |k: usize| std::array::from_fn(|i| record[8 * k + i]);
-        let et_ns = i64::from_le_bytes(field(0));
-        let v = std::array::from_fn(|k| f64::from_le_bytes(field(k + 1)));
-        states.push(sample(frame, et_ns, v));
+        let float = |k: usize| f64::from_le_bytes(field(k));
+        let v = std::array::from_fn(|k| float(k + 1));
+        let a = has.then(|| std::array::from_fn(|k| float(k + 8)));
+        states.push(sample(frame, i64::from_le_bytes(field(0)), v, a));
     }
 }
 
@@ -262,7 +319,7 @@ pub fn read_events_csv(
                 spacecraft: SpacecraftId(id(spacecraft, &sc)?),
                 detector: id(detectors, &det)?,
                 rising,
-                state: sample(frame, ns, [x, y, z, vx, vy, vz, 0.0]).orbit,
+                state: sample(frame, ns, [x, y, z, vx, vy, vz, 0.0], None).orbit,
                 other: (!other.is_empty())
                     .then(|| id(spacecraft, &other).map(SpacecraftId))
                     .transpose()?,
