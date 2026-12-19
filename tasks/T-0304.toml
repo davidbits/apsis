@@ -1,0 +1,49 @@
+title = "ADR 0054 amendment: the constraint tally as a procedure"
+agent = "architect"
+owns = ["docs/adr/0054-mission-constraints.md"]
+max_lines = 0
+goal = """
+ADR 0054 (mission constraints) decides what a violation is in three sentences; its tasks T3 to T6 cannot be
+written as contracts from that without the test author and the implementer each inventing the procedure.
+Append a section "Amendment: the tally" to `docs/adr/0054-mission-constraints.md` (at most 45 lines, the
+ADR's own terse style; change nothing above it) that fixes the procedure exactly, as ADR 0053's "Amendment: the
+controller" did (read it as the model). Read ADR 0054 whole, ADR 0021 (state events), 0033 (dense output),
+0050 (subsystems, substeps), 0052 (`Element`, `Quantity`), `crates/apsis-core/src/propagator.rs` (`Piece`,
+`pieces`, `roots`, `locate`, as merged by T-0298), `crates/apsis-sim/src/{run,branch,snapshot,optimise}.rs`,
+`crates/apsis-core/src/{access,event,sight,subsystem,elements,frame}.rs`.
+
+The amendment states, as numbered items a test can be written from:
+1. The pure core in `apsis_sim::constraint`, testable without a run: the exact public signatures (types of
+   ADR 0054's Rust block plus whatever function folds pieces into a `Tally` and yields `Violation`s and the
+   least margin), so that T3's reference tests can drive it with hand-made `Piece`s and T5 implements it
+   with no run in sight. Say which of `Tally`'s behaviours are observable only through those functions.
+2. For each `Limit`, the margin g(t) as a formula with units and sign, the state it reads (dense output of
+   which segment, which body radius, which mu), `least` true or false, and what one piece contributes.
+3. Level: how negative pieces join into one violation across steps (touching ends, a zero-length piece, a
+   piece whose `value` is 0 or of rounding size with the other sign at a root: T-0298's validator found that
+   with `least` true a piece ending at a root may report such a value, so a piece's sign is never read from
+   `value`; say what it is read from), where `worst` and `at` come from, when a violation is emitted.
+4. Duration (`LongestGap`, `LongestEclipse`): the max over several `Access`es or the one `Eclipse`, the run of
+   negative margin, the violation's start (start + L), end, `worst`, `at`; a run still open at the end;
+   one open at the tally's first epoch.
+5. Total (`LeastContactPerDay`): the 86 400 s windows from the plan start, a partial last window, contact
+   split across a window edge, `worst`, `at`.
+6. `Violation.start`/`end` `None`; the least margin per constraint (`Run::least`) for each kind, and when it
+   is `None`.
+7. Delivery and restore: the order of pieces from several constraints and spacecraft in one step, what a
+   resume drops, what `Tally` must hold for a resume after any sample to give the same violations and bits,
+   what `Branch::constrain` copies at a fork, and the snapshot `VERSION` change.
+8. Refusals of `Run::constrain` (each as `RunError::InvalidPlan` or a named variant): a spacecraft index out
+   of range, min > max or non-finite, L not positive, an empty `Vec<Access>`, `Range` to itself,
+   `Subsystem` on a spacecraft without that part, anything else you find.
+9. A revised task list for T3 to T6 with owned files and Rust-line sizes, tests first, the pure core before
+   the run, and for each test the ADR names: which layer it belongs to, its reference and its bound.
+Where the ADR is silent or two readings exist, choose, and mark the choice "(chosen)"; where a choice needs
+the lead, list it under "Open" in your report instead of deciding. No code, no prototype unless a formula
+needs checking (scratch only, never committed; write `<scratch>/` for any path).
+"""
+accept = [
+  "the amendment exists, at most 45 lines, items 1 to 9 each answered so that no sentence needs a second reading to write a test",
+  "nothing above the amendment changed; cargo xtask verify passes on task/T-0304",
+  "the report lists every '(chosen)' decision and every open point for the lead",
+]
