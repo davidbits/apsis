@@ -351,6 +351,9 @@ impl Track<'_> {
                     Event::Burn(_, b) => {
                         burn = Some(b.stop(left)).filter(|&e| e > s.epoch).map(|e| (b.thrust, e));
                     }
+                    Event::Command(..) | Event::Failure(..) => {
+                        unreachable!("the plan check in `track` refuses commands and failures")
+                    }
                 }
                 self.at.next_event += 1;
             }
@@ -495,8 +498,11 @@ fn track<'a>(
     let body = events.iter().any(|e| match e {
         Event::Maneuver(_, m) => unfit(m.axes, false),
         Event::Burn(_, b) => unfit(b.thrust.axes, true),
+        Event::Command(..) | Event::Failure(..) => false,
     });
-    if overlap || body || (!burns.is_empty() && config.dry_mass <= 0.0) {
+    let subsystem_event =
+        events.iter().any(|e| matches!(e, Event::Command(..) | Event::Failure(..)));
+    if overlap || body || subsystem_event || (!burns.is_empty() && config.dry_mass <= 0.0) {
         return Err(RunError::InvalidPlan);
     }
     // The plan start is Phi's origin (ADR 0036).

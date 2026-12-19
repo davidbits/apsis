@@ -10,7 +10,11 @@ use apsis_sim::branch::{Branch, BranchError};
 use apsis_sim::campaign::{Campaign, Scale, Variation as V, record};
 use apsis_sim::random::Draws;
 use apsis_sim::run::{Detector, Plan, Run};
-use apsis_sim::schedule::{Event, Event::Burn, Event::Maneuver, Schedule};
+use apsis_sim::schedule::{
+    Event,
+    Event::{Burn, Command, Failure, Maneuver},
+    Schedule,
+};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Cholesky, Matrix6, Vector3, Vector6};
@@ -199,7 +203,7 @@ fn each_variation_equals_the_hand_made_branch() {
                     let start = u.start + (x[0] * 1e9).round() * Unit::Nanosecond;
                     Burn(id, FiniteBurn { start, ..u })
                 }
-                Maneuver(..) => unreachable!("event 3 is a burn"),
+                Maneuver(..) | Command(..) | Failure(..) => unreachable!("event 3 is a burn"),
             });
         }),
     ];
@@ -252,6 +256,7 @@ fn magnitude_changes_the_event_at_its_global_index_and_no_other() {
                     let thrust = Thrust { force: u.thrust.force * x[0], ..u.thrust };
                     Burn(id, FiniteBurn { thrust, ..u })
                 }
+                e @ (Command(..) | Failure(..)) => e,
             });
         });
     }

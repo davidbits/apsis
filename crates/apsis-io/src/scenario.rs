@@ -1627,6 +1627,7 @@ fn changeable(e: &Event, start: Epoch, key: &str) -> Res<()> {
     let vector = match e {
         Event::Maneuver(_, m) => m.delta_v,
         Event::Burn(_, b) => b.thrust.force,
+        Event::Command(..) | Event::Failure(..) => Vector3::zeros(),
     };
     check(e.epoch() != start, key, "is at the start epoch")?;
     check(positive(vector.norm()), key, "has a zero vector")

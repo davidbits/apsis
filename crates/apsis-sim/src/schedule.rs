@@ -2,6 +2,7 @@
 
 use crate::world::SpacecraftId;
 use apsis_core::maneuver::{FiniteBurn, ImpulsiveManeuver};
+use apsis_core::subsystem::Failure;
 use hifitime::Epoch;
 use serde::{Deserialize, Serialize};
 
@@ -12,22 +13,30 @@ pub enum Event {
     Maneuver(SpacecraftId, ImpulsiveManeuver),
     /// A finite burn of that spacecraft, starting at its `start`.
     Burn(SpacecraftId, FiniteBurn),
+    /// Sets that spacecraft's mode to the `u16` at the epoch.
+    Command(SpacecraftId, Epoch, u16),
+    /// A permanent failure of that spacecraft at the epoch.
+    Failure(SpacecraftId, Epoch, Failure),
 }
 
 impl Event {
-    /// When the event happens: a maneuver's epoch, a burn's start.
+    /// When the event happens: a maneuver's epoch, a burn's start, a command's or failure's epoch.
     #[must_use]
     pub fn epoch(&self) -> Epoch {
         match self {
             Self::Maneuver(_, m) => m.epoch,
             Self::Burn(_, b) => b.start,
+            Self::Command(_, t, _) | Self::Failure(_, t, _) => *t,
         }
     }
 
     /// The spacecraft the event happens to.
     #[must_use]
     pub fn spacecraft(&self) -> SpacecraftId {
-        let (Self::Maneuver(id, _) | Self::Burn(id, _)) = self;
+        let (Self::Maneuver(id, _)
+        | Self::Burn(id, _)
+        | Self::Command(id, ..)
+        | Self::Failure(id, ..)) = self;
         *id
     }
 }
@@ -76,5 +85,23 @@ mod tests {
         let (start, duration) = (Epoch::from_et_seconds(30.0), 5 * Unit::Second);
         let b = Event::Burn(SpacecraftId(3), FiniteBurn { start, duration, thrust });
         assert_eq!((b.epoch(), b.spacecraft()), (start, SpacecraftId(3)));
+    }
+
+    #[test]
+    fn epoch_and_spacecraft_cover_a_command_and_a_failure() {
+        let t = Epoch::from_et_seconds(40.0);
+        let c = Event::Command(SpacecraftId(1), t, 2);
+        let f = Event::Failure(SpacecraftId(2), t, Failure::Thruster);
+        assert_eq!((c.epoch(), c.spacecraft()), (t, SpacecraftId(1)));
+        assert_eq!((f.epoch(), f.spacecraft()), (t, SpacecraftId(2)));
+    }
+
+    #[test]
+    fn new_orders_a_command_and_a_failure_among_burns() {
+        let t = Epoch::from_et_seconds(20.0);
+        let c = Event::Command(SpacecraftId(0), t, 1);
+        let f = Event::Failure(SpacecraftId(0), Epoch::from_et_seconds(5.0), Failure::Transmitter);
+        let (a, b) = (burn(20.0, 1.0), burn(30.0, 2.0));
+        assert_eq!(Schedule::new(vec![b, a, c, f]).events(), [f, a, c, b]);
     }
 }

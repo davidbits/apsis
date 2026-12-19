@@ -73,6 +73,7 @@ pub(crate) fn with_vector(e: Event, f: impl FnOnce(Vector3<f64>) -> Vector3<f64>
             let thrust = Thrust { force: f(u.thrust.force), ..u.thrust };
             Event::Burn(id, FiniteBurn { thrust, ..u })
         }
+        Event::Command(..) | Event::Failure(..) => e,
     }
 }
 

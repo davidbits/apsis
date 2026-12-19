@@ -135,6 +135,7 @@ fn body_axes_load_for_a_maneuver_and_a_burn() {
         .map(|e| match e {
             Event::Maneuver(_, m) => m.axes,
             Event::Burn(_, b) => b.thrust.axes,
+            Event::Command(..) | Event::Failure(..) => unreachable!("the scenario has none"),
         })
         .collect();
     assert_eq!(axes, [Axes::Body; 2]);

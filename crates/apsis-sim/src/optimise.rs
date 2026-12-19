@@ -208,6 +208,7 @@ fn vector(e: Event) -> Vector3<f64> {
     match e {
         Event::Maneuver(_, m) => m.delta_v,
         Event::Burn(_, u) => u.thrust.force,
+        Event::Command(..) | Event::Failure(..) => Vector3::zeros(),
     }
 }
 
@@ -217,6 +218,7 @@ fn delta_v(events: &[Event], w: &World) -> f64 {
     let mut propellant: Vec<f64> = w.state().spacecraft.iter().map(|s| s.propellant_mass).collect();
     let dv = |e: &Event| match e {
         Event::Maneuver(_, m) => m.delta_v.norm(),
+        Event::Command(..) | Event::Failure(..) => 0.0,
         Event::Burn(id, u) => {
             let i = id.0 as usize;
             let m0 = w.config()[i].dry_mass + propellant[i];
@@ -319,12 +321,16 @@ impl<'a> Search<'a> {
                     Event::Maneuver(id, m) => {
                         Ok(Event::Maneuver(id, ImpulsiveManeuver { epoch: m.epoch + ns, ..m }))
                     }
-                    Event::Burn(..) => Err(BranchError::NoSuchEvent),
+                    Event::Burn(..) | Event::Command(..) | Event::Failure(..) => {
+                        Err(BranchError::NoSuchEvent)
+                    }
                 })?,
                 Control::Start(i) => stage(&mut events, self.s, i, |e| shifted(e, x))?,
                 Control::Duration(i) => stage(&mut events, self.s, i, |e| match e {
                     Event::Burn(id, u) => Ok(Event::Burn(id, FiniteBurn { duration: ns, ..u })),
-                    Event::Maneuver(..) => Err(BranchError::NoSuchEvent),
+                    Event::Maneuver(..) | Event::Command(..) | Event::Failure(..) => {
+                        Err(BranchError::NoSuchEvent)
+                    }
                 })?,
                 Control::Pointing(i, k) => {
                     let e = self.s.events().get(i).ok_or(BranchError::NoSuchEvent)?;
