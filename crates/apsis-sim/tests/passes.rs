@@ -227,20 +227,18 @@ fn gap_and_contact_match_gfposc() {
         .collect();
     let edges: Vec<f64> =
         [0.0].into_iter().chain(passes.iter().flat_map(|p| [p.0, p.1])).chain([DAY]).collect();
-    let (mut want, mut worst) = (vec![], f64::MAX);
-    for g in edges.chunks(2).filter(|g| g[1] - g[0] > gap) {
-        want.push((
-            (g[0] > 0.0).then(|| et(t0 + g[0] + gap)),
-            (g[1] < DAY).then(|| et(t0 + g[1])),
-            gap - (g[1] - g[0]),
-        ));
-    }
+    let want: Vec<_> = (edges.chunks(2).filter(|g| g[1] - g[0] > gap))
+        .map(|g| {
+            let end = (g[1] < DAY).then(|| et(t0 + g[1]));
+            ((g[0] > 0.0).then(|| et(t0 + g[0] + gap)), end, gap - (g[1] - g[0]))
+        })
+        .collect();
+    let worst = want.iter().map(|w| w.2).fold(f64::MAX, f64::min);
     let gaps: Vec<_> = got.iter().filter(|v| v.constraint == 0).collect();
     assert_eq!(gaps.len(), want.len());
     for (v, (start, end, w)) in gaps.iter().zip(&want) {
         assert!(within(v.start, *start, PASS_TOL) && within(v.end, *end, PASS_TOL), "{v:?}");
         assert!((v.worst - w).abs() < 2.0 * PASS_TOL, "{v:?}");
-        worst = worst.min(*w);
     }
     let total: f64 = passes.iter().map(|p| p.1 - p.0).sum();
     let day: Vec<_> = got.iter().filter(|v| v.constraint == 1).collect();
