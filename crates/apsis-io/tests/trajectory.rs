@@ -298,6 +298,18 @@ fn versions_other_than_3_are_unsupported_in_both_formats() {
 }
 
 #[test]
+fn binary_of_version_2_with_no_records_is_unsupported_not_eof() {
+    let r = read_binary(&binary_of_version(2, &[])[..]);
+    assert!(matches!(r, Err(TrajectoryError::UnsupportedVersion(2))), "{r:?}");
+}
+
+#[test]
+fn binary_version_3_header_without_the_flag_byte_is_unexpected_eof() {
+    let Err(TrajectoryError::Io(e)) = read_binary(&binary_of_version(3, &[])[..]) else { panic!() };
+    assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
+}
+
+#[test]
 fn binary_cut_inside_a_record_is_unexpected_eof() {
     let bytes = written(BINARY, FRAME, &samples());
     // 56 bytes is a whole version 1 record, still short of a 64-byte one.

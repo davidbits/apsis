@@ -225,7 +225,7 @@ pub fn write_binary<'a>(
 /// Reads a binary trajectory back, bit for bit; byte 18 of the header says whether it has attitude.
 pub fn read_binary(input: impl Read) -> Result<Vec<SpacecraftState>, TrajectoryError> {
     let mut input = BufReader::new(input);
-    let mut header = [0; 19];
+    let mut header = [0; 18];
     input.read_exact(&mut header)?;
     if &header[..8] != MAGIC {
         return Err(TrajectoryError::NotTrajectory);
@@ -236,7 +236,9 @@ pub fn read_binary(input: impl Read) -> Result<Vec<SpacecraftState>, TrajectoryE
     }
     let word = |at: usize| i32::from_le_bytes(std::array::from_fn(|i| header[at + i]));
     let frame = FrameId { centre: word(10), orientation: word(14) };
-    let has = match header[18] {
+    let mut flag = [0];
+    input.read_exact(&mut flag)?;
+    let has = match flag[0] {
         0 => false,
         1 => true,
         _ => return Err(TrajectoryError::NotTrajectory),
