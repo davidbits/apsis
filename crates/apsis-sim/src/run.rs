@@ -17,6 +17,7 @@ use apsis_core::propagator::{
     Checkpoint, EventFunction, PropagationError, Propagator, RawAttitude, roots,
 };
 use apsis_core::state::CartesianState;
+use apsis_core::subsystem::SubsystemState;
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix6, UnitQuaternion};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,8 @@ pub struct SpacecraftCheckpoint {
     pub burn_stop: Option<Epoch>,
     /// Propellant mass at the start of the current segment, kg.
     pub propellant: f64,
+    /// Subsystem state at `step_start`; `None` without subsystems.
+    pub subsystems: Option<SubsystemState>,
 }
 
 /// Where a run is: enough, with its `Plan`, to continue bit-identically.
@@ -204,10 +207,16 @@ fn segment_end(events: &[Event], end: Epoch, next_event: usize, burn_stop: Optio
 
 /// The track at the start of the segment from `s` with transition matrix `phi` and attitude `a`, before its first
 /// step; the attitude integrates from `a`'s unit quaternion with the inertia at `propellant` (ADR 0049).
+/// `sub` is copied through.
 pub(crate) fn segment_at(
     events: &[Event],
     end: Epoch,
-    (s, phi, a): (&CartesianState, Option<Matrix6<f64>>, Option<Attitude>),
+    (s, phi, a, sub): (
+        &CartesianState,
+        Option<Matrix6<f64>>,
+        Option<Attitude>,
+        Option<SubsystemState>,
+    ),
     craft: &SpacecraftConfig,
     propellant: f64,
     burn: Option<(Thrust, Epoch)>,
@@ -240,6 +249,7 @@ pub(crate) fn segment_at(
         propellant,
         next_event,
         burn_stop,
+        subsystems: sub,
     }
 }
 
@@ -323,7 +333,15 @@ impl Track<'_> {
                 self.at.next_event += 1;
             }
             let next = self.at.next_event;
-            self.at = segment_at(&self.events, plan.end, (&s, phi, a), craft, left, burn, next);
+            self.at = segment_at(
+                &self.events,
+                plan.end,
+                (&s, phi, a, self.at.subsystems),
+                craft,
+                left,
+                burn,
+                next,
+            );
             self.propagator = restore((plan, self.id), self.forces, &self.at)?;
         }
     }
@@ -444,7 +462,12 @@ fn track<'a>(
         return Err(RunError::InvalidPlan);
     }
     // The plan start is Phi's origin (ADR 0036).
-    let start = (&orbit.orbit, orbit.covariance.map(|_| Matrix6::identity()), orbit.attitude);
+    let start = (
+        &orbit.orbit,
+        orbit.covariance.map(|_| Matrix6::identity()),
+        orbit.attitude,
+        orbit.subsystems,
+    );
     let at = at.map_or_else(
         || segment_at(&events, plan.end, start, config, orbit.propellant_mass, None, 0),
         |t| {
@@ -515,7 +538,8 @@ impl<'a> Run<'a> {
             || forces.len() != n
             || !(detectors.is_empty() || detectors.len() == n)
             || at.as_ref().is_some_and(|a| a.spacecraft.len() != n)
-            || !pairs.iter().all(paired);
+            || !pairs.iter().all(paired)
+            || config.iter().any(|c| c.subsystems.is_some());
         if invalid {
             return Err(RunError::InvalidPlan);
         }
@@ -716,12 +740,18 @@ mod tests {
                 max_steps: 1000,
             },
             mass_properties: None,
+            subsystems: None,
         });
-        let spacecraft =
-            vec![
-                SpacecraftState { orbit, propellant_mass: 1.0, covariance: None, attitude: None };
-                2
-            ];
+        let spacecraft = vec![
+            SpacecraftState {
+                orbit,
+                propellant_mass: 1.0,
+                covariance: None,
+                attitude: None,
+                subsystems: None
+            };
+            2
+        ];
         let thrust = Thrust { force: [1.0, 0.0, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
         let burn = FiniteBurn { start: epoch, duration: Unit::Second * 1, thrust };
         let plan = |id| Plan {

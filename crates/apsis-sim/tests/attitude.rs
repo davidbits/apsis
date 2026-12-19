@@ -78,12 +78,14 @@ fn plan(crafts: &[(f64, bool)], on: (bool, bool)) -> Plan {
         radiation: None,
         integrator: integrator(),
         mass_properties: spin.then(mass_properties),
+        subsystems: None,
     });
     let state = |&(r, spin): &(f64, bool)| SpacecraftState {
         orbit: orbit(r),
         propellant_mass: PROP,
         covariance: None,
         attitude: spin.then(tumble),
+        subsystems: None,
     };
     let world = WorldState { spacecraft: crafts.iter().map(state).collect() };
     Plan {

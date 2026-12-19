@@ -52,6 +52,7 @@ fn plan(events: Vec<Event>) -> Plan {
         propellant_mass: 200.0,
         covariance,
         attitude: None,
+        subsystems: None,
     });
     let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
     let config = SpacecraftConfig {
@@ -61,6 +62,7 @@ fn plan(events: Vec<Event>) -> Plan {
         radiation: None,
         integrator: Integrator { method, max_steps: 1_000_000 },
         mass_properties: None,
+        subsystems: None,
     };
     let world =
         World::new([config.clone(), config].into(), WorldState { spacecraft: spacecraft.into() });

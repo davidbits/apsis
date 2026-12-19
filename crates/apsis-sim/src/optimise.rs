@@ -482,9 +482,15 @@ mod tests {
             radiation,
             integrator,
             mass_properties: None,
+            subsystems: None,
         };
-        let state =
-            SpacecraftState { orbit, propellant_mass: 50.0, covariance: None, attitude: None };
+        let state = SpacecraftState {
+            orbit,
+            propellant_mass: 50.0,
+            covariance: None,
+            attitude: None,
+            subsystems: None,
+        };
         let world = World::new(vec![c].into(), WorldState { spacecraft: vec![state] }).unwrap();
         let end = epoch + Unit::Second * 20_000;
         Plan { world, end, output: end - epoch, schedule: Schedule::new(events) }

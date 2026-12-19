@@ -44,6 +44,7 @@ fn twin(x: &[f64], end: f64) -> Twin<'static> {
         propellant_mass: 0.0,
         covariance: Covariance::new(&covariance).ok(),
         attitude: None,
+        subsystems: None,
     };
     let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
     let integrator = Integrator { method, max_steps: 1_000_000 };
@@ -55,6 +56,7 @@ fn twin(x: &[f64], end: f64) -> Twin<'static> {
         radiation: None,
         integrator,
         mass_properties: None,
+        subsystems: None,
     };
     let world = World::new(vec![config].into(), WorldState { spacecraft: vec![prior] });
     let (end, output) = (at(end), 3600 * Unit::Second);

@@ -74,6 +74,7 @@ fn sample(frame: FrameId, et_ns: i64, v: [f64; 7]) -> SpacecraftState {
         propellant_mass: v[6],
         covariance: None,
         attitude: None,
+        subsystems: None,
     }
 }
 

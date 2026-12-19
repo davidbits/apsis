@@ -42,6 +42,7 @@ fn config() -> SpacecraftConfig {
         radiation: None,
         integrator,
         mass_properties: None,
+        subsystems: None,
     }
 }
 
@@ -57,6 +58,7 @@ fn plan() -> Plan {
         propellant_mass: 1.0,
         covariance: None,
         attitude: None,
+        subsystems: None,
     });
     let configs = vec![config(), config(), config()];
     let world =

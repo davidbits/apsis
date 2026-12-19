@@ -27,7 +27,13 @@ fn state(et_ns: i64, frame: FrameId, v: [f64; 7]) -> SpacecraftState {
         position: Vector3::new(v[0], v[1], v[2]),
         velocity: Vector3::new(v[3], v[4], v[5]),
     };
-    SpacecraftState { orbit, propellant_mass: v[6], covariance: None, attitude: None }
+    SpacecraftState {
+        orbit,
+        propellant_mass: v[6],
+        covariance: None,
+        attitude: None,
+        subsystems: None,
+    }
 }
 
 const ROWS: [(i64, [f64; 7]); 2] = [

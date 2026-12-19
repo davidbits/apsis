@@ -731,8 +731,13 @@ fn spacecraft(
         radiation,
         integrator,
         mass_properties: None,
+        subsystems: None,
     };
-    Ok((config, SpacecraftState { orbit, propellant_mass, covariance, attitude: None }, events))
+    Ok((
+        config,
+        SpacecraftState { orbit, propellant_mass, covariance, attitude: None, subsystems: None },
+        events,
+    ))
 }
 
 /// Each spacecraft's `process_noise_m2_s3`, 0 when absent.

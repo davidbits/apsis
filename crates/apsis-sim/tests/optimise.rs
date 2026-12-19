@@ -68,12 +68,14 @@ fn plan_with(orbits: &[&str], max_steps: usize, events: Vec<Event>, end: Epoch) 
         radiation,
         integrator,
         mass_properties: None,
+        subsystems: None,
     };
     let state = |k| SpacecraftState {
         orbit: orbit(k),
         propellant_mass: 50.0,
         covariance: None,
         attitude: None,
+        subsystems: None,
     };
     let spacecraft = orbits.iter().copied().map(state).collect();
     let world =

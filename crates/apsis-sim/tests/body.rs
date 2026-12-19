@@ -65,12 +65,14 @@ fn plan(crafts: &[bool], (burn_on, impulse_on): (bool, bool)) -> Plan {
         radiation: None,
         integrator: integrator(),
         mass_properties: spin.then(mass_properties),
+        subsystems: None,
     });
     let state = |&spin: &bool| SpacecraftState {
         orbit: orbit(),
         propellant_mass: PROP,
         covariance: None,
         attitude: spin.then(tumble),
+        subsystems: None,
     };
     let world = WorldState { spacecraft: crafts.iter().map(state).collect() };
     let (b, i) = (Event::Burn(ID, burn()), Event::Maneuver(ID, impulse()));
@@ -133,7 +135,13 @@ fn chain(burn_on: bool, impulse: Option<Impulse>) -> (Vec<String>, Vec<Attitude>
             let (position, velocity) = (y.fixed_rows::<3>(0).into(), y.fixed_rows::<3>(3).into());
             let orbit = State { epoch: *sample, frame, position, velocity };
             let (propellant_mass, attitude) = (left(t), p.attitude(t).expect("inside the step"));
-            let state = SpacecraftState { orbit, propellant_mass, covariance: None, attitude };
+            let state = SpacecraftState {
+                orbit,
+                propellant_mass,
+                covariance: None,
+                attitude,
+                subsystems: None,
+            };
             out.push(format!("{state:?}"));
         }
         while !p.step().expect("steps") {}
