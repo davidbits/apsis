@@ -73,3 +73,49 @@ BRIEF 16, rules 2 and 6. No prototype: pieces are a pure function of the retaken
 - Folding detector events: no worst, no margin. Samples: `output`'s accuracy. Cutting steps: moves bits. ADR 0050
   rules: no worst. Folding per consumer: four resume paths. Geodetic altitude (21.4 km at a pole), RAAN, w, nu: no
   closed form; wraps are false roots. Rolling 24 h windows: any pass edge starts one. Brent: kinked margins.
+
+## Amendment: the tally
+2026-12-19. A *call*: one `pieces(t0, t1, 60.0, least, g)` on a step or pair overlap; E(t) = its segment epoch +
+`Duration::from_seconds(t)` (ns at or below); *met*: not negative; *first epoch*: E(from) of a tally's first piece.
+1. **Core** (`constraint`, no run): `pub enum Fold { Level, Longest(f64), Daily(f64, Epoch) }` (Copy; L s; the plan
+   start); `impl Tally { pub fn fold(&mut self, f: Fold, c: usize, epoch: Epoch, negative: bool, p: &[Piece]) ->
+   Vec<Violation>; pub fn close(&mut self, f: Fold, c: usize, end: Epoch) -> Option<Violation>; pub fn least(&self) ->
+   Option<(f64, Epoch)>; }`: `p` one call, `epoch` its segment's, `negative` its first piece's sign, `c` the place,
+   `end` the plan's. The open run, window and first epoch show only through these.
+2. **Margins** on the spacecraft's segment and step, ends as accepted (as `locate`). `Band(q, min, max)`: g = min(q -
+   min, max - q), q's unit, least true; `Altitude(R)` |r| - R m, r in the segment frame, R its centre's equatorial
+   radius; `Element(e, mu)` a m, e, i rad by `to_keplerian(state, mu)` (io gives R, mu); `Range(b)` |r - r_b| m on each
+   overlap, read as ADR 0033's `search`; `Subsystem` J, bit, K on ADR 0050's substeps (T8). Least false, sign only: the
+   max of `Access::value`s (rad, s off a window) or `Eclipse::value` rad. A piece: E(from), E(to), its sign.
+3. **Sign** (all of 3 chosen), never from `value`: a call's first piece is `negative` = g(t0) < 0 (NaN met; least false:
+   `p[0].value`, else the run reads g(t0) once more), each cut flips it (`roots`' limit: g 0 or NaN at a part end can
+   hide a cut); from == to (t0 == t1, a root on t1) is skipped. **Level**: negative pieces in a row are one run; start
+   E(from) of the first, None at the first epoch; end E(from) of the next met piece, None at `close`; worst, at: least
+   `value` and its E(`at`); emitted then if worst < 0. `least`: least `value` of all pieces. Ties keep the first.
+4. **`Longest(L)`**: runs, start and end as 3 (open: `close`'s `end`); l = (end - start).to_seconds(); l > L violates:
+   start = run start + `Duration::from_seconds(L)` (None at the first epoch), end (None at `close`), worst L minus l, at
+   the run's end. `least` (chosen): least L minus l of runs ended (at `close`, the open one too), at its end; else None.
+5. **`Daily(L, s)`**: W_k = [s + k 86 400 s, s + (k + 1) 86 400 s) ET; met pieces add their overlap with each W_k as
+   `Duration` (split at edges); W_k is judged once a piece has E(to) >= its end, if the first epoch <= its start
+   (chosen: no partial window; `close` gives None): total < L violates, start, end W_k's, worst total minus L s, at its
+   end. `least`: least total minus L judged, at its end.
+6. **None**: `start` for a run open at the first epoch, `end` at `close`, never for totals; `Run::least` is each `least`
+   after the last call: None as 4, 5 say, before any piece (sample 0 folds none) or if all are NaN.
+7. **Delivery.** After a step its track calls `pieces` per constraint on it but `Range`; with a pair or `Range`,
+   `interleave` runs and searches each `Range` where `search` would. Calls (epoch, `negative`, pieces) wait per
+   constraint, in time order; `next_sample` folds by place each with E(last `to`) <= its point, whole (chosen), and the
+   call returning None then `close`s each; `violations()`: that call's, by place, then emission (chosen). Resume drops
+   calls ending by the last delivery (as events), retaking the one across it whole, so `Tally` holds: a piece folded,
+   the open run (start, worst, at), `least`, the window (start, contact, whole); `RunCheckpoint.constraints`: n tallies
+   or none (`Default`s). `Run::fork` copies slice and tallies; `Branch::constrain` sets the slice and empties them (from
+   the fork; chosen); `Branch::start`: `resume`, then `constrain`. Snapshot `VERSION` + 1.
+8. **Refused** by `Run::constrain`: after a `next_sample` call; `spacecraft` or b >= n; `Range` to itself or across
+   frames (chosen); not min < max, or both infinite; `Element` but a, e, i; mu or R <= 0 or not finite (chosen); L <= 0
+   or not finite; `Daily` with L > 86 400 s or a plan under it; no `Access`; `Subsystem` without its part (today all:
+   `Run` refuses subsystems); tallies neither none nor n. `Branch::constrain` refuses nothing: `start` does.
+9. **Tasks** (Rust lines, tests first). T3 `apsis-sim/tests/tally.rs` 160 on T5's stub: core: hand-made `Piece`s, each
+   rule of 3 to 6 once, exact (`==`). T5 `constraint.rs`, `lib.rs`, `optimise.rs` (`Element`: `Serialize`) 170. T4 after
+   T5, on T6's stub: run, the Decision's references and bounds; `tests/constraints.rs` 210: its first four tests,
+   `no_bit_changes` (samples, events, checkpoints but `constraints`), `resume_at_every_sample` (and a fork at each),
+   refusals; `tests/passes.rs` 120: `eclipse_matches_gfoclt`, `gap_and_contact_match_gfposc` on `apsis-core`'s tables.
+   T6 `run.rs`, `branch.rs`, `snapshot.rs`, `constraint.rs` (margins) 200, after T4.
