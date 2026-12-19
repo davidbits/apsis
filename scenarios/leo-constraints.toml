@@ -1,0 +1,31 @@
+# Two spacecraft 30 km apart in one circular LEO, 6 h, point-mass gravity: a prograde burn on the chaser raises
+# its orbit, so it drifts back through the leader and breaks a 25 km keep-out; the leader's tilt stays in band.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"   # the initial state of every spacecraft is at this epoch
+duration_s = 21600.0                 # ET (TDB) seconds, as are all durations
+output_step_s = 60.0
+frame_orientation = 1                # NAIF id, J2000; the frame centre is the central body
+forces = ["point_mass"]
+central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+# Optional (ADR 0054). Each has a unique name, [A-Za-z0-9_-]+, and a spacecraft; a band gives `at_least*`,
+# `at_most*` or both, in the unit of its quantity (degrees here, radians in the run). A violation names it.
+# `element` and `range` need no dataset; `altitude`, `gap`, `eclipse` and `contact` read the ephemeris.
+constraints = [
+  { element = { name = "tilt", spacecraft = "leo", quantity = "inclination_deg", at_least = 51.5, at_most = 51.7 } },
+  { range = { name = "keepout", spacecraft = "chaser", to = "leo", at_least_m = 25000.0 } } ]
+
+[[spacecraft]]                       # SpacecraftId(0)
+name = "leo"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.0, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+
+[[spacecraft]]                       # SpacecraftId(1), 0.25 deg (30 km) ahead
+name = "chaser"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.0, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.25 }
+maneuvers = [{ epoch_utc = "2025-06-01T13:00:00Z", axes = "rtn", delta_v_m_s = [0.0, 2.0, 0.0] }]
