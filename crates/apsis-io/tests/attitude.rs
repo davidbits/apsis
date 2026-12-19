@@ -84,9 +84,17 @@ fn each_refusal_names_its_key() {
             ),
             "propellant_inertia_m2",
         ),
-        ("nan rate", edited("0.62]", "nan]"), "attitude"),
-        ("nan quaternion", edited("0.0, 0.0, 0.0, 1.0", "0.0, 0.0, nan, 1.0"), "attitude"),
-        ("quaternion off unit", edited("0.0, 0.0, 0.0, 1.0", "0.0, 0.0, 0.0, 1.00001"), "attitude"),
+        ("nan rate", edited("0.62]", "nan]"), "attitude.rate_deg_s"),
+        (
+            "nan quaternion",
+            edited("0.0, 0.0, 0.0, 1.0", "0.0, 0.0, nan, 1.0"),
+            "attitude.quaternion",
+        ),
+        (
+            "quaternion off unit",
+            edited("0.0, 0.0, 0.0, 1.0", "0.0, 0.0, 0.0, 1.00001"),
+            "attitude.quaternion",
+        ),
         ("asymmetric inertia", edited("[0.0, 150.0, 0.0]", "[0.1, 150.0, 0.0]"), "inertia_kg_m2"),
         ("indefinite inertia", edited("[0.0, 0.0, 200.0]", "[0.0, 0.0, -1.0]"), "inertia_kg_m2"),
         ("triangle inequality", edited("[0.0, 0.0, 200.0]", "[0.0, 0.0, 300.0]"), "inertia_kg_m2"),
@@ -106,7 +114,7 @@ fn each_refusal_names_its_key() {
         let Err(ScenarioError::Invalid { key: got, .. }) = parse(&text, Format::Toml) else {
             panic!("{case}: not refused as invalid");
         };
-        assert!(got.ends_with(key) && got.starts_with("spacecraft[0]."), "{case}: {got}");
+        assert_eq!(got, format!("spacecraft[0].{key}"), "{case}");
     }
 }
 

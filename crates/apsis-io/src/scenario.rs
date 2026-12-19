@@ -681,8 +681,9 @@ fn attitude(s: &Spacecraft, key: &str) -> Res<Option<(MassProperties, Attitude)>
     let mass = MassProperties::new(tensor(dry, "inertia_kg_m2")?, per_kg)
         .map_err(|e| invalid(format!("{key}.inertia_kg_m2"), reason(e)))?;
     let (q, w) = (a.quaternion, a.rate_deg_s);
-    let sound = q.iter().chain(&w).all(|x| x.is_finite()) && (q.norm() - 1.0).abs() <= 1e-6;
-    check(sound, format!("{key}.attitude"), "needs a finite unit quaternion and a finite rate")?;
+    let unit = q.iter().all(|x| x.is_finite()) && (q.norm() - 1.0).abs() <= 1e-6;
+    check(unit, format!("{key}.attitude.quaternion"), "must be finite with norm 1 within 1e-6")?;
+    check(w.iter().all(|x| x.is_finite()), format!("{key}.attitude.rate_deg_s"), "must be finite")?;
     let orientation = UnitQuaternion::from_quaternion(Quaternion::from_vector(q));
     Ok(Some((mass, Attitude { orientation, rate: w.map(f64::to_radians) })))
 }
