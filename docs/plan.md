@@ -746,6 +746,15 @@ extended-precision reference on the pinned DE440 kernel.
   - T-0312 (implementer, branch `task/T-0312`): ADR 0054 T10, `<stem>.violations.csv`, `<stem>.margins.csv`,
     exit 3 `Violated(n)`, resume keeps the files whole. No report yet. On DONE: reviewer (over 150 lines),
     then `cargo xtask merge T-0312`.
+    Reported BLOCKED after the pause (three commits, 399 of 400 lines; its 5 new tests pass): the shipped
+    `apps/apsis-cli/tests/scenarios.rs::every_scenario_validates_and_runs_to_its_sample_count` expects exit 0
+    from `run` for every file in `scenarios/`, and `leo-constraints.toml` violates its keep-out by design, so
+    it now exits 3; neither file is owned. Decision for the lead on resume: let that test accept exit 3 for a
+    scenario with constraints (add the test file to `owns`), or ship a second, met scenario. Then verify and
+    mutants (not run: the baseline fails). Also for review: it trimmed tests to fit the limit (the
+    violations read-back has no unit test; replay `--from` a snapshot is untested; the replay test only
+    counts `identical` lines): raise the limit and have them put back. `predict` clears constraints; `run`
+    prints `<n> violations`; resume keeps rows whose end is at or before the last kept sample.
   - Check each branch with `git log main..task/<id>` and `git -C <worktree> status` before sending anything:
     a worker may have finished or stopped at its turn limit while paused.
   Lesson: for a new enum variant, the list of match sites comes from a compile, not a search: own the whole
