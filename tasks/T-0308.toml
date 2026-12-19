@@ -1,7 +1,7 @@
 title = "Reference tests for constraints in the run"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/constraints.rs", "crates/apsis-sim/tests/passes.rs"]
-max_lines = 790
+max_lines = 820
 goal = """
 Write the reference tests of mission constraints in the run before the run evaluates them (ADR 0054, task T4
 of its "Amendment: the tally": read the whole of `docs/adr/0054-mission-constraints.md`; its Decision gives
