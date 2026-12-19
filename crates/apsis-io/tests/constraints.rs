@@ -3,7 +3,7 @@
 //! Tests that read the ephemeris are `#[ignore]`d: the gate runs them when every dataset is cached.
 
 use apsis_core::access::{Access, Station};
-use apsis_core::{ephemeris::Ephemeris, force::Segment, frame::Geodetic};
+use apsis_core::{ephemeris::Ephemeris, event::Shadow, force::Segment, frame::Geodetic};
 use apsis_core::{kepler, propagator::EventFunction};
 use apsis_io::dataset::locate;
 use apsis_io::scenario::{ConstraintKind, Format, Scenario, ScenarioError, parse};
@@ -303,6 +303,47 @@ fn the_ephemeris_must_cover_the_run_and_the_body_have_radii() {
         };
         assert!(got.ends_with(key), "{case}: {got}");
     }
+}
+
+/// A limit's variant, its stations and its L, s.
+fn shape(l: &Limit) -> (&'static str, usize, f64) {
+    match l {
+        Limit::LongestGap(a, l) => ("gap", a.len(), *l),
+        Limit::LongestEclipse(_, l) => ("eclipse", 0, *l),
+        Limit::LeastContactPerDay(a, l) => ("contact", a.len(), *l),
+        Limit::Band(..) => ("band", 0, 0.0),
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn each_ephemeris_kind_loads_to_its_term_and_limit() {
+    // pck00011: the Earth's equatorial radius is 6378.1366 km.
+    #[rustfmt::skip]
+    let entries = r#"{ altitude = { name = "a", spacecraft = "leo", at_least_m = 3e5, at_most_m = 1e6 } },
+        { gap = { name = "g", spacecraft = "leo", stations = ["turin"], at_most_s = 600.0 } },
+        { eclipse = { name = "e", spacecraft = "leo", body = 399, shadow = "penumbra", at_most_s = 900.0 } },
+        { contact = { name = "c", spacecraft = "leo", stations = ["turin"], at_least_s = 1800.0 } }"#;
+    let s = ok(&on_ephemeris(entries, &[]));
+    let location = Geodetic {
+        latitude: 45.0_f64.to_radians(),
+        longitude: 7.5_f64.to_radians(),
+        height: 300.0,
+    };
+    let turin = vec![Station { location, mask: vec![(0.0, 0.0)], availability: None }];
+    let kinds: Vec<_> = s.physics.constraints.iter().map(|t| t.kind.clone()).collect();
+    let Limit::Band(Level::Altitude(radius), lo, hi) = s.constraints[0].limit else {
+        panic!("altitude is not a band of altitude")
+    };
+    assert!((radius - 6_378_136.6).abs() < 1e-6, "{radius}");
+    assert_eq!(kinds[0], ConstraintKind::Band(Level::Altitude(radius), 3e5, 1e6));
+    assert_eq!((lo, hi), (3e5, 1e6));
+    assert_eq!(kinds[1], ConstraintKind::LongestGap(turin.clone(), 600.0));
+    assert_eq!(shape(&s.constraints[1].limit), ("gap", 1, 600.0));
+    assert_eq!(kinds[2], ConstraintKind::LongestEclipse(399, Shadow::Penumbra, 900.0));
+    assert_eq!(shape(&s.constraints[2].limit), ("eclipse", 0, 900.0));
+    assert_eq!(kinds[3], ConstraintKind::LeastContactPerDay(turin, 1800.0));
+    assert_eq!(shape(&s.constraints[3].limit), ("contact", 1, 1800.0));
 }
 
 #[test]
