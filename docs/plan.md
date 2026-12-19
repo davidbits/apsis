@@ -672,12 +672,19 @@ extended-precision reference on the pinned DE440 kernel.
   (`InvalidPlan`) until `Run::with_subsystems` exists. Snapshot `VERSION` 19, `LEO_DIGEST` moved. Nothing
   integrates them. Sized 210, landed 336: about 130 lines were rustfmt opening one-line literals. Lesson: have
   a scout count the literals still on one line before sizing a field-adding task.
-- Open: T-0297 (tests, APPROVE) + T-0298 (numerics-engineer): `pieces` in `propagator.rs` (ADR 0054 T1 + T2).
-  Validator VALID; reviewer CHANGES sent back (dead `.max(1)`; one helper for the part times shared with
-  `brackets`; a backward-span test, backward spans are in scope; split the unit test, keep a pin on the 1e-3 s
-  stop; a flat-g test); limit 115. On DONE: reviewer again, then `cargo xtask merge T-0298`.
+- T-0297 + T-0298 (merged 2026-12-19, VALID): **`pieces`** (ADR 0054 T1 + T2) in `propagator.rs`:
+  `Piece { from, to, at, value }`, `pieces(t0, t1, max_check, least, g)`. Cuts are `roots`' times, the pieces
+  tile the span in either direction; `least` refines the least sample by golden section to a bracket under
+  1e-3 s and returns its middle if lower (an end is returned exactly); `brackets` and `pieces` share the
+  private `parts` helper. Measured: cuts 3.55e-15 s from k pi, least 5.49e-9 above the true one (bound 2.5e-7).
+  The reference tests alone still pass with the stop at 4e-3 s: the unit test pinning 21 reads holds it.
   For ADR 0054 T5: with `least` true a piece ending at a root may report a value of 0 or of rounding size and
   the other sign; never read a piece's sign from it.
+- Open: T-0302 (scenario keys `inertia_kg_m2`, `propellant_inertia_m2`, `attitude`, `axes = "body"`,
+  `scenarios/leo-tumble.toml`) and T-0303 (trajectory `VERSION` 3, flag byte at header offset 18, 120-byte
+  records, `AttitudeMismatch`), both implementer, both back from review with fixes. After both merge: add
+  the worker's sentence on version 3 to ADR 0024 (it also reaches the covariance CSV's header line), and a
+  CLI test running `leo-tumble.toml` to a trajectory with attitude columns.
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
@@ -689,7 +696,7 @@ extended-precision reference on the pinned DE440 kernel.
      `Run::with_subsystems` (`apsis-sim`), disjoint from 1.
   3. Then one at a time on `run.rs`: ADR 0051 task 5 (launch), ADR 0053 T4 (the controller in the run; refuse
      a control without `mass_properties`).
-  4. ADR 0054 T3 on, after T-0298 (`apsis-sim` `constraint.rs`, then `run.rs`).
+  4. ADR 0054 T3 on (`apsis-sim` `constraint.rs`, then `run.rs`): unblocked.
 - Tooling: the reviewer also names, for every branch, early return or `unreachable!` a diff adds, what the new
   path skips (after the T-0289 miss).
 - Tooling: the reviewer now adds one line per accept item naming the line that meets it (three approvals after
