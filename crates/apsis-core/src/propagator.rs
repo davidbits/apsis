@@ -149,7 +149,6 @@ pub struct Piece {
 /// [`t0`, `t1`] cut at the sign changes of `g` that [`roots`] finds, in order. With `least`, each piece's least
 /// sample (its ends and the part ends [`roots`] reads inside), or if lower the middle of a golden-section bracket
 /// under 1e-3 s between that sample's neighbours: |g''| 1.25e-7 s^2 above a least unimodal there (ADR 0054).
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
 pub fn pieces(
     t0: f64,
     t1: f64,
@@ -158,19 +157,24 @@ pub fn pieces(
     mut g: impl FnMut(f64) -> Result<f64, PropagationError>,
 ) -> Result<Vec<Piece>, PropagationError> {
     let cuts = Propagator::brackets(t0, t1, max_check, &mut g)?;
-    let n = if max_check > 0.0 { ((t1 - t0).abs() / max_check).ceil() as usize } else { 1 }.max(1);
     let at = cuts.iter().map(|c| c.1);
     std::iter::once(t0)
         .chain(at.clone())
         .zip(at.chain([t1]))
         .map(|(from, to)| {
-            let parts = (1..n).map(|k| t0 + k as f64 * (t1 - t0) / n as f64);
-            let inside = parts.filter(|&t| (t - from) * (to - t) > 0.0);
+            let inside = parts(t0, t1, max_check).filter(|&t| (t - from) * (to - t) > 0.0);
             let (at, value) =
                 if least { lowest(&mut g, from, inside.chain([to]))? } else { (from, g(from)?) };
             Ok(Piece { from, to, at, value })
         })
         .collect()
+}
+
+/// The ends of [`roots`]' equal parts of [`t0`, `t1`], in order: fewest no longer than a positive `c`, last `t1`.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
+fn parts(t0: f64, t1: f64, c: f64) -> impl Iterator<Item = f64> {
+    let n = if c > 0.0 { ((t1 - t0).abs() / c).ceil() as usize } else { 1 }.max(1);
+    (1..=n).map(move |k| if k == n { t1 } else { t0 + k as f64 * (t1 - t0) / n as f64 })
 }
 
 /// [`pieces`]' least of `g` over `from`, then `ts` in order.
@@ -926,17 +930,15 @@ impl<'a> Propagator<'a> {
     }
 
     /// [`roots`], each root with the last time before it on the near side.
-    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates")]
     fn brackets(
         t0: f64,
         t1: f64,
         c: f64,
         mut g: impl FnMut(f64) -> Res<f64>,
     ) -> Res<Vec<(f64, f64, bool)>> {
-        let n = if c > 0.0 { ((t1 - t0).abs() / c).ceil() as usize } else { 1 }.max(1);
+        let ends = parts(t0, t1, c);
         let (mut near, mut roots) = ((t0, g(t0)?), Vec::new());
-        for k in 1..=n {
-            let t = if k == n { t1 } else { t0 + k as f64 * (t1 - t0) / n as f64 };
+        for t in ends {
             let far = (t, g(t)?);
             if let Some((before, root)) = Self::bisect(&mut g, [near, far])? {
                 roots.push((before, root, near.1 < 0.0));
