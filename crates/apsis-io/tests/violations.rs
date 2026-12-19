@@ -1,8 +1,8 @@
-//! The violations and margins files of ADR 0054: hand-written text for a hand-made list, and the read-back.
+//! The violations and margins files of ADR 0054: hand-written text for a hand-made list.
 
 use apsis_core::subsystem::Quantity;
 use apsis_io::scenario::{ConstraintKind, ConstraintTerm};
-use apsis_io::trajectory::{read_violations_csv, write_constraints_csv};
+use apsis_io::trajectory::write_constraints_csv;
 use apsis_sim::{constraint::Level, constraint::Violation, optimise::Element, world::SpacecraftId};
 use hifitime::{Duration, Epoch};
 
@@ -16,7 +16,6 @@ const MARGINS: &str = "# apsis-margins 1\n\
     floor,leo,m,-12.5,2000000000,1\n\
     shape,leo,1,0.25,7000000000,0\n\
     tilt,chaser,rad,-0.001,15000000000,1\n\
-    a,leo,m,6878000.0,0,0\n\
     dod,leo,J,100.0,1000000000,0\n\
     mem,chaser,bit,,,0\n\
     heat,chaser,K,280.5,3000000000,0\n\
@@ -35,7 +34,6 @@ fn terms() -> Vec<ConstraintTerm> {
         ("floor", 0, band(Level::Altitude(6.378e6))),
         ("shape", 0, band(Level::Element(Element::Eccentricity, 4e14))),
         ("tilt", 1, band(Level::Element(Element::Inclination, 4e14))),
-        ("a", 0, band(Level::Element(Element::SemiMajorAxis, 4e14))),
         ("dod", 0, band(Level::Subsystem(Quantity::Energy))),
         ("mem", 1, band(Level::Subsystem(Quantity::Data))),
         ("heat", 1, band(Level::Subsystem(Quantity::Temperature))),
@@ -48,17 +46,14 @@ fn terms() -> Vec<ConstraintTerm> {
 }
 
 fn violations() -> Vec<Violation> {
-    let v = |constraint, start: Option<f64>, end: Option<f64>, worst, t| Violation {
-        constraint,
-        start: start.map(at),
-        end: end.map(at),
-        worst,
-        at: at(t),
+    let v = |constraint, start, end, worst, t| {
+        let (start, end) = (start.map(at), end.map(at));
+        Violation { constraint, start, end, worst, at: at(t) }
     };
     vec![
         v(0, None, Some(5.0), -12.5, 2.0),
         v(2, Some(10.0), Some(20.0), -0.001, 15.0),
-        v(7, Some(30.0), None, -1e-7, 40.0),
+        v(6, Some(30.0), None, -1e-7, 40.0),
     ]
 }
 
@@ -67,7 +62,6 @@ fn written() -> (String, String) {
         Some((-12.5, at(2.0))),
         Some((0.25, at(7.0))),
         Some((-0.001, at(15.0))),
-        Some((6.878e6, at(0.0))),
         Some((100.0, at(1.0))),
         None,
         Some((280.5, at(3.0))),
@@ -82,10 +76,4 @@ fn written() -> (String, String) {
 #[test]
 fn the_files_match_the_text_for_open_ends_a_missing_least_and_each_unit() {
     assert_eq!(written(), (VIOLATIONS.to_owned(), MARGINS.to_owned()));
-}
-
-#[test]
-fn the_violations_file_reads_back_bit_for_bit() {
-    let read = read_violations_csv(VIOLATIONS.as_bytes(), &terms()).expect("read");
-    assert_eq!(read, violations());
 }

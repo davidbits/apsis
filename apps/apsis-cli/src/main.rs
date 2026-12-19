@@ -8,10 +8,6 @@ fn main() -> ExitCode {
     if let Some(usage) = e.downcast_ref::<clap::Error>() {
         usage.exit();
     }
-    if let Some(violated) = e.downcast_ref::<apsis_cli::Violated>() {
-        eprintln!("error: {violated}");
-        return ExitCode::from(3);
-    }
     eprintln!("error: {e:#}");
-    ExitCode::from(1)
+    ExitCode::from(if e.is::<apsis_cli::Violated>() { 3 } else { 1 })
 }

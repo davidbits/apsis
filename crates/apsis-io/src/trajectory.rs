@@ -28,6 +28,8 @@ const MARGINS_TAG: &str = "# apsis-margins";
 const CSV_COLUMNS: [&str; 8] =
     ["et_ns", "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s", "propellant_kg"];
 const ATTITUDE_COLUMNS: [&str; 7] = ["qx", "qy", "qz", "qw", "wx_rad_s", "wy_rad_s", "wz_rad_s"];
+const VIOLATION_COLUMNS: &str = "constraint,spacecraft,start_et_ns,end_et_ns,worst,worst_et_ns";
+const MARGIN_COLUMNS: &str = "constraint,spacecraft,unit,least,least_et_ns,violations";
 const EVENT_COLUMNS: &str =
     "et_ns,spacecraft,other,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s";
 /// Bytes of a binary record without attitude.
@@ -361,10 +363,9 @@ fn unit(kind: &ConstraintKind) -> &'static str {
 }
 
 /// Writes the violations file (`# apsis-violations 1`, then `constraint,spacecraft,start_et_ns,end_et_ns,worst,
-/// worst_et_ns`, a row each in the order given; an open start or end is an empty field) and the margins file
-/// (`# apsis-margins 1`, then `constraint,spacecraft,unit,least,least_et_ns,violations`, a row per term; no
-/// least: two empty fields). `names[id]` is a spacecraft's name, `v[k].constraint` and `least[i]` index `terms`.
-/// Margins are in the unit of the row: m, rad, s, `1` (eccentricity), J, bit, K.
+/// worst_et_ns`; an open start or end, or no least, is an empty field) and the margins file (`# apsis-margins 1`,
+/// then `constraint,spacecraft,unit,least,least_et_ns,violations`, a row per term). `names[id]` is a spacecraft's
+/// name, `v[k].constraint` and `least[i]` index `terms`; units: m, rad, s, `1` (eccentricity), J, bit, K.
 pub fn write_constraints_csv(
     mut violations: impl Write,
     mut margins: impl Write,
@@ -374,17 +375,9 @@ pub fn write_constraints_csv(
     least: &[Option<(f64, Epoch)>],
 ) -> Result<(), TrajectoryError> {
     let term = |i: usize| terms.get(i).ok_or_else(|| TrajectoryError::UnknownName(i.to_string()));
-    writeln!(violations, "{VIOLATIONS_TAG} {CONSTRAINTS_VERSION}")?;
-    writeln!(margins, "{MARGINS_TAG} {CONSTRAINTS_VERSION}")?;
+    writeln!(violations, "{VIOLATIONS_TAG} {CONSTRAINTS_VERSION}\n{VIOLATION_COLUMNS}")?;
+    writeln!(margins, "{MARGINS_TAG} {CONSTRAINTS_VERSION}\n{MARGIN_COLUMNS}")?;
     let mut csv = csv::Writer::from_writer(violations);
-    csv.write_record([
-        "constraint",
-        "spacecraft",
-        "start_et_ns",
-        "end_et_ns",
-        "worst",
-        "worst_et_ns",
-    ])?;
     for x in v {
         let t = term(x.constraint)?;
         let sc = name(names, t.spacecraft.0)?;
@@ -392,7 +385,6 @@ pub fn write_constraints_csv(
     }
     csv.flush()?;
     let mut csv = csv::Writer::from_writer(margins);
-    csv.write_record(["constraint", "spacecraft", "unit", "least", "least_et_ns", "violations"])?;
     for (i, (t, l)) in terms.iter().zip(least).enumerate() {
         let count = v.iter().filter(|x| x.constraint == i).count();
         let (value, at) = (l.map(|l| l.0), open_ns(l.map(|l| l.1))?);

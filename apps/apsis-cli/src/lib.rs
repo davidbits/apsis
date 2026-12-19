@@ -9,7 +9,7 @@
 //! ```
 mod serve;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use apsis_core::{catalogue::Sgp4, frame::FrameId, state::CartesianState, time};
 use apsis_io::catalogue;
 use apsis_io::scenario::{self, Scenario};
@@ -27,6 +27,7 @@ use hifitime::{Duration, Epoch};
 use std::sync::{OnceLock, atomic::AtomicBool};
 use std::{ffi::OsString, fs, fs::File, io::Write, num::NonZeroUsize, path::Path, path::PathBuf};
 use std::{thread::available_parallelism, time::Instant};
+use trajectory::write_constraints_csv;
 
 /// A run ended with this many violations of its constraints (ADR 0054); every file was written, and `apsis` exits 3.
 #[derive(Debug)]
@@ -304,23 +305,14 @@ fn read_events(s: &Scenario, path: &Path) -> anyhow::Result<Vec<StateEvent>> {
         .with_context(|| path.display().to_string())
 }
 
-/// The violations and margins files of `out`.
 fn constraint_paths(out: &Output) -> [PathBuf; 2] {
     ["violations.csv", "margins.csv"].map(|e| out.path.with_extension(e))
 }
 
 fn encode_constraints(s: &Scenario, p: &Product) -> anyhow::Result<[Vec<u8>; 2]> {
-    let (mut violations, mut margins) = (vec![], vec![]);
-    let terms = &s.physics.constraints;
-    trajectory::write_constraints_csv(
-        &mut violations,
-        &mut margins,
-        &names(s),
-        terms,
-        &p.violations,
-        &p.least,
-    )?;
-    Ok([violations, margins])
+    let (mut v, mut m, terms) = (vec![], vec![], &s.physics.constraints);
+    write_constraints_csv(&mut v, &mut m, &names(s), terms, &p.violations, &p.least)?;
+    Ok([v, m])
 }
 
 fn read_violations(s: &Scenario, path: &Path) -> anyhow::Result<Vec<Violation>> {
@@ -329,7 +321,6 @@ fn read_violations(s: &Scenario, path: &Path) -> anyhow::Result<Vec<Violation>> 
         .with_context(|| path.display().to_string())
 }
 
-/// What a run produces: the samples of each spacecraft, its events, and its constraints' results.
 struct Product {
     tracks: Vec<Vec<State>>,
     events: Vec<StateEvent>,
@@ -356,7 +347,6 @@ fn next_due(every: f64, elapsed: f64) -> f64 {
     ((elapsed / every).floor() + 1.0) * every
 }
 
-/// Takes from the files of `out` the first `k` samples of each track and what was delivered by the last of them.
 fn load_record(s: &Scenario, out: &Output, k: usize, p: &mut Product) -> anyhow::Result<()> {
     for (name, track) in names(s).iter().zip(&mut p.tracks) {
         let path = track_path(out, name);
@@ -452,7 +442,6 @@ fn run(
             bail!("--hours {h} ends after the scenario's end");
         }
         s.plan.end = end;
-        // Constraints are for `run`; a prediction leaves them to its campaign (ADR 0054).
         s.constraints.clear();
     }
     let p = propagate(&s, out, from, speed, every)?;
@@ -477,14 +466,12 @@ fn run(
     if hours.is_some() {
         writeln!(stdout, "no process noise (ADR 0036)")?;
     }
-    if s.constraints.is_empty() {
-        return Ok(());
+    let n = p.violations.len();
+    if !s.constraints.is_empty() {
+        writeln!(stdout, "{n} violations")?;
+        ensure!(n == 0, Violated(n));
     }
-    writeln!(stdout, "{} violations", p.violations.len())?;
-    match p.violations.len() {
-        0 => Ok(()),
-        n => Err(Violated(n).into()),
-    }
+    Ok(())
 }
 
 /// Runs the scenario's campaign of `n` branches (ADR 0039); no file is written unless every branch succeeds.
@@ -600,10 +587,7 @@ fn replay(
     let [violations, margins] = constraint_paths(record);
     let [want_violations, want_margins] = encode_constraints(&s, &p)?;
     verify(&violations, &want_violations, &p.violations, old, |v| *v, "violation", stdout)?;
-    if fs::read(&margins).with_context(|| margins.display().to_string())? != want_margins {
-        bail!("{} differs", margins.display());
-    }
-    Ok(writeln!(stdout, "identical {} {} constraints", margins.display(), p.least.len())?)
+    verify(&margins, &want_margins, &p.least, |_| Ok(vec![]), |_| (), "constraint", stdout)
 }
 
 /// Folds the session record `file` through a new twin of the scenario and fails at the first input whose
