@@ -732,11 +732,9 @@ extended-precision reference on the pinned DE440 kernel.
   Lesson: ADR line estimates have been low by about two every time this session (T-0301, T-0308, T-0310):
   size from the scout's counts of keys, refusals and tests, and own every file with a literal of a struct
   that gains a field.
-- Nothing is open. Next: ADR 0050's `Event::Command`/`Failure` (a new variant breaks the matches at
-  `scenario.rs` `changeable`, `schedule.rs` 2 sites, `run.rs` 2, `optimise.rs` 4, `campaign.rs` 1,
-  `apsis-io/tests/attitude.rs` 1, the wire's proto oneof); the ADR does not say what `Run::new` does with
-  them: refuse as `InvalidPlan`. Beside it, on disjoint files: ADR 0054 T10 (constraint CSVs, the CLI calling
-  `constrain`), if its files (`trajectory.rs`, `apps/apsis-cli`) do not match on `Event`.
+- Open, side by side on disjoint files: T-0311 (implementer): `Event::Command`/`Failure`, refused by
+  `Run::new` as `InvalidPlan` until `Run::with_subsystems`, on the wire; T-0312 (implementer): ADR 0054 T10,
+  `<stem>.violations.csv`, `<stem>.margins.csv`, exit 3 `Violated(n)`, resume keeps the files whole.
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
