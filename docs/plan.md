@@ -771,6 +771,9 @@ extended-precision reference on the pinned DE440 kernel.
 - **Paused 2026-12-21 at the user's request**, with the T-0316 test author still running (nothing merging,
   T-0317 not dispatched). On resume: check `git log main..task/T-0316` and the worktree's status first; the
   worker may have finished, blocked on the Basilisk install, or stopped at its turn limit.
+  State at the pause: the worker stopped at its turn limit mid-work (last words: "refactor with helpers
+  and append tests 10 and 11"), with 4 commits on the branch and 1 uncommitted paths in its worktree.
+  Resume it with SendMessage (it keeps its context): finish, commit, verify, report. Not reviewed.
 - Open: T-0316 (test-author) + T-0317 (numerics-engineer): subsystems in the run (amendment T6 + T7),
   `Run::with_subsystems`, `Run::changes`; stub is `run.rs` with the two methods. T-0316 needs Basilisk
   2.12.2 in scratch for `subsystems_bsk.*`. On the test author's DONE: reviewer, then dispatch T-0317; on its
