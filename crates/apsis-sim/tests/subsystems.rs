@@ -15,7 +15,7 @@ use apsis_core::subsystem::{
 };
 use apsis_sim::run::{Plan, Run, RunCheckpoint, RunError};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::subsystem::Change;
+use apsis_sim::subsystem::{Change, Crossing};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
@@ -463,4 +463,115 @@ fn a_mode_change_does_not_stop_a_burn() {
     let got = samples(calls(&mut run_of(&p, &f, &env, None).expect("valid plan")));
     let bare = plan(&[(state(T0, TURIN), None)], 1800.0, 60.0, vec![burn(300.0, 600.0)]);
     assert_eq!(motion(&got), motion(&plain(&bare, &f)));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn resume_after_every_sample() {
+    // Item 7: the long run of `rich` (about 20 changes, the eclipse of its orbit, a burn, a maneuver, a command and
+    // three failures), 101 samples. A run resumed from the checkpoint after each sample, and a fork started there, give
+    // the later calls of the unbroken run bit for bit: samples with their subsystem states, and `changes()` of each call,
+    // so a change at or before the last delivery is not reported again.
+    let e = ephemeris(&["DE440S", "EARTH_BPC"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[turin()])]);
+    let p = plan(&[rich()], 6000.0, 60.0, [rich_motion(), rich_acts()].concat());
+    let mut run = run_of(&p, &f, &env, None).expect("valid plan");
+    let (mut all, mut resume_at) = (vec![], vec![]);
+    loop {
+        let sample = run.next_sample().expect("propagates").cloned();
+        let done = sample.is_none();
+        all.push((sample, run.changes().to_vec()));
+        if done {
+            break;
+        }
+        resume_at.push((run.checkpoint(), run.fork().expect("a sample was delivered")));
+    }
+    assert!(all.iter().map(|c| c.1.len()).sum::<usize>() >= 10, "few changes: {all:?}");
+    for (k, (checkpoint, branch)) in resume_at.into_iter().enumerate() {
+        let resumed = calls(&mut run_of(&p, &f, &env, Some(checkpoint)).expect("resumes"));
+        assert_eq!(resumed, all[k + 1..], "resumed after sample {k}");
+        assert_eq!(calls(&mut branch.start().expect("starts")), all[k + 1..], "fork at sample {k}");
+    }
+}
+
+/// A craft with only a battery of 1 MJ, eta 1, holding `energy` J, in `orbit`.
+fn cell(orbit: State, modes: Vec<Mode>, rules: Vec<Rule>, energy: f64) -> Craft {
+    let battery = Some(Battery { capacity: 1e6, charge: 1.0, discharge: 1.0 });
+    let z = SubsystemState { energy: Some(energy), ..NONE };
+    (orbit, Some((Subsystems { battery, modes, rules, ..empty() }, z)))
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn changes_then_acts_then_maneuvers_then_the_sample_at_one_epoch() {
+    // Item 5. Load 100 W, no array, eta_d 1: E = 1e5 - 100 t, 4e4 J at 600 s. A falling rule on 4e4 + 4e-7 J fires 4 ns
+    // before 600 s, into mode 1 (no thrust); a Command at 600 s sets mode 2 (thrust); a 1 m/s maneuver and the sample
+    // are at 600 s. In the order changes, acts, maneuvers, sample: the sample's mode is 2 (acts after changes) and the
+    // maneuver applies (it sees mode 2: if it saw mode 1 it would be skipped), so the orbit is that of the plan
+    // without subsystems and the same maneuver, bit for bit; wherever the events stand in the schedule.
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let modes = [true, false, true].map(|thrust| Mode { load: 100.0, ..mode(thrust) }).to_vec();
+    let rules = vec![rule(1e5 - 600.0 * 100.0 + 4e-7, false, Some(1))];
+    let (command, shove) =
+        (Event::Command(ID, after(600.0), 2), maneuver(600.0, Vector3::y(), Axes::Rtn));
+    let bare = plan(&[(state(T0, TURIN), None)], 1200.0, 60.0, vec![shove]);
+    for events in [vec![shove, command], vec![command, shove]] {
+        let craft = cell(state(T0, TURIN), modes.clone(), rules.clone(), 1e5);
+        let all = calls(
+            &mut run_of(&plan(&[craft], 1200.0, 60.0, events), &f, &env, None).expect("valid plan"),
+        );
+        let changes: Vec<_> = all.iter().flat_map(|c| &c.1).collect();
+        let before = after(600.0) - Duration::from_seconds(1e-6);
+        assert!(
+            matches!(changes[..], [c] if c.crossing == Crossing::Rule(0) && c.mode == 1 && before < c.epoch && c.epoch <= after(600.0)),
+            "{changes:?}"
+        );
+        let got = samples(all);
+        let modes: Vec<_> =
+            got.iter().map(|s| s.spacecraft[0].subsystems.expect("z").mode).collect();
+        assert_eq!(modes, (0..21).map(|k| if k < 10 { 0 } else { 2 }).collect::<Vec<_>>());
+        assert_eq!(motion(&got), motion(&plain(&bare, &f)));
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn changes_are_the_last_calls_by_epoch_then_spacecraft() {
+    // Item 8, two spacecraft on 100 W and 200 W from 113 000 J and 120 000 J (no array, eta_d 1), reporting rules A at
+    // 1e5 J (rule 0) and B at 106 000 J (rule 1): E falls through B at 70 s on both, through A at 130 s on the first
+    // and 100 s on the second (113 000 - 100 t = 1e5, 120 000 - 200 t = 1e5, ...). The call to 250 s holds the four,
+    // sorted by epoch and then id, not in id order or rule order; the call to 500 s, no crossing, holds none. Bound
+    // 1e-6 s, the roots' (ADR 0050).
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 2), [environment(&e, &[]), environment(&e, &[])]);
+    let rules = vec![rule(1e5, false, None), rule(106_000.0, false, None)];
+    let craft = |y, load, energy| {
+        cell(state(T0, y), vec![Mode { load, ..mode(true) }], rules.clone(), energy)
+    };
+    let p =
+        plan(&[craft(TURIN, 100.0, 113_000.0), craft(LEO, 200.0, 120_000.0)], 500.0, 250.0, vec![]);
+    let all = calls(&mut run_of(&p, &f, &env, None).expect("valid plan"));
+    let want = [(70.0, 0, 1), (70.0, 1, 1), (100.0, 1, 0), (130.0, 0, 0)];
+    assert_eq!(all.len(), 4);
+    assert!(all[0].1.is_empty() && all[2].1.is_empty() && all[3].1.is_empty());
+    assert_eq!(all[1].1.len(), want.len());
+    for (c, &(t, id, rule)) in all[1].1.iter().zip(&want) {
+        assert_eq!((c.spacecraft, c.crossing, c.mode), (SpacecraftId(id), Crossing::Rule(rule), 0));
+        assert_abs_diff_eq!((c.epoch - after(0.0)).to_seconds(), t, epsilon = 1e-6);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn one_level_rules_end_in_mode_loop() {
+    // Item 4: two falling rules on 4e4 J fire at one epoch (E = 1e5 - 100 t, 600 s), into modes 1 and 2: `next_sample`
+    // gives `ModeLoop`, at the sample that reaches 600 s, within the 21 of the plan.
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let rules = vec![rule(4e4, false, Some(1)), rule(4e4, false, Some(2))];
+    let craft = cell(state(T0, TURIN), vec![Mode { load: 100.0, ..mode(true) }; 3], rules, 1e5);
+    let mut run =
+        run_of(&plan(&[craft], 1200.0, 60.0, vec![]), &f, &env, None).expect("valid plan");
+    assert_eq!((0..21).find_map(|_| run.next_sample().err()), Some(RunError::ModeLoop(ID)));
 }
