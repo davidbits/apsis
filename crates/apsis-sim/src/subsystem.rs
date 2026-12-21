@@ -313,14 +313,10 @@ impl Bus<'_> {
 }
 
 /// The rate `r` of a quantity `q` with capacity `cap`: held at zero or at the capacity (item 2).
+/// Both apply when a failed battery makes the capacity 0.
 fn hold(r: f64, q: f64, cap: f64) -> f64 {
-    if q == 0.0 {
-        r.max(0.0)
-    } else if q == cap {
-        r.min(0.0)
-    } else {
-        r
-    }
+    let r = if q == 0.0 { r.max(0.0) } else { r };
+    if q == cap { r.min(0.0) } else { r }
 }
 
 #[cfg(test)]
