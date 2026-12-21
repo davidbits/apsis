@@ -2,7 +2,7 @@
 
 use apsis_core::subsystem::Quantity;
 use apsis_io::scenario::{ConstraintKind, ConstraintTerm};
-use apsis_io::trajectory::write_constraints_csv;
+use apsis_io::trajectory::{read_violations_csv, write_constraints_csv};
 use apsis_sim::{constraint::Level, constraint::Violation, optimise::Element, world::SpacecraftId};
 use hifitime::{Duration, Epoch};
 
@@ -46,7 +46,7 @@ fn terms() -> Vec<ConstraintTerm> {
 }
 
 fn violations() -> Vec<Violation> {
-    let v = |constraint, start, end, worst, t| {
+    let v = |constraint, start: Option<f64>, end: Option<f64>, worst, t| {
         let (start, end) = (start.map(at), end.map(at));
         Violation { constraint, start, end, worst, at: at(t) }
     };
@@ -76,4 +76,10 @@ fn written() -> (String, String) {
 #[test]
 fn the_files_match_the_text_for_open_ends_a_missing_least_and_each_unit() {
     assert_eq!(written(), (VIOLATIONS.to_owned(), MARGINS.to_owned()));
+}
+
+#[test]
+fn the_violations_file_reads_back_with_its_open_start_and_end() {
+    let read = read_violations_csv(VIOLATIONS.as_bytes(), &terms()).expect("read");
+    assert_eq!(read, violations());
 }

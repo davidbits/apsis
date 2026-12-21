@@ -99,14 +99,40 @@ fn resumed_from_each_snapshot_the_files_equal_the_uninterrupted_runs_and_replay_
         .cloned()
         .collect();
     assert_eq!(snaps.len(), 4, "{snaps:?}");
-    let o = cli(&["replay", CONSTRAINED, "--record", text(&out)]);
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
-    let stdout = String::from_utf8(o.stdout).expect("UTF-8");
-    let lines = stdout.lines().filter(|l| l.starts_with("identical "));
-    assert_eq!(lines.count(), 5, "{stdout}");
+    let n = library(CONSTRAINED).len();
+    let line =
+        |ext: &str, what: &str| format!("identical {} {what}\n", out.with_extension(ext).display());
+    let want = [
+        line("leo.csv", "361 samples"),
+        line("chaser.csv", "361 samples"),
+        line("events.csv", "0 events"),
+        line("violations.csv", &format!("{n} violations")),
+        line("margins.csv", "2 constraints"),
+    ]
+    .concat();
+    for from in [None, Some(&snaps[1])] {
+        let mut words = vec!["replay", CONSTRAINED, "--record", text(&out)];
+        words.extend(from.into_iter().flat_map(|p| ["--from", p.as_str()]));
+        let o = cli(&words);
+        assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(String::from_utf8(o.stdout).expect("UTF-8"), want, "{from:?}");
+    }
     for snap in &snaps {
         let o = cli(&["run", CONSTRAINED, "--out", text(&out), "--from", snap]);
         assert_eq!(o.status.code(), Some(3), "{snap}");
         assert!(files(&d) == whole, "{snap}");
     }
+}
+
+#[test]
+fn replay_reports_a_changed_margins_file() {
+    let d = dir("cn_margins");
+    let out = d.join("r.csv");
+    cli(&["run", CONSTRAINED, "--out", text(&out)]);
+    let margins = out.with_extension("margins.csv");
+    let body = fs::read_to_string(&margins).expect("read");
+    fs::write(&margins, body.replacen("tilt,leo,rad,", "tilt,leo,rad,9", 1)).expect("write");
+    let o = cli(&["replay", CONSTRAINED, "--record", text(&out)]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("margins.csv differs"));
 }
