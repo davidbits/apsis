@@ -291,3 +291,120 @@ fn lit_node_settles_to_the_equilibrium_temperature() {
     let (subs, _) = go(&c, z0, Go { to: 20_000.0, ..GO });
     assert_abs_diff_eq!(subs[subs.len() - 1].z.temperature.unwrap(), t_eq, epsilon = 1e-9);
 }
+
+// Mode 0 produces 2e4 bit/s; a downlink of 1e5 bit/s in contact.
+fn downlink() -> Subsystems {
+    let mut c = config(&[0.0]);
+    c.modes[0].data = 2e4;
+    storage(&mut c, 1e5);
+    c
+}
+
+#[test]
+fn storage_fills_at_the_mode_data_rate_to_full() {
+    // Item 2 without contact: D' = 2e4, D = 2e4 t until C_D = 6e6 at t = 300.
+    let (subs, changes) = go(&downlink(), with_data(0.0), Go { to: 500.0, ..GO });
+    check(&subs, data, |t| (2e4 * t).min(6e6), &[300.0], D_TOL);
+    held(&subs, data, 300.0, 6e6);
+    assert_changes(&changes, &[(Crossing::Full(Quantity::Data), 0, 300.0)]);
+}
+
+#[test]
+fn storage_drains_by_the_downlink_rate_in_contact_to_empty() {
+    // Item 2, D0 = 1e6, contact from 100 s (a cut): D = 1e6 + 2e4 t to 3e6 at 100, then D' = 2e4 - 1e5 = -8e4:
+    // empty at 100 + 3e6 / 8e4 = 137.5 s. `Sub::contact` is the contact at the substep's mid (item 1).
+    let f = |t: f64| if t <= 100.0 { 1e6 + 2e4 * t } else { (3e6 - 8e4 * (t - 100.0)).max(0.0) };
+    let g = Go { to: 300.0, cuts: &[100.0], contact: FROM100, ..GO };
+    let (subs, changes) = go(&downlink(), with_data(1e6), g);
+    check(&subs, data, f, &[137.5], D_TOL);
+    held(&subs, data, 137.5, 0.0);
+    assert!(subs[..subs.len() - 1].iter().all(|s| s.contact == (s.t >= 100.0)), "{subs:?}");
+    assert_changes(&changes, &[(Crossing::Empty(Quantity::Data), 0, 137.5)]);
+}
+
+#[test]
+fn storage_does_not_drain_without_contact_or_with_transmit_false() {
+    // Item 2: x = 1 iff contact and transmit: D' = 2e4 otherwise, so D = 1e6 + 2e4 t, 5e6 < C_D at 200 s.
+    for (transmit, contact) in [(true, NEVER), (false, ALWAYS)] {
+        let mut c = downlink();
+        c.modes[0].transmit = transmit;
+        let (subs, changes) = go(&c, with_data(1e6), Go { to: 200.0, contact, ..GO });
+        check(&subs, data, |t| 1e6 + 2e4 * t, &[], D_TOL);
+        assert_eq!(changes, []);
+    }
+}
+
+#[test]
+fn transmitter_power_is_drawn_from_the_battery_only_while_downlinking() {
+    // Item 2: P_n = pa - 100 - x 30. Rows: contact from 100 s (E' = 0.9 (pa - 130) after); contact with transmit
+    // false; transmit true without contact (E' = 0.9 (pa - 100) throughout).
+    let r0 = UP(pa() - 100.0);
+    let rows = [(true, FROM100, UP(pa() - 130.0)), (false, ALWAYS, r0), (true, NEVER, r0)];
+    for (transmit, contact, r1) in rows {
+        let mut c = config(&[100.0]);
+        c.modes[0].transmit = transmit;
+        storage(&mut c, 1e3);
+        let (subs, _) = go(&c, with_data(5e6), Go { to: 300.0, cuts: &[100.0], contact, ..GO });
+        check(&subs, energy, |t| 5e5 + r0 * t.min(100.0) + r1 * (t - 100.0).max(0.0), &[], E_TOL);
+    }
+}
+
+#[test]
+fn substeps_start_at_each_cut_act_and_equal_parts_of_at_most_60_s() {
+    // Item 3: cuts 90 and 150 (any order; 0, 400, 500 are not inside (0, 400)) and the act at 200 cut [0, 400]:
+    // [0, 90]: ceil(1.5) = 2 of 45; [90, 150]: ceil(1.0) = 1; [150, 200]: 1; [200, 400]: ceil(3.33) = 4 of 50; then `to`.
+    let g = Go { to: 400.0, cuts: &[150.0, 90.0, 0.0, 400.0, 500.0], acts: &[cmd(200.0, 1)], ..GO };
+    let (subs, _) = go(&config(&[100.0, 100.0]), z(0, 5e5), g);
+    let ts: Vec<f64> = subs.iter().map(|s| s.t).collect();
+    assert_eq!(ts, [0.0, 45.0, 90.0, 150.0, 200.0, 250.0, 300.0, 350.0, 400.0]);
+    assert!(
+        subs.iter().all(|s| s.z.mode == u16::from(s.t >= 200.0)),
+        "the act is in z at its start"
+    );
+}
+
+// All four parts: mode 0 with 300 W and 2e4 bit/s, a downlink of 1e4 bit/s; z at 5e5 J, 1e6 bit, 290 K.
+fn full() -> (Subsystems, SubsystemState) {
+    let mut c = config(&[300.0]);
+    c.modes[0].data = 2e4;
+    c.thermal = Some(NODE);
+    storage(&mut c, 1e4);
+    (c, SubsystemState { temperature: Some(290.0), ..with_data(1e6) })
+}
+
+#[test]
+fn at_a_substeps_own_time_is_its_z_and_inside_it_equals_advance_stopped_there() {
+    // Item 1: `at` is `sub.z` at `sub.t`, else RK4 to t, which the substep to t is: bit for bit. Lit falls by t /
+    // 1000, contact from 100 s (a cut, so no substep straddles it).
+    let (c, z0) = full();
+    let (subs, _) =
+        go(&c, z0, Go { to: 350.0, cuts: &[100.0], lit: DRIFT, contact: FROM100, ..GO });
+    for w in subs.windows(2) {
+        assert_eq!(bus(&c).at(&w[0], w[0].t, sky_at(DRIFT)).unwrap(), w[0].z);
+        let t = w[0].t + (w[1].t - w[0].t) / 4.0;
+        let mut stopped = vec![w[0]];
+        bus(&c).advance(&mut stopped, t, &[], &[], sky_at(DRIFT), contact_at(FROM100)).unwrap();
+        assert_eq!(bus(&c).at(&w[0], t, sky_at(DRIFT)).unwrap(), stopped[1].z);
+    }
+}
+
+#[test]
+fn two_calls_split_at_a_cut_equal_one_call_bit_for_bit() {
+    // Item 3 "bitwise": Commands at 120 and 300, a cut at 170, and a rule crossing 4.5e5 J near 218 s (E(170) =
+    // 4.61e5 falling at 229 W) in the second call: the same `Sub`s and changes.
+    let mut c = config(&[1000.0, 600.0, 1000.0]);
+    c.thermal = Some(NODE);
+    c.rules = vec![rule(4.5e5, false, Some(1))];
+    let z0 = SubsystemState { temperature: Some(290.0), ..z(0, 5e5) };
+    let g =
+        Go { to: 400.0, cuts: &[170.0], acts: &[cmd(120.0, 2), cmd(300.0, 0)], lit: DRIFT, ..GO };
+    let (one, changes) = go(&c, z0, g);
+    assert_ne!(changes, []);
+    let mut two = vec![start(z0)];
+    let advance = |subs: &mut Vec<Sub>, to| {
+        bus(&c).advance(subs, to, g.cuts, g.acts, sky_at(DRIFT), contact_at(NEVER)).unwrap()
+    };
+    let mut split = advance(&mut two, 170.0);
+    split.extend(advance(&mut two, 400.0));
+    assert_eq!((two, split), (one, changes));
+}
