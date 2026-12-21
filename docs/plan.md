@@ -762,6 +762,9 @@ extended-precision reference on the pinned DE440 kernel.
   tie exists on the core): test it in T6.
   Then T6 tests on T7's stub and T7 (`run.rs`, `branch.rs`: `Run::with_subsystems`); there also test the
   `wh * 3600.0` scale of energy constraints (ADR 0054 T8, `Level::Subsystem`).
+- Tooling to change (retro, from T-0315): `cargo xtask mutants` must cap memory and test threads itself. Mutants
+  of a substep count build unbounded lists; with parallel tests they exhausted the host's memory three times
+  (the kernel killed the runs). The worker's working settings: `NEXTEST_TEST_THREADS=1`, `ulimit -v 6000000`.
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
