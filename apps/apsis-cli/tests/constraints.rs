@@ -56,6 +56,8 @@ fn run_writes_both_files_and_exits_3_with_the_libraries_violations() {
     let o = cli(&["run", CONSTRAINED, "--out", text(&out)]);
     let want = library(CONSTRAINED);
     assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains(&format!("error: {} constraint violations", want.len())), "{stderr}");
     let s = scenario::load(Path::new(CONSTRAINED)).expect("load");
     let file = fs::File::open(out.with_extension("violations.csv")).expect("open");
     let read = trajectory::read_violations_csv(file, &s.physics.constraints).expect("read");
