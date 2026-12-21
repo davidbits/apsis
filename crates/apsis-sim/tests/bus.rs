@@ -408,3 +408,195 @@ fn two_calls_split_at_a_cut_equal_one_call_bit_for_bit() {
     split.extend(advance(&mut two, 400.0));
     assert_eq!((two, split), (one, changes));
 }
+
+// Modes 0 (load 1000 W, E' = fall()) and 1 (load 0, charging at 0.9 pa), with `rules`.
+fn falling(rules: Vec<Rule>) -> Subsystems {
+    Subsystems { rules, ..config(&[1000.0, 0.0]) }
+}
+
+#[test]
+fn falling_rule_fires_at_its_closed_form_epoch_and_enters_its_mode() {
+    // Item 4: 4e5 = 5e5 + fall() t at t1 (about 436 s); mode 1 then charges: E = 4e5 + 0.9 pa (t - t1).
+    let t1 = -1e5 / fall();
+    let c = falling(vec![rule(4e5, false, Some(1))]);
+    let (subs, changes) = go(&c, z(0, 5e5), Go { to: t1 + 30.0, ..GO });
+    let f = |t| if t <= t1 { 5e5 + fall() * t } else { 4e5 + UP(pa()) * (t - t1) };
+    check(&subs, energy, f, &[t1], E_TOL);
+    assert!(subs.iter().all(|s| s.z.mode == u16::from(s.t >= t1 - ROOT)));
+    assert_changes(&changes, &[(Crossing::Rule(0), 1, t1)]);
+}
+
+#[test]
+fn rising_rule_fires_at_its_closed_form_epoch_and_enters_its_mode() {
+    // Item 4: mode 1 charges at 0.9 pa (735 W) from 4.2e5: 4.5e5 at t2 = 3e4 / E'; mode 0 then falls at fall().
+    let t2 = 3e4 / UP(pa());
+    let c = falling(vec![rule(4.5e5, true, Some(0))]);
+    let (subs, changes) = go(&c, z(1, 4.2e5), Go { to: t2 + 30.0, ..GO });
+    let f = |t| if t <= t2 { 4.2e5 + UP(pa()) * t } else { 4.5e5 + fall() * (t - t2) };
+    check(&subs, energy, f, &[t2], E_TOL);
+    assert!(subs.iter().all(|s| s.z.mode == u16::from(s.t < t2 - ROOT)));
+    assert_changes(&changes, &[(Crossing::Rule(0), 0, t2)]);
+}
+
+#[test]
+fn rule_whose_mode_is_current_changes_nothing() {
+    // Item 4: falling through 4e5 into the current mode 0 is nothing: no change, E falls on at fall().
+    let (subs, changes) =
+        go(&falling(vec![rule(4e5, false, Some(0))]), z(0, 5e5), Go { to: 600.0, ..GO });
+    check(&subs, energy, |t| 5e5 + fall() * t, &[], E_TOL);
+    assert_eq!(changes, []);
+    assert!(subs.iter().all(|s| s.z.mode == 0));
+}
+
+#[test]
+fn rule_with_no_mode_is_reported_and_changes_no_mode() {
+    // Item 4: reported at t1 = 1e5 / -fall() with the current mode 0 after it; E falls on at fall().
+    let t1 = -1e5 / fall();
+    let (subs, changes) =
+        go(&falling(vec![rule(4e5, false, None)]), z(0, 5e5), Go { to: t1 + 100.0, ..GO });
+    check(&subs, energy, |t| 5e5 + fall() * t, &[], E_TOL);
+    assert!(subs.iter().all(|s| s.z.mode == 0));
+    assert_changes(&changes, &[(Crossing::Rule(0), 0, t1)]);
+}
+
+#[test]
+fn a_bound_held_stays_through_the_substep_and_leaves_when_the_rate_turns() {
+    // Item 2: at 0 with E' < 0 (mode 0) the rate is max(r, 0) = 0; at kC with E' > 0 (mode 1) min(r, 0) = 0. The
+    // Command at 100 s turns the rate: E = bound exactly before, bound + E' (t - 100) after, and no change (item 4
+    // crosses only from above 0 at t_k).
+    for (e0, mode, other, rate) in [(0.0, 0, 1, UP(pa())), (1e6, 1, 0, fall())] {
+        let g = Go { to: 300.0, acts: &[cmd(100.0, other)], ..GO };
+        let (subs, changes) = go(&config(&[1000.0, 0.0]), z(mode, e0), g);
+        assert!(subs.iter().filter(|s| s.t <= 100.0).all(|s| energy(s) == e0), "{subs:?}");
+        check(&subs, energy, |t| e0 + rate * (t - 100.0).max(0.0), &[], E_TOL);
+        assert_eq!(changes, []);
+    }
+}
+
+#[test]
+fn command_sets_the_mode_at_its_epoch_and_the_rates_change_from_there() {
+    // Item 5 and 1, loads 100, 400: a Command at u = 0 = t_a is not applied (t_a < u); mode 1 from 120 s with E' =
+    // 0.9 (pa - 100) before and 0.9 (pa - 400) after; mode 0 again at u = `to` = 300 (u <= to applies).
+    let g = Go { to: 300.0, acts: &[cmd(0.0, 1), cmd(120.0, 1), cmd(300.0, 0)], ..GO };
+    let (subs, _) = go(&config(&[100.0, 400.0]), z(0, 2e5), g);
+    let (r0, r1) = (UP(pa() - 100.0), UP(pa() - 400.0));
+    check(&subs, energy, |t| 2e5 + r0 * t.min(120.0) + r1 * (t - 120.0).max(0.0), &[], E_TOL);
+    assert!(subs.iter().all(|s| s.z.mode == u16::from(s.t >= 120.0 && s.t < 300.0)));
+}
+
+#[test]
+fn array_failure_scales_the_power_from_its_epoch() {
+    // Item 5: f = 0.5 at 100 s: E' = 0.9 (pa - 100) before, 0.9 (pa / 2 - 100) after; health.array 1, then 0.5.
+    let (r0, r1) = (UP(pa() - 100.0), UP(pa() / 2.0 - 100.0));
+    let g = Go { to: 300.0, acts: &[fail(100.0, Failure::Array(0.5))], ..GO };
+    let (subs, _) = go(&config(&[100.0]), z(0, 2e5), g);
+    check(&subs, energy, |t| 2e5 + r0 * t.min(100.0) + r1 * (t - 100.0).max(0.0), &[], E_TOL);
+    assert!(subs.iter().all(|s| s.health.array == if s.t >= 100.0 { 0.5 } else { 1.0 }));
+}
+
+#[test]
+fn battery_failure_scales_the_capacity_and_clips_energy_without_full() {
+    // Item 5: E = 9e5 + 645 t is 9.645e5 at 100 s; k = 0.5 clips it to kC = 5e5 and E' > 0 holds it there. Item 4: the
+    // rule falling through 6e5 fires at the act's own epoch (above before, below after); a bound does not: no Full.
+    let mut c = config(&[100.0, 0.0]);
+    c.rules = vec![rule(6e5, false, Some(1))];
+    let g = Go { to: 300.0, acts: &[fail(100.0, Failure::Battery(0.5))], ..GO };
+    let (subs, changes) = go(&c, z(0, 9e5), g);
+    let after = subs.iter().filter(|s| s.t >= 100.0);
+    assert!(after.clone().all(|s| energy(s) == 5e5 && s.health.battery == 0.5), "{subs:?}");
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        (changes[0].crossing, changes[0].mode, changes[0].epoch),
+        (Crossing::Rule(0), 1, at_s(100.0))
+    );
+}
+
+#[test]
+fn transmitter_failure_stops_the_downlink() {
+    // Item 5: contact throughout, downlink 1e4: D = 5e6 - 1e4 t to 4.8e6 at 20 s, then constant; E' = 0.9 (pa - 130)
+    // to 20 s, 0.9 (pa - 100) after (no power drawn); health.transmitter false.
+    let mut c = config(&[100.0]);
+    storage(&mut c, 1e4);
+    let g = Go { to: 100.0, acts: &[fail(20.0, Failure::Transmitter)], contact: ALWAYS, ..GO };
+    let (subs, _) = go(&c, with_data(5e6), g);
+    check(&subs, data, |t| 5e6 - 1e4 * t.min(20.0), &[], D_TOL);
+    let (r0, r1) = (UP(pa() - 130.0), UP(pa() - 100.0));
+    check(&subs, energy, |t| 5e5 + r0 * t.min(20.0) + r1 * (t - 20.0).max(0.0), &[], E_TOL);
+    assert!(subs.iter().all(|s| s.health.transmitter == (s.t < 20.0)));
+}
+
+#[test]
+fn thruster_failure_changes_only_the_thruster_health() {
+    // Item 5: z follows the unfailed E = 2e5 + 0.9 (pa - 100) t in mode 0; health is full but the thruster from 100 s.
+    let g = Go { to: 300.0, acts: &[fail(100.0, Failure::Thruster)], ..GO };
+    let (subs, changes) = go(&config(&[100.0]), z(0, 2e5), g);
+    check(&subs, energy, |t| 2e5 + UP(pa() - 100.0) * t, &[], E_TOL);
+    let health = |thruster| Health { array: 1.0, battery: 1.0, transmitter: true, thruster };
+    assert!(subs.iter().all(|s| s.z.mode == 0 && s.health == health(s.t < 100.0)));
+    assert_eq!(changes, []);
+}
+
+#[test]
+fn health_composes_the_failures_in_order_from_full() {
+    // Item 1: from f = k = 1, working; Array(a): f *= a; Battery(b): k *= b; the others clear their flag.
+    let health = |array, battery, working| Health {
+        array,
+        battery,
+        transmitter: working,
+        thruster: working,
+    };
+    assert_eq!(Health::of(&[]), health(1.0, 1.0, true));
+    let all = [
+        Failure::Array(0.5),
+        Failure::Battery(0.2),
+        Failure::Array(0.5),
+        Failure::Transmitter,
+        Failure::Thruster,
+    ];
+    assert_eq!(Health::of(&all), health(0.25, 0.2, false));
+}
+
+#[test]
+fn a_change_at_t_star_comes_before_an_act_at_the_same_epoch() {
+    // Item 5: E(200) = 5e5 + 200 fall(); the rule falling through that level + 1e-6 J (the E bound) fires 1e-6 / 229
+    // = 4 ns before the Command at 200 s. Rule(0) enters mode 1 first, then the Command sets mode 2 (the same load),
+    // which the subs from 200 s show. Act first would end in mode 1.
+    let mut c = falling(vec![rule(5e5 + 200.0 * fall() + 1e-6, false, Some(1))]);
+    c.modes.push(c.modes[0].clone());
+    let (subs, changes) = go(&c, z(0, 5e5), Go { to: 300.0, acts: &[cmd(200.0, 2)], ..GO });
+    assert_changes(&changes, &[(Crossing::Rule(0), 1, 200.0)]);
+    assert!(changes[0].epoch <= at_s(200.0));
+    assert!(subs.iter().filter(|s| s.t >= 200.0).all(|s| s.z.mode == 2), "{subs:?}");
+}
+
+#[test]
+fn two_rule_mode_changes_at_one_epoch_are_a_mode_loop_but_not_a_nanosecond_apart() {
+    // Item 4: two falling rules on one level fire at one t*: ModeLoop(id). Levels 2 ns of fall() apart (2e-9 s *
+    // 229 W = 4.6e-7 J) cross 2 ns apart: two changes, no error. Modes 1 and 2 fall as mode 0 does.
+    let mut c = falling(vec![]);
+    c.modes = vec![c.modes[0].clone(); 3];
+    let mut run = |level2: f64| {
+        c.rules = vec![rule(4e5, false, Some(1)), rule(level2, false, Some(2))];
+        try_go(&c, z(0, 5e5), Go { to: 600.0, ..GO })
+    };
+    assert!(matches!(run(4e5), Err(RunError::ModeLoop(id)) if id == ID));
+    let (_, changes) = run(4e5 + 2e-9 * fall()).unwrap();
+    let got: Vec<_> = changes.iter().map(|c| (c.crossing, c.mode)).collect();
+    assert_eq!(got, [(Crossing::Rule(0), 1), (Crossing::Rule(1), 2)]);
+    assert!(changes[0].epoch < changes[1].epoch);
+}
+
+#[test]
+#[expect(clippy::cast_possible_truncation, reason = "nanoseconds of a time under a day")]
+fn change_epoch_is_the_segment_epoch_plus_t_floored_to_the_ns() {
+    // Item 4: t* = 2000/3 s = 666.666666666... s, so t* ns has the fraction .67: floored, not rounded. The restart at
+    // t* is the sub with mode 1 (the mode after the crossing), whose `t` is the root.
+    let c = falling(vec![rule(5e5 - fall().abs() * 2000.0 / 3.0, false, Some(1))]);
+    let (subs, changes) = go(&c, z(0, 5e5), Go { to: 800.0, ..GO });
+    let t = subs.iter().find(|s| s.z.mode == 1).unwrap().t;
+    assert_abs_diff_eq!(t, 2000.0 / 3.0, epsilon = ROOT);
+    let want = epoch() + Duration::from_truncated_nanoseconds((t * 1e9).floor() as i64);
+    assert_eq!(changes.len(), 1);
+    let c = changes[0];
+    assert_eq!((c.spacecraft, c.crossing, c.mode, c.epoch), (ID, Crossing::Rule(0), 1, want));
+}
