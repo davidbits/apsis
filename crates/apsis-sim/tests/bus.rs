@@ -475,16 +475,40 @@ fn health_composes_the_failures_in_order_from_full() {
 }
 
 #[test]
-fn a_change_at_t_star_comes_before_an_act_at_the_same_epoch() {
-    // Item 5: E(200) = 5e5 + 200 fall(); the rule falling through that level + 1e-6 J (the E bound) fires 1e-6 / 229
-    // = 4 ns before the Command at 200 s. Rule(0) enters mode 1 first, then the Command sets mode 2 (the same load),
-    // which the subs from 200 s show. Act first would end in mode 1.
+fn a_rule_crossing_just_before_a_command_fires_first_and_the_command_sets_the_final_mode() {
+    // Item 5. E(200) = 5e5 + 200 fall(); the rule falling through that level + 1e-6 J (the E bound) fires 1e-6 / 229
+    // = 4 ns before the Command at 200 s: Rule(0) enters mode 1, then the Command sets mode 2 (same load), so the
+    // subs from 200 s are in mode 2. This does not make an exact tie: t* < u always floors one ns below u, so no f64
+    // case separates "change first at one E(t)" from t* <= u. It catches an implementation that applies an act before
+    // the levels of the substep ending at it: that one ends in mode 1 (act, then the rule).
     let mut c = falling(vec![rule(5e5 + 200.0 * fall() + 1e-6, false, Some(1))]);
     c.modes.push(c.modes[0].clone());
     let (subs, changes) = go(&c, z(0, 5e5), Go { to: 300.0, acts: &[cmd(200.0, 2)], ..GO });
     assert_changes(&changes, &[(Crossing::Rule(0), 1, 200.0)]);
     assert!(changes[0].epoch <= at_s(200.0));
     assert!(subs.iter().filter(|s| s.t >= 200.0).all(|s| s.z.mode == 2));
+}
+
+#[test]
+fn rules_on_data_and_temperature_fire_at_their_closed_form_epochs() {
+    // Item 4's quantity lookup. Data rising: mode 0 makes 2e4 bit/s from 0, 3e6 bit at 150 s; mode 1 makes none.
+    // Temperature falling: the unlit node of the cooling test (load 0), 200 K at t with 200^-3 = 300^-3 + 3 k t,
+    // t = (200^-3 - 300^-3) / 3k (about 862 s). Each enters mode 1 at its epoch.
+    let k = 0.8 * SIGMA * 1.5 / 2000.0;
+    let t_temp = (200f64.powi(-3) - 300f64.powi(-3)) / (3.0 * k);
+    let on = |quantity, level, rising| Rule { quantity, ..rule(level, rising, Some(1)) };
+    let mut data_c = config(&[0.0, 0.0]);
+    data_c.modes[0].data = 2e4;
+    storage(&mut data_c, 1e5);
+    data_c.rules = vec![on(Quantity::Data, 3e6, true)];
+    let (mut temp_c, temp_z) = node(0.0, 300.0);
+    temp_c.modes.push(temp_c.modes[0].clone());
+    temp_c.rules = vec![on(Quantity::Temperature, 200.0, false)];
+    for (c, z0, tx) in [(data_c, with_data(0.0), 150.0), (temp_c, temp_z, t_temp)] {
+        let (subs, changes) = go(&c, z0, Go { to: tx + 100.0, ..GO });
+        assert!(subs.iter().all(|s| s.z.mode == u16::from(s.t >= tx - ROOT)));
+        assert_changes(&changes, &[(Crossing::Rule(0), 1, tx)]);
+    }
 }
 
 #[test]
