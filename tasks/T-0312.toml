@@ -8,7 +8,7 @@ owns = [
   "apps/apsis-cli/tests/constraints.rs",
   "apps/apsis-cli/tests/scenarios.rs",
 ]
-max_lines = 470
+max_lines = 540
 goal = """
 Make the CLI evaluate a scenario's constraints and write their results (ADR 0054, task T10: read the whole of
 `docs/adr/0054-mission-constraints.md`: the Rust block's `write_constraints_csv`, the "Files" sentence, "Exit
