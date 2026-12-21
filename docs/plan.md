@@ -738,10 +738,12 @@ extended-precision reference on the pinned DE440 kernel.
   every match (no wildcard), on the wire (`Command`, `Failure` messages with their refusals). No snapshot
   change. Lesson: for a new enum variant, the list of match sites comes from a compile, not a search: own the
   whole test tree of every crate that matches on the type.
-- Open: T-0312 (implementer, resumed): ADR 0054 T10, `<stem>.violations.csv`, `<stem>.margins.csv`, exit 3
-  `Violated(n)`. Lead decision: `leo-constraints.toml` keeps its violation; the shipped-scenario test accepts
-  exit 3 with `<n> violations` for a scenario with constraints (contract owns `tests/scenarios.rs`, limit 470,
-  trimmed tests to be put back). On DONE: reviewer, `cargo xtask merge T-0312`.
+- T-0312 (merged 2026-12-21): **constraint files and the CLI** (ADR 0054 T10). `run` on a scenario with
+  constraints writes `<stem>.violations.csv` and `<stem>.margins.csv` (version 1), prints `<n> violations` and
+  exits 3 (`apsis_cli::Violated(n)`) when n > 0; a resume ends with the same bytes; `replay` compares both
+  files when the record has them (one of two: refused); `predict` clears constraints; margins compared by
+  bytes; `TrajectoryError::MarginsLength`. `leo-constraints.toml` keeps its violation: the shipped-scenario
+  test accepts exit 3 for a scenario with constraints. Sized 400, landed 521.
 - T-0313 (merged 2026-12-21): ADR 0050 "Amendment: the integration" (architect): the pure core
   `apsis_sim::subsystem` (`Sky`, `Health`, `Sub`, `Bus::advance`, `Bus::at`), rates, substeps (60 s, Simpson
   for E and D, RK4 for T), levels and rules, acts, the orbit feedback, restore (`VERSION` stays 20),
@@ -749,8 +751,16 @@ extended-precision reference on the pinned DE440 kernel.
   or burn still ends its segment (reference: a zero maneuver there); `Sunlight::at` `None` mid-run gives NaN
   values, not an error, as detectors do (the scenario task tests the loader's coverage refusal for a craft
   with subsystems); the run repeats the file layer's number checks.
-- Open: T-0314 (test-author) + T-0315 (numerics-engineer): the subsystem core (amendment T4 + T5). Then T6
-  tests on T7's stub and T7 (`run.rs`, `branch.rs`: `Run::with_subsystems`); there also test the
+- Open: T-0314 (test-author) + T-0315 (numerics-engineer): the subsystem core (amendment T4 + T5). The model
+  is written (352 lines, limit now 370) and BLOCKED on three test defects sent to the test author: the
+  thermal node's time constant (314 s) is too short for 60 s RK4 substeps to meet 1e-6 K (lead decision: 60 s
+  stays, the test takes a node with a time constant of thousands of seconds and derives its bound); the
+  temperature rule row was lit; a rule re-armed by a charging mode. On the author's DONE: rebase task/T-0315
+  onto task/T-0314 and resume the model worker for the measured values, mutants and verify; then reviewer and
+  validator. After the merge: add to ADR 0050's amendment that its thermal bound holds for time constants long
+  against the 60 s substep, and that "changes before acts at one epoch" is only observable in the run (no f64
+  tie exists on the core): test it in T6.
+  Then T6 tests on T7's stub and T7 (`run.rs`, `branch.rs`: `Run::with_subsystems`); there also test the
   `wh * 3600.0` scale of energy constraints (ADR 0054 T8, `Level::Subsystem`).
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
