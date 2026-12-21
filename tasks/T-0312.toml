@@ -6,8 +6,9 @@ owns = [
   "apps/apsis-cli/src/lib.rs",
   "apps/apsis-cli/src/main.rs",
   "apps/apsis-cli/tests/constraints.rs",
+  "apps/apsis-cli/tests/scenarios.rs",
 ]
-max_lines = 400
+max_lines = 470
 goal = """
 Make the CLI evaluate a scenario's constraints and write their results (ADR 0054, task T10: read the whole of
 `docs/adr/0054-mission-constraints.md`: the Rust block's `write_constraints_csv`, the "Files" sentence, "Exit
@@ -45,8 +46,11 @@ files and exits 3, the rows equal `Run::violations` of the same scenario driven 
 constraints are all met exits 0 with an empty violations body and full margins; a scenario without
 constraints writes neither file; resumed from each snapshot the two files equal the uninterrupted run's bytes;
 `replay` of the record is identical.
+`apps/apsis-cli/tests/scenarios.rs` (lead decision: `scenarios/leo-constraints.toml` keeps its violation, exit
+3 is its designed result): for a scenario with constraints `run` exits 0 with a last line `0 violations` or 3
+with `<n> violations`, n > 0; without constraints exit 0 as today; the sample line is checked in every case.
 If a file outside `owns` must change (the scenario loader, the run), stop and report it.
-Do not switch a check off to meet the limit; report if 400 lines do not suffice and why.
+Do not switch a check off to meet the limit; report if 470 lines do not suffice and why.
 """
 accept = [
   "the tests above exist and pass; every existing CLI and trajectory test is unchanged and passes",
