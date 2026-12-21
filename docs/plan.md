@@ -768,6 +768,9 @@ extended-precision reference on the pinned DE440 kernel.
   Lessons: a first run of the model against reference tests found three test defects and the validator two
   gaps the mutation run had labelled equivalent: an equivalence claim needs a proof from the callee's code,
   not from the tests that happen to exist.
+- **Paused 2026-12-21 at the user's request**, with the T-0316 test author still running (nothing merging,
+  T-0317 not dispatched). On resume: check `git log main..task/T-0316` and the worktree's status first; the
+  worker may have finished, blocked on the Basilisk install, or stopped at its turn limit.
 - Open: T-0316 (test-author) + T-0317 (numerics-engineer): subsystems in the run (amendment T6 + T7),
   `Run::with_subsystems`, `Run::changes`; stub is `run.rs` with the two methods. T-0316 needs Basilisk
   2.12.2 in scratch for `subsystems_bsk.*`. On the test author's DONE: reviewer, then dispatch T-0317; on its
