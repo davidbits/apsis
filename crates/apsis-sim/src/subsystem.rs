@@ -136,8 +136,8 @@ impl Bus<'_> {
         let acts = acts.iter().map(|e| ((e.epoch() - self.epoch).to_seconds(), e));
         let mut acts: Vec<_> = acts.filter(|&(u, _)| sub.t < u && u <= to).collect();
         acts.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let inside = cuts.iter().chain(acts.iter().map(|a| &a.0)).copied().filter(|&c| c < to);
-        let mut ends: Vec<f64> = inside.chain([to]).filter(|&c| sub.t < c).collect();
+        let ends = cuts.iter().chain(acts.iter().map(|a| &a.0)).copied().chain([to]);
+        let mut ends: Vec<f64> = ends.filter(|&c| sub.t < c && c <= to).collect();
         ends.sort_by(f64::total_cmp);
         ends.dedup();
         let (mut acts, mut log) = (acts.into_iter().peekable(), Log::default());
@@ -328,21 +328,34 @@ mod tests {
     use super::*;
     use apsis_core::subsystem::{Battery, Mode};
 
-    #[test]
-    fn sky_and_contact_are_not_read_without_the_parts_that_use_them() {
-        // Item 1: only a battery, load 100 W: E' = -100 / 0.8 = -125 W (item 2), E(50) = 493750 J; the closures
-        // panic if read. Simpson on a constant rate: 1e-9 J.
+    // Two modes of 100 W on a battery only, from 5e5 J at t = 0 to 50 s; `sky` and `contact` panic if read.
+    fn battery_only(acts: &[Event]) -> (Vec<Sub>, Result<Vec<Change>, RunError>) {
         let battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 });
         let (name, pointing, rules) = (String::new(), None, vec![]);
-        let modes =
-            vec![Mode { name, load: 100.0, data: 0.0, pointing, thrust: true, transmit: true }];
+        let mode = Mode { name, load: 100.0, data: 0.0, pointing, thrust: true, transmit: true };
+        let modes = vec![mode.clone(), mode];
         let c = Subsystems { array: None, battery, storage: None, thermal: None, modes, rules };
         let z = SubsystemState { mode: 0, energy: Some(5e5), data: None, temperature: None };
         let mut subs = vec![Sub { t: 0.0, z, health: Health::of(&[]), contact: false }];
         let bus = Bus { config: &c, id: SpacecraftId(0), epoch: Epoch::from_et_seconds(0.0) };
         let changes =
-            bus.advance(&mut subs, 50.0, &[], &[], |_| panic!("sky"), |_| panic!("contact"));
+            bus.advance(&mut subs, 50.0, &[], acts, |_| panic!("sky"), |_| panic!("contact"));
+        (subs, changes)
+    }
+
+    #[test]
+    fn sky_and_contact_are_not_read_without_the_parts_that_use_them() {
+        // Item 1. E' = -100 / 0.8 = -125 W (item 2), E(50) = 493750 J; Simpson on a constant rate: 1e-9 J.
+        let (subs, changes) = battery_only(&[]);
         assert_eq!(changes, Ok(vec![]));
         approx::assert_abs_diff_eq!(subs[1].z.energy.expect("energy"), 493750.0, epsilon = 1e-9);
+    }
+
+    #[test]
+    fn an_act_at_the_start_does_not_apply() {
+        // Item 1: acts with t_a < u <= `to` apply; a Command at u = t_a = 0 leaves mode 0 throughout.
+        let (subs, _) =
+            battery_only(&[Event::Command(SpacecraftId(0), Epoch::from_et_seconds(0.0), 1)]);
+        assert_eq!(subs.iter().map(|s| s.z.mode).collect::<Vec<_>>(), [0, 0]);
     }
 }
