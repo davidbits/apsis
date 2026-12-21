@@ -1,7 +1,7 @@
 title = "Reference tests for the subsystem core"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/bus.rs"]
-max_lines = 520
+max_lines = 580
 goal = """
 Write the reference tests of the pure core of spacecraft subsystems, `apsis_sim::subsystem`, before it exists
 (ADR 0050, task T4 of its "Amendment: the integration": read the whole of
