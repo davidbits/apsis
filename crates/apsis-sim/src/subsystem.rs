@@ -153,18 +153,25 @@ impl Bus<'_> {
                 (sub, crossed) = self.substep(&sub, end, &mut sky, &mut log)?;
                 (from, k) = if crossed { (sub.t, 1.0) } else { (from, k + 1.0) };
             }
+            if acts.peek().is_none_or(|a| a.0 > c1) {
+                continue;
+            }
             let before: Vec<f64> =
                 self.rules().map(|x| self.level(x, &sub.z, sub.health.battery)).collect();
             while let Some((_, e)) = acts.next_if(|a| a.0 <= c1) {
                 match *e {
                     Event::Command(_, _, m) => sub.z.mode = m,
+                    Event::Failure(_, _, f @ Failure::Battery(_)) => {
+                        sub.health = sub.health.after(f);
+                        let k = sub.health.battery;
+                        let battery = sub.z.energy.zip(self.config.battery);
+                        sub.z.energy = battery.map(|(e, b)| e.min(k * b.capacity));
+                    }
                     Event::Failure(_, _, f) => sub.health = sub.health.after(f),
                     _ => {}
                 }
             }
             let k = sub.health.battery;
-            sub.z.energy =
-                sub.z.energy.zip(self.config.battery).map(|(e, b)| e.min(k * b.capacity));
             // Item 4: a rule, not a bound, also crosses at an act.
             for (x, g) in self.rules().zip(before) {
                 if g > 0.0 && self.level(x, &sub.z, k) <= 0.0 {
