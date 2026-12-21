@@ -6,11 +6,12 @@ use apsis_core::access::{Access, Station};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::frame::{FrameId, Geodetic};
+use apsis_core::maneuver::{Axes, FiniteBurn, G0, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::state::CartesianState as State;
 use apsis_core::subsystem::{
-    Array, Battery, Environment, Failure, Mode, Storage, SubsystemState, Subsystems, Sunlight,
-    Thermal,
+    Array, Battery, Environment, Failure, Mode, Quantity, Rule, Storage, SubsystemState,
+    Subsystems, Sunlight, Thermal,
 };
 use apsis_sim::run::{Plan, Run, RunCheckpoint, RunError};
 use apsis_sim::schedule::{Event, Schedule};
@@ -31,6 +32,11 @@ const TURIN: [f64; 6] = [
     4136.246927416231,
     6025.971999802136,
 ];
+/// The start of the run tests, ET s (`access_passes.csv`).
+const T0: f64 = 802_048_000.0;
+const ID: SpacecraftId = SpacecraftId(0);
+const NONE: SubsystemState =
+    SubsystemState { mode: 0, energy: None, data: None, temperature: None };
 const BSK: &str = include_str!("data/subsystems_bsk.csv");
 const PASSES: &str = include_str!("../../apsis-core/tests/data/access_passes.csv");
 
@@ -206,7 +212,7 @@ fn storage_follows_gfposc_passes() {
     // 644 s) end with data left. Bound 20 bit: an edge is trusted to 1e-6 s (ADR 0026) and moves D by 1e-6 s x 9.8e6
     // bit/s = 9.8 bit in a pass; a full or empty store forgets the error, so a sample sees at most a pass's start and
     // end edges, 19.6 bit, and 0.2 bit of a gap's edge.
-    let (e, t0) = (ephemeris(&["DE440S", "EARTH_BPC"]), 802_048_000.0);
+    let (e, t0) = (ephemeris(&["DE440S", "EARTH_BPC"]), T0);
     let (data, rate) = (2e5, 1e7);
     let passes = table(PASSES, "399901.0,0.0,");
     let closed_form = |t: f64| {
@@ -240,8 +246,9 @@ fn storage_follows_gfposc_passes() {
     }
 }
 
+/// The epoch `t` s after `T0`.
 fn after(t: f64) -> Epoch {
-    Epoch::from_et_seconds(802_048_000.0) + Duration::from_seconds(t)
+    Epoch::from_et_seconds(T0) + Duration::from_seconds(t)
 }
 
 #[test]
@@ -263,13 +270,12 @@ fn samples_read_the_state_after_the_acts_at_their_epoch() {
         ..empty()
     };
     let z = SubsystemState { mode: 0, energy: Some(8e5), data: Some(0.0), temperature: None };
-    let id = SpacecraftId(0);
     let events = vec![
-        Event::Command(id, after(100.0), 1),
-        Event::Failure(id, after(150.0), Failure::Battery(0.5)),
+        Event::Command(ID, after(100.0), 1),
+        Event::Failure(ID, after(150.0), Failure::Battery(0.5)),
     ];
     let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
-    let p = plan(&[(state(802_048_000.0, LEO), Some((subs, z)))], 200.0, 25.0, events);
+    let p = plan(&[(state(T0, LEO), Some((subs, z)))], 200.0, 25.0, events);
     let got = samples(calls(&mut run_of(&p, &f, &env, None).expect("valid plan")));
     assert_eq!(got.len(), 9);
     for (k, s) in got.iter().enumerate() {
@@ -283,4 +289,178 @@ fn samples_read_the_state_after_the_acts_at_their_epoch() {
         assert_abs_diff_eq!(z.energy.expect("energy"), energy, epsilon = 1e-6);
         assert_abs_diff_eq!(z.data.expect("data"), 1e3 * t.min(100.0), epsilon = 1e-6);
     }
+}
+
+fn rule(level: f64, rising: bool, mode: Option<u16>) -> Rule {
+    Rule { name: "r".into(), quantity: Quantity::Energy, level, rising, mode }
+}
+
+/// 20 N along T at isp 300 s, for `duration` s from `t` s.
+fn burn(t: f64, duration: f64) -> Event {
+    let thrust = Thrust { force: Vector3::y() * 20.0, isp: 300.0, axes: Axes::Rtn };
+    let start = after(t);
+    Event::Burn(ID, FiniteBurn { start, duration: Duration::from_seconds(duration), thrust })
+}
+
+fn maneuver(t: f64, delta_v: Vector3<f64>, axes: Axes) -> Event {
+    Event::Maneuver(ID, ImpulsiveManeuver { epoch: after(t), delta_v, axes })
+}
+
+/// The zero inertial maneuver at `t` s: the plan of a skipped event (it also ends a segment).
+fn zero(t: f64) -> Event {
+    maneuver(t, Vector3::zeros(), Axes::Inertial)
+}
+
+/// A craft in Turin's orbit whose subsystems are modes only.
+fn coaster(modes: Vec<Mode>) -> Craft {
+    (state(T0, TURIN), Some((Subsystems { modes, ..empty() }, NONE)))
+}
+
+/// The orbit and propellant of spacecraft 0 at each sample: equal bits, as no orbit holds a NaN or a -0.
+fn motion(samples: &[WorldState]) -> Vec<(State, f64)> {
+    samples.iter().map(|w| (w.spacecraft[0].orbit, w.spacecraft[0].propellant_mass)).collect()
+}
+
+/// `Run::new` on `p`, which has no subsystems.
+fn plain(p: &Plan, f: &[Vec<Box<dyn ForceModel>>]) -> Vec<WorldState> {
+    samples(calls(&mut Run::new(p.clone(), f, &[], &[]).expect("valid plan")))
+}
+
+/// The craft of the long runs: every part, a nominal mode that points the array at the nadir and a Sun-pointing safe
+/// one, two rules that cycle them on the energy, and Turin to downlink to. All modes thrust.
+fn rich() -> Craft {
+    let nominal = Mode { load: 300.0, data: 2e5, pointing: Some(-Vector3::x()), ..mode(true) };
+    let subs = Subsystems {
+        array: Some(Array { area: 0.3, efficiency: 1.0 }),
+        battery: Some(Battery { capacity: 4e5, charge: 0.95, discharge: 0.95 }),
+        storage: Some(Storage { capacity: 8e9, rate: 1e7, power: 30.0, stations: vec![turin()] }),
+        thermal: Some(Thermal {
+            capacity: 2e4,
+            absorptance: 0.3,
+            emissivity: 0.8,
+            sun_area: 1.5,
+            area: 1.5,
+        }),
+        modes: vec![nominal, Mode { load: 100.0, ..mode(true) }],
+        rules: vec![rule(1.5e5, false, Some(1)), rule(1.8e5, true, Some(0))],
+    };
+    let z =
+        SubsystemState { mode: 0, energy: Some(2e5), data: Some(0.0), temperature: Some(290.0) };
+    (state(T0, TURIN), Some((subs, z)))
+}
+
+/// What moves the orbit, and what only the subsystems see.
+fn rich_motion() -> Vec<Event> {
+    vec![burn(1000.0, 200.0), maneuver(2500.0, Vector3::new(0.5, 0.0, 0.2), Axes::Rtn)]
+}
+
+fn rich_acts() -> Vec<Event> {
+    let failure = |t, f| Event::Failure(ID, after(t), f);
+    vec![
+        Event::Command(ID, after(3000.0), 1),
+        failure(4000.0, Failure::Array(0.5)),
+        failure(5000.0, Failure::Transmitter),
+        failure(5500.0, Failure::Battery(0.8)),
+    ]
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn subsystems_never_move_the_orbit() {
+    // ADR 0050: z is not in the orbit's state. Turin's craft for 6000 s with a burn and a maneuver, once with every
+    // part, rules, a command and the three failures that are not the thruster's, once with nothing: the orbit and the
+    // propellant are the same bits. The rules fire (a run with no change would prove nothing) and the energy moves.
+    let e = ephemeris(&["DE440S", "EARTH_BPC"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[turin()])]);
+    let p = plan(&[rich()], 6000.0, 60.0, [rich_motion(), rich_acts()].concat());
+    let with = calls(&mut run_of(&p, &f, &env, None).expect("valid plan"));
+    let bare = plan(&[(state(T0, TURIN), None)], 6000.0, 60.0, rich_motion());
+    assert!(with.iter().any(|c| !c.1.is_empty()), "no rule fired");
+    let with = samples(with);
+    assert_ne!(with[0].spacecraft[0].subsystems, with[100].spacecraft[0].subsystems);
+    assert_eq!(motion(&with), motion(&plain(&bare, &f)));
+}
+
+/// `event` under a mode that does not thrust is the zero maneuver at its epoch, with the propellant untouched; under one
+/// that does, it is not (the control: the comparison can fail).
+fn skipped(event: Event) {
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let with = |thrust| {
+        let p = plan(&[coaster(vec![mode(thrust)])], 1800.0, 60.0, vec![event]);
+        samples(calls(&mut run_of(&p, &f, &env, None).expect("valid plan")))
+    };
+    let bare = plan(&[(state(T0, TURIN), None)], 1800.0, 60.0, vec![zero(600.0)]);
+    let (skipped, applied, reference) = (with(false), with(true), plain(&bare, &f));
+    assert_eq!(motion(&skipped), motion(&reference));
+    let kept: Vec<_> = skipped.iter().map(|s| s.spacecraft[0].propellant_mass).collect();
+    assert_eq!(kept, vec![200.0; skipped.len()]);
+    assert_ne!(motion(&applied).last(), motion(&reference).last());
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn no_thrust_skips_a_burn() {
+    // Item 6: at the boundary at 600 s the mode does not thrust, so the burn is skipped and still ends the segment: the
+    // orbit is bit for bit that of a zero inertial maneuver at 600 s (Lead decision), and no propellant leaves.
+    skipped(burn(600.0, 300.0));
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn no_thrust_skips_a_maneuver() {
+    // Item 6, as for the burn: 1 m/s along T at 600 s is skipped.
+    skipped(maneuver(600.0, Vector3::y(), Axes::Rtn));
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn thruster_failure_cuts_burn() {
+    // Items 5, 6: a 600 s burn from 300 s, 20 N at 300 s of isp (flow 20 / (300 G0) kg/s), and the thruster fails at 500
+    // s. The burn ends there: the segment's end after the 480 s sample is 500 s, the propellant is 200 - flow x 200 s,
+    // and the orbit is bit for bit that of a burn of 200 s. A burn from 1200 s is skipped: the reference has a zero
+    // inertial maneuver there. The segment after the failure runs to the next event or the end.
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let failure = Event::Failure(ID, after(500.0), Failure::Thruster);
+    let rows = [
+        (vec![burn(300.0, 600.0), failure], vec![burn(300.0, 200.0)], 2000.0),
+        (
+            vec![burn(300.0, 600.0), failure, burn(1200.0, 300.0)],
+            vec![burn(300.0, 200.0), zero(1200.0)],
+            1200.0,
+        ),
+    ];
+    for (events, reference, next) in rows {
+        let p = plan(&[coaster(vec![mode(true)])], 2000.0, 60.0, events);
+        let mut run = run_of(&p, &f, &env, None).expect("valid plan");
+        let (mut got, mut ends) = (vec![], vec![]);
+        while let Some(s) = run.next_sample().expect("propagates") {
+            got.push(s.clone());
+            ends.push(run.checkpoint().spacecraft[0].segment_end);
+        }
+        let bare = plan(&[(state(T0, TURIN), None)], 2000.0, 60.0, reference);
+        assert_eq!(motion(&got), motion(&plain(&bare, &f)));
+        assert_eq!((ends[8], ends[9]), (after(500.0), after(next)));
+        let flow = 20.0 / (300.0 * G0);
+        assert_abs_diff_eq!(
+            got[9].spacecraft[0].propellant_mass,
+            200.0 - flow * 200.0,
+            epsilon = 1e-9
+        );
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_mode_change_does_not_stop_a_burn() {
+    // Item 6 (chosen): a Command to a mode that does not thrust, at 500 s in a burn from 300 s to 900 s, ends no
+    // segment and not the burn: the orbit and propellant are bit for bit those of the burn alone.
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let events = vec![burn(300.0, 600.0), Event::Command(ID, after(500.0), 1)];
+    let p = plan(&[coaster(vec![mode(true), mode(false)])], 1800.0, 60.0, events);
+    let got = samples(calls(&mut run_of(&p, &f, &env, None).expect("valid plan")));
+    let bare = plan(&[(state(T0, TURIN), None)], 1800.0, 60.0, vec![burn(300.0, 600.0)]);
+    assert_eq!(motion(&got), motion(&plain(&bare, &f)));
 }
