@@ -751,17 +751,27 @@ extended-precision reference on the pinned DE440 kernel.
   or burn still ends its segment (reference: a zero maneuver there); `Sunlight::at` `None` mid-run gives NaN
   values, not an error, as detectors do (the scenario task tests the loader's coverage refusal for a craft
   with subsystems); the run repeats the file layer's number checks.
-- Open: T-0314 (test-author) + T-0315 (numerics-engineer): the subsystem core (amendment T4 + T5). The model
-  is written (352 lines, limit now 370) and BLOCKED on three test defects sent to the test author: the
-  thermal node's time constant (314 s) is too short for 60 s RK4 substeps to meet 1e-6 K (lead decision: 60 s
-  stays, the test takes a node with a time constant of thousands of seconds and derives its bound); the
-  temperature rule row was lit; a rule re-armed by a charging mode. On the author's DONE: rebase task/T-0315
-  onto task/T-0314 and resume the model worker for the measured values, mutants and verify; then reviewer and
-  validator. After the merge: add to ADR 0050's amendment that its thermal bound holds for time constants long
-  against the 60 s substep, and that "changes before acts at one epoch" is only observable in the run (no f64
-  tie exists on the core): test it in T6.
-  Then T6 tests on T7's stub and T7 (`run.rs`, `branch.rs`: `Run::with_subsystems`); there also test the
-  `wh * 3600.0` scale of energy constraints (ADR 0054 T8, `Level::Subsystem`).
+- T-0314 + T-0315 (merged 2026-12-21): **the subsystem core** `apsis_sim::subsystem` (amendment T4 + T5):
+  `Sky`, `Health`, `Sub`, `Bus::advance`, `Bus::at`, `Change`, `Crossing`, `RunError::ModeLoop`. No run yet:
+  `Run::new` still refuses subsystems, commands and failures. 24 reference tests in `tests/bus.rs`, no
+  ephemeris. Measured against bound: E 9.9e-10 / 1e-6 J; D 9.3e-10 / 1e-3 bit; cooling 7.57e-10 / 4e-9 K
+  (derived 7.5e-10, node time constant 2720 s); T_eq 1.48e-12 / 1e-9 K; crossing epochs 6.23e-8 / 1e-6 s.
+  Validator: INVALID twice, then answered. (1) `Failure::Battery(0.0)` made kC = 0 and E grew without limit:
+  `hold` now applies both bounds; test fails on the old code. (2) the gate mutant `&&` -> `||` is not
+  equivalent (`roots` rejects only a start of exactly 0): test landing on exactly 4e5 J, hand drill fails it.
+  Mutants 151 caught of 168; accepted misses: gate `>` -> `>=` (equivalent), act block entered at a cut
+  without an act (performance only). Sized 400 + 260, landed 651 + 368.
+  Accepted limits: the 1e-6 K thermal bound of the amendment holds only for node time constants long against
+  the 60 s substep (314 s gave 3.2e-5 K); the transmitter draws power and heat in contact with an empty data
+  store (x does not depend on D); "changes before acts at one epoch" has no f64 tie on the core and is
+  tested in the run (T6); `Empty/Full(Temperature)` arms are unreachable but required by the match.
+  Lessons: a first run of the model against reference tests found three test defects and the validator two
+  gaps the mutation run had labelled equivalent: an equivalence claim needs a proof from the callee's code,
+  not from the tests that happen to exist.
+- Next: (a) tooling: memory and thread caps in `cargo xtask mutants` (below) before the next mutation run on
+  this code; (b) amendment T6 tests on T7's stub and T7 (`run.rs`, `branch.rs`: `Run::with_subsystems`);
+  there also test the `wh * 3600.0` scale of energy constraints (ADR 0054 T8, `Level::Subsystem`) and the
+  loader's coverage refusal for a craft with subsystems.
 - Tooling to change (retro, from T-0315): `cargo xtask mutants` must cap memory and test threads itself. Mutants
   of a substep count build unbounded lists; with parallel tests they exhausted the host's memory three times
   (the kernel killed the runs). The worker's working settings: `NEXTEST_TEST_THREADS=1`, `ulimit -v 6000000`.

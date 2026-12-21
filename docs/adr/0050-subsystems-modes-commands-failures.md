@@ -134,3 +134,7 @@ craft's `Command`s, `Failure`s, at u = (epoch - segment epoch).to_seconds(); z a
    `src/subsystem.rs`, `lib.rs` 260. T6 run on T7's stub, `tests/subsystems.rs`, `data/subsystems_bsk.*` 500: the
    Decision's Basilisk, gfposc, bitwise tests against `new` without, 6's zero maneuver, the burn ended there, the run
    unbroken (and a fork); change order; 8's refusals. T7 `run.rs`, `branch.rs` 360. io T8 (was T6) 460, T9 (T7) 400.
+Notes after T5 (2026-12-21): item 9's 1e-6 K holds for a node whose time constant is long against the 60 s
+substep (2720 s: 7.6e-10 K; 314 s: 3.2e-5 K). x does not depend on D: in contact a transmitting mode draws P_tx
+with an empty store. Item 5's order has no f64 tie on the core (a root t* < u floors a ns under u): T6 tests it.
+`Battery(0)`: kC = 0, both of item 2's holds apply, E' = 0.
