@@ -23,9 +23,11 @@ const ID: SpacecraftId = SpacecraftId(7);
 const ROOT: f64 = 1e-6; // s, item 9
 const E_TOL: f64 = 1e-6; // J, item 9
 const D_TOL: f64 = 1e-3; // bit: a few sums of 1e7 bit terms (ulp 2e-9) with a 1e5 margin
-const T_TOL: f64 = 1e-6; // K over a day, item 9
+const T_TOL: f64 = 4e-9; // K, 7.5 times the RK4 error derived in the cooling test; item 9 allows 1e-6
+// eps sigma A_r / C of the node (2e4 J/K, a few-kg spacecraft panel; time constant 1 / (4 K T^3) = 2720 s at 300 K).
+const K: f64 = 0.8 * SIGMA * 1.5 / 2e4;
 const NODE: Thermal =
-    Thermal { capacity: 2000.0, absorptance: 0.3, emissivity: 0.8, sun_area: 1.0, area: 1.5 };
+    Thermal { capacity: 2e4, absorptance: 0.3, emissivity: 0.8, sun_area: 1.0, area: 1.5 };
 const MODE: Mode = Mode {
     name: String::new(),
     load: 0.0,
@@ -46,6 +48,7 @@ const BASE: Subsystems = Subsystems {
 type Lit = fn(f64) -> f64;
 type Contact = fn(f64) -> bool;
 const LIT1: Lit = |_| 1.0;
+const ZERO: Lit = |_| 0.0;
 const RAMP: Lit = |t| (1.0 - (t - 100.0) / 200.0).clamp(0.0, 1.0); // 1 until 100 s, 0 at 300 s
 const DRIFT: Lit = |t| 1.0 - t / 1000.0;
 const NEVER: Contact = |_| false;
@@ -229,23 +232,29 @@ fn node(load: f64, t: f64) -> (Subsystems, SubsystemState) {
 
 #[test]
 fn unlit_node_cools_as_the_closed_form_of_t_prime_minus_k_t4_over_a_day() {
-    // Item 2, lit 0, load 0: T' = -k T^4, k = eps sigma A_r / (m c) = 0.8 sigma 1.5 / 2000 (3.4e-11), T0 = 300 K:
-    // T(t) = (T0^-3 + 3 k t)^(-1/3), 48 K after a day. RK4: expect 1e-9 K (ADR: 1.6e-9 measured); bound 1e-6.
-    let k = 0.8 * SIGMA * 1.5 / 2000.0;
+    // Item 2, lit 0, load 0: T' = -K T^4, K = 3.4e-12, T0 = 300 K: T(t) = (T0^-3 + 3 K t)^(-1/3), 103 K after a day.
+    // RK4 error at h = 60 s (the ADR's substep): one step's local error is T h'^5 / 24 with h' = K T^3 h = 5.5e-3
+    // (the h^5 coefficient of the exact minus the RK4 series for T' = -K T^4, 1/24 checked at h' -> 0; the next term
+    // adds about 77 h', so 1.4 times at this h'). With a = K T0^3 h and u = 1 + 3 K T0^3 t the global error solves
+    // e' = -4 K T^3 e + local / h and is e = T0 a^4 (1 - u^-3) u^(-4/3) / 216: at most T0 a^4 (0.41) / 216 = 5.3e-10 K
+    // (u^3 = 13/4, t = 1740 s), and 1.4 times that, 7.5e-10 K, with the next term. Bound 4e-9 K = 7.5 times the
+    // leading peak at every sub, and 2 orders under the 1e-6 K of item 9 (which holds only for a node this slow).
     let (c, z0) = node(0.0, 300.0);
-    let (subs, _) = go(&c, z0, Go { to: 86_400.0, lit: |_| 0.0, ..GO });
+    let (subs, _) = go(&c, z0, Go { to: 86_400.0, lit: ZERO, ..GO });
     assert_eq!(subs.len(), 1441); // item 3: ceil(86400 / 60) substeps and the end
-    let f = |t: f64| (300f64.powi(-3) + 3.0 * k * t).powf(-1.0 / 3.0);
+    let f = |t: f64| (300f64.powi(-3) + 3.0 * K * t).powf(-1.0 / 3.0);
     check(&subs, |s| s.z.temperature.unwrap(), f, &[], T_TOL);
 }
 
 #[test]
 fn lit_node_settles_to_the_equilibrium_temperature() {
     // Item 2: T' = 0 at alpha A_s S + load = eps sigma A_r T^4: T_eq = ((0.3 S + 50) / (0.8 sigma 1.5))^(1/4), about
-    // 286 K. The time constant m c / (4 eps sigma A_r T^3) is about 314 s: 20000 s is 64 of them, so e^-64 is gone.
+    // 286 K. RK4 keeps the fixed point T' = 0 exactly (the stages equal f = 0 there), so the error is the decay left:
+    // time constant C / (4 eps sigma A_r T^3) = 3140 s at 286 K, per step e^-0.019 as RK4 (R(z) = e^-z to z^5);
+    // 100000 s is 32 of them: 36 K * e^-32 = 5e-13 K, against the 1e-9 K bound.
     let t_eq = ((0.3 * flux() + 50.0) / (0.8 * SIGMA * 1.5)).powf(0.25);
     let (c, z0) = node(50.0, 250.0);
-    let (subs, _) = go(&c, z0, Go { to: 20_000.0, ..GO });
+    let (subs, _) = go(&c, z0, Go { to: 100_000.0, ..GO });
     assert_abs_diff_eq!(subs[subs.len() - 1].z.temperature.unwrap(), t_eq, epsilon = 1e-9);
 }
 
@@ -478,11 +487,12 @@ fn health_composes_the_failures_in_order_from_full() {
 fn a_rule_crossing_just_before_a_command_fires_first_and_the_command_sets_the_final_mode() {
     // Item 5. E(200) = 5e5 + 200 fall(); the rule falling through that level + 1e-6 J (the E bound) fires 1e-6 / 229
     // = 4 ns before the Command at 200 s: Rule(0) enters mode 1, then the Command sets mode 2 (same load), so the
-    // subs from 200 s are in mode 2. This does not make an exact tie: t* < u always floors one ns below u, so no f64
+    // subs from 200 s are in mode 2. All three modes load 1000 W, so E keeps falling below the level after the
+    // crossing and the falling rule cannot fire again (it needs E above the level at a substep's start). This does not make an exact tie: t* < u always floors one ns below u, so no f64
     // case separates "change first at one E(t)" from t* <= u. It catches an implementation that applies an act before
     // the levels of the substep ending at it: that one ends in mode 1 (act, then the rule).
-    let mut c = falling(vec![rule(5e5 + 200.0 * fall() + 1e-6, false, Some(1))]);
-    c.modes.push(c.modes[0].clone());
+    let rules = vec![rule(5e5 + 200.0 * fall() + 1e-6, false, Some(1))];
+    let c = Subsystems { rules, ..config(&[1000.0; 3]) };
     let (subs, changes) = go(&c, z(0, 5e5), Go { to: 300.0, acts: &[cmd(200.0, 2)], ..GO });
     assert_changes(&changes, &[(Crossing::Rule(0), 1, 200.0)]);
     assert!(changes[0].epoch <= at_s(200.0));
@@ -492,10 +502,11 @@ fn a_rule_crossing_just_before_a_command_fires_first_and_the_command_sets_the_fi
 #[test]
 fn rules_on_data_and_temperature_fire_at_their_closed_form_epochs() {
     // Item 4's quantity lookup. Data rising: mode 0 makes 2e4 bit/s from 0, 3e6 bit at 150 s; mode 1 makes none.
-    // Temperature falling: the unlit node of the cooling test (load 0), 200 K at t with 200^-3 = 300^-3 + 3 k t,
-    // t = (200^-3 - 300^-3) / 3k (about 862 s). Each enters mode 1 at its epoch.
-    let k = 0.8 * SIGMA * 1.5 / 2000.0;
-    let t_temp = (200f64.powi(-3) - 300f64.powi(-3)) / (3.0 * k);
+    // Temperature falling: the unlit node of the cooling test (lit 0, load 0), 200 K at t with 200^-3 = 300^-3 + 3 K t,
+    // t = (200^-3 - 300^-3) / 3K (about 8620 s). Each enters mode 1 at its epoch. The root is of the RK4 solution,
+    // off the closed form by the cooling test's error there: T0 a^4 (1 - u^-3) u^(-4/3) / 216 with u = 3.38 is 2.5e-10
+    // K (3.5e-10 with the next term), over |T'| = K T^4 = 5.4e-3 K/s: 6.4e-8 s, under the 1e-6 s bound.
+    let t_temp = (200f64.powi(-3) - 300f64.powi(-3)) / (3.0 * K);
     let on = |quantity, level, rising| Rule { quantity, ..rule(level, rising, Some(1)) };
     let mut data_c = config(&[0.0, 0.0]);
     data_c.modes[0].data = 2e4;
@@ -504,8 +515,9 @@ fn rules_on_data_and_temperature_fire_at_their_closed_form_epochs() {
     let (mut temp_c, temp_z) = node(0.0, 300.0);
     temp_c.modes.push(temp_c.modes[0].clone());
     temp_c.rules = vec![on(Quantity::Temperature, 200.0, false)];
-    for (c, z0, tx) in [(data_c, with_data(0.0), 150.0), (temp_c, temp_z, t_temp)] {
-        let (subs, changes) = go(&c, z0, Go { to: tx + 100.0, ..GO });
+    for (c, z0, tx, lit) in [(data_c, with_data(0.0), 150.0, LIT1), (temp_c, temp_z, t_temp, ZERO)]
+    {
+        let (subs, changes) = go(&c, z0, Go { to: tx + 100.0, lit, ..GO });
         assert!(subs.iter().all(|s| s.z.mode == u16::from(s.t >= tx - ROOT)));
         assert_changes(&changes, &[(Crossing::Rule(0), 1, tx)]);
     }
