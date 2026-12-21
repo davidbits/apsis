@@ -166,8 +166,11 @@ pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
     let data: Vec<&str> = data.iter().map(String::as_str).collect();
     // A mutant that hangs a loop waits out the whole timeout: T-0163 spent 82 % of a run on 19 of them at the
     // default 5 times the baseline, one mutant at a time.
+    // A mutant of a loop bound can allocate without end: T-0315's exhausted the host's memory three times with
+    // tests side by side, so each process gets 6 GB of address space and the tests of one mutant run in turn.
+    let capped = ["NEXTEST_TEST_THREADS=1", "RUST_TEST_THREADS=1", "prlimit", "--as=6144000000"];
     let mutants = ["cargo", "mutants", "--no-shuffle", "--jobs", "4", "--timeout-multiplier", "3"];
-    let mutants = [&mutants[..], &["--in-diff", &diff, "--output", &output]].concat();
+    let mutants = [&capped[..], &mutants, &["--in-diff", &diff, "--output", &output]].concat();
     // The first failure kills the tests still running: waiting for a slow one turned caught mutants into timeouts.
     let ignored: &[&str] = if all {
         &["--test-tool", "nextest", "--", "--run-ignored", "all", "--max-fail=1:immediate"]
