@@ -442,6 +442,7 @@ fn run(
             bail!("--hours {h} ends after the scenario's end");
         }
         s.plan.end = end;
+        // A shortened plan is not the one the constraints judge; campaigns take them (ADR 0054).
         s.constraints.clear();
     }
     let p = propagate(&s, out, from, speed, every)?;
@@ -580,14 +581,17 @@ fn replay(
     let old = |p: &Path| read_events(&s, p);
     let want = encode_events(&s, &p.events)?;
     verify(&events_path(record), &want, &p.events, old, key, "event", stdout)?;
-    if s.constraints.is_empty() {
+    let [violations, margins] = constraint_paths(record);
+    if s.constraints.is_empty() || !(violations.exists() || margins.exists()) {
         return Ok(());
     }
     let old = |path: &Path| read_violations(&s, path);
-    let [violations, margins] = constraint_paths(record);
     let [want_violations, want_margins] = encode_constraints(&s, &p)?;
     verify(&violations, &want_violations, &p.violations, old, |v| *v, "violation", stdout)?;
-    verify(&margins, &want_margins, &p.least, |_| Ok(vec![]), |_| (), "constraint", stdout)
+    if fs::read(&margins).with_context(|| margins.display().to_string())? != want_margins {
+        bail!("{} differs", margins.display());
+    }
+    Ok(writeln!(stdout, "identical {} {} constraints", margins.display(), p.least.len())?)
 }
 
 /// Folds the session record `file` through a new twin of the scenario and fails at the first input whose

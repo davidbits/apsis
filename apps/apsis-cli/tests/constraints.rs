@@ -136,5 +136,27 @@ fn replay_reports_a_changed_margins_file() {
     fs::write(&margins, body.replacen("tilt,leo,rad,", "tilt,leo,rad,9", 1)).expect("write");
     let o = cli(&["replay", CONSTRAINED, "--record", text(&out)]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("margins.csv differs"));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.ends_with(&format!("error: {} differs\n", margins.display())), "{stderr}");
+}
+
+#[test]
+fn replay_of_a_record_without_the_constraint_files_is_identical_on_the_others() {
+    let out = dir("cn_nofiles").join("r.csv");
+    cli(&["run", CONSTRAINED, "--out", text(&out)]);
+    for e in ["violations.csv", "margins.csv"] {
+        fs::remove_file(out.with_extension(e)).expect("remove");
+    }
+    let o = cli(&["replay", CONSTRAINED, "--record", text(&out)]);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 3);
+}
+
+#[test]
+fn predict_on_a_constrained_scenario_writes_neither_file_and_exits_0() {
+    let out = dir("cn_predict").join("p.csv");
+    let o = cli(&["predict", CONSTRAINED, "--hours", "2", "--out", text(&out)]);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!out.with_extension("violations.csv").exists());
+    assert!(!out.with_extension("margins.csv").exists());
 }
