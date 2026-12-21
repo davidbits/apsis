@@ -83,3 +83,54 @@ BRIEF 6, 9. No prototype: resume retakes the step, so whatever is a function of 
 ## Rejected
 - Left out: link budgets, albedo, planet infrared, more nodes, A_s incidence, battery voltage and ageing, varying loads.
 - z in the orbit's state moves it (ADR 0016); P_a, T^4: no closed form; level rules re-fire; `Run::new`: 113 call sites.
+
+## Amendment: the integration
+2026-12-21. t: s since the segment epoch; E(t) = that epoch + `Duration::from_seconds(t)`, ns at or below; *acts*: a
+craft's `Command`s, `Failure`s, at u = (epoch - segment epoch).to_seconds(); z at t includes the acts with u <= t.
+1. **Core** `apsis_sim::subsystem`, pub fields, `Copy`. `struct Sky { sun: Vector3<f64>, lit: f64, rtn: Matrix3<f64> }`
+   (m from the craft, nu, columns R T N), `struct Health { array: f64, battery: f64, transmitter: bool, thruster: bool
+   }` (f, k, working; `pub fn of(failures: &[Failure]) -> Self`, from 1, true), `struct Sub { t: f64, z: SubsystemState,
+   health: Health, contact: bool }`, `struct Bus<'a> { config: &'a Subsystems, id: SpacecraftId, epoch: Epoch }`, `impl
+   Bus<'_> { pub fn advance(&self, subs: &mut Vec<Sub>, to: f64, cuts: &[f64], acts: &[Event], sky: impl FnMut(f64) ->
+   Res<Sky>, contact: impl FnMut(f64) -> Res<bool>) -> Result<Vec<Change>, RunError>; pub fn at(&self, sub: &Sub, t:
+   f64, sky: impl FnMut(f64) -> Res<Sky>) -> Res<SubsystemState>; }`. `advance`: `subs` goes in as one `Sub` at t_a, out
+   as each substep's start (z after its cut's acts) and one at `to`; acts with t_a < u <= `to` apply, `cuts` in (t_a,
+   `to`) cut, any order; `sky` is read only with an array or thermal node, `contact` (a station's `Access` >= 0) at each
+   substep's mid with storage. `at`: `sub.z` if t = `sub.t`, else RK4 to t. Only here: substeps, f64 roots, health, z
+   between samples. Run: `sky` from `Sunlight::at` (NaN on `None`), `rtn_to_inertial`.
+2. **Rates**, mode m, health h, sky (s, nu, R), P_tx, r_tx = `Storage::power`, `rate`: x = 1 iff storage, contact,
+   `m.transmit`, h.transmitter; n = s / |s| (pointing `None`) or R p; P_a = h.array `Array::power(n, s, nu)`; net P_n =
+   P_a - m.load - x P_tx, W; E' = `Battery::rate(P_n)`; D' = m.data - x r_tx, bit/s; T' = `Thermal::rate(s, nu, m.load +
+   x P_tx, T)`, K/s. A quantity exactly at 0 at a substep's start takes max(r, 0) through it; at kC or C_D, min(r, 0).
+3. **Substeps**, in `Track::step` after `locate`. Cuts: t_a, t_b, `locate`'s roots of `sunlight.edges()` (array,
+   thermal) and the stations (storage), acts' u in (t_a, t_b], sorted, once each. Between cuts c0 < c1: ceil((c1 - c0) /
+   60) equal substeps as `parts`. *RK4 to t* from (t_k, z_k): h = t - t_k, sky at t_k, mid = `f64::midpoint(t_k, t)`, t;
+   E, D: z + h / 6.0 * (r_0 + 4.0 * r_mid + r_1) (Simpson); T: classic RK4, k2, k3 at mid. A substep: RK4 to its end,
+   levels (4), the acts at its end. Bitwise: z(t_a), the step, the plan fix z. No cut at P_n = 0 (chosen).
+4. **Levels**, in order: E, kC - E, D, C_D - D (bounds), each rule's q - level (falling) or level - q (rising). A level
+   crosses if > 0 at t_k, <= 0 at the end, at `roots(t_k, end, f64::INFINITY, g of RK4 to t)`. At the least, t*: z = RK4
+   to t*; each level crossing at t*, in order: a bound sets its quantity to the bound (`Empty`, `Full`); a rule
+   (`Rule(i)`) with a mode not current enters it, with none is only reported, with the current, nothing; a `Change` at
+   E(t*) each, mode after it. Substeps restart on [t*, next cut]. A rule also crosses at u if > 0 before the acts and <=
+   0 after; a bound not (chosen). Two rule mode changes at one E(t) in an `advance` (chosen): `ModeLoop`.
+5. **Acts**: `Command(m)`: mode m; `Array(a)`: f *= a; `Battery(b)`: k *= b, E = min(E, kC); `Transmitter`: x = 0;
+   `Thruster`: 6. At one epoch (chosen): changes (t* <= u), acts, maneuvers and burns, the sample (`at` on the last
+   `Sub` at or before it). Refused at the plan start (chosen). Restore: `Health::of` failures with u <= t_a.
+6. **Orbit.** Acts end no segment: `events`, `next_event`: maneuvers and burns only; a `Thruster` failure ends a
+   thrusting segment. At a boundary by z(t_b): a maneuver or burn start applies iff `mode.thrust` and h.thruster, else
+   is skipped, still ending the segment (as a zero inertial maneuver's); a burn stops iff not h.thruster (chosen).
+7. **Restore.** Checkpoint `subsystems`: z at `step_start`, moved with it; a segment starts from z(t_b). Resume
+   recomputes `segment_end` (6), health, `subs`; retaken, the step repeats roots, substeps, `Change`s bitwise, those by
+   the last delivery dropped. `VERSION` stays 20: no new field (chosen). `Branch` keeps the environment, `start` calls
+   `with_subsystems`; `schedule`, `cancel` take acts; `configure`: `Spacecraft` on `subsystems` added or dropped.
+8. **`with_subsystems`**; `new`, `resume` are it with `&[]`. `InvalidPlan`: theirs; an environment not one per craft
+   (nor empty without subsystems); stations not as many as `Storage::stations`; `Sunlight::at` `None` at start; a mode
+   index out of range; an act at the start, on a craft without subsystems or a part it lacks; a rule on an absent part;
+   the Decision's level order; |p| off 1 by 1e-12; numbers its file refuses; z out of [0, kC], [0, C_D], T <= 0.
+   `changes()`: the last call's, by epoch then id. `Level::Subsystem`: ADR 0054 T8 (120), `pieces` per step on `at`.
+9. **Tasks** (Rust lines, tests first). T4 `apsis-sim/tests/bus.rs` 400, core on T5's stub, `Sky` at 1 AU by hand:
+   closed forms (t 1e-6 s, E 1e-6 J, T 1e-6 K a day, 1.6e-9 measured; T_eq 1e-9 K): the battery, thermal, each rule
+   kind, each failure, downlink to empty; exact: held bounds, `at` at a `Sub`, substeps at 3's ends; the mode loop. T5
+   `src/subsystem.rs`, `lib.rs` 260. T6 run on T7's stub, `tests/subsystems.rs`, `data/subsystems_bsk.*` 500: the
+   Decision's Basilisk, gfposc, bitwise tests against `new` without, 6's zero maneuver, the burn ended there, the run
+   unbroken (and a fork); change order; 8's refusals. T7 `run.rs`, `branch.rs` 360. io T8 (was T6) 460, T9 (T7) 400.
