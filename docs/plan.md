@@ -742,8 +742,16 @@ extended-precision reference on the pinned DE440 kernel.
   `Violated(n)`. Lead decision: `leo-constraints.toml` keeps its violation; the shipped-scenario test accepts
   exit 3 with `<n> violations` for a scenario with constraints (contract owns `tests/scenarios.rs`, limit 470,
   trimmed tests to be put back). On DONE: reviewer, `cargo xtask merge T-0312`.
-- Open: T-0313 (architect): "Amendment: the integration" for ADR 0050, the procedure T4 and T5 need. On DONE:
-  read its open points, decide, merge, write the test contract from its task list.
+- T-0313 (merged 2026-12-21): ADR 0050 "Amendment: the integration" (architect): the pure core
+  `apsis_sim::subsystem` (`Sky`, `Health`, `Sub`, `Bus::advance`, `Bus::at`), rates, substeps (60 s, Simpson
+  for E and D, RK4 for T), levels and rules, acts, the orbit feedback, restore (`VERSION` stays 20),
+  `with_subsystems`' refusals, tasks T4 to T9 resized. Lead decisions on its open points: a skipped maneuver
+  or burn still ends its segment (reference: a zero maneuver there); `Sunlight::at` `None` mid-run gives NaN
+  values, not an error, as detectors do (the scenario task tests the loader's coverage refusal for a craft
+  with subsystems); the run repeats the file layer's number checks.
+- Open: T-0314 (test-author) + T-0315 (numerics-engineer): the subsystem core (amendment T4 + T5). Then T6
+  tests on T7's stub and T7 (`run.rs`, `branch.rs`: `Run::with_subsystems`); there also test the
+  `wh * 3600.0` scale of energy constraints (ADR 0054 T8, `Level::Subsystem`).
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
