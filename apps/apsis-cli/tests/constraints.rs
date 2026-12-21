@@ -160,3 +160,12 @@ fn predict_on_a_constrained_scenario_writes_neither_file_and_exits_0() {
     assert!(!out.with_extension("violations.csv").exists());
     assert!(!out.with_extension("margins.csv").exists());
 }
+
+#[test]
+fn replay_refuses_a_record_with_only_one_of_the_constraint_files() {
+    let out = dir("cn_onefile").join("r.csv");
+    cli(&["run", CONSTRAINED, "--out", text(&out)]);
+    fs::remove_file(out.with_extension("margins.csv")).expect("remove");
+    let o = cli(&["replay", CONSTRAINED, "--record", text(&out)]);
+    assert_eq!(o.status.code(), Some(1));
+}
