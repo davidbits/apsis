@@ -6,7 +6,7 @@ owns = [
   "crates/apsis-sim/src/lib.rs",
   "crates/apsis-sim/src/run.rs",
 ]
-max_lines = 370
+max_lines = 385
 goal = """
 Implement the pure core of spacecraft subsystems, `apsis_sim::subsystem` (ADR 0050, task T5 of its
 "Amendment: the integration": read the whole ADR; the amendment's items 1 to 5 are the specification). The
