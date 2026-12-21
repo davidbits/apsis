@@ -49,6 +49,8 @@ type Lit = fn(f64) -> f64;
 type Contact = fn(f64) -> bool;
 const LIT1: Lit = |_| 1.0;
 const ZERO: Lit = |_| 0.0;
+const FADE: Lit = |t| 1.0 - t / 60.0; // lit 1 to 0 over one substep
+const RISE: Lit = |t| t / 60.0; // lit 0 to 1 over one substep
 const RAMP: Lit = |t| (1.0 - (t - 100.0) / 200.0).clamp(0.0, 1.0); // 1 until 100 s, 0 at 300 s
 const DRIFT: Lit = |t| 1.0 - t / 1000.0;
 const NEVER: Contact = |_| false;
@@ -553,4 +555,66 @@ fn change_epoch_is_the_segment_epoch_plus_t_floored_to_the_ns() {
     assert_eq!(changes.len(), 1);
     let c = changes[0];
     assert_eq!((c.spacecraft, c.crossing, c.mode, c.epoch), (ID, Crossing::Rule(0), 1, want));
+}
+
+#[test]
+fn transmitter_heat_enters_the_thermal_balance_while_downlinking() {
+    // Item 2: T' = Thermal::rate(s, nu, load + x P_tx, T), x = 1 with storage, contact, transmit. Settles at T' = 0:
+    // T_eq = ((0.3 S + 50 + 30) / (0.8 sigma 1.5))^(1/4) = 291.06 K, against 286.48 K for the load alone and 281.68 K
+    // were x P_tx subtracted. 100000 s is 32 time constants (the lit-node test), so the decay left is 1e-12 K; 1e-9 K.
+    let (mut c, mut z0) = node(50.0, 250.0);
+    storage(&mut c, 1.0); // 1 bit/s from 6e6 bit never empties in the run
+    z0.data = Some(6e6);
+    let (subs, _) = go(&c, z0, Go { to: 100_000.0, contact: ALWAYS, ..GO });
+    let t_eq = ((0.3 * flux() + 50.0 + 30.0) / (0.8 * SIGMA * 1.5)).powf(0.25);
+    assert_abs_diff_eq!(subs[subs.len() - 1].z.temperature.unwrap(), t_eq, epsilon = 1e-9);
+}
+
+#[test]
+fn a_rule_crosses_at_an_act_from_above_the_level_to_at_or_below_it_not_from_the_level() {
+    // Item 4: crosses at u if q - level > 0 before the acts and <= 0 after. Mode 0 charges (load 100): E = 9e5 +
+    // 645 t is 9.645e5 at 100 s, Battery(0.5) clips it to kC = 5e5. Row 1: level 6e5, above after (fires). Row 2: level
+    // 5e5, E after equals it: <= 0 counts (fires). Row 3: E starts at kC = 1e6 and is held there (set, not integrated: bit for bit),
+    // level 1e6: E before equals the level, q - level = 0 is not > 0 (strict: no change, as nothing crossed), and after the clip it is
+    // below. Fired: Rule(0) at the act's epoch exactly, mode 1 after it (not a substep root, E has not moved).
+    let rows = [(9e5, 6e5, true), (9e5, 5e5, true), (1e6, 1e6, false)];
+    for (e0, level, fires) in rows {
+        let c = Subsystems { rules: vec![rule(level, false, Some(1))], ..config(&[100.0, 0.0]) };
+        let g = Go { to: 300.0, acts: &[fail(100.0, Failure::Battery(0.5))], ..GO };
+        let (subs, changes) = go(&c, z(0, e0), g);
+        let got: Vec<_> = changes.iter().map(|c| (c.crossing, c.mode, c.epoch)).collect();
+        let want = [(Crossing::Rule(0), 1, at_s(100.0))];
+        assert_eq!(got, if fires { &want[..] } else { &[] });
+        assert!(subs.iter().all(|s| s.z.mode == u16::from(fires && s.t >= 100.0)));
+    }
+}
+
+#[test]
+fn a_level_back_above_zero_at_the_substeps_end_is_no_crossing_and_one_below_is() {
+    // Item 4: crosses if > 0 at t_k and <= 0 at the end. Rule falling through E0 - 100 = 4.999e5 J, no mode (reported
+    // only), load 100, E0 = 5e5, one substep [0, 60]. Rising lit (t / 60): E' = (pa t / 60 - 100) / 0.8 is -125 W at 0 and
+    // turns up at t = 7.3 s, so E dips to about E0 - 460 J (below the level) and returns: E(60) = E0 + 10 (E'(0) +
+    // 4 E'(30) + E'(60)) (item 3's Simpson) = E0 + 16280 J > level: no change. Dark (lit 0): E' = -125 W, E(60) = E0 -
+    // 7500 J <= level: one change, mode 0 after it, at 100 / 125 = 0.8 s, and not again (E stays below).
+    let c = Subsystems { rules: vec![rule(4.999e5, false, None)], ..config(&[100.0]) };
+    let (subs, changes) = go(&c, z(0, 5e5), Go { to: 60.0, lit: RISE, ..GO });
+    let end = 5e5 + 10.0 * (DOWN(-100.0) + 4.0 * UP(pa() / 2.0 - 100.0) + UP(pa() - 100.0));
+    assert_abs_diff_eq!(energy(&subs[subs.len() - 1]), end, epsilon = E_TOL);
+    assert_eq!(changes, []);
+    let (_, changes) = go(&c, z(0, 5e5), Go { to: 120.0, lit: ZERO, ..GO });
+    assert_changes(&changes, &[(Crossing::Rule(0), 0, 0.8)]);
+}
+
+#[test]
+fn a_level_at_or_below_zero_at_the_substeps_start_is_no_crossing_though_it_rises_inside() {
+    // Item 4: crosses only from > 0 at t_k. Rule falling through 5e5 J, no mode, E0 = 5e5 so q - level = 0 at t_k (not
+    // > 0). Load 600 W, lit fading 1 to 0 over [0, 60]: E' = 0.9 (pa - 600) = 194 W at 0, E'(30) = (pa / 2 - 600) / 0.8
+    // = -240 W, E'(60) = -600 / 0.8 = -750 W: E rises about 1500 J above the level until lit falls under 600 / pa
+    // (16 s), then falls; E(60) = E0 + 10 (194 - 4 * 240 - 750) J (Simpson) is below it. At 0 at the start and <= 0 at
+    // the end: no change (a gate with "or" or ">=" at the start would report one).
+    let c = Subsystems { rules: vec![rule(5e5, false, None)], ..config(&[600.0]) };
+    let (subs, changes) = go(&c, z(0, 5e5), Go { to: 60.0, lit: FADE, ..GO });
+    let end = 5e5 + 10.0 * (UP(pa() - 600.0) + 4.0 * DOWN(pa() / 2.0 - 600.0) + DOWN(-600.0));
+    assert_abs_diff_eq!(energy(&subs[subs.len() - 1]), end, epsilon = E_TOL);
+    assert_eq!(changes, []);
 }
