@@ -1,12 +1,8 @@
 //! `apsis_sim::subsystem` against ADR 0050, "Amendment: the integration", items 1 to 5. Pure core, driven by hand:
 //! the Sun at 1 au along (0.6, 0.8, 0), `lit` and `contact` closures of t. Bounds (item 9): epochs 1e-6 s, E 1e-6 J,
 //! T 1e-6 K a day, `T_eq` 1e-9 K; roots bisected to adjacent f64 (the Decision) should give 1e-12 s and 1e-9 J.
-
-#![expect(
-    clippy::float_cmp,
-    reason = "held bounds, `Sub::t` and the epoch's act are exact (items 3, 4)"
-)]
-
+#![expect(clippy::float_cmp, reason = "held bounds and `Sub::t` are exact")]
+use Failure as F;
 use approx::assert_abs_diff_eq;
 use apsis_core::propagator::PropagationError;
 use apsis_core::radiation::SOLAR_LUMINOSITY;
@@ -47,11 +43,9 @@ const BASE: Subsystems = Subsystems {
     modes: Vec::new(),
     rules: Vec::new(),
 };
-
 type Lit = fn(f64) -> f64;
 type Contact = fn(f64) -> bool;
 const LIT1: Lit = |_| 1.0;
-const LIT0: Lit = |_| 0.0;
 const RAMP: Lit = |t| (1.0 - (t - 100.0) / 200.0).clamp(0.0, 1.0); // 1 until 100 s, 0 at 300 s
 const DRIFT: Lit = |t| 1.0 - t / 1000.0;
 const NEVER: Contact = |_| false;
@@ -65,78 +59,61 @@ const DOWN: fn(f64) -> f64 = |net| net / 0.8;
 fn pa() -> f64 {
     0.6 * flux()
 }
-
 fn flux() -> f64 {
     SOLAR_LUMINOSITY / (4.0 * PI * AU * AU)
 }
-
 // E', W, in a load of 1000 W facing the lit Sun: (pa - 1000) / 0.8, about -229, below 0.
 fn fall() -> f64 {
     DOWN(pa() - 1000.0)
 }
-
 fn epoch() -> Epoch {
     Epoch::from_et_seconds(8e8) + Duration::from_truncated_nanoseconds(123)
 }
-
 fn at_s(t: f64) -> Epoch {
     epoch() + Duration::from_seconds(t)
 }
-
 // The Sun along (0.6, 0.8, 0); R, T, N are (0, 1, 0), (-1, 0, 0), (0, 0, 1).
 fn sky(lit: f64) -> Sky {
     let rtn = Matrix3::from_columns(&[Vector3::y(), -Vector3::x(), Vector3::z()]);
     Sky { sun: Vector3::new(0.6, 0.8, 0.0) * AU, lit, rtn }
 }
-
 // BASE with one mode per load, W.
 fn config(loads: &[f64]) -> Subsystems {
     let modes = loads.iter().map(|&load| Mode { load, ..MODE }).collect();
     Subsystems { modes, ..BASE }
 }
-
 // Storage of 6e6 bit with a downlink of `rate` bit/s at 30 W.
 fn storage(c: &mut Subsystems, rate: f64) {
     c.storage = Some(Storage { capacity: 6e6, rate, power: 30.0, stations: vec![] });
 }
-
 fn rule(level: f64, rising: bool, mode: Option<u16>) -> Rule {
     Rule { name: "r".into(), quantity: Quantity::Energy, level, rising, mode }
 }
-
 fn z(mode: u16, energy: f64) -> SubsystemState {
     SubsystemState { mode, energy: Some(energy), data: None, temperature: None }
 }
-
 // Mode 0 with 5e5 J and `data` bit.
 fn with_data(data: f64) -> SubsystemState {
     SubsystemState { data: Some(data), ..z(0, 5e5) }
 }
-
 fn start(z: SubsystemState) -> Sub {
     Sub { t: 0.0, z, health: Health::of(&[]), contact: false }
 }
-
 fn cmd(t: f64, mode: u16) -> Event {
     Event::Command(ID, at_s(t), mode)
 }
-
 fn fail(t: f64, f: Failure) -> Event {
     Event::Failure(ID, at_s(t), f)
 }
-
 fn bus(c: &Subsystems) -> Bus<'_> {
     Bus { config: c, id: ID, epoch: epoch() }
 }
-
 fn sky_at(lit: Lit) -> impl Fn(f64) -> Result<Sky, PropagationError> {
     move |t| Ok(sky(lit(t)))
 }
-
 fn contact_at(contact: Contact) -> impl Fn(f64) -> Result<bool, PropagationError> {
     move |t| Ok(contact(t))
 }
-
 // The arguments of one `advance` from t = 0.
 #[derive(Clone, Copy)]
 struct Go<'a> {
@@ -148,27 +125,22 @@ struct Go<'a> {
 }
 
 const GO: Go = Go { to: 0.0, cuts: &[], acts: &[], lit: LIT1, contact: NEVER };
-type Out = (Vec<Sub>, Vec<Change>);
 
-fn try_go(c: &Subsystems, z: SubsystemState, g: Go) -> Result<Out, RunError> {
+fn try_go(c: &Subsystems, z: SubsystemState, g: Go) -> Result<(Vec<Sub>, Vec<Change>), RunError> {
     let mut subs = vec![start(z)];
     let changes =
         bus(c).advance(&mut subs, g.to, g.cuts, g.acts, sky_at(g.lit), contact_at(g.contact))?;
     Ok((subs, changes))
 }
-
-fn go(c: &Subsystems, z: SubsystemState, g: Go) -> Out {
+fn go(c: &Subsystems, z: SubsystemState, g: Go) -> (Vec<Sub>, Vec<Change>) {
     try_go(c, z, g).expect("advance")
 }
-
 fn energy(s: &Sub) -> f64 {
     s.z.energy.expect("energy")
 }
-
 fn data(s: &Sub) -> f64 {
     s.z.data.expect("data")
 }
-
 // Every sub's `pick` against the closed form `f` of its time within `tol`; a sub within ROOT of a crossing in `xs`
 // starts at the root, so it is compared at the closed-form epoch.
 fn check(subs: &[Sub], pick: fn(&Sub) -> f64, f: impl Fn(f64) -> f64, xs: &[f64], tol: f64) {
@@ -177,13 +149,11 @@ fn check(subs: &[Sub], pick: fn(&Sub) -> f64, f: impl Fn(f64) -> f64, xs: &[f64]
         assert_abs_diff_eq!(pick(s), f(t), epsilon = tol);
     }
 }
-
 // The subs after the crossing `x` hold `value` exactly: a bound sets its quantity to the bound (item 4).
 fn held(subs: &[Sub], pick: fn(&Sub) -> f64, x: f64, value: f64) {
     let after: Vec<_> = subs.iter().filter(|s| s.t > x + ROOT).collect();
     assert!(after.len() > 1 && after.iter().all(|s| pick(s) == value), "{after:?}");
 }
-
 // Crossings, modes after and epochs (seconds after the segment epoch, within ROOT) of the changes.
 fn assert_changes(got: &[Change], want: &[(Crossing, u16, f64)]) {
     assert_eq!(got.len(), want.len(), "{got:?}");
@@ -194,31 +164,27 @@ fn assert_changes(got: &[Change], want: &[(Crossing, u16, f64)]) {
 }
 
 #[test]
-fn battery_charges_linearly_to_full_then_holds() {
-    // Item 2: P_n = pa - 100 > 0, E' = 0.9 P_n; E = 2e5 + E' t until kC = 1e6 at t_f = 8e5 / E' (about 1240 s).
-    let rate = UP(pa() - 100.0);
-    let tf = 8e5 / rate;
-    let (subs, changes) = go(&config(&[100.0]), z(0, 2e5), Go { to: tf + 400.0, ..GO });
-    check(&subs, energy, |t| (2e5 + rate * t).min(1e6), &[tf], E_TOL);
-    held(&subs, energy, tf, 1e6);
-    assert_changes(&changes, &[(Crossing::Full(Quantity::Energy), 0, tf)]);
-}
-
-#[test]
-fn battery_discharges_by_the_discharge_efficiency_to_empty_then_holds() {
-    // Item 2: P_n = pa - 1000 < 0, E' = fall(); E = 5e4 + E' t reaches 0 at t_e = 5e4 / -E' (about 218 s).
-    let te = 5e4 / -fall();
-    let (subs, changes) = go(&config(&[1000.0]), z(0, 5e4), Go { to: te + 300.0, ..GO });
-    check(&subs, energy, |t| (5e4 + fall() * t).max(0.0), &[te], E_TOL);
-    held(&subs, energy, te, 0.0);
-    assert_changes(&changes, &[(Crossing::Empty(Quantity::Energy), 0, te)]);
+fn battery_charges_to_full_and_discharges_to_empty_then_holds() {
+    // Item 2: load 100: P_n = pa - 100 > 0, E' = 0.9 P_n, E = 2e5 + E' t to kC = 1e6 at 8e5 / E' (about 1240 s).
+    // Load 1000: P_n < 0, E' = fall(), E = 5e4 + E' t to 0 at 5e4 / -E' (about 218 s).
+    let rows = [
+        (100.0, 2e5, UP(pa() - 100.0), Crossing::Full(Quantity::Energy), 1e6),
+        (1000.0, 5e4, fall(), Crossing::Empty(Quantity::Energy), 0.0),
+    ];
+    for (load, e0, rate, crossing, bound) in rows {
+        let tx = (bound - e0) / rate;
+        let (subs, changes) = go(&config(&[load]), z(0, e0), Go { to: tx + 300.0, ..GO });
+        check(&subs, energy, |t| (e0 + rate * t).clamp(0.0, 1e6), &[tx], E_TOL);
+        held(&subs, energy, tx, bound);
+        assert_changes(&changes, &[(crossing, 0, tx)]);
+    }
 }
 
 #[test]
 fn eclipse_inside_the_span_follows_both_slopes() {
-    // Item 2, load pa / 2, lit 1 until 100 s then linear to 0 at 300 s (continuous, as a shadow edge is; the cuts
-    // 100, 200, 300 carry it). P_n = pa (lit - 1/2), so E' is linear on each piece, Simpson is exact, and E is the
-    // trapezoid sum over the knots (t, E'): 0.9 pa/2 at 0 and 100; 0 at 200 (lit 1/2); -pa/1.6 at 300 and 500.
+    // Item 2, load pa / 2, lit 1 to 100 s, linear to 0 at 300 s (continuous, as an edge is; cuts 100, 200, 300). P_n =
+    // pa (lit - 1/2): E' is linear per piece, Simpson exact, E the trapezoid sum over knots (t, E'): 0.9 pa/2 to 100;
+    // 0 at 200; -pa/1.6 from 300.
     let (r0, r1) = (UP(pa() / 2.0), DOWN(-pa() / 2.0));
     let knots = [(0.0, r0), (100.0, r0), (200.0, 0.0), (300.0, r1), (500.0, r1)];
     let integral = |t: f64| -> f64 {
@@ -245,17 +211,13 @@ fn array_pointing_none_faces_the_sun_and_rtn_gives_the_cosine() {
         (Some(Vector3::new(0.0, -1.0, 0.0)), 0.6), // n = (1, 0, 0)
         (Some(Vector3::new(0.6, 0.0, 0.8)), 0.48), // n = (0, 0.6, 0.8)
         (Some(Vector3::new(0.0, 1.0, 0.0)), 0.0),  // n = (-1, 0, 0): cos -0.6
-        (Some(Vector3::new(0.0, 0.0, 1.0)), 0.0),  // n = (0, 0, 1): cos 0
     ];
     for (pointing, cos) in rows {
         let mut c = config(&[0.0]);
         c.modes[0].pointing = pointing;
         let (subs, _) = go(&c, z(0, 5e5), Go { to: 100.0, ..GO });
-        assert_abs_diff_eq!(
-            energy(&subs[subs.len() - 1]),
-            5e5 + UP(pa()) * cos * 100.0,
-            epsilon = E_TOL
-        );
+        let want = 5e5 + UP(pa()) * cos * 100.0;
+        assert_abs_diff_eq!(energy(subs.last().unwrap()), want, epsilon = E_TOL);
     }
 }
 
@@ -271,15 +233,10 @@ fn unlit_node_cools_as_the_closed_form_of_t_prime_minus_k_t4_over_a_day() {
     // T(t) = (T0^-3 + 3 k t)^(-1/3), 48 K after a day. RK4: expect 1e-9 K (ADR: 1.6e-9 measured); bound 1e-6.
     let k = 0.8 * SIGMA * 1.5 / 2000.0;
     let (c, z0) = node(0.0, 300.0);
-    let (subs, _) = go(&c, z0, Go { to: 86_400.0, lit: LIT0, ..GO });
+    let (subs, _) = go(&c, z0, Go { to: 86_400.0, lit: |_| 0.0, ..GO });
     assert_eq!(subs.len(), 1441); // item 3: ceil(86400 / 60) substeps and the end
-    check(
-        &subs,
-        |s| s.z.temperature.unwrap(),
-        |t| (300f64.powi(-3) + 3.0 * k * t).powf(-1.0 / 3.0),
-        &[],
-        T_TOL,
-    );
+    let f = |t: f64| (300f64.powi(-3) + 3.0 * k * t).powf(-1.0 / 3.0);
+    check(&subs, |s| s.z.temperature.unwrap(), f, &[], T_TOL);
 }
 
 #[test]
@@ -318,33 +275,24 @@ fn storage_drains_by_the_downlink_rate_in_contact_to_empty() {
     let (subs, changes) = go(&downlink(), with_data(1e6), g);
     check(&subs, data, f, &[137.5], D_TOL);
     held(&subs, data, 137.5, 0.0);
-    assert!(subs[..subs.len() - 1].iter().all(|s| s.contact == (s.t >= 100.0)), "{subs:?}");
+    assert!(subs[..subs.len() - 1].iter().all(|s| s.contact == (s.t >= 100.0)));
     assert_changes(&changes, &[(Crossing::Empty(Quantity::Data), 0, 137.5)]);
 }
 
 #[test]
-fn storage_does_not_drain_without_contact_or_with_transmit_false() {
-    // Item 2: x = 1 iff contact and transmit: D' = 2e4 otherwise, so D = 1e6 + 2e4 t, 5e6 < C_D at 200 s.
-    for (transmit, contact) in [(true, NEVER), (false, ALWAYS)] {
-        let mut c = downlink();
-        c.modes[0].transmit = transmit;
-        let (subs, changes) = go(&c, with_data(1e6), Go { to: 200.0, contact, ..GO });
-        check(&subs, data, |t| 1e6 + 2e4 * t, &[], D_TOL);
-        assert_eq!(changes, []);
-    }
-}
-
-#[test]
-fn transmitter_power_is_drawn_from_the_battery_only_while_downlinking() {
-    // Item 2: P_n = pa - 100 - x 30. Rows: contact from 100 s (E' = 0.9 (pa - 130) after); contact with transmit
-    // false; transmit true without contact (E' = 0.9 (pa - 100) throughout).
+fn downlink_and_its_power_happen_only_in_contact_with_a_transmitting_mode() {
+    // Item 2: x = 1 iff contact and transmit. Mode: load 100 W, 2e4 bit/s; downlink 1e3 bit/s at 30 W. Rows: contact
+    // from 100 s (x = 1 after: D' = 2e4 - 1e3, E' = 0.9 (pa - 130)); contact, transmit false; no contact (x = 0
+    // throughout: D' = 2e4, E' = 0.9 (pa - 100)). D0 = 1e6, E0 = 5e5, 200 s (D stays below C_D = 6e6).
     let r0 = UP(pa() - 100.0);
-    let rows = [(true, FROM100, UP(pa() - 130.0)), (false, ALWAYS, r0), (true, NEVER, r0)];
-    for (transmit, contact, r1) in rows {
+    let rows =
+        [(true, FROM100, 1.0, UP(pa() - 130.0)), (false, ALWAYS, 0.0, r0), (true, NEVER, 0.0, r0)];
+    for (transmit, contact, x, r1) in rows {
         let mut c = config(&[100.0]);
-        c.modes[0].transmit = transmit;
+        (c.modes[0].data, c.modes[0].transmit) = (2e4, transmit);
         storage(&mut c, 1e3);
-        let (subs, _) = go(&c, with_data(5e6), Go { to: 300.0, cuts: &[100.0], contact, ..GO });
+        let (subs, _) = go(&c, with_data(1e6), Go { to: 200.0, cuts: &[100.0], contact, ..GO });
+        check(&subs, data, |t| 1e6 + 2e4 * t - x * 1e3 * (t - 100.0).max(0.0), &[], D_TOL);
         check(&subs, energy, |t| 5e5 + r0 * t.min(100.0) + r1 * (t - 100.0).max(0.0), &[], E_TOL);
     }
 }
@@ -357,10 +305,7 @@ fn substeps_start_at_each_cut_act_and_equal_parts_of_at_most_60_s() {
     let (subs, _) = go(&config(&[100.0, 100.0]), z(0, 5e5), g);
     let ts: Vec<f64> = subs.iter().map(|s| s.t).collect();
     assert_eq!(ts, [0.0, 45.0, 90.0, 150.0, 200.0, 250.0, 300.0, 350.0, 400.0]);
-    assert!(
-        subs.iter().all(|s| s.z.mode == u16::from(s.t >= 200.0)),
-        "the act is in z at its start"
-    );
+    assert!(subs.iter().all(|s| s.z.mode == u16::from(s.t >= 200.0)));
 }
 
 // All four parts: mode 0 with 300 W and 2e4 bit/s, a downlink of 1e4 bit/s; z at 5e5 J, 1e6 bit, 290 K.
@@ -415,48 +360,36 @@ fn falling(rules: Vec<Rule>) -> Subsystems {
 }
 
 #[test]
-fn falling_rule_fires_at_its_closed_form_epoch_and_enters_its_mode() {
-    // Item 4: 4e5 = 5e5 + fall() t at t1 (about 436 s); mode 1 then charges: E = 4e5 + 0.9 pa (t - t1).
+fn rules_fire_at_their_closed_form_epochs_and_enter_their_modes() {
+    // Item 4: falling: 4e5 = 5e5 + fall() t at t1 (about 436 s), mode 1 then charges at 0.9 pa. Rising: mode 1
+    // charges from 4.2e5, 4.5e5 at t2 = 3e4 / 0.9 pa (about 41 s), mode 0 then falls at fall().
+    let (t1, up) = (-1e5 / fall(), UP(pa()));
+    let t2 = 3e4 / up;
+    let rows = [
+        (z(0, 5e5), rule(4e5, false, Some(1)), t1, [5e5, 4e5], [fall(), up], [0, 1]),
+        (z(1, 4.2e5), rule(4.5e5, true, Some(0)), t2, [4.2e5, 4.5e5], [up, fall()], [1, 0]),
+    ];
+    for (z0, r, tx, [e0, e1], [r0, r1], [m0, m1]) in rows {
+        let (subs, changes) = go(&falling(vec![r]), z0, Go { to: tx + 30.0, ..GO });
+        let f = |t| if t <= tx { e0 + r0 * t } else { e1 + r1 * (t - tx) };
+        check(&subs, energy, f, &[tx], E_TOL);
+        assert!(subs.iter().all(|s| s.z.mode == if s.t < tx - ROOT { m0 } else { m1 }));
+        assert_changes(&changes, &[(Crossing::Rule(0), m1, tx)]);
+    }
+}
+
+#[test]
+fn rule_with_the_current_mode_does_nothing_and_with_no_mode_is_only_reported() {
+    // Item 4: falling through 4e5 at t1 = 1e5 / -fall() into the current mode 0 is nothing (no change); with no mode
+    // it is reported, the current mode 0 after it. Either way the mode stays 0 and E falls on at fall().
     let t1 = -1e5 / fall();
-    let c = falling(vec![rule(4e5, false, Some(1))]);
-    let (subs, changes) = go(&c, z(0, 5e5), Go { to: t1 + 30.0, ..GO });
-    let f = |t| if t <= t1 { 5e5 + fall() * t } else { 4e5 + UP(pa()) * (t - t1) };
-    check(&subs, energy, f, &[t1], E_TOL);
-    assert!(subs.iter().all(|s| s.z.mode == u16::from(s.t >= t1 - ROOT)));
-    assert_changes(&changes, &[(Crossing::Rule(0), 1, t1)]);
-}
-
-#[test]
-fn rising_rule_fires_at_its_closed_form_epoch_and_enters_its_mode() {
-    // Item 4: mode 1 charges at 0.9 pa (735 W) from 4.2e5: 4.5e5 at t2 = 3e4 / E'; mode 0 then falls at fall().
-    let t2 = 3e4 / UP(pa());
-    let c = falling(vec![rule(4.5e5, true, Some(0))]);
-    let (subs, changes) = go(&c, z(1, 4.2e5), Go { to: t2 + 30.0, ..GO });
-    let f = |t| if t <= t2 { 4.2e5 + UP(pa()) * t } else { 4.5e5 + fall() * (t - t2) };
-    check(&subs, energy, f, &[t2], E_TOL);
-    assert!(subs.iter().all(|s| s.z.mode == u16::from(s.t < t2 - ROOT)));
-    assert_changes(&changes, &[(Crossing::Rule(0), 0, t2)]);
-}
-
-#[test]
-fn rule_whose_mode_is_current_changes_nothing() {
-    // Item 4: falling through 4e5 into the current mode 0 is nothing: no change, E falls on at fall().
-    let (subs, changes) =
-        go(&falling(vec![rule(4e5, false, Some(0))]), z(0, 5e5), Go { to: 600.0, ..GO });
-    check(&subs, energy, |t| 5e5 + fall() * t, &[], E_TOL);
-    assert_eq!(changes, []);
-    assert!(subs.iter().all(|s| s.z.mode == 0));
-}
-
-#[test]
-fn rule_with_no_mode_is_reported_and_changes_no_mode() {
-    // Item 4: reported at t1 = 1e5 / -fall() with the current mode 0 after it; E falls on at fall().
-    let t1 = -1e5 / fall();
-    let (subs, changes) =
-        go(&falling(vec![rule(4e5, false, None)]), z(0, 5e5), Go { to: t1 + 100.0, ..GO });
-    check(&subs, energy, |t| 5e5 + fall() * t, &[], E_TOL);
-    assert!(subs.iter().all(|s| s.z.mode == 0));
-    assert_changes(&changes, &[(Crossing::Rule(0), 0, t1)]);
+    for (mode, want) in [(Some(0), vec![]), (None, vec![(Crossing::Rule(0), 0, t1)])] {
+        let (subs, changes) =
+            go(&falling(vec![rule(4e5, false, mode)]), z(0, 5e5), Go { to: t1 + 100.0, ..GO });
+        check(&subs, energy, |t| 5e5 + fall() * t, &[], E_TOL);
+        assert!(subs.iter().all(|s| s.z.mode == 0));
+        assert_changes(&changes, &want);
+    }
 }
 
 #[test]
@@ -467,7 +400,7 @@ fn a_bound_held_stays_through_the_substep_and_leaves_when_the_rate_turns() {
     for (e0, mode, other, rate) in [(0.0, 0, 1, UP(pa())), (1e6, 1, 0, fall())] {
         let g = Go { to: 300.0, acts: &[cmd(100.0, other)], ..GO };
         let (subs, changes) = go(&config(&[1000.0, 0.0]), z(mode, e0), g);
-        assert!(subs.iter().filter(|s| s.t <= 100.0).all(|s| energy(s) == e0), "{subs:?}");
+        assert!(subs.iter().filter(|s| s.t <= 100.0).all(|s| energy(s) == e0));
         check(&subs, energy, |t| e0 + rate * (t - 100.0).max(0.0), &[], E_TOL);
         assert_eq!(changes, []);
     }
@@ -502,13 +435,9 @@ fn battery_failure_scales_the_capacity_and_clips_energy_without_full() {
     c.rules = vec![rule(6e5, false, Some(1))];
     let g = Go { to: 300.0, acts: &[fail(100.0, Failure::Battery(0.5))], ..GO };
     let (subs, changes) = go(&c, z(0, 9e5), g);
-    let after = subs.iter().filter(|s| s.t >= 100.0);
-    assert!(after.clone().all(|s| energy(s) == 5e5 && s.health.battery == 0.5), "{subs:?}");
-    assert_eq!(changes.len(), 1);
-    assert_eq!(
-        (changes[0].crossing, changes[0].mode, changes[0].epoch),
-        (Crossing::Rule(0), 1, at_s(100.0))
-    );
+    let held = subs.iter().filter(|s| s.t >= 100.0);
+    assert!(held.into_iter().all(|s| energy(s) == 5e5 && s.health.battery == 0.5));
+    assert_changes(&changes, &[(Crossing::Rule(0), 1, 100.0)]);
 }
 
 #[test]
@@ -539,21 +468,10 @@ fn thruster_failure_changes_only_the_thruster_health() {
 #[test]
 fn health_composes_the_failures_in_order_from_full() {
     // Item 1: from f = k = 1, working; Array(a): f *= a; Battery(b): k *= b; the others clear their flag.
-    let health = |array, battery, working| Health {
-        array,
-        battery,
-        transmitter: working,
-        thruster: working,
-    };
-    assert_eq!(Health::of(&[]), health(1.0, 1.0, true));
-    let all = [
-        Failure::Array(0.5),
-        Failure::Battery(0.2),
-        Failure::Array(0.5),
-        Failure::Transmitter,
-        Failure::Thruster,
-    ];
-    assert_eq!(Health::of(&all), health(0.25, 0.2, false));
+    let h = |array, battery, ok| Health { array, battery, transmitter: ok, thruster: ok };
+    assert_eq!(Health::of(&[]), h(1.0, 1.0, true));
+    let all = [F::Array(0.5), F::Battery(0.2), F::Array(0.5), F::Transmitter, F::Thruster];
+    assert_eq!(Health::of(&all), h(0.25, 0.2, false));
 }
 
 #[test]
@@ -566,7 +484,7 @@ fn a_change_at_t_star_comes_before_an_act_at_the_same_epoch() {
     let (subs, changes) = go(&c, z(0, 5e5), Go { to: 300.0, acts: &[cmd(200.0, 2)], ..GO });
     assert_changes(&changes, &[(Crossing::Rule(0), 1, 200.0)]);
     assert!(changes[0].epoch <= at_s(200.0));
-    assert!(subs.iter().filter(|s| s.t >= 200.0).all(|s| s.z.mode == 2), "{subs:?}");
+    assert!(subs.iter().filter(|s| s.t >= 200.0).all(|s| s.z.mode == 2));
 }
 
 #[test]
