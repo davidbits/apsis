@@ -611,7 +611,8 @@ fn a_level_at_or_below_zero_at_the_substeps_start_is_no_crossing_though_it_rises
     // > 0). Load 600 W, lit fading 1 to 0 over [0, 60]: E' = 0.9 (pa - 600) = 194 W at 0, E'(30) = (pa / 2 - 600) / 0.8
     // = -240 W, E'(60) = -600 / 0.8 = -750 W: E rises about 1500 J above the level until lit falls under 600 / pa
     // (16 s), then falls; E(60) = E0 + 10 (194 - 4 * 240 - 750) J (Simpson) is below it. At 0 at the start and <= 0 at
-    // the end: no change (a gate with "or" or ">=" at the start would report one).
+    // the end: no change. It pins a start of exactly 0 (no crossing: item 4 needs > 0), not the `&&` of the gate; the
+    // test below does that.
     let c = Subsystems { rules: vec![rule(5e5, false, None)], ..config(&[600.0]) };
     let (subs, changes) = go(&c, z(0, 5e5), Go { to: 60.0, lit: FADE, ..GO });
     let end = 5e5 + 10.0 * (UP(pa() - 600.0) + 4.0 * DOWN(pa() / 2.0 - 600.0) + DOWN(-600.0));
@@ -634,4 +635,17 @@ fn a_battery_failure_to_zero_holds_energy_at_zero_whatever_the_net_power() {
         assert!(after.iter().all(|s| energy(s) == 0.0 && s.health.battery == 0.0), "{after:?}");
         assert_eq!(changes, []);
     }
+}
+
+#[test]
+fn a_level_below_zero_at_the_substeps_start_landing_on_exactly_zero_is_no_crossing() {
+    // Item 4: crosses only from > 0 at t_k. Rising rule through 4e5 J, no mode: level - E = -7500 at the start (E0 =
+    // 407500 J), 0.0 at the end. Load 100 W, lit 0: P_n = -100 W, E' = -100 / 0.8 = -125 W (exact in f64: the quotient
+    // lies within half an ulp of 125), one substep [0, 60]: E(60) = E0 + 10 (-125 + 4 (-125) - 125) = E0 - 7500 = 4e5
+    // (item 3's Simpson, 60 / 6 = 10, all exact). <= 0 at the end is true but > 0 at the start is not: no change; a gate
+    // with `||` instead of `&&` would report one. E(60) == 4e5 is asserted exactly so the case cannot drift off 0.0.
+    let c = Subsystems { rules: vec![rule(4e5, true, None)], ..config(&[100.0]) };
+    let (subs, changes) = go(&c, z(0, 407_500.0), Go { to: 60.0, lit: ZERO, ..GO });
+    assert_eq!(energy(&subs[subs.len() - 1]), 4e5);
+    assert_eq!(changes, []);
 }
