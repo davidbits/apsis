@@ -102,6 +102,9 @@ pub enum RunError {
     /// An observation could not be taken (ADR 0045).
     #[error(transparent)]
     Update(#[from] apsis_core::filter::UpdateError),
+    /// Two rules changed a spacecraft's mode at one epoch (ADR 0050).
+    #[error("mode loop on spacecraft {}", .0.0)]
+    ModeLoop(SpacecraftId),
 }
 
 /// A state-event detector: it observes a spacecraft's trajectory and never changes it.

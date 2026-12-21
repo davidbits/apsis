@@ -12,5 +12,6 @@ pub mod random;
 pub mod run;
 pub mod schedule;
 pub mod snapshot;
+pub mod subsystem;
 pub mod twin;
 pub mod world;
