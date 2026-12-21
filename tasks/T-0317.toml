@@ -1,0 +1,40 @@
+title = "Subsystems in the run"
+agent = "numerics-engineer"
+tests = "T-0316"
+owns = [
+  "crates/apsis-sim/src/run.rs",
+  "crates/apsis-sim/src/branch.rs",
+  "crates/apsis-sim/src/subsystem.rs",
+]
+max_lines = 480
+goal = """
+Integrate spacecraft subsystems in the run: `Run::with_subsystems` and `Run::changes` (ADR 0050, task T7 of
+its "Amendment: the integration": read the whole ADR; items 3 and 5 to 8 and the closing notes are the
+specification). The stub `tasks/T-0317.stub/crates/apsis-sim/src/run.rs` is the exact public API; the
+reference tests are T-0316's `crates/apsis-sim/tests/subsystems.rs`, which you do not edit: if one is wrong,
+report it (BLOCKED, with measured against expected), do not work around it. The pure core
+`crates/apsis-sim/src/subsystem.rs` is merged (`Bus::advance`, `Bus::at`); call it, and change it only if the
+run needs something it lacks (say what in the report).
+Also fixed:
+- `Run::new` and `Run::resume` become `with_subsystems` with `&[]`; they keep refusing a world with
+  subsystems (no environment) and an act on a spacecraft without subsystems. Existing tests of those refusals
+  must still pass unchanged; if one cannot, stop and report the test and why.
+- Snapshot `VERSION` stays 20: the checkpoint field exists (item 7). `leo_digest_is_pinned` and the pinned
+  snapshot bytes do not move, and a run without subsystems gives the same bits as before.
+- A run without subsystems must not get slower: report the instruction count of the `prediction` benchmark
+  before and after (the gate prints it), as T-0309 did (+0.0022 % was accepted there).
+- Lead decisions: a skipped maneuver or burn still ends its segment; `Sunlight::at` `None` after the start
+  gives NaN values, not an error; the run repeats the file layer's number checks (item 8).
+- `Level::Subsystem` constraints stay refused (ADR 0054 T8 is a later task).
+If a match or a struct literal in a file you do not own stops compiling, stop and report the file and line.
+Private unit tests only where a reference test cannot reach. No `#[allow]`. One commit adds at most 300 Rust
+lines: commit working pieces as you go. Do not switch a check off to meet the limit; report if 480 lines do
+not suffice and why.
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/subsystems.rs passes, and every other test is unchanged and passes",
+  "the report gives the measured value beside each bound of subsystems.rs and the benchmark's instruction counts before and after",
+  "each refusal of with_subsystems, removed by hand, fails a named row (cargo-mutants skips some): the report lists them",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained with a proof from the code",
+  "cargo xtask verify passes on task/T-0317",
+]

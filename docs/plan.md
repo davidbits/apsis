@@ -768,13 +768,15 @@ extended-precision reference on the pinned DE440 kernel.
   Lessons: a first run of the model against reference tests found three test defects and the validator two
   gaps the mutation run had labelled equivalent: an equivalence claim needs a proof from the callee's code,
   not from the tests that happen to exist.
-- Next: (a) tooling: memory and thread caps in `cargo xtask mutants` (below) before the next mutation run on
-  this code; (b) amendment T6 tests on T7's stub and T7 (`run.rs`, `branch.rs`: `Run::with_subsystems`);
-  there also test the `wh * 3600.0` scale of energy constraints (ADR 0054 T8, `Level::Subsystem`) and the
-  loader's coverage refusal for a craft with subsystems.
-- Tooling to change (retro, from T-0315): `cargo xtask mutants` must cap memory and test threads itself. Mutants
-  of a substep count build unbounded lists; with parallel tests they exhausted the host's memory three times
-  (the kernel killed the runs). The worker's working settings: `NEXTEST_TEST_THREADS=1`, `ulimit -v 6000000`.
+- Open: T-0316 (test-author) + T-0317 (numerics-engineer): subsystems in the run (amendment T6 + T7),
+  `Run::with_subsystems`, `Run::changes`; stub is `run.rs` with the two methods. T-0316 needs Basilisk
+  2.12.2 in scratch for `subsystems_bsk.*`. On the test author's DONE: reviewer, then dispatch T-0317; on its
+  DONE: reviewer and validator; `cargo xtask merge T-0317`.
+  After it: ADR 0054 T8 (`Level::Subsystem`, test the `wh * 3600.0` scale); io T8 (scenario keys,
+  `scenarios/leo-power.toml`, the loader's coverage refusal for a craft with subsystems) and T9 (CSV, CLI).
+- Tooling done (retro, from T-0315): `cargo xtask mutants` caps each process at 6 GB of address space and runs
+  the tests of one mutant in turn (a substep-count mutant exhausted the host's memory three times). Not yet
+  exercised by a run: watch the first one (T-0317's).
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
