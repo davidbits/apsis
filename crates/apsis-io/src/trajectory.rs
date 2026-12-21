@@ -70,6 +70,9 @@ pub enum TrajectoryError {
     /// Some samples have an attitude and others do not.
     #[error("samples differ in having an attitude")]
     AttitudeMismatch,
+    /// The margins given are not one per constraint: (margins, constraints).
+    #[error("{0} margins for {1} constraints")]
+    MarginsLength(usize, usize),
 }
 
 fn et_ns(epoch: Epoch) -> Result<i64, TrajectoryError> {
@@ -374,6 +377,9 @@ pub fn write_constraints_csv(
     v: &[Violation],
     least: &[Option<(f64, Epoch)>],
 ) -> Result<(), TrajectoryError> {
+    if least.len() != terms.len() {
+        return Err(TrajectoryError::MarginsLength(least.len(), terms.len()));
+    }
     let term = |i: usize| terms.get(i).ok_or_else(|| TrajectoryError::UnknownName(i.to_string()));
     writeln!(violations, "{VIOLATIONS_TAG} {CONSTRAINTS_VERSION}\n{VIOLATION_COLUMNS}")?;
     writeln!(margins, "{MARGINS_TAG} {CONSTRAINTS_VERSION}\n{MARGIN_COLUMNS}")?;

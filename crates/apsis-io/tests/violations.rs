@@ -83,3 +83,36 @@ fn the_violations_file_reads_back_with_its_open_start_and_end() {
     let read = read_violations_csv(VIOLATIONS.as_bytes(), &terms()).expect("read");
     assert_eq!(read, violations());
 }
+
+#[test]
+fn the_reader_refuses_a_wrong_tag_a_wrong_version_and_an_unknown_name() {
+    let columns = "constraint,spacecraft,start_et_ns,end_et_ns,worst,worst_et_ns\n";
+    let cases = [
+        ("# apsis-events 1\n", "", "NotTrajectory"),
+        ("# apsis-violations 2\n", columns, "NotTrajectory"),
+        (
+            "# apsis-violations 1\n",
+            &format!("{columns}ghost,leo,,5,-1.0,2\n"),
+            "UnknownName(\"ghost\")",
+        ),
+    ];
+    for (head, rest, want) in cases {
+        let got = read_violations_csv(format!("{head}{rest}").as_bytes(), &terms());
+        assert_eq!(format!("{:?}", got.expect_err("refused")), want, "{head}");
+    }
+}
+
+#[test]
+fn the_writer_refuses_an_out_of_range_constraint_and_a_short_margin_list() {
+    let names = ["leo", "chaser"].map(String::from);
+    let out_of_range = [Violation { constraint: 99, ..violations()[0] }];
+    let none = vec![None; terms().len()];
+    let cases = [
+        (&out_of_range[..], &none[..], "UnknownName(\"99\")"),
+        (&[][..], &none[1..], "MarginsLength(6, 7)"),
+    ];
+    for (v, least, want) in cases {
+        let got = write_constraints_csv(vec![], vec![], &names, &terms(), v, least);
+        assert_eq!(format!("{:?}", got.expect_err("refused")), want);
+    }
+}
