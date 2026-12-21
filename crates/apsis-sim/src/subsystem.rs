@@ -6,11 +6,20 @@
 //! or below is bisected to adjacent f64 by [`apsis_core::propagator::roots`] on the same RK4; substeps restart there.
 #![expect(clippy::float_cmp, reason = "held bounds and tied roots are bit-exact conditions")]
 
+use crate::run::RunError;
+use crate::schedule::Event;
 use crate::world::SpacecraftId;
-use apsis_core::propagator::PropagationError;
-use apsis_core::subsystem::{Failure, Quantity, SubsystemState, Subsystems};
-use hifitime::Epoch;
+use Crossing::{Empty, Full};
+use apsis_core::propagator::{PropagationError, roots};
+use apsis_core::subsystem::Quantity::{self, Data, Energy, Temperature};
+use apsis_core::subsystem::{Failure, SubsystemState, Subsystems};
+use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Vector3};
+
+type Res<T> = Result<T, PropagationError>;
+
+/// Longest substep, s (item 3).
+const SUBSTEP: f64 = 60.0;
 
 /// What a subsystem state crossed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +111,71 @@ pub struct Bus<'a> {
     pub epoch: Epoch,
 }
 
+/// The changes of one [`Bus::advance`] and the epoch of its last rule mode change.
+#[derive(Default)]
+struct Log {
+    changes: Vec<Change>,
+    moved: Option<Epoch>,
+}
+
 impl Bus<'_> {
+    /// Advances the last `Sub` to `to` (amendment items 1 to 5) and returns the changes on the way.
+    ///
+    /// # Panics
+    /// If `subs` is empty.
+    pub fn advance(
+        &self,
+        subs: &mut Vec<Sub>,
+        to: f64,
+        cuts: &[f64],
+        acts: &[Event],
+        mut sky: impl FnMut(f64) -> Result<Sky, PropagationError>,
+        mut contact: impl FnMut(f64) -> Result<bool, PropagationError>,
+    ) -> Result<Vec<Change>, RunError> {
+        let mut sub = subs.pop().expect("`subs` holds the start");
+        let acts = acts.iter().map(|e| ((e.epoch() - self.epoch).to_seconds(), e));
+        let mut acts: Vec<_> = acts.filter(|&(u, _)| sub.t < u && u <= to).collect();
+        acts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let inside = cuts.iter().chain(acts.iter().map(|a| &a.0)).copied().filter(|&c| c < to);
+        let mut ends: Vec<f64> = inside.chain([to]).filter(|&c| sub.t < c).collect();
+        ends.sort_by(f64::total_cmp);
+        ends.dedup();
+        let (mut acts, mut log) = (acts.into_iter().peekable(), Log::default());
+        for c1 in ends {
+            // `Propagator`'s parts: the k-th of n equal substeps ends at from + k (c1 - from) / n.
+            let (mut from, mut k) = (sub.t, 1.0);
+            while sub.t < c1 {
+                let n = ((c1 - from) / SUBSTEP).ceil();
+                let end = if k == n { c1 } else { from + k * (c1 - from) / n };
+                sub.contact = self.config.storage.is_some() && contact(f64::midpoint(sub.t, end))?;
+                subs.push(sub);
+                let crossed;
+                (sub, crossed) = self.substep(&sub, end, &mut sky, &mut log)?;
+                (from, k) = if crossed { (sub.t, 1.0) } else { (from, k + 1.0) };
+            }
+            let before: Vec<f64> =
+                self.rules().map(|x| self.level(x, &sub.z, sub.health.battery)).collect();
+            while let Some((_, e)) = acts.next_if(|a| a.0 <= c1) {
+                match *e {
+                    Event::Command(_, _, m) => sub.z.mode = m,
+                    Event::Failure(_, _, f) => sub.health = sub.health.after(f),
+                    _ => {}
+                }
+            }
+            let k = sub.health.battery;
+            sub.z.energy =
+                sub.z.energy.zip(self.config.battery).map(|(e, b)| e.min(k * b.capacity));
+            // Item 4: a rule, not a bound, also crosses at an act.
+            for (x, g) in self.rules().zip(before) {
+                if g > 0.0 && self.level(x, &sub.z, k) <= 0.0 {
+                    self.cross(x, &mut sub.z, k, c1, &mut log)?;
+                }
+            }
+        }
+        subs.push(sub);
+        Ok(log.changes)
+    }
+
     /// The state at `t` within the substep `sub` starts.
     pub fn at(
         &self,
@@ -150,6 +223,93 @@ impl Bus<'_> {
         });
         Ok(SubsystemState { energy, data, temperature, ..z })
     }
+
+    /// One substep from `sub` to `end` (items 3, 4): the next `Sub`, at the first crossing if a level crossed.
+    fn substep(
+        &self,
+        sub: &Sub,
+        end: f64,
+        sky: &mut impl FnMut(f64) -> Res<Sky>,
+        log: &mut Log,
+    ) -> Result<(Sub, bool), RunError> {
+        let k = sub.health.battery;
+        let z1 = self.at(sub, end, &mut *sky)?;
+        let mut found = Vec::new();
+        for x in
+            [Empty(Energy), Full(Energy), Empty(Data), Full(Data)].into_iter().chain(self.rules())
+        {
+            if self.level(x, &sub.z, k) > 0.0 && self.level(x, &z1, k) <= 0.0 {
+                let g = |t| Ok(self.level(x, &self.at(sub, t, &mut *sky)?, k));
+                found.extend(roots(sub.t, end, f64::INFINITY, g)?.into_iter().map(|r| (r.0, x)));
+            }
+        }
+        let Some(t) = found.iter().map(|f| f.0).min_by(f64::total_cmp) else {
+            return Ok((Sub { t: end, z: z1, ..*sub }, false));
+        };
+        let mut z = self.at(sub, t, &mut *sky)?;
+        for &(_, x) in found.iter().filter(|f| f.0 == t) {
+            self.cross(x, &mut z, k, t, log)?;
+        }
+        Ok((Sub { t, z, ..*sub }, true))
+    }
+
+    fn rules(&self) -> impl Iterator<Item = Crossing> + use<'_> {
+        (0..=u16::MAX).zip(&self.config.rules).map(|(j, _)| Crossing::Rule(j))
+    }
+
+    /// Item 4's level of `x` at `z` with the battery fraction `k`, crossed from above zero to zero or below; NaN,
+    /// which never crosses, for an absent part.
+    fn level(&self, x: Crossing, z: &SubsystemState, k: f64) -> f64 {
+        let c = self.config;
+        match x {
+            Empty(Energy) => z.energy,
+            Full(Energy) => c.battery.zip(z.energy).map(|(b, e)| k * b.capacity - e),
+            Empty(Data) => z.data,
+            Full(Data) => c.storage.as_ref().zip(z.data).map(|(s, d)| s.capacity - d),
+            Empty(Temperature) | Full(Temperature) => None,
+            Crossing::Rule(j) => {
+                let r = &c.rules[usize::from(j)];
+                let q = match r.quantity {
+                    Energy => z.energy,
+                    Data => z.data,
+                    Temperature => z.temperature,
+                };
+                q.map(|q| if r.rising { r.level - q } else { q - r.level })
+            }
+        }
+        .unwrap_or(f64::NAN)
+    }
+
+    /// Applies the crossing `x` at `t` to `z` and logs its change (item 4).
+    fn cross(
+        &self,
+        x: Crossing,
+        z: &mut SubsystemState,
+        k: f64,
+        t: f64,
+        log: &mut Log,
+    ) -> Result<(), RunError> {
+        let (c, epoch) = (self.config, self.epoch + Duration::from_seconds(t));
+        match x {
+            Empty(Energy) => z.energy = Some(0.0),
+            Full(Energy) => z.energy = c.battery.map(|b| k * b.capacity),
+            Empty(Data) => z.data = Some(0.0),
+            Full(Data) => z.data = c.storage.as_ref().map(|s| s.capacity),
+            Crossing::Rule(j) => match c.rules[usize::from(j)].mode {
+                Some(m) if m == z.mode => return Ok(()),
+                Some(m) => {
+                    if log.moved.replace(epoch) == Some(epoch) {
+                        return Err(RunError::ModeLoop(self.id));
+                    }
+                    z.mode = m;
+                }
+                None => {}
+            },
+            Empty(Temperature) | Full(Temperature) => {}
+        }
+        log.changes.push(Change { spacecraft: self.id, epoch, crossing: x, mode: z.mode });
+        Ok(())
+    }
 }
 
 /// The rate `r` of a quantity `q` with capacity `cap`: held at zero or at the capacity (item 2).
@@ -160,5 +320,29 @@ fn hold(r: f64, q: f64, cap: f64) -> f64 {
         r.min(0.0)
     } else {
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use apsis_core::subsystem::{Battery, Mode};
+
+    #[test]
+    fn sky_and_contact_are_not_read_without_the_parts_that_use_them() {
+        // Item 1: only a battery, load 100 W: E' = -100 / 0.8 = -125 W (item 2), E(50) = 493750 J; the closures
+        // panic if read. Simpson on a constant rate: 1e-9 J.
+        let battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 });
+        let (name, pointing, rules) = (String::new(), None, vec![]);
+        let modes =
+            vec![Mode { name, load: 100.0, data: 0.0, pointing, thrust: true, transmit: true }];
+        let c = Subsystems { array: None, battery, storage: None, thermal: None, modes, rules };
+        let z = SubsystemState { mode: 0, energy: Some(5e5), data: None, temperature: None };
+        let mut subs = vec![Sub { t: 0.0, z, health: Health::of(&[]), contact: false }];
+        let bus = Bus { config: &c, id: SpacecraftId(0), epoch: Epoch::from_et_seconds(0.0) };
+        let changes =
+            bus.advance(&mut subs, 50.0, &[], &[], |_| panic!("sky"), |_| panic!("contact"));
+        assert_eq!(changes, Ok(vec![]));
+        approx::assert_abs_diff_eq!(subs[1].z.energy.expect("energy"), 493750.0, epsilon = 1e-9);
     }
 }
