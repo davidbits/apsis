@@ -1,0 +1,51 @@
+title = "ADR 0050 amendment: subsystems in the run as a procedure"
+agent = "architect"
+owns = ["docs/adr/0050-subsystems-modes-commands-failures.md"]
+max_lines = 0
+goal = """
+ADR 0050 decides how subsystems are integrated in the run in a few dense sentences ("Advance", "Restore",
+"Feedback", "Modes", "Failures"); its tasks T4 (tests) and T5 (`Run::with_subsystems`) cannot be written as
+contracts from that without the test author and the implementer each inventing the procedure. Append a section
+"Amendment: the integration" to `docs/adr/0050-subsystems-modes-commands-failures.md` (at most 50 lines, the
+ADR's terse style; change nothing above it) that fixes the procedure exactly, as ADR 0054's "Amendment: the
+tally" did (read it as the model, and how its pure core let the reference tests run without a run). Read ADR
+0050 whole, ADRs 0021, 0033, 0049, 0054 (with its amendment), `crates/apsis-core/src/subsystem.rs` (all:
+`Array::power`, `Battery::rate`, `Thermal::rate`, `Sunlight`, `Environment`, `Mode`, `Rule`, `Failure`),
+`crates/apsis-core/src/propagator.rs` (`pieces`, `roots`, `locate`), `crates/apsis-sim/src/{run,branch,
+schedule,world,snapshot,constraint}.rs` as they are now. Already merged: the fields
+(`SpacecraftConfig::subsystems`, `SpacecraftState::subsystems`, `SpacecraftCheckpoint::subsystems`,
+`WorldError::Subsystems`), `Event::Command` and `Event::Failure` (refused by `Run::new`/`resume` as
+`InvalidPlan`, as is a spacecraft with subsystems), constraints in the run with `Level::Subsystem` refused.
+
+The amendment states, as numbered items a test can be written from:
+1. A pure core in a new `apsis_sim::subsystem` module, testable without a run or an ephemeris: exact public
+   signatures for advancing z = (mode, E, D, T) over one span given what the environment supplies there
+   (Sun direction, lit fraction, access, as plain values or closures), so that reference tests drive it with
+   hand-made inputs and exact or closed-form expectations. Say what is observable only through it.
+2. The ODE of each quantity as formulas with units and signs: array power (pointing, the Sun, lit fraction,
+   `Failure::Array`), the net power and `Battery::rate` (`Failure::Battery`), data in and downlink out
+   (`Mode::data`, `Mode::transmit`, `Failure::Transmitter`, access), `Thermal::rate`; the clamp at a bound.
+3. Substeps: how a span is cut (commands, failures, shadow and access roots, the 60 s cap), the RK4 step,
+   where "Simpson" applies, the order of operations in one substep, and what makes it bit-reproducible.
+4. Bounds and rules: how a level crossing is found and bisected, what "the first restarts the substeps" means,
+   a bound holding z, a rule firing, `Crossing`, `Change`, ties at one epoch, `ModeLoop`.
+5. Commands and failures as events: their order against maneuvers, burns, `Change`s and the sample at one
+   epoch; what a failure changes from then on; "re-derived on restore".
+6. Feedback to the orbit: exactly which maneuvers and burns are skipped or cut, and how the run's segments,
+   `burn_stop` and propellant see it.
+7. Restore: what the checkpoint holds, what a resume recomputes, what a fork copies, `Branch::schedule` and
+   `cancel` of both kinds, `configure`; snapshot `VERSION`.
+8. `Run::with_subsystems`: its refusals (each `InvalidPlan` or a named variant), what `Run::new` keeps
+   refusing, what constraints' `Level::Subsystem` then needs (ADR 0054 T8) and whether that belongs here.
+9. A revised task list for T4 onward: owned files and Rust-line sizes (count cases and helpers: this session
+   every ADR estimate was low by about two), tests first, the pure core before the run, and for each test the
+   ADR names: its layer, reference and bound.
+Where the ADR is silent or two readings exist, choose and mark "(chosen)"; where a choice needs the lead, list
+it under "Open" in your report. No code; a scratch prototype only if a formula needs checking (never
+committed; write `<scratch>/` for any path).
+"""
+accept = [
+  "the amendment exists, at most 50 lines, items 1 to 9 each answered so that no sentence needs a second reading to write a test",
+  "nothing above the amendment changed; cargo xtask verify passes on task/T-0313",
+  "the report lists every '(chosen)' decision and every open point for the lead",
+]

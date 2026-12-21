@@ -732,33 +732,18 @@ extended-precision reference on the pinned DE440 kernel.
   Lesson: ADR line estimates have been low by about two every time this session (T-0301, T-0308, T-0310):
   size from the scout's counts of keys, refusals and tests, and own every file with a literal of a struct
   that gains a field.
-- **Paused 2026-12-19 at the user's request.** Two workers were still running; nothing was merging. To resume:
-  - T-0311 (implementer, branch `task/T-0311`): `Event::Command`/`Failure`, refused by `Run::new` as
-    `InvalidPlan` until `Run::with_subsystems`, on the wire. It was BLOCKED once (the contract missed
-    `apsis-sim/tests/campaign.rs`; now owns `apsis-sim/tests/*.rs`, limit 330) and was resumed to add the
-    arms, split its one commit into atomic ones and run the gate. It must not edit the CLI or io test areas:
-    if `apps/apsis-cli/tests/{replay,slice,session}.rs`, `apsis-net/tests/session.rs` or
-    `apsis-io/tests/{scenario,session}.rs` fail to build, it reports them. On DONE: reviewer, then
-    `cargo xtask merge T-0311`.
-    Reported DONE after the pause (not reviewed, not merged): three commits, verify passing with datasets,
-    mutants 13 caught, 20 unviable, 0 missed, 1 timeout (the step loop never ends); no CLI or io test file
-    needed a change; a scheduled command is accepted by the service and `Twin::fork` then gives `InvalidPlan`.
-  - T-0312 (implementer, branch `task/T-0312`): ADR 0054 T10, `<stem>.violations.csv`, `<stem>.margins.csv`,
-    exit 3 `Violated(n)`, resume keeps the files whole. No report yet. On DONE: reviewer (over 150 lines),
-    then `cargo xtask merge T-0312`.
-    Reported BLOCKED after the pause (three commits, 399 of 400 lines; its 5 new tests pass): the shipped
-    `apps/apsis-cli/tests/scenarios.rs::every_scenario_validates_and_runs_to_its_sample_count` expects exit 0
-    from `run` for every file in `scenarios/`, and `leo-constraints.toml` violates its keep-out by design, so
-    it now exits 3; neither file is owned. Decision for the lead on resume: let that test accept exit 3 for a
-    scenario with constraints (add the test file to `owns`), or ship a second, met scenario. Then verify and
-    mutants (not run: the baseline fails). Also for review: it trimmed tests to fit the limit (the
-    violations read-back has no unit test; replay `--from` a snapshot is untested; the replay test only
-    counts `identical` lines): raise the limit and have them put back. `predict` clears constraints; `run`
-    prints `<n> violations`; resume keeps rows whose end is at or before the last kept sample.
-  - Check each branch with `git log main..task/<id>` and `git -C <worktree> status` before sending anything:
-    a worker may have finished or stopped at its turn limit while paused.
-  Lesson: for a new enum variant, the list of match sites comes from a compile, not a search: own the whole
-  test tree of every crate that matches on the type.
+- T-0311 (merged 2026-12-21): `Event::Command(SpacecraftId, Epoch, u16)` and `Event::Failure(SpacecraftId,
+  Epoch, Failure)`: ordered with the others, refused by `Run::new` and `resume` as `InvalidPlan` (so at
+  `Branch::start` and `Twin::fork`), `unreachable!` in the application loop behind that check, named arms at
+  every match (no wildcard), on the wire (`Command`, `Failure` messages with their refusals). No snapshot
+  change. Lesson: for a new enum variant, the list of match sites comes from a compile, not a search: own the
+  whole test tree of every crate that matches on the type.
+- Open: T-0312 (implementer, resumed): ADR 0054 T10, `<stem>.violations.csv`, `<stem>.margins.csv`, exit 3
+  `Violated(n)`. Lead decision: `leo-constraints.toml` keeps its violation; the shipped-scenario test accepts
+  exit 3 with `<n> violations` for a scenario with constraints (contract owns `tests/scenarios.rs`, limit 470,
+  trimmed tests to be put back). On DONE: reviewer, `cargo xtask merge T-0312`.
+- Open: T-0313 (architect): "Amendment: the integration" for ADR 0050, the procedure T4 and T5 need. On DONE:
+  read its open points, decide, merge, write the test contract from its task list.
 - Tooling to change: the simplifier removed nothing from nine branches this session, test-only or not; drop it
   from the loop unless a branch needed its limit raised for code, not literals.
 - **Next contracts to write**:
