@@ -11,6 +11,7 @@ use apsis_core::filter::{Observation, UpdateError, process_noise, update};
 use apsis_core::force::ForceModel;
 use apsis_core::maneuver::FiniteBurn;
 use apsis_core::state::CartesianState as State;
+use apsis_core::subsystem::Environment;
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::Matrix6;
 use serde::{Deserialize, Serialize};
@@ -36,11 +37,15 @@ pub struct Twin<'a> {
     detectors: &'a [Vec<Detector>],
     pairs: &'a [PairDetector],
     process_noise: &'a [f64],
+    environment: &'a [Environment],
 }
 
 fn start(plan: &Plan) -> Option<Epoch> {
     plan.world.state().spacecraft.first().map(|s| s.orbit.epoch)
 }
+
+/// A world and the spacecraft with subsystems on which no burn thrusts there.
+type Cut = (World, Vec<SpacecraftId>);
 
 /// `id`'s prior `P- = Phi (P0 + sum_k Phi_k^-1 Q(t_k - t_k-1) Phi_k^-T) Phi^T` at `t` in `run`, from P0
 /// at `start` and noise `q` m^2/s^3; the pieces end at `start + 30 k` s before `t`, then at `t`, which keeps the
@@ -78,31 +83,39 @@ impl<'a> Twin<'a> {
         process_noise: &'a [f64],
     ) -> Self {
         let horizon = start(&plan).map_or(Duration::ZERO, |s| plan.end - s);
-        Self { plan, horizon, forces, detectors, pairs, process_noise }
+        Self { plan, horizon, forces, detectors, pairs, process_noise, environment: &[] }
+    }
+
+    /// Gives the subsystems of `SpacecraftId(i)` `environment[i]` to see, as [`Run::with_subsystems`] does; without
+    /// it a plan with subsystems does not run.
+    #[must_use]
+    pub fn with_environment(self, environment: &'a [Environment]) -> Self {
+        Self { environment, ..self }
     }
 
     /// The world of the plan cut at `t` and `id`'s prior covariance P- there: the run's own with `id`'s
     /// process noise mapped by Phi in 30 s pieces (ADR 0045), with none exactly the run's.
     pub fn prior(&self, id: SpacecraftId, t: Epoch) -> Result<(World, Matrix6<f64>), RunError> {
-        self.priors(id, t, |j| j == id, |_| true)
+        let ((world, _), p) = self.priors(id, t, |j| j == id, |_| true)?;
+        Ok((world, p))
     }
 
     /// [`Twin::prior`] of an `id` that `fits`, with the priors of the spacecraft `among` picks as their
-    /// covariances in the world.
+    /// covariances in the world, and [`Twin::cut`]'s idle ones.
     fn priors(
         &self,
         id: SpacecraftId,
         t: Epoch,
         among: impl Fn(SpacecraftId) -> bool,
         fits: impl Fn(&SpacecraftState) -> bool,
-    ) -> Result<(World, Matrix6<f64>), RunError> {
+    ) -> Result<(Cut, Matrix6<f64>), RunError> {
         self.known(id, |s| s.covariance.is_some() && fits(s))?;
         if t > self.plan.end {
             return Err(BranchError::Outside.into());
         }
-        let world = self.cut(t, among)?;
-        let p = world.state().spacecraft[id.0 as usize].covariance.expect("known to have one");
-        Ok((world, p.matrix()))
+        let cut = self.cut(t, among)?;
+        let p = cut.0.state().spacecraft[id.0 as usize].covariance.expect("known to have one");
+        Ok((cut, p.matrix()))
     }
 
     /// Takes `input` into the plan; a refusal leaves the plan unchanged.
@@ -145,17 +158,15 @@ impl<'a> Twin<'a> {
 
     fn estimate(&mut self, id: SpacecraftId, e: &EstimatedState) -> Result<(), RunError> {
         self.known(id, |s| s.orbit.frame == e.state.frame)?;
-        let world = self.cut(e.state.epoch, |j| j != id)?;
-        self.restart(world, id, e.state, e.covariance);
-        Ok(())
+        let cut = self.cut(e.state.epoch, |j| j != id)?;
+        self.restart(cut, id, e.state, e.covariance)
     }
 
     /// `Estimate`'s path with the update of `id`'s prior at the observation's epoch (ADR 0045).
     fn observe(&mut self, id: SpacecraftId, o: &Observation) -> Result<(), RunError> {
-        let (world, p) = self.priors(id, o.epoch, |_| true, |s| s.orbit.frame == o.frame)?;
-        let u = update(&world.state().spacecraft[id.0 as usize].orbit, &p, &o.measurement)?;
-        self.restart(world, id, u.state, u.covariance);
-        Ok(())
+        let (cut, p) = self.priors(id, o.epoch, |_| true, |s| s.orbit.frame == o.frame)?;
+        let u = update(&cut.0.state().spacecraft[id.0 as usize].orbit, &p, &o.measurement)?;
+        self.restart(cut, id, u.state, u.covariance)
     }
 
     /// `Spacecraft` unless `id` is in the world and its state `fits`.
@@ -170,12 +181,13 @@ impl<'a> Twin<'a> {
 
     /// The world of the plan cut at `t`, `Outside` before its start. Each spacecraft `among` picks with a
     /// covariance and q > 0 has its prior there as its covariance (ADR 0045's amendment); one run serves all.
-    fn cut(&self, t: Epoch, among: impl Fn(SpacecraftId) -> bool) -> Result<World, RunError> {
+    fn cut(&self, t: Epoch, among: impl Fn(SpacecraftId) -> bool) -> Result<Cut, RunError> {
         let start = start(&self.plan).filter(|&s| s <= t).ok_or(BranchError::Outside)?;
         let events = self.plan.schedule.events().iter().filter(|e| e.epoch() <= t).copied();
         let cut = Plan { end: t, schedule: Schedule::new(events.collect()), ..self.plan.clone() };
-        let mut run = Run::new(cut, self.forces, self.detectors, self.pairs)?;
-        let mut priors = vec![];
+        let (f, d, p) = (self.forces, self.detectors, self.pairs);
+        let mut run = Run::with_subsystems(cut, f, d, p, self.environment, None)?;
+        let (mut priors, mut idle) = (vec![], vec![]);
         let crafts = (0..).map(SpacecraftId).zip(&self.plan.world.state().spacecraft);
         for (j, s) in crafts.filter(|(j, _)| among(*j)) {
             let q = self.process_noise.get(j.0 as usize).filter(|&&q| q > 0.0);
@@ -183,34 +195,60 @@ impl<'a> Twin<'a> {
                 priors.push((j, mapped(&mut run, j, (q, p0), (start, t))?));
             }
         }
+        let configs = (0..).map(SpacecraftId).zip(self.plan.world.config().iter());
+        for (j, _) in configs.filter(|(_, c)| c.subsystems.is_some()) {
+            // Steps `j`'s track to `t`, past the burns that start or stop there.
+            run.transition(j, t)?;
+            if run.checkpoint().spacecraft[j.0 as usize].burn_stop.is_none() {
+                idle.push(j);
+            }
+        }
         let mut world = run.finish()?;
         for (j, p) in priors {
             world.spacecraft_mut(j).expect("known id").covariance = Some(p);
         }
-        Ok(world)
+        Ok((world, idle))
     }
 
-    /// Restarts the plan at `world`, the plan cut at `state`'s epoch t, with `id`'s orbit and covariance.
+    /// Restarts the plan at `world`, the plan cut at `state`'s epoch t, with `id`'s orbit and covariance. `Spacecraft`
+    /// if a burn under way is of a craft whose mode has stopped thrusting since: the new plan would skip it.
     fn restart(
         &mut self,
-        mut world: World,
+        (mut world, idle): Cut,
         id: SpacecraftId,
         state: State,
         covariance: Covariance,
-    ) {
+    ) -> Result<(), RunError> {
         let t = state.epoch;
-        // A burn under way continues from t for what is left of it.
-        let later = self.plan.schedule.events().iter().filter_map(|e| match *e {
-            Event::Burn(id, b) if b.start <= t && b.start + b.duration > t => Some(Event::Burn(
+        let under_way =
+            |id, b: &FiniteBurn| b.start <= t && b.start + b.duration > t && !idle.contains(&id);
+        let skips = |id: SpacecraftId| {
+            let i = id.0 as usize;
+            let parts =
+                world.config()[i].subsystems.as_ref().zip(world.state().spacecraft[i].subsystems);
+            parts.is_some_and(|(c, z)| !c.modes[usize::from(z.mode)].thrust)
+        };
+        let events = self.plan.schedule.events();
+        if events.iter().any(|e| matches!(e, Event::Burn(id, b) if under_way(*id, b) && skips(*id)))
+        {
+            return Err(BranchError::Spacecraft.into());
+        }
+        let later = events.iter().filter_map(|e| match *e {
+            // A burn under way continues from t for what is left of it.
+            Event::Burn(id, b) if under_way(id, &b) => Some(Event::Burn(
                 id,
                 FiniteBurn { start: t, duration: b.duration - (t - b.start), ..b },
             )),
+            // Failures are permanent but not in the world, and a plan refuses one at its start (ADR 0050, item 8): 1 ns
+            // of full health is at most 1e-9 J per W.
+            Event::Failure(id, u, f) if u <= t => Some(Event::Failure(id, t + Unit::Nanosecond, f)),
             e => Some(e).filter(|e| e.epoch() > t),
         });
         let schedule = Schedule::new(later.collect());
         let s = world.spacecraft_mut(id).expect("known id");
         (s.orbit, s.covariance) = (state, Some(covariance));
         self.plan = Plan { world, end: t + self.horizon, schedule, ..self.plan.clone() };
+        Ok(())
     }
 
     /// The current plan.
@@ -221,7 +259,8 @@ impl<'a> Twin<'a> {
 
     /// A prediction of the plan from its first sample on.
     pub fn fork(&self) -> Result<Branch<'a>, RunError> {
-        let mut run = Run::new(self.plan.clone(), self.forces, self.detectors, self.pairs)?;
+        let (f, d, p) = (self.forces, self.detectors, self.pairs);
+        let mut run = Run::with_subsystems(self.plan.clone(), f, d, p, self.environment, None)?;
         run.next_sample()?;
         run.fork().ok_or(RunError::InvalidPlan)
     }
