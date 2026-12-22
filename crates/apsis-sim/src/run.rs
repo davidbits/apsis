@@ -267,15 +267,13 @@ fn sub_at(acts: &[Event], at: &SpacecraftCheckpoint) -> Option<Sub> {
     Some(Sub { t, z, health: Health::of(&failures.collect::<Vec<_>>()), contact: false })
 }
 
-/// What `e` gives a craft at y = [r; v], `t` s past `s.epoch`; NaN without a Sun or RTN axes.
+/// What `e` gives a craft at y = [r; v], `t` s past `s.epoch`; NaN for the Sun if it is lost, and for RTN axes
+/// that a rectilinear orbit does not define.
 fn sky(e: &Environment, s: &Segment, t: f64, y: &Vector6<f64>) -> Sky {
     let (position, velocity) = (y.fixed_rows::<3>(0).into(), y.fixed_rows::<3>(3).into());
     let orbit = CartesianState { epoch: s.epoch, frame: s.frame, position, velocity };
-    let nan = f64::NAN;
-    e.sunlight.at(s, t, y).zip(rtn_to_inertial(&orbit).ok()).map_or(
-        Sky { sun: Vector3::repeat(nan), lit: nan, rtn: Matrix3::repeat(nan) },
-        |((sun, lit), rtn)| Sky { sun, lit, rtn },
-    )
+    let (sun, lit) = e.sunlight.at(s, t, y).unwrap_or((Vector3::repeat(f64::NAN), f64::NAN));
+    Sky { sun, lit, rtn: rtn_to_inertial(&orbit).unwrap_or(Matrix3::repeat(f64::NAN)) }
 }
 
 /// The track at the start of the segment from `s` with transition matrix `phi` and attitude `a`, before its first
@@ -1146,6 +1144,18 @@ mod tests {
         assert_eq!(cut(Subsystems { array, ..BARE }), [true; 4]);
         assert_eq!(cut(Subsystems { thermal: Some(node), ..BARE }), [true; 4]);
         assert_eq!(cut(BARE), [false; 4]);
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_rectilinear_path_loses_the_rtn_axes_and_not_the_sun() {
+        // Item 8: NaN for the Sun only if `Sunlight::at` is `None`. r and v along x: r x v = 0, no RTN axes.
+        let ([forces], [e]) = around();
+        let plan = plan(BARE, None);
+        let seg = track(&plan, 0, (&forces, &[], None), None).expect("a track").at.segment;
+        let sky = sky(&e, &seg, 0.0, &Vector6::new(7e6, 0.0, 0.0, 100.0, 0.0, 0.0));
+        assert!(sky.sun.iter().chain([&sky.lit]).all(|x| x.is_finite()), "{sky:?}");
+        assert!(sky.rtn.iter().all(|x| x.is_nan()), "{sky:?}");
     }
 
     #[test]
