@@ -837,16 +837,21 @@ extended-precision reference on the pinned DE440 kernel.
   `owns`). Reviewer: CHANGES twice (campaign columns, two untested edges, a doc line; then one simplify
   item), then merged. Limit, from the run not the loader: a command or failure exactly at the run's start
   is refused, a maneuver there is accepted. Sized 380, landed under 440.
-- Open: T-0323 (numerics-engineer): read a subsystem constraint's margin without integrating again (the
-  +82 %); bit for bit, no test changed. First version: 12.3 % over no constraint (validator's own counts
-  agree), by bounding g with an interpolated Sun and integrating exactly near a root. Validator INVALID:
-  `low + width` at `run.rs:315` rounds a width under half an ulp of g away, the read counts as exact and
-  golden section takes another bracket (1 of 15000 plans, seed 8421, limit 4e5 K: epoch moves 0.24 ms);
-  suggested `(low + width).next_up()`. Reviewer CHANGES: a test that cannot fail, no test that the cheap
-  path is taken (count exact reads), benchmarks.md wording. Seven "equivalent" misses: one (319:13) sits on
-  the defect. Sent back as six items, limit 190; the worker was cut off by a session stop and resumed
-  (worktree `.claude/worktrees/agent-aea15b6f85de6a5a5`, three commits). On DONE: validator again (same
-  agent if it still answers, else fresh), reviewer's items checked, merge.
+- T-0323 (merged 2026-12-22): a subsystem constraint's margin is bounded before it is integrated: one
+  energy constraint costs 12.3 % over no constraint (was 82.3 %; 3.4019e9 against 3.0292e9, the validator's
+  own counts), none and altitude within 0.02 %. Bit for bit with the run before it. Validator INVALID
+  first (`low + width` rounded a width under half an ulp of g away: 1 of 15000 plans, epoch moved 0.24 ms),
+  then VALID: both ends of g now come from q's two bounds (monotone rounding); 400000 cases of `certain`
+  and 23600 full runs (limits far away, on a store's bound, Phobos, resumes) with 0 lines differing.
+  Mutants 79 caught, 0 missed: the seven misses first argued equivalent were all catchable, one sat on the
+  defect. Lesson: "only costs instructions" is a claim a counting test can pin. Sized 120, landed 172.
+  Not measured: the cost with limits far from the state (more exact reads).
+- Open: T-0326 (numerics-engineer): a twin whose spacecraft have subsystems (`twin.rs`, `tests/twin.rs`;
+  `with_environment(&'a [Environment])`, borrowed as `forces` is). Reported DONE, with reviewer and
+  validator. To decide after them: its `restart` re-dates past failures to 1 ns after the update (the run
+  refuses a failure at the plan's start, `subsystem.rs:396`), and an update during a burn whose mode has
+  stopped thrusting is refused (`run.rs:396-398`). Then the wiring task: `apsis-net/src/session.rs`,
+  CLI `lib.rs:653`, a session test on `scenarios/leo-power.toml`.
 - Next: (a) `pieces` in apsis-core at g == 0 for every level (test pair; `propagator.rs:152`, zero case at
   960 to 967) and the limit in ADR 0054; (b) `Twin` with subsystems (session path uses `Run::new`; touches
   `twin.rs`, apsis-io session, CLI `replay_session`), with a test that pins it; (c) `replay` compares the
