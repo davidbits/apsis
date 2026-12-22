@@ -149,8 +149,8 @@ the array fixed along R instead of at the Sun. Before is `ce91316`; after, subst
 
 | Run | Before | After | Substeps cut |
 |---|---|---|---|
-| without subsystems | 2.2500e9 | 2.2501e9 (+0.00 %) | |
-| with subsystems | 2.8963e9 | 2.9224e9 (+0.90 %) | 40 |
-| with subsystems, energy at least 3.5e5 J | 3.2702e9 | 3.3014e9 (+0.95 %) | 40 |
-| `R` | 2.8916e9 | 2.9667e9 (+2.60 %) | 71 |
-| `R`, energy at least 3.5e5 J | 3.0964e9 | 3.1916e9 (+3.07 %) | 71 |
+| without subsystems | 2.2500e9 | 2.2500e9 (-0.00 %) | |
+| with subsystems | 2.8963e9 | 2.9215e9 (+0.87 %) | 40 |
+| with subsystems, energy at least 3.5e5 J | 3.2702e9 | 3.2994e9 (+0.89 %) | 40 |
+| `R` | 2.8916e9 | 2.9658e9 (+2.57 %) | 71 |
+| `R`, energy at least 3.5e5 J | 3.0964e9 | 3.1896e9 (+3.01 %) | 71 |
