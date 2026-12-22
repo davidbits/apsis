@@ -2084,6 +2084,15 @@ pub fn load(path: &Path) -> Result<Scenario, ScenarioError> {
 mod tests {
     use super::*;
 
+    // Here rather than with the datasets' tests: a wrong level chatters and hangs every run of the shipped
+    // example, so it has to fail before one starts.
+    #[test]
+    fn a_rule_energy_is_given_in_wh_and_held_in_j() {
+        let spec = toml::from_str("name = \"low\"\nbelow = { energy_wh = 45.0 }").expect("toml");
+        let got = rules(&[spec], "key", &[], [true, false, false]).expect("valid");
+        assert_eq!(got[0].level.to_bits(), 162_000.0_f64.to_bits());
+    }
+
     #[test]
     fn disjoint_burns_of_one_spacecraft_are_accepted_in_either_order() {
         let leo = include_str!("../../../scenarios/leo-24h.toml");
