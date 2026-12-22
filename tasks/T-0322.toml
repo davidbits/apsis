@@ -1,0 +1,68 @@
+title = "Subsystems in scenario files"
+agent = "implementer"
+owns = [
+  "crates/apsis-io/src/scenario.rs",
+  "crates/apsis-io/tests/subsystems.rs",
+  "crates/apsis-io/tests/scenario.rs",
+  "crates/apsis-io/tests/session.rs",
+  "apps/apsis-cli/src/lib.rs",
+  "scenarios/leo-power.toml",
+]
+max_lines = 700
+goal = """
+Declare spacecraft subsystems in scenario files (ADR 0050, io task T8 of its "Amendment: the integration":
+read `docs/adr/0050-subsystems-modes-commands-failures.md` whole; the Decision's TOML block and its comments
+are the keys and the refusals, the amendment's item 8 the run's own checks). The run side is merged:
+`Run::with_subsystems(plan, forces, detectors, pairs, environment, at)`, `SpacecraftConfig::subsystems`,
+`SpacecraftState::subsystems`, `apsis_core::subsystem::{Subsystems, SubsystemState, Environment, Sunlight,
+Array, Battery, Storage, Thermal, Mode, Rule}`. Read `crates/apsis-io/src/scenario.rs` around `struct
+Spacecraft` (about 568), `fn spacecraft` (about 880, sets `subsystems: None` twice), `fn stations` (about
+1426), `Physics` (about 79), `parse_in` (about 1759, the loader's own `Run::new` check) and how T-0310 added
+`constraints` (the same shape: spec structs, a term kept in `Physics`, refusals by path, tests in
+`crates/apsis-io/tests/constraints.rs`).
+This task: the `[spacecraft.subsystems]` table with `array`, `battery`, `storage`, `thermal`, `modes`,
+`rules`. NOT this task (the next one): `commands`, `failures`, output files, constraints on subsystem levels.
+Decided:
+- Units: `capacity_wh`, `energy_wh` and a rule's `energy_wh` are Wh in the file and J in the model (times
+  3600, exactly `wh * 3600.0`); every other key is SI as named. A test pins the scale with a value whose
+  product is exact.
+- `Scenario` gains `pub environment: Vec<Environment>`: one per spacecraft when any has subsystems (a craft
+  without them gets a `Sunlight` and no stations), empty when none has. `Sunlight::new(ephemeris, centre)` with
+  the spacecraft's frame centre; `stations` are the named ground stations of the file, as `access` resolves
+  them, in the order of `storage.stations`.
+- `Physics` keeps what it needs to rebuild the environment and to write the scenario back (serialised only
+  when a spacecraft has subsystems, so every existing scenario's bytes and digests are unchanged).
+- Refused, each with the path of the key in the error (as `constraints` does): subsystems without `ephemeris`;
+  the number ranges in the TOML block's comments (areas, capacities, temperature > 0; efficiencies,
+  absorptance, emissivity in (0, 1]; the rest >= 0; all finite); `energy_wh`, `data_bit` outside [0, capacity];
+  empty `modes`; a duplicate mode or rule name; a rule naming an unknown mode; a rule with both or neither of
+  `below`, `above`, or on a part not declared; the Decision's "no gap" order of rules (as amendment item 8);
+  `pointing_rtn` zero or not finite (normalise a non-zero one; the run requires |p| = 1 to 1e-12);
+  `normal_body` (ADR 0049: not supported here); an unknown station; a station given without `storage`; a
+  spacecraft named `changes`; unknown keys (`deny_unknown_fields`). The initial mode is the first of `modes`.
+- The loader's own check (`parse_in`) builds the run with `with_subsystems` and the environment, so whatever
+  the run refuses is refused at load; keep the loader's refusal by path ahead of it where the file is at fault.
+- The loader refuses a scenario whose ephemeris does not cover the run for a spacecraft with subsystems, as it
+  does today for forces that need it: test it (the run itself gives NaN there, by decision).
+- CLI, the least that keeps it working: `propagate` and `monte_carlo` in `apps/apsis-cli/src/lib.rs` build
+  their runs with `with_subsystems` and `s.environment` (`Run::new`/`resume` refuse a world with subsystems).
+  No new output file and no new printed line. `replay_session` (`Twin`) is not changed: if a scenario with
+  subsystems cannot run there, say what happens in the report.
+- `scenarios/leo-power.toml`: the Decision's example made runnable (a LEO spacecraft, array, battery, storage
+  with one station, thermal node, modes nominal and safe, rules low and charged), short enough for the
+  shipped-scenario test `apps/apsis-cli/tests/scenarios.rs`, which must pass unchanged (exit 0).
+Tests in `crates/apsis-io/tests/subsystems.rs`: the example loads to the expected `Subsystems` and state (every
+field asserted once); each refusal one row, removed by hand fails its row (list them in the report: the
+mutation run skips some); round trip (write the scenario back, reload, equal); a scenario without subsystems
+has an empty environment and its serialised bytes are unchanged; a run of the loaded example reaches the
+`safe` mode (or reports why the example never does and adjust the example, not the model).
+Before adding a refusal, list in the report what it refuses that loaded before (should be nothing).
+If a file outside `owns` must change, stop and report the file and line. One commit adds at most 300 Rust
+lines: commit working pieces. Do not switch a check off to meet the limit; report if 700 lines do not suffice.
+"""
+accept = [
+  "the tests above exist and pass; every existing test passes unchanged, the shipped-scenario test included",
+  "each refusal removed by hand fails a named row: the report lists them",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained",
+  "cargo xtask verify passes on task/T-0322",
+]

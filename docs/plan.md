@@ -800,7 +800,12 @@ extended-precision reference on the pinned DE440 kernel.
   `Band(Level::Subsystem(q), ..)` evaluated in the run on the substeps, g from `Bus::at`; stub is
   `constraint.rs` unchanged (no signature moves). Lead decisions in the contracts: accepted iff the run has an
   environment and the craft the part; a jump at an act starts or ends a violation at the act's epoch.
-  Then io T8 (scenario keys, `scenarios/leo-power.toml`, the loader's coverage refusal, the `wh * 3600.0`
+- Open, beside it on disjoint files: T-0322 (implementer): subsystems in scenario files (io T8, first half):
+  the `[spacecraft.subsystems]` table, `Scenario::environment`, the loader's run check through
+  `with_subsystems`, the CLI's two run sites, `scenarios/leo-power.toml`. Not in it: `commands`, `failures`
+  (next task on `scenario.rs`, with the `wh * 3600.0` scale of an energy constraint, after T-0321), a `Twin`
+  with subsystems.
+  Then the rest of io T8 (commands, failures, the `wh * 3600.0`
   scale of an energy constraint) and T9 (`<stem>.<name>.subsystems.csv`, `<stem>.changes.csv`, CLI building
   the environment). Sizes: the amendment's doubled.
 - Tooling done: the mutation run's time limit is 6 times the baseline (was 3: false timeouts with one test
