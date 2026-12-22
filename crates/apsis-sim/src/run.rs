@@ -311,8 +311,8 @@ fn certain(
     let mut found = call(&mut |t| {
         let [a, b] = read(t, false)?;
         let (mut low, mut high) = (g(a, b).min(g(b, a)), g(a, b).max(g(b, a)));
-        // Bisection's reads are as far apart as from the root: 3 widths keep them clear.
-        if low.abs() <= 3.0 * (high - low) {
+        // Bisection's reads are as far apart as from the root: 3 widths keep them clear. Equal ends are exact, at 0 too.
+        if low.abs() < 3.0 * (high - low) {
             low = read(t, true).map(|[a, b]| g(a, b))?;
             high = low;
         }
@@ -1401,11 +1401,12 @@ mod tests {
 
     #[test]
     fn bounds_in_order_leave_only_the_kept_value_to_read() {
-        // One piece each: rising 0.01 /s, 2.4e-6 between golden section's last reads, on bounds 2e-12 apart; and flat.
+        // One piece each: rising 0.01 /s, 2.4e-6 between golden section's last reads, on bounds 2e-12 apart; flat; and
+        // flat on the bound, where g is 0.
         let rising: Bounded = [|t| 1.0 + t / 100.0, |_| 1e-12, |_| 1e-12];
         let flat: Bounded = [|_| 1.0, |_| 0.0, |_| 0.0];
-        for case in [rising, flat] {
-            let (got, want, reads) = cut(case, 0.0);
+        for (case, off) in [(rising, 0.0), (flat, 0.0), (flat, 1.0)] {
+            let (got, want, reads) = cut(case, off);
             assert_eq!((got, reads), (want, 1));
         }
     }
