@@ -106,7 +106,7 @@ craft's `Command`s, `Failure`s, at u = (epoch - segment epoch).to_seconds(); z a
    thermal) and the stations (storage), acts' u in (t_a, t_b], sorted, once each. Between cuts c0 < c1: ceil((c1 - c0) /
    60) equal substeps as `parts`. *RK4 to t* from (t_k, z_k): h = t - t_k, sky at t_k, mid = `f64::midpoint(t_k, t)`, t;
    E, D: z + h / 6.0 * (r_0 + 4.0 * r_mid + r_1) (Simpson); T: classic RK4, k2, k3 at mid. A substep: RK4 to its end,
-   levels (4), the acts at its end. Bitwise: z(t_a), the step, the plan fix z. No cut at P_n = 0 (chosen).
+   levels (4), the acts at its end. Bitwise: z(t_a), the step, the plan fix z. A cut at each kink since T-0333 (last notes).
 4. **Levels**, in order: E, kC - E, D, C_D - D (bounds), each rule's q - level (falling) or level - q (rising). A level
    crosses if > 0 at t_k, <= 0 at the end, at `roots(t_k, end, f64::INFINITY, g of RK4 to t)`. At the least, t*: z = RK4
    to t*; each level crossing at t*, in order: a bound sets its quantity to the bound (`Empty`, `Full`); a rule
@@ -156,7 +156,7 @@ Measured since: two plain runs that differ only in tolerance (1e-12 against 3e-1
 2.9 s in a change's epoch, 87 of 1500 plans above 10 J; the 48 J of the notes after T7 is not a bound (open).
 
 ## Notes on the spread between tolerances
-2026-12-22, T-0331: measured on a scratch copy; the cut below is proposed, not in the code. 1500 random plans (one
+2026-12-22, T-0331: measured on a scratch copy, before the cut (in the code since T-0333, notes below). 1500 random plans (one
 craft, a 6700 to 9000 km, 1.7 to 24 h, array 0.2 to 1.2 kW fixed in RTN or at the Sun, eta_c, eta_d 0.8 to 1, two
 modes, three rules, half with a station), DOP853 at 1e-12 against 3e-12; median / 99 % / largest difference:
 
@@ -184,3 +184,14 @@ modes, three rules, half with a station), DOP853 at 1e-12 against 3e-12; median 
   with subsystems for the cut, 21 % with the penumbra's; none without subsystems. It reads only the step and z, so
   resume and fork keep their bits (587 resumes, the run and twin tests); five tests of `bus.rs` pin the uncut
   substep and must change. The bound as a limit loses: kilojoules in a grazing penumbra, at any tolerance.
+
+**Notes after the cut (2026-12-22, T-0333).** `Bus::substep` ends a substep at the first sign change of nu n . s
+or of P_n between the three skies it reads, with no `Change`; a piece with 0 < nu < 1 at its middle takes at
+least 8 substeps. This replaces item 3's "no cut at P_n = 0" and the notes after T7: a bound that E passes and
+leaves inside a substep is now reported (`Full`, `Empty`), not dropped. Measured against the uncut code at 0.25 s
+substeps, 420 random plans, largest error of E over a plan's samples, median / largest: 0.034 / 0.83 J (was 23 /
+1400 J), in a grazing penumbra 0.093 / 11.0 J (was 37 / 2237 J); a change's epoch within 0.054 s (was 7.6 s).
+The 1.6 J above is therefore not a bound: 8 substeps resolve a long grazing penumbra to 11 J (128 would give
+0.30 J; not chosen, for its cost). `advance` reads each sky once and keeps only those a later substep can read:
+a run with subsystems costs 0.87 % more instructions than before the cut (array along R: 2.57 %), none without,
+linear in the substeps of a step. Resume and fork keep their bits (12 601 of each, no difference).

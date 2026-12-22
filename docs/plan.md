@@ -882,7 +882,7 @@ extended-precision reference on the pinned DE440 kernel.
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: none yet; merges since: 1** (T-0330). Reviewers and validators do not
+  **last batch check: none yet; merges since: 2** (T-0330, T-0333). Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
@@ -893,10 +893,19 @@ extended-precision reference on the pinned DE440 kernel.
   (the substep ends at each sign change of nu n . s and of P_n, no `Change`; at least 8 substeps in a
   penumbra piece): E within 1.6 J in the prototype, +21 % instructions on a run with subsystems, none
   without. Not fixed by it: a station pass under 60 s (ADR 0054's limit; 676 s epoch shift).
-- Open: T-0332 (test-author) + T-0333 (numerics-engineer): the cut above. Contracts written, test task
-  dispatched.
+- T-0332 + T-0333 (merged 2026-12-22, pair, scoped gate): the cut is in `Bus::substep`. On `main` before
+  it the new rows failed by 7 to 476 J and missed `Full`/`Empty` events; 23 smooth rows stay bit-identical.
+  Validator VALID against the uncut code at 0.25 s substeps, 420 plans: E within 0.83 J (was 1400 J), 11.0 J
+  in a grazing penumbra (was 2237 J; the 8-substep rule's resolution, 128 would give 0.30 J), change epochs
+  within 0.054 s (was 7.6 s); 200 plans without subsystems unchanged; 12 601 resumes and forks identical;
+  `run.rs` bounds still hold. Cost +0.87 % with subsystems (array along R +2.57 %), none without: `advance`
+  reads each sky once. Reviewer CHANGES once: the sky cache was quadratic in a step's substeps (10-day step
+  6.18e9 instructions, now 0.32e9), fixed with a counting test. ADR 0050, "Notes after the cut". Sized
+  420 + 200. Seen and not traced: one plan's D off by 6.5e7 bit on `main` and the branch alike (a station
+  pass under 60 s suspected).
 - Next, in order:
-  1. (T-0332 + T-0333, open above.)
+  1. Measure a long cruise step with a subsystem constraint: `Track::bounds` in `run.rs` searches
+     `self.suns` and `self.subs` linearly at each margin read (read in the code, not measured).
   2. `replay` compares the two new files; an accessor for the radii on `Sunlight` (removes `radii` in
      `run.rs`); the cost of a subsystem constraint with limits far from the state (not measured).
   Then ADR 0054 T11 to T15, ADR 0051 task 5, ADR 0053 T4, ADR 0052 T4, ADR 0055 milestone. Sizes: count
