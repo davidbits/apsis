@@ -155,31 +155,38 @@ the array fixed along R instead of at the Sun. Before is `ce91316`; after, subst
 | `R` | 2.8916e9 | 2.9658e9 (+2.57 %) | 71 |
 | `R`, energy at least 3.5e5 J | 3.0964e9 | 3.1896e9 (+3.01 %) | 71 |
 
-One step of many substeps (2026-12-23, T-0335): 24 000 substeps of 60 s from ET 8e8 at 1.5e11 m and 29.7 km/s around the
-Sun, a point mass, in RK4 steps of 1500, 6000 and 24 000 substeps, one sample at the end, the parts under Constraints with
-a 350 W load and 5e8 J in a battery of 1e9 J, with and without an energy band of 1e8 to 9e8 J. Before is `297a544`, whose
-margin reads searched the step's substeps and Suns, and compared the reads, one by one: the band's cost grew with the
-square of the substeps.
+Margin reads (2026-12-23, T-0335). Before is `297a544`, whose reads searched the step's substeps and Suns, and compared the
+reads, one by one: the band's cost grew with the square of the substeps. First 24 000 substeps in steps of three lengths:
 
 | Substeps a step | None, before | None, after | Band, before | Band, after | Band over none, before | after |
 |---|---|---|---|---|---|---|
-| 1500 | 8.1404e7 | 8.2995e7 | 3.5346e9 | 3.1377e8 | 3.4532e9 | 2.3078e8 |
-| 6000 | 8.1299e7 | 8.2837e7 | 1.3252e10 | 3.2023e8 | 1.3171e10 | 2.3739e8 |
-| 24 000 | 8.1597e7 | 8.3125e7 | 5.2132e10 | 3.2881e8 | 5.2051e10 | 2.4568e8 |
+| 1500 | 8.1386e7 | 8.1410e7 (+0.03 %) | 3.5346e9 | 3.1422e8 | 3.4532e9 | 2.3281e8 |
+| 6000 | 8.1297e7 | 8.1298e7 (+0.00 %) | 1.3252e10 | 3.2067e8 | 1.3171e10 | 2.3937e8 |
+| 24 000 | 8.1605e7 | 8.1600e7 (-0.01 %) | 5.2132e10 | 3.2924e8 | 5.2051e10 | 2.4764e8 |
 
-The nominal 24 h run under Constraints; the far limits, -1e6 and 3e6 J, stay at least 1.2e6 J, 0.3 of the band, from the
-energy, 2.0e5 to 5.4e5 J. Far limits still cost 9.6 %: the margin is read as often however far they are.
+Then the nominal 24 h run. Its energy stays between 2.0e5 and 5.4e5 J, so the far limits, -1e6 and 3e6 J, are never nearer
+than 1.2e6 J, 0.3 of the band; they still cost 9.7 %, as the margin is read as often however far they are.
 
 | Constraint | Before | After | Over none, after |
 |---|---|---|---|
-| none | 2.9214e9 | 2.9222e9 (+0.02 %) | |
-| energy at least 3.5e5 J | 3.2994e9 | 3.3005e9 (+0.03 %) | 12.9 % |
-| energy from -1e6 to 3e6 J | 3.2019e9 | 3.2041e9 (+0.07 %) | 9.6 % |
+| none | 2.9215e9 | 2.9215e9 (-0.00 %) | |
+| energy at least 3.5e5 J | 3.2994e9 | 3.3004e9 (+0.03 %) | 13.0 % |
+| energy from -1e6 to 3e6 J | 3.2019e9 | 3.2041e9 (+0.07 %) | 9.7 % |
 
-Commands, for a release example of `apsis-sim` built outside the repository that makes the run n times and is given the
-case and n; the row is the count for n less that for 1, over n - 1, with n = 11 here and n = 3 above, the median of three:
+Each row is a release program on `apsis-sim`, not kept here, that loads the kernels and builds the plan once, then n times
+makes a run with `Run::with_subsystems`, without detectors, gives it the row's constraint with `Run::constrain` and calls
+`next_sample` until `None`. Counted are the user-mode instructions of the process for n runs less those for 1, over n - 1,
+so loading drops out; the median of three repeats:
 
 ```text
-systemd-run --user --scope --quiet --slice=background.slice -- taskset -c 5 perf stat -x, -e instructions:u leo <none|near|far> <n>
-systemd-run --user --scope --quiet --slice=background.slice -- taskset -c 5 perf stat -x, -e instructions:u plans step <substeps a step> <0|1> <n>
+taskset -c 5 perf stat -x, -e instructions:u <program> <case> <n>
 ```
+
+- Both: one spacecraft, no covariance or attitude; one mode, always at the Sun, without rules, commands or failures; an
+  array of 1 m^2 and 0.3, a battery with both efficiencies 0.95; no storage, thermal node or stations.
+- Steps (n = 3): `Sunlight` on body 10 and a frame centred there (J2000), GM 1.32712440018e20 m^3/s^2 as the only force; from
+  ET 8e8 at [1.5e11, 0, 0] m and [0, 2.97e4, 0] m/s for 1.44e6 s, one output interval. Fixed-step RK4 (it has no tolerance)
+  with a step of 60 s times the substeps a step, so 16, 4 or 1 steps: a step is cut into substeps of 60 s, there being no
+  shadow, crossing or kink. Load 350 W, energy 5e8 J at the start, capacity 1e9 J; the band is 1e8 to 9e8 J, never left.
+- Nominal (n = 11): the orbit, spacecraft, forces, maneuver, burn, DOP853 at 1e-12 and 60 s output of
+  `scenarios/leo-campaign.toml` for 86 400 s, with `Sunlight` on body 399. Load 150 W, capacity 5.4e5 J, full at the start.
