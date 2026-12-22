@@ -1,11 +1,15 @@
 //! Trajectory export against the byte layout of ADR 0010 and 0024 (version 3): hand-built CSV and binary,
 //! bit-exact round trips, errors.
 
+use apsis_core::propagator::{Integrator, Method};
+use apsis_core::subsystem::{Mode, Quantity, Rule, SubsystemState, Subsystems};
 use apsis_core::{attitude::Attitude, estimate::Covariance, frame::FrameId, state::CartesianState};
 use apsis_io::trajectory::{
-    TrajectoryError, read_binary, read_csv, write_binary, write_covariance_csv, write_csv,
+    TrajectoryError, read_binary, read_changes_csv, read_csv, read_subsystems_csv, write_binary,
+    write_changes_csv, write_covariance_csv, write_csv, write_subsystems_csv,
 };
-use apsis_sim::world::SpacecraftState;
+use apsis_sim::subsystem::{Change, Crossing};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use proptest::prelude::*;
@@ -385,4 +389,95 @@ fn the_covariance_file_has_one_row_per_sample_that_has_one_and_parses_back_to_th
     let back: Vec<u64> = row.map(|x| x.parse::<f64>().expect("number").to_bits()).collect();
     let upper = (0..6).flat_map(|i| (i..6).map(move |j| (i, j))).map(|ij| p[ij].to_bits());
     assert!(back.into_iter().eq(upper));
+}
+
+/// Spacecraft `bare` without subsystems and `leo` with modes `nominal`, `safe` and the rule `low`.
+fn craft() -> [SpacecraftConfig; 2] {
+    let mode = |name: &str| Mode {
+        name: name.into(),
+        load: 0.0,
+        data: 0.0,
+        pointing: None,
+        thrust: true,
+        transmit: true,
+    };
+    let low = Rule {
+        name: "low".into(),
+        quantity: Quantity::Energy,
+        level: 1.0,
+        rising: false,
+        mode: Some(1),
+    };
+    let subsystems = Subsystems {
+        array: None,
+        battery: None,
+        storage: None,
+        thermal: None,
+        modes: vec![mode("nominal"), mode("safe")],
+        rules: vec![low],
+    };
+    let craft = |name: &str, subsystems| SpacecraftConfig {
+        name: name.into(),
+        dry_mass: 1.0,
+        drag: None,
+        radiation: None,
+        integrator: Integrator { method: Method::Rk4 { step: 1.0 }, max_steps: 1 },
+        mass_properties: None,
+        subsystems,
+    };
+    [craft("bare", None), craft("leo", Some(subsystems))]
+}
+
+#[test]
+fn the_subsystems_file_has_an_empty_field_for_an_absent_part_and_writes_nan() {
+    let z = [(0, Some(5.4e5), None, Some(290.25)), (1, Some(f64::NAN), None, Some(0.1 + 0.2))].map(
+        |(mode, energy, data, temperature)| SubsystemState { mode, energy, data, temperature },
+    );
+    let states: Vec<_> = samples()
+        .into_iter()
+        .zip(z)
+        .map(|(s, z)| SpacecraftState { subsystems: Some(z), ..s })
+        .collect();
+    let modes = &craft()[1].subsystems.clone().expect("leo").modes;
+    let mut out = vec![];
+    write_subsystems_csv(&mut out, modes, &states).expect("writing to a Vec");
+    let want = "# modes nominal safe\net_ns,mode,energy_j,data_bit,temperature_k\n\
+        1500000000,0,540000.0,,290.25\n-2000000000,1,NaN,,0.30000000000000004\n";
+    assert_eq!(String::from_utf8_lossy(&out), want);
+    let read = read_subsystems_csv(&out[..]).expect("reading back");
+    assert_eq!(read[0], z[0]);
+    assert!(read[1].energy.is_some_and(f64::is_nan));
+    assert_eq!((read[1].mode, read[1].data, read[1].temperature), (1, None, z[1].temperature));
+}
+
+#[test]
+fn the_changes_file_names_the_spacecraft_crossing_and_mode_and_reads_back() {
+    use Quantity::{Data, Energy, Temperature};
+    let crossings = [
+        (Crossing::Full(Energy), 0, "full:energy,nominal"),
+        (Crossing::Empty(Data), 1, "empty:data,safe"),
+        (Crossing::Full(Temperature), 0, "full:temperature,nominal"),
+        (Crossing::Rule(0), 1, "rule:low,safe"),
+    ];
+    let changes = crossings.map(|(crossing, mode, _)| Change {
+        spacecraft: SpacecraftId(1),
+        epoch: samples()[0].orbit.epoch,
+        crossing,
+        mode,
+    });
+    let mut out = vec![];
+    write_changes_csv(&mut out, &craft(), &changes).expect("writing to a Vec");
+    let want = "et_ns,spacecraft,crossing,mode\n1500000000,leo,full:energy,nominal\n\
+        1500000000,leo,empty:data,safe\n1500000000,leo,full:temperature,nominal\n1500000000,leo,rule:low,safe\n";
+    assert_eq!(String::from_utf8_lossy(&out), want);
+    assert_eq!(read_changes_csv(&out[..], &craft()).expect("reading back"), changes);
+}
+
+#[test]
+fn a_change_row_with_an_unknown_name_is_refused() {
+    for row in ["x,rule:low,safe", "bare,rule:low,safe", "leo,rule:high,safe", "leo,rule:low,x"] {
+        let text = format!("et_ns,spacecraft,crossing,mode\n0,{row}\n");
+        let read = read_changes_csv(text.as_bytes(), &craft());
+        assert!(matches!(read, Err(TrajectoryError::UnknownName(_))), "{row}");
+    }
 }

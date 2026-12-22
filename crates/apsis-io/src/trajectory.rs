@@ -1,12 +1,15 @@
 //! Trajectory export as CSV and fixed-record binary, bit-exact on read-back (ADR 0010, 0024): each sample
-//! is a spacecraft's orbit, its propellant mass and, if it has one, its attitude at the sample epoch. Also the state events of a run as CSV.
+//! is a spacecraft's orbit, its propellant mass and, if it has one, its attitude at the sample epoch. Also the state events,
+//! subsystem levels and mode changes of a run as CSV.
 
 use crate::scenario::{ConstraintKind, ConstraintTerm};
-use apsis_core::{attitude::Attitude, frame::FrameId, state::CartesianState, subsystem};
+use apsis_core::subsystem::{self, Mode, Quantity, Rule, SubsystemState};
+use apsis_core::{attitude::Attitude, frame::FrameId, state::CartesianState};
 use apsis_sim::constraint::{Level, Violation};
 use apsis_sim::optimise::Element;
 use apsis_sim::run::StateEvent;
-use apsis_sim::world::{SpacecraftId, SpacecraftState};
+use apsis_sim::subsystem::{Change, Crossing};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
@@ -30,6 +33,8 @@ const CSV_COLUMNS: [&str; 8] =
 const ATTITUDE_COLUMNS: [&str; 7] = ["qx", "qy", "qz", "qw", "wx_rad_s", "wy_rad_s", "wz_rad_s"];
 const VIOLATION_COLUMNS: &str = "constraint,spacecraft,start_et_ns,end_et_ns,worst,worst_et_ns";
 const MARGIN_COLUMNS: &str = "constraint,spacecraft,unit,least,least_et_ns,violations";
+const SUBSYSTEM_COLUMNS: &str = "et_ns,mode,energy_j,data_bit,temperature_k";
+const CHANGE_COLUMNS: &str = "et_ns,spacecraft,crossing,mode";
 const EVENT_COLUMNS: &str =
     "et_ns,spacecraft,other,detector,rising,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s";
 /// Bytes of a binary record without attitude.
@@ -63,9 +68,9 @@ pub enum TrajectoryError {
     /// An epoch does not fit `i64` ET nanoseconds since J2000 (about 1707 to 2292).
     #[error("epoch outside the range of ET nanoseconds in an i64")]
     EpochOutOfRange,
-    /// An event names a spacecraft or detector that is not in the lists given: the name read, or the id
-    /// to be written.
-    #[error("unknown spacecraft or detector {0}")]
+    /// An event or change names a spacecraft, detector, crossing or mode that is not in the lists given: the
+    /// name read, or the id to be written.
+    #[error("unknown spacecraft, detector, crossing or mode {0}")]
     UnknownName(String),
     /// Some samples have an attitude and others do not.
     #[error("samples differ in having an attitude")]
@@ -421,6 +426,101 @@ pub fn read_violations_csv(
                 end: end.map(epoch),
                 worst,
                 at: epoch(at),
+            })
+        })
+        .collect()
+}
+
+/// Writes the subsystem levels of `samples` as CSV: `# modes` and the names of `modes` in index order, the column
+/// line `et_ns,mode,energy_j,data_bit,temperature_k`, one row per sample with a subsystem state; an absent part is
+/// an empty field.
+pub fn write_subsystems_csv<'a>(
+    mut out: impl Write,
+    modes: &[Mode],
+    samples: impl IntoIterator<Item = &'a SpacecraftState>,
+) -> Result<(), TrajectoryError> {
+    let modes: Vec<_> = modes.iter().map(|m| m.name.as_str()).collect();
+    writeln!(out, "# modes {}\n{SUBSYSTEM_COLUMNS}", modes.join(" "))?;
+    let mut csv = csv::Writer::from_writer(out);
+    for s in samples {
+        let Some(z) = s.subsystems else { continue };
+        csv.serialize((et_ns(s.orbit.epoch)?, z.mode, z.energy, z.data, z.temperature))?;
+    }
+    Ok(csv.flush()?)
+}
+
+/// Reads the states of a subsystems file back, one per row; a NaN reads as NaN.
+pub fn read_subsystems_csv(input: impl Read) -> Result<Vec<SubsystemState>, TrajectoryError> {
+    csv::ReaderBuilder::new()
+        .comment(Some(b'#'))
+        .from_reader(input)
+        .deserialize::<(i64, u16, Option<f64>, Option<f64>, Option<f64>)>()
+        .map(|row| {
+            let (_, mode, energy, data, temperature) = row?;
+            Ok(SubsystemState { mode, energy, data, temperature })
+        })
+        .collect()
+}
+
+/// `full:<quantity>`, `empty:<quantity>` or `rule:<name>`; `None` for a rule that is not in `rules`.
+fn crossing_word(x: Crossing, rules: &[Rule]) -> Option<String> {
+    let word = |q| match q {
+        Quantity::Energy => "energy",
+        Quantity::Data => "data",
+        Quantity::Temperature => "temperature",
+    };
+    Some(match x {
+        Crossing::Full(q) => format!("full:{}", word(q)),
+        Crossing::Empty(q) => format!("empty:{}", word(q)),
+        Crossing::Rule(j) => format!("rule:{}", rules.get(usize::from(j))?.name),
+    })
+}
+
+/// Writes `changes` as CSV in the order given: the column line `et_ns,spacecraft,crossing,mode`, then each with its
+/// spacecraft's name, `full:<quantity>`, `empty:<quantity>` or `rule:<name>`, and the name of the mode after it.
+/// `craft[id]` is the spacecraft of `SpacecraftId(id)`.
+pub fn write_changes_csv<'a>(
+    mut out: impl Write,
+    craft: &[SpacecraftConfig],
+    changes: impl IntoIterator<Item = &'a Change>,
+) -> Result<(), TrajectoryError> {
+    writeln!(out, "{CHANGE_COLUMNS}")?;
+    let mut csv = csv::Writer::from_writer(out);
+    for c in changes {
+        let unknown = || TrajectoryError::UnknownName(format!("{c:?}"));
+        let k = craft.get(c.spacecraft.0 as usize).ok_or_else(unknown)?;
+        let s = k.subsystems.as_ref().ok_or_else(unknown)?;
+        let crossing = crossing_word(c.crossing, &s.rules).ok_or_else(unknown)?;
+        let mode = s.modes.get(usize::from(c.mode)).ok_or_else(unknown)?;
+        csv.serialize((et_ns(c.epoch)?, &k.name, crossing, &mode.name))?;
+    }
+    Ok(csv.flush()?)
+}
+
+/// Reads a changes file back, mapping each name to its place in `craft` and that spacecraft's subsystems.
+pub fn read_changes_csv(
+    input: impl Read,
+    craft: &[SpacecraftConfig],
+) -> Result<Vec<Change>, TrajectoryError> {
+    csv::Reader::from_reader(input)
+        .deserialize::<(i64, String, String, String)>()
+        .map(|row| {
+            let (ns, sc, word, after) = row?;
+            let unknown = || TrajectoryError::UnknownName(format!("{sc} {word} {after}"));
+            let (k, id) = craft.iter().zip(0..).find(|(k, _)| k.name == sc).ok_or_else(unknown)?;
+            let s = k.subsystems.as_ref().ok_or_else(unknown)?;
+            let quantities = [Quantity::Energy, Quantity::Data, Quantity::Temperature];
+            let bounds =
+                quantities.into_iter().flat_map(|q| [Crossing::Full(q), Crossing::Empty(q)]);
+            let rules = (0..).zip(&s.rules).map(|(j, _)| Crossing::Rule(j));
+            let crossing =
+                bounds.chain(rules).find(|&x| crossing_word(x, &s.rules).as_ref() == Some(&word));
+            let mode = (0..).zip(&s.modes).find_map(|(i, m)| (m.name == after).then_some(i));
+            Ok(Change {
+                spacecraft: SpacecraftId(id),
+                epoch: epoch(ns),
+                crossing: crossing.ok_or_else(unknown)?,
+                mode: mode.ok_or_else(unknown)?,
             })
         })
         .collect()
