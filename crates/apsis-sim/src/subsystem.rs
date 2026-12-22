@@ -271,7 +271,7 @@ impl Bus<'_> {
         let Some(t) = found.iter().map(|f| f.0).min_by(f64::total_cmp) else {
             return Ok((Sub { t: end, z: z1, ..*sub }, false));
         };
-        let mut z = self.integrate(sub, t, &mut *sky)?;
+        let mut z = self.at(sub, t, &mut *sky)?;
         for &(_, x) in found.iter().filter(|f| f.0 == t) {
             self.cross(x, &mut z, k, t, log)?;
         }
