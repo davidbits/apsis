@@ -861,9 +861,8 @@ extended-precision reference on the pinned DE440 kernel.
   "resume". On resume check `git log main..task/<id>`, each worktree's status and `pgrep` first.
   - T-0327 (test-author, worktree `.claude/worktrees/agent-a3af987bd799a5e8c`, one commit): the
     start-failure test now fails with the failure applied twice (E 400000 to 267829 J at the first
-    sample) and when never applied; verify passing. Reported DONE; its reviewer was running at the pause.
-    On resume: read the reviewer's verdict (rerun the reviewer if none arrived), then
-    `cargo xtask merge T-0327`.
+    sample) and when never applied; verify passing. Reported DONE; reviewer APPROVE after the pause (both drills repeated in a
+    scratch copy, verify rerun). On resume: `cargo xtask merge T-0327`.
   - T-0328 (implementer, worktree under `.claude/worktrees/`, branch `task/T-0328`): sessions and the CLI
     call `Twin::with_environment`; the loader accepts a failure at the run's start.
     Reported DONE after the pause (not reviewed, not merged; worktree
