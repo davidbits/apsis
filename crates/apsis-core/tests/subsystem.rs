@@ -76,6 +76,18 @@ fn array_power_is_zero_and_not_negative_from_behind() {
 }
 
 #[test]
+fn array_power_is_nan_for_a_nan_input() {
+    let (n, s) = (x(1.0), x(AU));
+    let nan = Vector3::new(1.0, f64::NAN, 0.0);
+    // Controls: the same inputs without the NaN, face on and from behind.
+    assert_power(&[(n, s, 1.0, 1.0), (-n, s, 1.0, 0.0)]);
+    for (normal, sun, lit) in [(nan, s, 1.0), (n, nan * AU, 1.0), (n, s, f64::NAN)] {
+        let got = ARRAY.power(&normal, &sun, lit);
+        assert!(got.is_nan(), "{normal} {sun} {lit}: {got}");
+    }
+}
+
+#[test]
 fn battery_rate_scales_charge_by_the_charge_efficiency_and_discharge_by_the_inverse_discharge() {
     let b = Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 };
     // Hand-worked: 100 W in stores 90 W; 100 W out costs 100 / 0.8 = 125 W; a net of -72 W draws 72 / 0.8 = 90 W,
