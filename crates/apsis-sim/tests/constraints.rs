@@ -1,7 +1,7 @@
 //! Mission constraints in the run (ADR 0054, "Amendment: the tally") against closed forms, in two-body worlds.
 
 use apsis_core::force::{ForceModel, PointMass, Segment};
-use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
+use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{EventFunction, Integrator, Method};
 use apsis_core::{frame::FrameId, kepler, state::CartesianState as State, subsystem::Quantity};
 use apsis_sim::constraint::{Constraint, Level, Limit, Tally, Violation};
@@ -472,5 +472,166 @@ fn resume_keeps_tallies_when_steps_end_on_samples() {
     for (j, c) in full.iter().enumerate().take(full.len() - 1) {
         let resumed = calls(begin(&p, &f, &cs, &[], Some(c.cp.clone())));
         assert_eq!(tail(&resumed), tail(&full[j + 1..]), "resumed after call {j}");
+    }
+}
+
+// A level resting on a bound: g = 0 is met, a rest starts or ends nothing, and a least of exactly 0 is 0.0. Every rest
+// here is exact in f64 (bit-identical spacecraft, an equatorial orbit, a bound computed as the level computes it).
+
+/// Two circular equatorial 7000 km orbits with bit-identical states, so their range is exactly 0. With a `turn`, both
+/// maneuver at `KICK`, so both cut a step there and stay bit-identical up to it: the first by nothing, the second
+/// turning its velocity `turn` rad out of the plane at the same speed, (T, N) = v (cos - 1, sin) in RTN.
+fn twins(turn: Option<f64>, end: f64) -> Plan {
+    let (r, v) = (7e6_f64, (MU / 7e6).sqrt());
+    let kick = |id, turn: f64| {
+        let delta_v = [0.0, v * (turn.cos() - 1.0), v * turn.sin()].into();
+        let kick = ImpulsiveManeuver { epoch: at(KICK), delta_v, axes: Axes::Rtn };
+        Event::Maneuver(SpacecraftId(id), kick)
+    };
+    let events = turn.map_or(vec![], |turn| vec![kick(0, 0.0), kick(1, turn)]);
+    plan(&[circ(r, 0.0, 0.0); 2], end, DOP, events)
+}
+
+#[test]
+fn a_range_resting_on_its_lower_bound_is_met_with_least_zero() {
+    // Identical states and forces: d = 0 at every time, so g = min(d - 0, inf - d) = 0.
+    let (p, f) = (twins(None, 6000.0), forces(2, MU));
+    let cs = [band(0, Level::Range(SpacecraftId(1)), 0.0, f64::INFINITY)];
+    let got = calls(begin(&p, &f, &cs, &[], None));
+    assert_eq!(violations(&got), []);
+    assert_eq!(got.last().expect("calls").least, [Some((0.0, start()))]);
+}
+
+#[test]
+fn a_range_leaving_zero_is_violated_over_a_zero_ceiling_from_the_maneuver() {
+    // Two circles of radius r through one point at angle theta: d = 2 r sin(theta / 2) |sin n (t - KICK)|. So d >= 0 is
+    // met by a floor of 0, and a ceiling of 0 is violated from KICK (1 ns, a jump at an act), open at the end, worst
+    // -2 r sin(theta / 2) a quarter period on (1e-5 m, its epoch 1e-2 s: ADR 0054).
+    let (r, turn) = (7e6_f64, 0.01_f64);
+    let quarter = PI / 2.0 * (r.powi(3) / MU).sqrt();
+    let (p, f) = (twins(Some(turn), KICK + 1.6 * quarter), forces(2, MU));
+    let range = Level::Range(SpacecraftId(1));
+    let floor = calls(begin(&p, &f, &[band(0, range, 0.0, f64::INFINITY)], &[], None));
+    assert_eq!(violations(&floor), []);
+    assert_eq!(floor.last().expect("calls").least, [Some((0.0, start()))]);
+    let ceiling = [band(0, range, f64::NEG_INFINITY, 0.0)];
+    let got = violations(&calls(begin(&p, &f, &ceiling, &[], None)));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(near(got[0].start, Some(KICK), 1e-9, at) && got[0].end.is_none(), "{got:?}");
+    let worst = -2.0 * r * (turn / 2.0).sin();
+    assert!((got[0].worst - worst).abs() < 1e-5, "{got:?} against {worst}");
+    assert!(near(Some(got[0].at), Some(KICK + quarter), 1e-2, at), "{got:?}");
+}
+
+/// The lunar orbit of `lunar` from `orbit`, and the altitude of its start as the level computes it: g = 0 there.
+fn from_bound(position: Vector3<f64>, velocity: Vector3<f64>, end: f64) -> (Plan, f64) {
+    let frame = FrameId { centre: 301, orientation: 1 };
+    let orbit = State { epoch: start(), frame, position, velocity };
+    (plan(&[orbit], end, DOP, vec![]), position.norm() - R_MOON)
+}
+
+#[test]
+fn an_altitude_climbing_from_its_floor_is_met_with_least_zero() {
+    // From periapsis r = a (1 - e cos E) only rises until apoapsis, and is above rp until the next periapsis.
+    let (rp, vp) = (A * (1.0 - E), (MOON * (1.0 + E) / (A * (1.0 - E))).sqrt());
+    let (p, floor) = from_bound(Vector3::x() * rp, Vector3::y() * vp, 0.75 * period());
+    let (f, cs) = (forces(1, MOON), [band(0, Level::Altitude(R_MOON), floor, f64::INFINITY)]);
+    let got = calls(begin(&p, &f, &cs, &[], None));
+    assert_eq!(violations(&got), []);
+    assert_eq!(got.last().expect("calls").least, [Some((0.0, start()))]);
+}
+
+#[test]
+fn an_altitude_descending_from_its_floor_is_violated_from_the_start() {
+    // At eccentric anomaly E' = -pi/2: r = a, position a (-e, -sqrt(1 - e^2)), velocity (a n, 0), inbound. Kepler:
+    // M = E' - e sin E' = -(pi/2 - e), so periapsis is tau = (pi/2 - e) / n on and r = a again at 2 tau. Violated from
+    // the first epoch (start `None`) to 2 tau (1e-6 s), worst rp - a = -a e (1e-5 m) at tau (1e-2 s): ADR 0054.
+    let tau = (PI / 2.0 - E) / mean_motion();
+    let position = Vector3::new(-E, -(1.0 - E * E).sqrt(), 0.0) * A;
+    let (p, floor) = from_bound(position, Vector3::x() * A * mean_motion(), 3.0 * tau);
+    let (f, cs) = (forces(1, MOON), [band(0, Level::Altitude(R_MOON), floor, f64::INFINITY)]);
+    let got = violations(&calls(begin(&p, &f, &cs, &[], None)));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].start.is_none() && near(got[0].end, Some(2.0 * tau), 1e-6, et), "{got:?}");
+    assert!((got[0].worst + A * E).abs() < 1e-5, "{got:?} against {}", -A * E);
+    assert!(near(Some(got[0].at), Some(tau), 1e-2, et), "{got:?} against {tau}");
+}
+
+/// The inclination a normal maneuver at `KICK` leaves an equatorial circular 7000 km orbit off its plane by, rad, and
+/// the maneuver: an impulse, or a 100 s burn of 250 N on 1000 kg.
+fn normal(burn: bool) -> (f64, Event, f64) {
+    let (r, id) = (7e6_f64, SpacecraftId(0));
+    let v = (MU / r).sqrt();
+    if !burn {
+        // v gains dv along the orbit normal: the plane turns by atan(dv / v).
+        let kick = ImpulsiveManeuver {
+            epoch: at(KICK),
+            delta_v: [0.0, 0.0, 150.0].into(),
+            axes: Axes::Rtn,
+        };
+        return ((150.0 / v).atan(), Event::Maneuver(id, kick), 1e-9);
+    }
+    // Under a normal acceleration f the RTN triad turns at the constant (f / v, 0, n), so the normal runs a cone of
+    // half angle beta = atan(f / (v n)) at W = |(f / v, n)|: after d s it is 2 asin(sin beta sin(W d / 2)) off. The
+    // isp of 1e12 s burns 3e-9 kg. acos near +-1 reads 0 up to 1.5e-8 rad, which f / v passes in 4.5e-4 s: the start
+    // is within 1e-3 s.
+    let (f, n, d) = (0.25, v / r, 100.0);
+    let thrust = Thrust { force: [0.0, 0.0, 250.0].into(), isp: 1e12, axes: Axes::Rtn };
+    let burn = FiniteBurn { start: at(KICK), duration: d * Unit::Second, thrust };
+    let beta = (f / (v * n)).atan();
+    let off = 2.0 * (beta.sin() * ((f / v).hypot(n) * d / 2.0).sin()).asin();
+    (off, Event::Burn(id, burn), 1e-3)
+}
+
+#[test]
+fn an_inclination_resting_on_a_bound_is_violated_only_when_a_maneuver_takes_it_out() {
+    // Equatorial: z = vz = 0, so h is along z and i is exactly 0 prograde and exactly pi retrograde until the
+    // maneuver, which raises the one and lowers the other by `off`. Bound at the start's i on the side it moves to:
+    // violated from the maneuver, open at the end, worst -off (1e-10 rad: the integrator's rtol 1e-13 and the burnt
+    // mass, 3e-12 of 1000 kg). On the other side: met, least exactly 0.0 at the start.
+    let (r, inf) = (7e6_f64, f64::INFINITY);
+    let cases = [
+        (1.0, 0.0, inf, false),
+        (1.0, -inf, 0.0, true),
+        (-1.0, -inf, PI, false),
+        (-1.0, PI, inf, true),
+    ];
+    for burn in [false, true] {
+        let (off, event, tol) = normal(burn);
+        for (sense, lo, hi, out) in cases {
+            let flat = circ(r, 0.0, 0.0);
+            let orbit = State { velocity: flat.velocity * sense, ..flat };
+            let p = plan(&[orbit], 4000.0, DOP, vec![event]);
+            let cs = [band(0, Level::Element(Element::Inclination, MU), lo, hi)];
+            let got = calls(begin(&p, &forces(1, MU), &cs, &[], None));
+            let (found, why) = (violations(&got), format!("burn {burn} [{lo}, {hi}]"));
+            if out {
+                assert_eq!(found.len(), 1, "{why}: {found:?}");
+                let v = found[0];
+                assert!(near(v.start, Some(KICK), tol, at) && v.end.is_none(), "{why}: {v:?}");
+                assert!((v.worst + off).abs() < 1e-10, "{why}: {v:?} against {off}");
+            } else {
+                assert_eq!(found, [], "{why}");
+                assert_eq!(got.last().expect("calls").least, [Some((0.0, start()))], "{why}");
+            }
+        }
+    }
+}
+
+#[test]
+fn resume_and_fork_while_resting_give_the_unbroken_runs_violations_and_least() {
+    // d = 0 at every time (row 1), then up to the maneuver: from each checkpoint the later calls, and a fork's there
+    // (which copies the tallies), equal the whole run's bit for bit.
+    let range = Level::Range(SpacecraftId(1));
+    let cs = [band(0, range, 0.0, f64::INFINITY), band(0, range, f64::NEG_INFINITY, 0.0)];
+    let f = forces(2, MU);
+    for p in [twins(None, 6000.0), twins(Some(0.01), 4000.0)] {
+        let full = calls(begin(&p, &f, &cs, &[], None));
+        for (j, c) in full.iter().enumerate().take(full.len() - 1) {
+            let resumed = || begin(&p, &f, &cs, &[], Some(c.cp.clone()));
+            assert_eq!(tail(&calls(resumed())), tail(&full[j + 1..]), "resumed after call {j}");
+            let fork = resumed().fork().expect("after a sample").start().expect("starts");
+            assert_eq!(tail(&calls(fork)), tail(&full[j + 1..]), "forked after call {j}");
+        }
     }
 }
