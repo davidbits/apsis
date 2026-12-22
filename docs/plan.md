@@ -882,7 +882,7 @@ extended-precision reference on the pinned DE440 kernel.
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: none yet; merges since: 3** (T-0330, T-0333, T-0334). Reviewers and validators do not
+  **last batch check: none yet; merges since: 4** (T-0330, T-0333, T-0334, T-0335). Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
@@ -908,12 +908,20 @@ extended-precision reference on the pinned DE440 kernel.
   file is an error that names it. Reviewer CHANGES once (epoch column not compared, no path in a parse
   error, encoding copied), fix round merged on the gate. With `--from`, edits before sample k go unseen,
   as for tracks. Sized 90, landed 119.
-- Open: T-0335 (numerics-engineer, dispatched): measure `Track::bounds` in `run.rs` on a long step with a
-  subsystem constraint (linear searches of `self.suns` and `self.subs`, read in the code, not measured) and
-  bound it; radii accessor on `Sunlight` (removes `radii` in `run.rs`); cost of a constraint with limits
-  far from the state. Reviewer only (no model change; bit-identical results required).
+- T-0335 (merged 2026-12-23): a subsystem margin read was quadratic in a step's substeps in three places
+  (`bounds`' two lookups, `certain`'s pairwise compare) plus the piece search for end reads; all bounded,
+  pinned by a counting test (6000 substeps, and 5900 crossings in one step). One energy band over none at
+  1500 / 6000 / 24 000 substeps: 2.33e8 / 2.39e8 / 2.48e8 instructions (was 3.45e9 / 1.32e10 / 5.21e10).
+  Byte-equal to before over 400 plans, each also resumed. `Sunlight::radii` added, the copy in `run.rs`
+  gone. Measured: a band with limits far from the state costs 9.6 % over none on the 24 h LEO run.
+  Reviewer CHANGES once (untested tie-break, the piece search, a sort paid by runs without a constraint,
+  drivers not described). Sized 140, landed 158. The contract's premise that `suns` is in time order was
+  wrong: check such claims with a scout before writing them.
 - Next, in order:
-  1. (T-0335, open above.)
+  1. Small, from T-0335: `pieces` in `crates/apsis-core/src/propagator.rs` filters every 60 s part of the
+     step once per piece (read, not measured: substeps times crossings); the counting test's
+     many-crossings row takes about 5 s, try a smaller case; the benchmark drivers for the subsystem rows
+     are described in `docs/benchmarks.md` but not in the repo.
   Then ADR 0054 T11 to T15, ADR 0051 task 5, ADR 0053 T4, ADR 0052 T4, ADR 0055 milestone. Sizes: count
   cases; tests for a model landed at 1.7 to 2.7 times my figure three times running: budget rows for the
   defects review will find.
