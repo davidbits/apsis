@@ -141,3 +141,16 @@ array (1 m^2, 0.3), a battery (5.4e5 J, efficiencies 0.95) and a 150 W load. Bef
 
 The cost fell because most reads of the margin now use a Sun interpolated between the step's own reads of the
 ephemeris, enough to order them, and only the few that decide a value are integrated with the ephemeris Sun.
+
+## Subsystems
+
+Instructions of one 24 h run (2026-12-22, T-0333), measured and with the plan as under Constraints; `R` is that plan with
+the array fixed along R instead of at the Sun. Before is `ce91316`; after, substeps end at the kinks of E' (ADR 0050).
+
+| Run | Before | After | Substeps cut |
+|---|---|---|---|
+| without subsystems | 2.2500e9 | 2.2501e9 (+0.00 %) | |
+| with subsystems | 2.8963e9 | 2.9224e9 (+0.90 %) | 40 |
+| with subsystems, energy at least 3.5e5 J | 3.2702e9 | 3.3014e9 (+0.95 %) | 40 |
+| `R` | 2.8916e9 | 2.9667e9 (+2.60 %) | 71 |
+| `R`, energy at least 3.5e5 J | 3.0964e9 | 3.1916e9 (+3.07 %) | 71 |
