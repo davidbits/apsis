@@ -1,0 +1,33 @@
+# LEO, 6 h: a spacecraft's power, data and heat (ADR 0050). Nominal points the array at the nadir, so the
+# battery drains to 45 Wh and rule `low` enters safe mode, which tracks the Sun until `charged` at 120 Wh.
+schema = 2
+epoch_utc = "2025-03-20T00:00:00Z"   # the initial state is at this epoch
+duration_s = 21600.0                 # ET (TDB) seconds, as are all durations
+output_step_s = 60.0
+frame_orientation = 1                # NAIF id, J2000; the frame centre is the central body
+central_body = { naif_id = 399 }
+forces = ["point_mass"]
+# Subsystems need the Sun from the ephemeris; `earth_bpc` turns the Earth under the stations.
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+stations = [{ name = "turin", latitude_deg = 45.0, longitude_deg = 7.5, height_m = 300.0, min_elevation_deg = 5.0 }]
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+
+[[spacecraft]]
+name = "leo"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.0, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+
+[spacecraft.subsystems]   # each part is optional; energy_wh and data_bit are the start state
+array = { area_m2 = 1.0, efficiency = 0.3 }
+battery = { capacity_wh = 150.0, energy_wh = 150.0, charge_efficiency = 0.95, discharge_efficiency = 0.95 }
+storage = { capacity_bit = 8e9, data_bit = 0.0, rate_bit_s = 1e7, power_w = 30.0, stations = ["turin"] }
+thermal = { capacity_j_k = 1e4, absorptance = 0.3, emissivity = 0.8, sun_area_m2 = 1.0, area_m2 = 1.0, temperature_k = 290.0 }
+# The first mode is the initial one. Without `pointing_rtn` the array tracks the Sun; load_w and data_bit_s
+# default to 0, thrust and transmit to true.
+modes = [{ name = "nominal", load_w = 150.0, data_bit_s = 2e5, pointing_rtn = [-1.0, 0.0, 0.0] },
+  { name = "safe", load_w = 60.0, thrust = false, transmit = false }]
+# A rule fires when its level is crossed; without `mode` the crossing is only reported.
+rules = [{ name = "low", below = { energy_wh = 45.0 }, mode = "safe" },
+  { name = "charged", above = { energy_wh = 120.0 }, mode = "nominal" }]

@@ -381,16 +381,18 @@ fn propagate(
         violations: vec![],
         least: vec![],
     };
-    let mut run = match from {
-        None => Run::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs)?,
+    let at = match from {
+        None => None,
         Some(path) => {
             let file = File::open(path).with_context(|| path.display().to_string())?;
             let at = snapshot::read(file, &s.plan, &s.physics)
                 .with_context(|| path.display().to_string())?;
             load_record(s, out, usize::try_from(at.next_sample)?, &mut p)?;
-            Run::resume(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, at)?
+            Some(at)
         }
     };
+    let (plan, env) = (s.plan.clone(), &s.environment);
+    let mut run = Run::with_subsystems(plan, &s.forces, &s.detectors, &s.pairs, env, at)?;
     run.constrain(&s.constraints)?;
     let elapsed = |t: &State| (t.orbit.epoch - start.epoch).to_seconds();
     let mut due = every.map(|e| (e, next_due(e, p.tracks[0].last().map_or(0.0, elapsed))));
@@ -491,7 +493,8 @@ fn monte_carlo(
     plan.world =
         World::new(plan.world.config().clone(), WorldState { spacecraft: bare.collect() })?;
     let spacecraft = plan.world.config().len();
-    let mut nominal = Run::new(plan.clone(), &s.forces, &s.detectors, &s.pairs)?;
+    let (first, env) = (plan.clone(), &s.environment);
+    let mut nominal = Run::with_subsystems(first, &s.forces, &s.detectors, &s.pairs, env, None)?;
     nominal.next_sample()?;
     let fork = nominal.fork().context("no sample to fork at")?;
     let (events, inputs) = (event_columns(&s), vec![OnceLock::new(); n.get()]);

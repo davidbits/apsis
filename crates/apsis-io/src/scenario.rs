@@ -20,7 +20,10 @@ use apsis_core::radiation::{RadiationArea, SolarRadiation};
 use apsis_core::sight::LineOfSight;
 use apsis_core::space_weather::{SpaceWeather, SpaceWeatherError};
 use apsis_core::state::CartesianState;
-use apsis_core::subsystem::Quantity;
+use apsis_core::subsystem::{
+    Array, Battery, Environment, Mode, Quantity, Rule, Storage, SubsystemState, Subsystems,
+    Sunlight, Thermal,
+};
 use apsis_core::time::{TimeError, format_utc, parse_utc};
 use apsis_sim::campaign::{Campaign, Scale, Variation};
 use apsis_sim::constraint::{Constraint, Level, Limit};
@@ -30,7 +33,7 @@ use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Matrix6, Quaternion, UnitQuaternion, Vector3, Vector4};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned, de::IgnoredAny};
 use std::ops::Range;
 use std::{fs, io, io::BufReader, path::Path, path::PathBuf, sync::Arc};
 
@@ -46,7 +49,7 @@ pub enum Format {
     Json,
 }
 
-/// A validated scenario, ready for `Run::new(plan, &forces, &detectors)`.
+/// A validated scenario, ready for `Run::with_subsystems` (with no checkpoint: `None`).
 pub struct Scenario {
     /// The world at the start (`spacecraft[i]` is `SpacecraftId(i)`, with its profile's integrator), the end,
     /// the output interval and every maneuver and burn as an event.
@@ -71,6 +74,9 @@ pub struct Scenario {
     /// The file's `constraints` for `Run::constrain`, in order: a violation's `constraint` is the place, its name
     /// `physics.constraints[i].name` (ADR 0054).
     pub constraints: Vec<Constraint>,
+    /// What each spacecraft's subsystems see (`environment[i]` is `SpacecraftId(i)`'s), for
+    /// `Run::with_subsystems`; empty when no spacecraft has subsystems (ADR 0050).
+    pub environment: Vec<Environment>,
 }
 
 /// A serialisable description of everything in a scenario that changes the physics and is not in its
@@ -95,6 +101,10 @@ pub struct Physics {
     /// The file's `constraints`, in order; serialised only when not empty, so older digests hold (ADR 0054).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<ConstraintTerm>,
+    /// Each spacecraft's downlink stations, in the order of its `Storage::stations`: with the plan and the
+    /// datasets, what rebuilds `Scenario::environment`. Empty, and not serialised, without subsystems (ADR 0050).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subsystem_stations: Vec<Vec<Station>>,
 }
 
 fn no_noise(q: &[f64]) -> bool {
@@ -584,6 +594,87 @@ struct Spacecraft {
     inertia_kg_m2: Option<[[f64; 3]; 3]>,
     propellant_inertia_m2: Option<[[f64; 3]; 3]>,
     attitude: Option<AttitudeSpec>,
+    subsystems: Option<SubsystemsSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubsystemsSpec {
+    array: Option<ArraySpec>,
+    battery: Option<BatterySpec>,
+    storage: Option<StorageSpec>,
+    thermal: Option<ThermalSpec>,
+    modes: Vec<ModeSpec>,
+    #[serde(default)]
+    rules: Vec<RuleSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArraySpec {
+    area_m2: f64,
+    efficiency: f64,
+    normal_body: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatterySpec {
+    capacity_wh: f64,
+    energy_wh: f64,
+    charge_efficiency: f64,
+    discharge_efficiency: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StorageSpec {
+    capacity_bit: f64,
+    data_bit: f64,
+    rate_bit_s: f64,
+    power_w: f64,
+    stations: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThermalSpec {
+    capacity_j_k: f64,
+    absorptance: f64,
+    emissivity: f64,
+    sun_area_m2: f64,
+    area_m2: f64,
+    temperature_k: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModeSpec {
+    name: String,
+    #[serde(default)]
+    load_w: f64,
+    #[serde(default)]
+    data_bit_s: f64,
+    pointing_rtn: Option<Vector3<f64>>,
+    thrust: Option<bool>,
+    transmit: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleSpec {
+    name: String,
+    below: Option<LevelSpec>,
+    above: Option<LevelSpec>,
+    mode: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LevelSpec {
+    EnergyWh(f64),
+    DataBit(f64),
+    TemperatureK(f64),
 }
 
 #[derive(Deserialize)]
@@ -876,6 +967,171 @@ fn load_ephemeris(e: &EphemerisSpec, dir: &Path) -> Res<(Arc<Ephemeris>, Vec<Str
     Ok((Arc::new(loaded.with_bodies(&bodies)), hashes, bodies))
 }
 
+/// A range of a number and the words that refuse one outside it.
+type Bound = (fn(f64) -> bool, &'static str);
+const POSITIVE: Bound = (positive, "must be finite and positive");
+const SHARE: Bound = (|x| x > 0.0 && x <= 1.0, "must be in (0, 1]");
+const LEAST: Bound = (|x| x.is_finite() && x >= 0.0, "must be finite, >= 0");
+
+/// A spacecraft's subsystems, their start state and its storage's stations.
+type Fit = (Subsystems, SubsystemState, Vec<Station>);
+
+/// The `subsystems` table at `key` in SI, refused as far as the file alone tells (ADR 0050).
+fn fit(s: &SubsystemsSpec, key: &str, known: &[(&String, Station)]) -> Res<Fit> {
+    let need = |k: &str, x, (ok, why): Bound| check(ok(x), format!("{key}.{k}"), why);
+    let array = |a: &ArraySpec| {
+        let why = "is not supported (ADR 0049)";
+        check(a.normal_body.is_none(), format!("{key}.array.normal_body"), why)?;
+        need("array.area_m2", a.area_m2, POSITIVE)?;
+        need("array.efficiency", a.efficiency, SHARE)?;
+        Ok::<_, ScenarioError>(Array { area: a.area_m2, efficiency: a.efficiency })
+    };
+    let battery = |b: &BatterySpec| {
+        let (capacity, energy) = (b.capacity_wh * 3600.0, b.energy_wh * 3600.0);
+        need("battery.capacity_wh", capacity, POSITIVE)?;
+        need("battery.charge_efficiency", b.charge_efficiency, SHARE)?;
+        need("battery.discharge_efficiency", b.discharge_efficiency, SHARE)?;
+        let held = (0.0..=capacity).contains(&energy);
+        check(held, format!("{key}.battery.energy_wh"), "must be in [0, capacity_wh]")?;
+        let (charge, discharge) = (b.charge_efficiency, b.discharge_efficiency);
+        Ok::<_, ScenarioError>((Battery { capacity, charge, discharge }, energy))
+    };
+    let storage = |s: &StorageSpec| {
+        need("storage.capacity_bit", s.capacity_bit, POSITIVE)?;
+        need("storage.rate_bit_s", s.rate_bit_s, LEAST)?;
+        need("storage.power_w", s.power_w, LEAST)?;
+        let held = (0.0..=s.capacity_bit).contains(&s.data_bit);
+        check(held, format!("{key}.storage.data_bit"), "must be in [0, capacity_bit]")?;
+        let find = |n| known.iter().find(|k| k.0 == n).map(|k| k.1.clone());
+        let stations: Option<Vec<_>> = s.stations.iter().map(find).collect();
+        let stations = stations
+            .ok_or_else(|| invalid(format!("{key}.storage.stations"), "names no station"))?;
+        let (capacity, rate, power) = (s.capacity_bit, s.rate_bit_s, s.power_w);
+        Ok::<_, ScenarioError>((Storage { capacity, rate, power, stations }, s.data_bit))
+    };
+    let thermal = |t: &ThermalSpec| {
+        need("thermal.capacity_j_k", t.capacity_j_k, POSITIVE)?;
+        need("thermal.absorptance", t.absorptance, SHARE)?;
+        need("thermal.emissivity", t.emissivity, SHARE)?;
+        need("thermal.sun_area_m2", t.sun_area_m2, POSITIVE)?;
+        need("thermal.area_m2", t.area_m2, POSITIVE)?;
+        need("thermal.temperature_k", t.temperature_k, POSITIVE)?;
+        let node = Thermal {
+            capacity: t.capacity_j_k,
+            absorptance: t.absorptance,
+            emissivity: t.emissivity,
+            sun_area: t.sun_area_m2,
+            area: t.area_m2,
+        };
+        Ok::<_, ScenarioError>((node, t.temperature_k))
+    };
+    let array = s.array.as_ref().map(array).transpose()?;
+    let (battery, energy) = s.battery.as_ref().map(battery).transpose()?.unzip();
+    let (storage, data) = s.storage.as_ref().map(storage).transpose()?.unzip();
+    let (thermal, temperature) = s.thermal.as_ref().map(thermal).transpose()?.unzip();
+    let modes = modes(&s.modes, key)?;
+    let has = [battery.is_some(), storage.is_some(), thermal.is_some()];
+    let rules = rules(&s.rules, key, &modes, has)?;
+    let stations = storage.as_ref().map_or(vec![], |s| s.stations.clone());
+    let parts = Subsystems { array, battery, storage, thermal, modes, rules };
+    Ok((parts, SubsystemState { mode: 0, energy, data, temperature }, stations))
+}
+
+fn modes(specs: &[ModeSpec], key: &str) -> Res<Vec<Mode>> {
+    check(!specs.is_empty(), format!("{key}.modes"), "must not be empty")?;
+    let mode = |(i, m): (usize, &ModeSpec)| {
+        let at = |k: &str| format!("{key}.modes[{i}].{k}");
+        check(specs[..i].iter().all(|o| o.name != m.name), at("name"), "must be unique")?;
+        check((LEAST.0)(m.load_w), at("load_w"), LEAST.1)?;
+        check((LEAST.0)(m.data_bit_s), at("data_bit_s"), LEAST.1)?;
+        let usable = m.pointing_rtn.is_none_or(|p| positive(p.norm()));
+        check(usable, at("pointing_rtn"), "must be finite, nonzero")?;
+        Ok(Mode {
+            name: m.name.clone(),
+            load: m.load_w,
+            data: m.data_bit_s,
+            pointing: m.pointing_rtn.map(|p| p.normalize()),
+            thrust: m.thrust.unwrap_or(true),
+            transmit: m.transmit.unwrap_or(true),
+        })
+    };
+    specs.iter().enumerate().map(mode).collect()
+}
+
+/// The rules, `has` telling whether the battery, storage and thermal node are declared.
+fn rules(specs: &[RuleSpec], key: &str, modes: &[Mode], has: [bool; 3]) -> Res<Vec<Rule>> {
+    let rule = |(i, r): (usize, &RuleSpec)| {
+        let at = |k: &str| format!("{key}.rules[{i}].{k}");
+        check(specs[..i].iter().all(|o| o.name != r.name), at("name"), "must be unique")?;
+        let (spec, rising, side) = match (r.below, r.above) {
+            (Some(l), None) => (l, false, "below"),
+            (None, Some(l)) => (l, true, "above"),
+            _ => return Err(invalid(at("below"), "give one of below and above")),
+        };
+        let (quantity, level, unit, declared) = match spec {
+            LevelSpec::EnergyWh(x) => (Quantity::Energy, x * 3600.0, "energy_wh", has[0]),
+            LevelSpec::DataBit(x) => (Quantity::Data, x, "data_bit", has[1]),
+            LevelSpec::TemperatureK(x) => (Quantity::Temperature, x, "temperature_k", has[2]),
+        };
+        let own = at(&format!("{side}.{unit}"));
+        check(declared, &own, "needs its part")?;
+        check((LEAST.0)(level), own, LEAST.1)?;
+        let find = |name: &String| {
+            let found = modes.iter().position(|m| m.name == *name);
+            let found = found.and_then(|i| u16::try_from(i).ok());
+            found.ok_or_else(|| invalid(at("mode"), "names no mode"))
+        };
+        let mode = r.mode.as_ref().map(find).transpose()?;
+        Ok(Rule { name: r.name.clone(), quantity, level, rising, mode })
+    };
+    let rules: Vec<Rule> = specs.iter().enumerate().map(rule).collect::<Res<_>>()?;
+    // Changes travel the gap between the falling and the rising levels that set a mode.
+    for (i, up) in rules.iter().enumerate().filter(|(_, r)| r.rising && r.mode.is_some()) {
+        let below = |r: &&Rule| !r.rising && r.mode.is_some() && r.quantity == up.quantity;
+        let gap = rules.iter().filter(below).all(|down| up.level > down.level);
+        let why = "must exceed every `below` level of its quantity that sets a mode";
+        check(gap, format!("{key}.rules[{i}].above"), why)?;
+    }
+    Ok(rules)
+}
+
+type Equipment = (Vec<Option<Fit>>, Vec<Vec<Station>>, Vec<Environment>);
+
+/// Each spacecraft's subsystems and, when any has them, every spacecraft's stations and environment.
+fn equipment(
+    f: &File,
+    ephemeris: Option<&Arc<Ephemeris>>,
+    frame: FrameId,
+    (start, end): (Epoch, Epoch),
+) -> Res<Equipment> {
+    let known = stations(f)?;
+    let key = |n| format!("spacecraft[{n}].subsystems");
+    let own = |(n, s): (usize, &Spacecraft)| {
+        s.subsystems.as_ref().map(|x| fit(x, &key(n), &known)).transpose()
+    };
+    let fits = f.spacecraft.iter().enumerate().map(own).collect::<Res<Vec<_>>>()?;
+    let Some(first) = fits.iter().position(Option::is_some) else {
+        return Ok((fits, vec![], vec![]));
+    };
+    let e = ephemeris.ok_or_else(|| invalid(key(first), "needs an ephemeris"))?;
+    // The Sun is NAIF 10.
+    let lit = [start, end].iter().all(|&at| e.state(10, frame, at).is_ok());
+    check(lit, key(first), "needs the Sun from the centre over the run")?;
+    let lists: Vec<_> = fits.iter().map(|x| x.as_ref().map_or(vec![], |x| x.2.clone())).collect();
+    let see = |(n, list): (usize, &Vec<Station>)| {
+        let covered = |at| e.rotation(3000, at).is_ok() && e.state(399, frame, at).is_ok();
+        let why = "must cover the Earth's orientation and position";
+        let turns = list.is_empty() || covered(start) && covered(end);
+        check(turns, format!("{}.storage.stations", key(n)), why)?;
+        let sunlight = Sunlight::new(Arc::clone(e), frame.centre)
+            .map_err(|_| invalid(key(first), "needs the radii of the Sun and the centre"))?;
+        let stations = list.iter().map(|s| Access::new(Arc::clone(e), s.clone())).collect();
+        Ok(Environment { sunlight, stations })
+    };
+    let environment = lists.iter().enumerate().map(see).collect::<Res<_>>()?;
+    Ok((fits, lists, environment))
+}
+
 /// Spacecraft `n`, checked against the `taken` names before it, as its config, start state and events.
 fn spacecraft(
     s: Spacecraft,
@@ -883,10 +1139,11 @@ fn spacecraft(
     taken: &[SpacecraftConfig],
     (drag, radiation): (Option<DragArea>, Option<RadiationArea>),
     (mu, frame, (start, end), integrator): (Option<f64>, FrameId, (Epoch, Epoch), Integrator),
+    fit: Option<Fit>,
 ) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
     let key = format!("spacecraft[{n}]");
-    let new = taken.iter().all(|c| c.name != s.name) && s.name != "events";
-    let name = "must be unique, of [A-Za-z0-9_-], not `events`";
+    let new = taken.iter().all(|c| c.name != s.name) && !["events", "changes"].contains(&&*s.name);
+    let name = "must be unique, of [A-Za-z0-9_-], not `events` or `changes`";
     check(new && valid_name(&s.name), format!("{key}.name"), name)?;
     let mass = "must be finite and positive";
     check(positive(s.dry_mass_kg), format!("{key}.dry_mass_kg"), mass)?;
@@ -899,6 +1156,7 @@ fn spacecraft(
         .map(|rows| covariance(rows, &format!("{key}.covariance")))
         .transpose()?;
     let orbit = initial(s.initial_state, mu, start, frame, &key)?;
+    let (subsystems, z) = fit.map(|x| (x.0, x.1)).unzip();
     let config = SpacecraftConfig {
         name: s.name,
         dry_mass: s.dry_mass_kg,
@@ -906,7 +1164,7 @@ fn spacecraft(
         radiation,
         integrator,
         mass_properties: mass_attitude.map(|m| m.0),
-        subsystems: None,
+        subsystems,
     };
     Ok((
         config,
@@ -915,7 +1173,7 @@ fn spacecraft(
             propellant_mass,
             covariance,
             attitude: mass_attitude.map(|m| m.1),
-            subsystems: None,
+            subsystems: z,
         },
         events,
     ))
@@ -929,11 +1187,12 @@ fn all(
     area: &[(Option<DragArea>, Option<RadiationArea>)],
     (integrators, of): (&[(Integrator, &str)], &[usize]),
     (mu, frame, span): (Option<f64>, FrameId, (Epoch, Epoch)),
+    fits: Vec<Option<Fit>>,
 ) -> Res<Built1> {
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
-    for (n, s) in list.into_iter().enumerate() {
-        let (c, state, events) =
-            spacecraft(s, n, &config, area[n], (mu, frame, span, integrators[of[n]].0))?;
+    for ((n, s), fit) in list.into_iter().enumerate().zip(fits) {
+        let with = (mu, frame, span, integrators[of[n]].0);
+        let (c, state, events) = spacecraft(s, n, &config, area[n], with, fit)?;
         config.push(c);
         states.push(state);
         schedule.extend(events);
@@ -1732,6 +1991,21 @@ fn integrable(
     Ok(())
 }
 
+/// The forces, detectors, pairs and environments of a run.
+type Around<'a> =
+    (&'a [Vec<Box<dyn ForceModel>>], &'a [Vec<Detector>], &'a [PairDetector], &'a [Environment]);
+
+/// The run's own refusals: of the plan and what surrounds it, then of the constraints.
+fn accepted(
+    plan: &Plan,
+    (forces, detectors, pairs, environment): Around,
+    constraints: &[Constraint],
+) -> Res<()> {
+    let mut run = Run::with_subsystems(plan.clone(), forces, detectors, pairs, environment, None)?;
+    let refused = |_| invalid("constraints", "refused by the run");
+    run.constrain(constraints).map_err(refused)
+}
+
 fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, ScenarioError> {
     let (f, start) = read(text, format)?;
     let duration_s = f.duration_s;
@@ -1748,6 +2022,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let (forces, area, terms) = models(&f, (&profiles, &of), ephemeris.as_ref(), mu, frame, span)?;
     let (detectors, pairs, watched) = detectors(&f, ephemeris.as_ref(), frame, span)?;
+    let (fits, subsystem_stations, environment) = equipment(&f, ephemeris.as_ref(), frame, span)?;
     let central = ephemeris.as_ref().is_none_or(|e| e.covers(frame.centre, start, end));
     check(central, "central_body.naif_id", "is not covered by the ephemeris")?;
     let datasets = datasets(&f, kernels, (&profiles, &of, &terms));
@@ -1755,7 +2030,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let process_noise = process_noise(&f.spacecraft)?;
     let (constraint_terms, constraints) = constraints(&f, ephemeris.as_ref(), mu, frame, span)?;
     let at = (mu, frame, span);
-    let (config, states, schedule) = all(f.spacecraft, &area, (&integrators, &of), at)?;
+    let (config, states, schedule) = all(f.spacecraft, &area, (&integrators, &of), at, fits)?;
     integrable(&profiles, &integrators, &states[0].orbit, duration_s)?;
     let campaign =
         (f.monte_carlo.as_ref()).map(|m| campaign(m, (&config, &states), &schedule, start));
@@ -1767,9 +2042,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
         output: Duration::from_seconds(f.output_step_s),
         schedule: Schedule::new(schedule),
     };
-    let mut run = Run::new(plan.clone(), &forces, &detectors, &pairs)?;
-    run.constrain(&constraints).map_err(|_| invalid("constraints", "refused by the run"))?;
-    drop(run);
+    accepted(&plan, (&forces, &detectors, &pairs, &environment), &constraints)?;
     let physics = Physics {
         forces: of.iter().map(|&k| terms[k].clone()).collect(),
         datasets,
@@ -1777,6 +2050,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
         bodies,
         process_noise,
         constraints: constraint_terms,
+        subsystem_stations,
     };
     Ok(Scenario {
         plan,
@@ -1788,6 +2062,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
         pairs,
         campaign,
         constraints,
+        environment,
     })
 }
 
