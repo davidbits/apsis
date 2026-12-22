@@ -1,7 +1,7 @@
 title = "Test that a campaign records each constraint's margin and violation"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/violated.rs"]
-max_lines = 150
+max_lines = 220
 goal = """
 ADR 0054 (read its Decision; this is its task T11): "A campaign appends each least margin and first
 violation start (s after t0; 0 open, NaN none): its `fraction` is P(violation), Wilson (ADR 0039)."
