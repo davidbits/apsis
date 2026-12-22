@@ -1,7 +1,7 @@
 title = "Run a twin whose spacecraft have subsystems"
 agent = "numerics-engineer"
-owns = ["crates/apsis-sim/src/twin.rs", "crates/apsis-sim/tests/twin.rs"]
-max_lines = 300
+owns = ["crates/apsis-sim/src/twin.rs", "crates/apsis-sim/tests/twin.rs", "crates/apsis-sim/src/subsystem.rs", "crates/apsis-sim/tests/subsystems.rs"]
+max_lines = 380
 goal = """
 `Twin` (`crates/apsis-sim/src/twin.rs`) builds its runs with `Run::new` in `cut()` (line 177) and in
 `fork()` (line 224). `Run::new` refuses a plan whose spacecraft have subsystems (ADR 0050), so a twin of

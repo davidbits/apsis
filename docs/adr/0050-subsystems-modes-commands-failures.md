@@ -143,3 +143,11 @@ config apply to the checkpoint, not to the plan's start. `Bus::at` returns E cut
 substep and needs none), and the state at a crossing t* is `Bus::at`'s: inside a substep E may pass a bound by the
 no-cut error of item 3 (48 J measured), which is dropped there with no `Full` or `Empty` reported. A NaN rate or
 state is never held or clipped; `Sunlight::at` `None` gives NaN E and T, undefined RTN axes a NaN `rtn` only.
+
+**Notes after the twin (2026-12-22, each chosen).** Item 8's "refused at the plan start" now holds for a
+command only. A failure dated exactly at a run's start is accepted and in force from the start: health is not
+part of the state, it is rebuilt from every failure at or before the time read (`Health::of`, u <= t_a), so it
+cannot apply twice. A twin's restart after an update dates each past failure at the update's epoch; dating it
+later let the craft run whole for the gap, cross a bound and fire a rule or repeat `Full` or `Empty`. A command
+at the start stays refused: the mode is in the state. A twin refuses an update while a burn is under way on a
+craft whose mode has since stopped thrust (the new plan would skip the rest of the burn); the plan is unchanged.
