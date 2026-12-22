@@ -1041,7 +1041,8 @@ fn modes(specs: &[ModeSpec], key: &str) -> Res<Vec<Mode>> {
     check(!specs.is_empty(), format!("{key}.modes"), "must not be empty")?;
     let mode = |(i, m): (usize, &ModeSpec)| {
         let at = |k: &str| format!("{key}.modes[{i}].{k}");
-        check(specs[..i].iter().all(|o| o.name != m.name), at("name"), "must be unique")?;
+        let fresh = specs[..i].iter().all(|o| o.name != m.name);
+        check(fresh && valid_name(&m.name), at("name"), "must be unique, of [A-Za-z0-9_-]")?;
         check((LEAST.0)(m.load_w), at("load_w"), LEAST.1)?;
         check((LEAST.0)(m.data_bit_s), at("data_bit_s"), LEAST.1)?;
         let usable = m.pointing_rtn.is_none_or(|p| positive(p.norm()));
@@ -1062,7 +1063,8 @@ fn modes(specs: &[ModeSpec], key: &str) -> Res<Vec<Mode>> {
 fn rules(specs: &[RuleSpec], key: &str, modes: &[Mode], has: [bool; 3]) -> Res<Vec<Rule>> {
     let rule = |(i, r): (usize, &RuleSpec)| {
         let at = |k: &str| format!("{key}.rules[{i}].{k}");
-        check(specs[..i].iter().all(|o| o.name != r.name), at("name"), "must be unique")?;
+        let fresh = specs[..i].iter().all(|o| o.name != r.name);
+        check(fresh && valid_name(&r.name), at("name"), "must be unique, of [A-Za-z0-9_-]")?;
         let (spec, rising, side) = match (r.below, r.above) {
             (Some(l), None) => (l, false, "below"),
             (None, Some(l)) => (l, true, "above"),

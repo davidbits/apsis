@@ -147,7 +147,7 @@ type Row = (&'static str, Edits, &'static str);
 
 // Each row: its case, the edits of `offline`, the key refused.
 #[rustfmt::skip]
-const REFUSALS: [Row; 35] = [
+const REFUSALS: [Row; 37] = [
     ("no ephemeris", &[], "spacecraft[0].subsystems"),
     ("a body normal", &[("efficiency = 0.3", "efficiency = 0.3, normal_body = [1, 0, 0]")], "spacecraft[0].subsystems.array.normal_body"),
     ("no array area", &[("area_m2 = 1.0, eff", "area_m2 = 0.0, eff")], "spacecraft[0].subsystems.array.area_m2"),
@@ -170,11 +170,13 @@ const REFUSALS: [Row; 35] = [
     ("negative radiating area", &[(" area_m2 = 1.0, temp", " area_m2 = -1.0, temp")], "spacecraft[0].subsystems.thermal.area_m2"),
     ("no temperature", &[("temperature_k = 290.0", "temperature_k = 0.0")], "spacecraft[0].subsystems.thermal.temperature_k"),
     ("a repeated mode", &[("name = \"safe\"", "name = \"nominal\"")], "spacecraft[0].subsystems.modes[1].name"),
+    ("a mode name with a space", &[("name = \"safe\"", "name = \"safe mode\"")], "spacecraft[0].subsystems.modes[1].name"),
     ("negative load", &[("load_w = 60.0", "load_w = -1.0")], "spacecraft[0].subsystems.modes[1].load_w"),
     ("data rate not a number", &[("data_bit_s = 2e5", "data_bit_s = nan")], "spacecraft[0].subsystems.modes[0].data_bit_s"),
     ("zero pointing", &[("[-1.0, 0.0, 0.0]", "[0.0, 0.0, 0.0]")], "spacecraft[0].subsystems.modes[0].pointing_rtn"),
     ("infinite pointing", &[("[-1.0, 0.0, 0.0]", "[-inf, 0.0, 0.0]")], "spacecraft[0].subsystems.modes[0].pointing_rtn"),
     ("a repeated rule", &[("name = \"charged\"", "name = \"low\"")], "spacecraft[0].subsystems.rules[1].name"),
+    ("an empty rule name", &[("name = \"low\"", "name = \"\"")], "spacecraft[0].subsystems.rules[0].name"),
     ("an unknown mode", &[("mode = \"safe\"", "mode = \"sleep\"")], "spacecraft[0].subsystems.rules[0].mode"),
     ("below and above", &[("energy_wh = 45.0 }", "energy_wh = 45.0 }, above = { energy_wh = 46.0 }")], "spacecraft[0].subsystems.rules[0].below"),
     ("neither below nor above", &[("below = { energy_wh = 45.0 }, ", "")], "spacecraft[0].subsystems.rules[0].below"),
