@@ -796,18 +796,36 @@ extended-precision reference on the pinned DE440 kernel.
   test failing 13 of 1200 runs on one core since T-0311; now 0 of 1200, and the order is pinned by a
   deterministic test (a waker on the reply records `has_changed()`; fails 100 of 100 with the order
   reverted). Lesson: a test that reads shared state after a reply needs the order pinned, not a retry.
-- Open: T-0320 (test-author) + T-0321 (numerics-engineer): subsystem levels as constraints (ADR 0054 T8):
-  `Band(Level::Subsystem(q), ..)` evaluated in the run on the substeps, g from `Bus::at`; stub is
-  `constraint.rs` unchanged (no signature moves). Lead decisions in the contracts: accepted iff the run has an
+- **Paused 2026-12-22 at the user's request**, with two workers finishing their runs; nothing merging. On
+  resume check `git log main..task/<id>`, each worktree's status and `pgrep` before sending anything.
+- Open: T-0320 (test-author) + T-0321 (numerics-engineer): **subsystem levels as constraints** (ADR 0054 T8).
+  `Band(Level::Subsystem(q), ..)` on the run's substeps, g from `Bus::at`; accepted iff the run has an
   environment and the craft the part; a jump at an act starts or ends a violation at the act's epoch.
-- Open, beside it on disjoint files: T-0322 (implementer): subsystems in scenario files (io T8, first half):
-  the `[spacecraft.subsystems]` table, `Scenario::environment`, the loader's run check through
-  `with_subsystems`, the CLI's two run sites, `scenarios/leo-power.toml`. Not in it: `commands`, `failures`
-  (next task on `scenario.rs`, with the `wh * 3600.0` scale of an energy constraint, after T-0321), a `Twin`
-  with subsystems.
-  Then the rest of io T8 (commands, failures, the `wh * 3600.0`
-  scale of an energy constraint) and T9 (`<stem>.<name>.subsystems.csv`, `<stem>.changes.csv`, CLI building
-  the environment). Sizes: the amendment's doubled.
+  Reviewer APPROVE (first version). Validator: INVALID (a worst held flat was dated up to 60 s late: fixed,
+  ties keep the first, rows in budgets.rs), then VALID on that with a blocking judgement: a level resting
+  exactly on a constraint's bound (g == 0: battery at kC with max = kC, store at 0 with min = 0) inverted
+  the sign for the rest of the step (violations late by up to 270 s or lost). Decided: g == 0 is met, a rest
+  starts or ends nothing, a least of exactly 0 is 0.0. Rows written (tests 638 of 660 lines); the model
+  worker has applied the fix and reported interim "drill, counts and measurements good", its mutation run
+  and verify still running at the pause. On its DONE: third validator pass (SendMessage to the same
+  validator), then `cargo xtask merge T-0321`.
+  Measured so far: energy starts 0 / 1e-6 s, charging ends 1.14e-5 / 3e-5 s, temperature 4e-9 / 1e-6 s,
+  held-worst epochs 1e-9 / 1e-3 s; resume and fork bitwise. Cost: no constraint -0.0001 %, altitude
+  constraint +0.0031 %, **one energy constraint +82 % instructions** on a battery-and-array run (each read
+  of g integrates from its substep's start): follow-up task to reuse the substep states.
+  Follow-ups to open after the merge: (1) `pieces` in apsis-core at g == 0 for every level (altitude, element
+  and range share the flaw, reaching 0 only by coincidence) and the limit stated in ADR 0054; (2) the +82 %.
+  Accepted limit: two sign changes inside one 60 s part merge (a 7 s gap between violations vanished).
+- Open, beside it on disjoint files: T-0322 (implementer): **subsystems in scenario files** (io T8, first
+  half): `[spacecraft.subsystems]`, `Scenario::environment`, the loader's check through `with_subsystems`,
+  the CLI's two run sites, `scenarios/leo-power.toml`. Was BLOCKED on `apsis-io/tests/profiles.rs` (runs
+  every shipped scenario through `Run::new`; now owned) at 586 of 700 lines, 1242 of 1243 tests; resumed to
+  fix it, restrict mode and rule names to `[A-Za-z0-9_-]`, drill eight refusals it had only argued, rerun a
+  timed-out mutant. On its DONE: reviewer (no validator: loading, not a model), `cargo xtask merge T-0322`.
+  Known: `Twin` still uses `Run::new`, so the session path refuses a scenario with subsystems (later task).
+  Then the rest of io T8 (commands, failures, the `wh * 3600.0` scale of an energy constraint, after T-0321)
+  and T9 (`<stem>.<name>.subsystems.csv`, `<stem>.changes.csv`, CLI). Sizes: count cases; tests for a model
+  landed at 1.7 to 2.7 times my figure three times running: budget rows for the defects review will find.
 - Tooling done: the mutation run's time limit is 6 times the baseline (was 3: false timeouts with one test
   thread).
 - Tooling done (retro, from T-0315): `cargo xtask mutants` caps each process at 6 GB of address space and runs
