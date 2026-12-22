@@ -452,7 +452,7 @@ fn hold(r: f64, q: f64, cap: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apsis_core::subsystem::{Mode, Rule, Storage};
+    use apsis_core::subsystem::{Array, Mode, Rule, Storage};
 
     // Two modes of 100 W on a battery only, from `e0` J at t = 0 to 50 s; `sky` and `contact` panic if read.
     fn battery_only(e0: f64, acts: &[Event]) -> (Vec<Sub>, Result<Vec<Change>, RunError>) {
@@ -475,6 +475,38 @@ mod tests {
         let (subs, changes) = battery_only(5e5, &[]);
         assert_eq!(changes, Ok(vec![]));
         approx::assert_abs_diff_eq!(subs[1].z.energy.expect("energy"), 493750.0, epsilon = 1e-9);
+    }
+
+    /// The Sun from the spacecraft, 1.5e11 m, at t s.
+    type Sun = fn(f64) -> [f64; 3];
+
+    #[test]
+    fn a_zero_without_a_change_of_sign_is_not_cut() {
+        // One substep each, the load the array's power at the distance 1: the array edge-on at 20 s in the dark, nu n . s
+        // = 0; edge-on at the middle alone and from behind; P_n = 0 exactly at the middle alone, below 0 on both sides,
+        // and from 50 s to the end, below 0 before.
+        let array = Array { area: 1.0, efficiency: 0.3 };
+        let (x, name) = (Vector3::x(), String::new());
+        let (load, pointing) = (array.power(&x, &(x * 1.5e11), 1.0), Some(x));
+        let modes = vec![Mode { name, load, data: 0.0, pointing, thrust: true, transmit: true }];
+        let battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 });
+        let array = Some(array);
+        let c = Subsystems { array, battery, storage: None, thermal: None, modes, rules: vec![] };
+        let bus = Bus { config: &c, id: SpacecraftId(0), epoch: Epoch::from_et_seconds(0.0) };
+        let z = SubsystemState { mode: 0, energy: Some(5e5), data: None, temperature: None };
+        let rows: [(f64, Sun); 4] = [
+            (0.0, |t| [20.0 - t, 1.0, 0.0]),
+            (1.0, |t| [-(t - 30.0).abs(), 1.0, 0.0]),
+            (1.0, |t| [1.0 + (t - 30.0).abs() / 100.0, 0.0, 0.0]),
+            (1.0, |t| [1.0 + (50.0 - t).max(0.0) / 100.0, 0.0, 0.0]),
+        ];
+        for (lit, sun) in rows {
+            let mut subs = vec![Sub { t: 0.0, z, health: Health::of(&[]), contact: false }];
+            let sky =
+                |t| Ok(Sky { sun: Vector3::from(sun(t)) * 1.5e11, lit, rtn: Matrix3::identity() });
+            bus.advance(&mut subs, 60.0, &[], &[], sky, |_| panic!("contact")).expect("advances");
+            assert_eq!(subs.iter().map(|s| s.t).collect::<Vec<_>>(), [0.0, 60.0]);
+        }
     }
 
     #[test]
