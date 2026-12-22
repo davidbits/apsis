@@ -44,7 +44,6 @@ const PASSES: &str = include_str!("../../apsis-core/tests/data/access_passes.csv
 
 /// One spacecraft: its orbit and, if it has subsystems, their configuration and state.
 type Craft = (State, Option<(Subsystems, SubsystemState)>);
-/// What `next_sample` gave, and `changes()` after it.
 type Call = (Option<WorldState>, Vec<Change>);
 
 fn ephemeris(kernels: &[&str]) -> Arc<Ephemeris> {
@@ -62,7 +61,6 @@ fn state(et: f64, y: [f64; 6]) -> State {
     State { epoch: Epoch::from_et_seconds(et), frame: EARTH, position: v(0..3), velocity: v(3..6) }
 }
 
-/// A mask-0 station at Turin, 45 N 7.5 E, 300 m (`access_reference.py`).
 fn turin() -> Station {
     let location = Geodetic {
         latitude: 45.0_f64.to_radians(),
@@ -78,7 +76,6 @@ fn environment(e: &Arc<Ephemeris>, stations: &[Station]) -> Environment {
     Environment { sunlight: Sunlight::new(e.clone(), 399).expect("radii"), stations: access }
 }
 
-/// Point-mass Earth for `n` spacecraft.
 fn forces(e: &Ephemeris, n: usize) -> Vec<Vec<Box<dyn ForceModel>>> {
     let mu = e.gm(399).expect("GM");
     (0..n).map(|_| vec![Box::new(PointMass { mu }) as Box<dyn ForceModel>]).collect()
@@ -137,7 +134,6 @@ fn calls(run: &mut Run) -> Vec<Call> {
     }
 }
 
-/// Takes `n` samples.
 fn advance(run: &mut Run, n: usize) {
     (0..n).for_each(|_| {
         run.next_sample().expect("propagates");
@@ -194,7 +190,6 @@ fn array(area: f64, efficiency: f64) -> Array {
     Array { area, efficiency }
 }
 
-/// A store of `capacity` bit that downlinks `rate` bit/s at `power` W to Turin.
 fn storage(capacity: f64, rate: f64, power: f64) -> Storage {
     Storage { capacity, rate, power, stations: vec![turin()] }
 }
@@ -204,7 +199,6 @@ fn thermal(capacity: f64, absorptance: f64, emissivity: f64, area: f64) -> Therm
     Thermal { capacity, absorptance, emissivity, sun_area: area, area }
 }
 
-/// No parts, no modes, no rules.
 fn empty() -> Subsystems {
     Subsystems {
         array: None,
@@ -312,7 +306,6 @@ fn rule(level: f64, rising: bool, mode: Option<u16>) -> Rule {
     Rule { name: "r".into(), quantity: Quantity::Energy, level, rising, mode }
 }
 
-/// 20 N along T at isp 300 s, for `duration` s from `t` s.
 fn burn(t: f64, duration: f64) -> Event {
     let thrust = Thrust { force: Vector3::y() * 20.0, isp: 300.0, axes: Axes::Rtn };
     let start = after(t);
@@ -323,12 +316,10 @@ fn maneuver(t: f64, delta_v: Vector3<f64>, axes: Axes) -> Event {
     Event::Maneuver(ID, ImpulsiveManeuver { epoch: after(t), delta_v, axes })
 }
 
-/// The zero inertial maneuver at `t` s: the plan of a skipped event (it also ends a segment).
 fn zero(t: f64) -> Event {
     maneuver(t, Vector3::zeros(), Axes::Inertial)
 }
 
-/// A craft in Turin's orbit whose subsystems are modes only.
 fn coaster(modes: Vec<Mode>) -> Craft {
     (state(T0, TURIN), Some((Subsystems { modes, ..empty() }, NONE)))
 }
@@ -338,7 +329,6 @@ fn motion(samples: &[WorldState]) -> Vec<(State, f64)> {
     samples.iter().map(|w| (w.spacecraft[0].orbit, w.spacecraft[0].propellant_mass)).collect()
 }
 
-/// `Run::new` on `p`, which has no subsystems.
 fn plain(p: &Plan, f: &[Vec<Box<dyn ForceModel>>]) -> Vec<WorldState> {
     samples(calls(&mut Run::new(p.clone(), f, &[], &[]).expect("valid plan")))
 }
