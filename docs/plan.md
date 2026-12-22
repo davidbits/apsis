@@ -809,6 +809,12 @@ extended-precision reference on the pinned DE440 kernel.
   worker has applied the fix and reported interim "drill, counts and measurements good", its mutation run
   and verify still running at the pause. On its DONE: third validator pass (SendMessage to the same
   validator), then `cargo xtask merge T-0321`.
+  Reported DONE after the pause (not validated, not merged; the agent's stream then stalled, its report and
+  its three commits are whole, tree clean): all four resting rows failed before the fix (starts 49.12, 3.10,
+  69.12, 69.12 s late), 15 of 15 pass now; resting `least` exactly 0.0; drill: fix reverted fails all four,
+  the map back to 0.0 removed fails two; mutants 6 of 6 caught; verify passing; 115 of 280 lines. The fix
+  adds `f64::MIN_POSITIVE` to g and takes it off each piece's value (`pieces` untouched): the validator
+  should check that form. Its scratch check: 40 plans, 965 violations, no wrong sign of 60 s or more.
   Measured so far: energy starts 0 / 1e-6 s, charging ends 1.14e-5 / 3e-5 s, temperature 4e-9 / 1e-6 s,
   held-worst epochs 1e-9 / 1e-3 s; resume and fork bitwise. Cost: no constraint -0.0001 %, altitude
   constraint +0.0031 %, **one energy constraint +82 % instructions** on a battery-and-array run (each read
