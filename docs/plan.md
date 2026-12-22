@@ -859,24 +859,22 @@ extended-precision reference on the pinned DE440 kernel.
   stop. Reviewer approved that version: a reviewer does not replace the validator on state carried over.
 - T-0327 (merged 2026-12-22): `a_failure_at_the_start_is_in_force_once_from_the_first_substep` now fails
   with the failure applied twice (E 400000 to 267829 J at the first sample) and when never applied.
-- Open: T-0328 (implementer, worktree `.claude/worktrees/agent-ab4de1e5979bc4bf0`): sessions and the CLI
-  call `Twin::with_environment`; the loader accepts a failure at the run's start and mirrors the run's
-  start battery bound (two places to keep in step). Reviewer CHANGES: no row for a failure before the
-  start, none for two battery failures at the start, one simplify item; a saved mutation run for the
-  `*` to `/` mutant in `acts` asked for. With the worker. On DONE: merge (reviewer again only if the fix
-  goes beyond the three items).
+- T-0328 (merged 2026-12-22): **sessions on a scenario with subsystems**: `serve` (apsis-net) and
+  `replay_session` (CLI) give the twin `&s.environment`; a record on `scenarios/leo-power.toml` replays
+  twice to the same bytes; the loader accepts a failure at the run's start and refuses one before it. The
+  loader mirrors the run's start battery bound to name the key (two places to keep in step). Reviewer
+  CHANGES once (two untested checks, one simplify), then merged. Sized 280, landed 109.
+  With this, ADR 0050 is in: core, run, constraints, scenario keys, output files, twin, session.
+- Open: T-0329 (test-author, done, reviewed: `.claude/worktrees/agent-a0eb1007d3957614c`) + T-0330
+  (numerics-engineer, running): **g == 0 is met for every level of a Band** (altitude, element, range;
+  the lift moves towards `Call::new`, `pieces` untouched). On `main` three rows fail: range leaving 0
+  under max = 0 starts 7.77 ms late; altitude descending from its floor starts 13.8 ms in, not open from
+  the start; inclination out of band by a burn starts 15.86 ms late. On DONE: reviewer and validator,
+  `cargo xtask merge T-0330`, then state the rule in ADR 0054.
 - Next, in order:
-  1. (T-0328, open above.) Wire sessions and the CLI to the twin with subsystems: `apsis-net/src/session.rs` (79, 154, 166, 189,
-     201), CLI `lib.rs:653`, a session test on `scenarios/leo-power.toml`; the loader's own refusal of a
-     failure at the start (`scenario.rs`, `acts`, about 1115, comment now wrong) removed with its row;
-     `a_failure_at_the_start_is_in_force_once_from_the_first_substep` (`apsis-sim/tests/subsystems.rs:775`)
-     passes with the failure applied twice: assert E never falls between samples (separate small task,
-     apsis-sim).
-  2. `pieces` in apsis-core at g == 0 for every level (test pair; `propagator.rs:152`, zero case at 960 to
-     967) and the limit in ADR 0054.
-  3. The spread of 168 J and 2.9 s between plain runs differing only in tolerance (ADR 0050 quoted 48 J):
+  1. The spread of 168 J and 2.9 s between plain runs differing only in tolerance (ADR 0050 quoted 48 J):
      isolate it (validator's guess: the uncut kink at P_n = 0), then cut the step there or state the bound.
-  4. `replay` compares the two new files; an accessor for the radii on `Sunlight` (removes `radii` in
+  2. `replay` compares the two new files; an accessor for the radii on `Sunlight` (removes `radii` in
      `run.rs`); the cost of a subsystem constraint with limits far from the state (not measured).
   Then ADR 0054 T11 to T15, ADR 0051 task 5, ADR 0053 T4, ADR 0052 T4, ADR 0055 milestone. Sizes: count
   cases; tests for a model landed at 1.7 to 2.7 times my figure three times running: budget rows for the
