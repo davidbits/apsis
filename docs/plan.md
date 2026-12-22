@@ -879,9 +879,18 @@ extended-precision reference on the pinned DE440 kernel.
   **last batch check: none yet; merges since: 0** (count from T-0330). Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. First scoped verify not yet
   exercised: watch T-0330's merge (the nextest filter `rdeps(=<crate>)`).
+- T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
+  meant): the spread between tolerances is the subsystems' own error, not the orbit's (3.9 mm). E' has a
+  kink inside a 60 s substep (array edge-on, n . s = 0, in most plans; P_n = 0; a penumbra) and Simpson's
+  error depends on where the steps fall: E off by 8.1 / 543 / 1736 J (median / 99 % / max of 1500 plans),
+  up to 3 kJ per grazing penumbra. ADR 0050, "Notes on the spread between tolerances". **Decided: cut**
+  (the substep ends at each sign change of nu n . s and of P_n, no `Change`; at least 8 substeps in a
+  penumbra piece): E within 1.6 J in the prototype, +21 % instructions on a run with subsystems, none
+  without. Not fixed by it: a station pass under 60 s (ADR 0054's limit; 676 s epoch shift).
+- Open: T-0332 (test-author) + T-0333 (numerics-engineer): the cut above. Contracts written, test task
+  dispatched.
 - Next, in order:
-  1. The spread of 168 J and 2.9 s between plain runs differing only in tolerance (ADR 0050 quoted 48 J):
-     isolate it (validator's guess: the uncut kink at P_n = 0), then cut the step there or state the bound.
+  1. (T-0332 + T-0333, open above.)
   2. `replay` compares the two new files; an accessor for the radii on `Sunlight` (removes `radii` in
      `run.rs`); the cost of a subsystem constraint with limits far from the state (not measured).
   Then ADR 0054 T11 to T15, ADR 0051 task 5, ADR 0053 T4, ADR 0052 T4, ADR 0055 milestone. Sizes: count
