@@ -10,6 +10,7 @@
 mod serve;
 
 use anyhow::{Context, bail, ensure};
+use apsis_core::subsystem::SubsystemState;
 use apsis_core::{catalogue::Sgp4, frame::FrameId, state::CartesianState, time};
 use apsis_io::catalogue;
 use apsis_io::scenario::{self, Scenario};
@@ -619,16 +620,33 @@ fn replay(
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
     let p = propagate(&s, record, from, None, None)?;
-    for (name, states) in names(&s).iter().zip(&p.tracks) {
+    for (c, states) in s.plan.world.config().iter().zip(&p.tracks) {
+        let name = &c.name;
         let want = encode(record, frame(&s), states)?;
         let old = |p: &Path| read_track(record, p);
         let key = |t: &State| key(&t.orbit, &[t.propellant_mass]);
         verify(&track_path(record, name), &want, states, old, key, "sample", stdout)?;
+        if let Some(subsystems) = &c.subsystems {
+            let (path, mut want) = (subsystems_path(record, name), vec![]);
+            trajectory::write_subsystems_csv(&mut want, &subsystems.modes, states)?;
+            let new: Vec<_> = states.iter().filter_map(|t| t.subsystems).collect();
+            let old = |f: &Path| Ok(trajectory::read_subsystems_csv(File::open(f)?)?);
+            let key = |z: &SubsystemState| {
+                (z.mode, [z.energy, z.data, z.temperature].map(|x| x.map(f64::to_bits)))
+            };
+            verify(&path, &want, &new, old, key, "sample", stdout)?;
+        }
     }
     let key = |e: &StateEvent| ((e.spacecraft.0, e.detector, e.rising), key(&e.state, &[]));
     let old = |p: &Path| read_events(&s, p);
     let want = encode_events(&s, &p.events)?;
     verify(&events_path(record), &want, &p.events, old, key, "event", stdout)?;
+    if has_subsystems(&s) {
+        let (craft, mut want) = (s.plan.world.config(), vec![]);
+        trajectory::write_changes_csv(&mut want, craft, &p.changes)?;
+        let old = |f: &Path| Ok(trajectory::read_changes_csv(File::open(f)?, craft)?);
+        verify(&changes_path(record), &want, &p.changes, old, |c| *c, "change", stdout)?;
+    }
     let [violations, margins] = constraint_paths(record);
     if s.constraints.is_empty() || !(violations.exists() || margins.exists()) {
         return Ok(());

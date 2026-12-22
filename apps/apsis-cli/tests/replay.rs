@@ -336,3 +336,64 @@ fn geo_pair_resumes_mid_burn_in_a_second_process_and_is_refused_without_the_moon
     assert_refused(&d, &no_moon, &snp(&out, 218), "moon removed");
     Ok(())
 }
+
+/// Records `scenarios/leo-power.toml` in `<name>` and replays it, after `damage` to the lines of `file`.
+fn powered(name: &str, file: &str, damage: impl FnOnce(&mut Vec<String>)) -> (PathBuf, String) {
+    let scenario = PathBuf::from(format!("{SCENARIOS}/leo-power.toml"));
+    let out = dir(name).join("r.csv");
+    run(&scenario, &out, &[]).expect("record");
+    let file = out.with_extension(file);
+    let body = fs::read_to_string(&file).expect("read");
+    let mut lines: Vec<String> = body.lines().map(str::to_owned).collect();
+    damage(&mut lines);
+    if lines.is_empty() {
+        fs::remove_file(&file).expect("remove");
+    } else {
+        fs::write(&file, lines.join("\n") + "\n").expect("write");
+    }
+    let o = cli(&replay_words(&scenario, &out, None));
+    let text = [o.stdout, o.stderr].concat();
+    (file, String::from_utf8_lossy(&text).into_owned())
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn replay_compares_the_subsystem_and_change_files_of_an_untouched_run() {
+    let (file, text) = powered("power_identical", "changes.csv", |_| ());
+    let levels = file.with_file_name("r.leo.subsystems.csv");
+    assert!(text.contains(&format!("identical {} 361 samples", levels.display())), "{text}");
+    assert!(text.contains(&format!("identical {} ", file.display())), "{text}");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn replay_finds_the_first_changed_value_of_the_subsystems_file() {
+    // Two header lines, so line 32 is sample 30; a leading 1 changes its temperature.
+    let (file, text) = powered("power_value", "leo.subsystems.csv", |lines| {
+        for i in [47, 32] {
+            let at = lines[i].rfind(',').expect("columns") + 1;
+            lines[i].insert(at, '1');
+        }
+    });
+    assert!(text.contains(&format!("{} differs from sample 30", file.display())), "{text}");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn replay_finds_a_changed_epoch_or_a_removed_row_of_the_changes_file() {
+    // One header line, so line 2 is change 1; one more digit moves its epoch.
+    let epoch = powered("power_epoch", "changes.csv", |lines| lines[2].insert(1, '1'));
+    let removed = powered("power_removed", "changes.csv", |lines| drop(lines.remove(2)));
+    for (file, text) in [epoch, removed] {
+        assert!(text.contains(&format!("{} differs from change 1", file.display())), "{text}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn replay_names_a_missing_subsystems_or_changes_file() {
+    for name in ["leo.subsystems.csv", "changes.csv"] {
+        let (file, text) = powered(&format!("power_no_{name}"), name, Vec::clear);
+        assert!(text.contains(&format!("error: {}: ", file.display())), "{text}");
+    }
+}
