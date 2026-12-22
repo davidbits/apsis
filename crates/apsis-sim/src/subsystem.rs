@@ -168,7 +168,9 @@ impl Bus<'_> {
                         sub.health = sub.health.after(f);
                         let k = sub.health.battery;
                         let battery = sub.z.energy.zip(self.config.battery);
-                        sub.z.energy = battery.map(|(e, b)| e.min(k * b.capacity));
+                        // Not `f64::min`, which drops a NaN E.
+                        let clip = |e, full| if e > full { full } else { e };
+                        sub.z.energy = battery.map(|(e, b)| clip(e, k * b.capacity));
                     }
                     Event::Failure(_, _, f) => sub.health = sub.health.after(f),
                     _ => {}
@@ -378,10 +380,9 @@ pub(crate) fn valid<'e>(
 }
 
 /// The rate `r` of a quantity `q` with capacity `cap`: held at zero or at the capacity (item 2).
-/// Both apply when a failed battery makes the capacity 0.
+/// Both apply when a failed battery makes the capacity 0. A NaN rate, of a lost Sun, is never held.
 fn hold(r: f64, q: f64, cap: f64) -> f64 {
-    let r = if q == 0.0 { r.max(0.0) } else { r };
-    if q == cap { r.min(0.0) } else { r }
+    if q == 0.0 && r < 0.0 || q == cap && r > 0.0 { 0.0 } else { r }
 }
 
 #[cfg(test)]
@@ -389,14 +390,14 @@ mod tests {
     use super::*;
     use apsis_core::subsystem::{Battery, Mode, Rule, Storage};
 
-    // Two modes of 100 W on a battery only, from 5e5 J at t = 0 to 50 s; `sky` and `contact` panic if read.
-    fn battery_only(acts: &[Event]) -> (Vec<Sub>, Result<Vec<Change>, RunError>) {
+    // Two modes of 100 W on a battery only, from `e0` J at t = 0 to 50 s; `sky` and `contact` panic if read.
+    fn battery_only(e0: f64, acts: &[Event]) -> (Vec<Sub>, Result<Vec<Change>, RunError>) {
         let battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 });
         let (name, pointing, rules) = (String::new(), None, vec![]);
         let mode = Mode { name, load: 100.0, data: 0.0, pointing, thrust: true, transmit: true };
         let modes = vec![mode.clone(), mode];
         let c = Subsystems { array: None, battery, storage: None, thermal: None, modes, rules };
-        let z = SubsystemState { mode: 0, energy: Some(5e5), data: None, temperature: None };
+        let z = SubsystemState { mode: 0, energy: Some(e0), data: None, temperature: None };
         let mut subs = vec![Sub { t: 0.0, z, health: Health::of(&[]), contact: false }];
         let bus = Bus { config: &c, id: SpacecraftId(0), epoch: Epoch::from_et_seconds(0.0) };
         let changes =
@@ -407,7 +408,7 @@ mod tests {
     #[test]
     fn sky_and_contact_are_not_read_without_the_parts_that_use_them() {
         // Item 1. E' = -100 / 0.8 = -125 W (item 2), E(50) = 493750 J; Simpson on a constant rate: 1e-9 J.
-        let (subs, changes) = battery_only(&[]);
+        let (subs, changes) = battery_only(5e5, &[]);
         assert_eq!(changes, Ok(vec![]));
         approx::assert_abs_diff_eq!(subs[1].z.energy.expect("energy"), 493750.0, epsilon = 1e-9);
     }
@@ -416,8 +417,17 @@ mod tests {
     fn an_act_at_the_start_does_not_apply() {
         // Item 1: acts with t_a < u <= `to` apply; a Command at u = t_a = 0 leaves mode 0 throughout.
         let (subs, _) =
-            battery_only(&[Event::Command(SpacecraftId(0), Epoch::from_et_seconds(0.0), 1)]);
+            battery_only(5e5, &[Event::Command(SpacecraftId(0), Epoch::from_et_seconds(0.0), 1)]);
         assert_eq!(subs.iter().map(|s| s.z.mode).collect::<Vec<_>>(), [0, 0]);
+    }
+
+    #[test]
+    fn a_battery_failure_keeps_a_nan_energy() {
+        // Decided for a lost Sun: a NaN is never replaced by a bound, here kC = 5e5 J.
+        let failure = Failure::Battery(0.5);
+        let act = Event::Failure(SpacecraftId(0), Epoch::from_et_seconds(20.0), failure);
+        let (subs, _) = battery_only(f64::NAN, &[act]);
+        assert!(subs.iter().all(|s| s.z.energy.is_some_and(f64::is_nan)));
     }
 
     #[test]
