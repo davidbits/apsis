@@ -619,6 +619,7 @@ fn track<'a>(
         orbit.attitude,
         orbit.subsystems,
     );
+    let resumed = at.is_some();
     let at = at.map_or_else(
         || segment_at((&events, &acts), plan.end, start, config, orbit.propellant_mass, None, 0),
         |t| {
@@ -629,9 +630,11 @@ fn track<'a>(
     let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
     let propagator = restore((plan, id), forces, &at)?;
     let subs: Vec<_> = sub_at(&acts, &at).into_iter().collect();
-    // Item 8's bounds on the state the run starts from; `transition_at`, which starts none, gives no environment.
+    // Item 8's bounds on the state the run starts from, `at`'s if given, else the plan's; `transition_at`, which starts
+    // none, gives no environment.
     let environment = environment.filter(|_| config.subsystems.is_some());
-    let held = |config| subs.iter().all(|b| Bus { config, id, epoch: at.segment.epoch }.holds(b));
+    let held =
+        |config| subs.iter().all(|b| Bus { config, id, epoch: at.segment.epoch }.holds(b, resumed));
     if !environment.and(config.subsystems.as_ref()).is_none_or(held) {
         return Err(RunError::InvalidPlan);
     }
@@ -661,16 +664,14 @@ fn equipped(plan: &Plan, environment: &[Environment]) -> bool {
                 a.spacecraft().0 as usize == i
                     && matches!(a, Event::Command(..) | Event::Failure(..))
             });
-            let Some((c, z)) = craft.subsystems.as_ref().zip(s.subsystems) else {
-                return acts.next().is_none();
-            };
+            let Some(c) = &craft.subsystems else { return acts.next().is_none() };
             let start = (&s.orbit, None, None, None);
             let at = segment_at((&[], &[]), plan.end, start, craft, s.propellant_mass, None, 0);
             let stations = c.storage.as_ref().map_or(0, |s| s.stations.len());
             environment.get(i).is_some_and(|e| {
                 e.stations.len() == stations
                     && e.sunlight.at(&at.segment, 0.0, &at.step_start.y).is_some()
-            }) && valid(c, &z, s.orbit.epoch, acts)
+            }) && valid(c, s.orbit.epoch, acts)
         })
 }
 
@@ -713,7 +714,8 @@ impl<'a> Run<'a> {
 
     /// Starts `plan`, or continues it from `at`, with `environment[i]` seen by the subsystems of
     /// `SpacecraftId(i)` (`&[]` when no spacecraft has subsystems); [`Run::new`] and [`Run::resume`] are this
-    /// with `&[]` (ADR 0050, "Amendment: the integration", item 8).
+    /// with `&[]` (ADR 0050, "Amendment: the integration", item 8). The subsystem state checked is `at`'s, or
+    /// without `at` the plan's.
     pub fn with_subsystems(
         plan: Plan,
         forces: &'a [Vec<Box<dyn ForceModel>>],
@@ -1150,24 +1152,24 @@ mod tests {
     #[ignore = "dataset: de440s, gm_de440, pck00011"]
     fn a_branch_starts_exactly_on_its_capacity_and_not_above_it() {
         // Item 8, at a fork's 600 s: 408 W (1 m^2, 0.3) fill the last 2e5 J of 1e6 J in about 490 s, so E = C; a failure
-        // there leaves E = k C = 5e5 J. Both start again; with C = 9e5 J, above the plan's 8e5 J, neither does.
+        // there leaves E = k C = 5e5 J, above the 4.5e5 J of a C of 9e5 J.
         let (f, e) = around();
         let battery = |capacity| Some(Battery { capacity, charge: 1.0, discharge: 1.0 });
         let array = Some(Array { area: 1.0, efficiency: 0.3 });
-        for failure in [None, Some((600.0, Failure::Battery(0.5)))] {
+        let clip = Some((600.0, Failure::Battery(0.5)));
+        for (failure, held, capacity, starts) in
+            [(None, 1e6, 1e6, true), (clip, 5e5, 1e6, true), (clip, 5e5, 9e5, false)]
+        {
             let plan = plan(Subsystems { array, battery: battery(1e6), ..BARE }, failure);
             let mut run = Run::with_subsystems(plan, &f, &[], &[], &e, None).expect("valid plan");
             (0..11).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
-            let held = run.world.state().spacecraft[0].subsystems.and_then(|z| z.energy);
-            assert_eq!(held, Some(if failure.is_some() { 5e5 } else { 1e6 }));
-            let start = |capacity| {
-                let mut config = run.world.config()[0].clone();
-                config.subsystems.as_mut().expect("subsystems").battery = battery(capacity);
-                let mut branch = run.fork().expect("at a sample");
-                branch.configure(SpacecraftId(0), config, 0.0).expect("the same parts");
-                branch.start().err()
-            };
-            assert_eq!([1e6, 9e5].map(start), [None, Some(RunError::InvalidPlan)]);
+            let z = run.world.state().spacecraft[0].subsystems;
+            assert_eq!(z.and_then(|z| z.energy), Some(held));
+            let mut config = run.world.config()[0].clone();
+            config.subsystems.as_mut().expect("subsystems").battery = battery(capacity);
+            let mut branch = run.fork().expect("at a sample");
+            branch.configure(SpacecraftId(0), config, 0.0).expect("the same parts");
+            assert_eq!(branch.start().err(), (!starts).then_some(RunError::InvalidPlan));
         }
     }
 

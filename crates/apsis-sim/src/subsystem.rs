@@ -261,9 +261,12 @@ impl Bus<'_> {
         Ok((Sub { t, z, ..*sub }, true))
     }
 
-    /// Whether `sub` is within item 8's bounds at its health; so is a NaN, which a sky without a Sun gives.
-    pub(crate) fn holds(&self, sub: &Sub) -> bool {
-        !BOUNDS.iter().any(|&x| self.level(x, &sub.z, sub.health.battery) < 0.0)
+    /// Whether a run may start from `sub`: within item 8's bounds at its health, and finite unless `resumed`, as a
+    /// sky without a Sun gives NaN.
+    pub(crate) fn holds(&self, sub: &Sub, resumed: bool) -> bool {
+        let parts = [sub.z.energy, sub.z.data, sub.z.temperature];
+        (resumed || parts.into_iter().flatten().all(f64::is_finite))
+            && !BOUNDS.iter().any(|&x| self.level(x, &sub.z, sub.health.battery) < 0.0)
             && !sub.z.temperature.is_some_and(|t| t <= 0.0)
     }
 
@@ -326,18 +329,16 @@ impl Bus<'_> {
     }
 }
 
-/// Whether a run from `start` accepts the subsystems `c`, their state `z` there and the commands and failures
-/// `acts`: amendment item 8 and the numbers the Decision's file refuses.
+/// Whether a plan from `start` may have the subsystems `c` with the commands and failures `acts`: amendment item 8
+/// and the numbers the Decision's file refuses. [`Bus::holds`] checks their state.
 pub(crate) fn valid<'e>(
     c: &Subsystems,
-    z: &SubsystemState,
     start: Epoch,
     mut acts: impl Iterator<Item = &'e Event>,
 ) -> bool {
     let positive = |x: f64| x.is_finite() && x > 0.0;
     let least = |x: f64| x.is_finite() && x >= 0.0;
     let share = |x: f64| x > 0.0 && x <= 1.0;
-    let within = |q: Option<f64>, cap: f64| q.is_some_and(|q| (0.0..=cap).contains(&q));
     let left = |f: f64| (0.0..1.0).contains(&f);
     let mode = |m: u16| usize::from(m) < c.modes.len();
     let has = |q| match q {
@@ -348,20 +349,14 @@ pub(crate) fn valid<'e>(
     // Changes travel the gap between the falling and the rising rules that set a mode.
     let sets = |rising| c.rules.iter().filter(move |r| r.rising == rising && r.mode.is_some());
     c.array.is_none_or(|a| positive(a.area) && share(a.efficiency))
-        && c.battery.is_none_or(|b| {
-            positive(b.capacity)
-                && share(b.charge)
-                && share(b.discharge)
-                && within(z.energy, b.capacity)
-        })
-        && c.storage.as_ref().is_none_or(|s| {
-            positive(s.capacity) && least(s.rate) && least(s.power) && within(z.data, s.capacity)
-        })
+        && c.battery.is_none_or(|b| positive(b.capacity) && share(b.charge) && share(b.discharge))
+        && c.storage
+            .as_ref()
+            .is_none_or(|s| positive(s.capacity) && least(s.rate) && least(s.power))
         && c.thermal.is_none_or(|n| {
             [n.capacity, n.sun_area, n.area].into_iter().all(positive)
                 && share(n.absorptance)
                 && share(n.emissivity)
-                && z.temperature.is_some_and(positive)
         })
         && c.modes.iter().all(|m| {
             // 1e-12: item 8.
@@ -426,8 +421,9 @@ mod tests {
     }
 
     #[test]
-    fn a_state_past_a_bound_is_not_held_and_one_on_it_or_nan_is() {
-        // Item 8: [0, kC], [0, C_D], T > 0, with C = 1e6 J and k = 0.5, so kC = 5e5 J, and C_D = 1e3 bit.
+    fn a_run_starts_on_a_bound_and_not_past_it_and_from_nan_only_resumed() {
+        // Item 8: [0, kC], [0, C_D], T > 0, with C = 1e6 J and k = 0.5, so kC = 5e5 J, and C_D = 1e3 bit. Both on a
+        // new start and resumed: [new, resumed].
         let c = Subsystems {
             array: None,
             battery: Some(Battery { capacity: 1e6, charge: 1.0, discharge: 1.0 }),
@@ -441,13 +437,14 @@ mod tests {
             let [energy, data, temperature] = q.map(Some);
             let z = SubsystemState { mode: 0, energy, data, temperature };
             let health = Health::of(&[Failure::Battery(0.5)]);
-            bus.holds(&Sub { t: 0.0, z, health, contact: false })
+            [false, true].map(|r| bus.holds(&Sub { t: 0.0, z, health, contact: false }, r))
         };
-        let within = [[0.0, 0.0, 1.0], [5e5, 1e3, 1.0], [f64::NAN, 0.0, f64::NAN]];
-        assert_eq!(within.map(holds), [true; 3]);
+        assert_eq!([[0.0, 0.0, 1.0], [5e5, 1e3, 1.0]].map(holds), [[true; 2]; 2]);
+        let nan = [[f64::NAN, 0.0, 1.0], [0.0, f64::NAN, 1.0], [0.0, 0.0, f64::NAN]];
+        assert_eq!(nan.map(holds), [[false, true]; 3]);
         let past = [[-1.0, 0.0, 1.0], [5e5 + 1.0, 0.0, 1.0], [0.0, -1.0, 1.0], [0.0, 1001.0, 1.0]];
-        assert_eq!(past.map(holds), [false; 4]);
-        assert_eq!([[0.0, 0.0, 0.0], [0.0, 0.0, -1.0]].map(holds), [false; 2]);
+        assert_eq!(past.map(holds), [[false; 2]; 4]);
+        assert_eq!([[0.0, 0.0, 0.0], [0.0, 0.0, -1.0]].map(holds), [[false; 2]; 2]);
     }
 
     #[test]
@@ -461,14 +458,13 @@ mod tests {
             thrust: true,
             transmit: true,
         }];
-        let z = SubsystemState { mode: 0, energy: Some(1.0), data: None, temperature: None };
         let accepts = |(capacity, level)| {
             let battery = Some(Battery { capacity, charge: 1.0, discharge: 1.0 });
             let name = String::new();
             let rules = vec![Rule { name, quantity: Energy, level, rising: false, mode: None }];
             let modes = modes.clone();
             let c = Subsystems { array: None, battery, storage: None, thermal: None, modes, rules };
-            valid(&c, &z, Epoch::from_et_seconds(0.0), [].iter())
+            valid(&c, Epoch::from_et_seconds(0.0), [].iter())
         };
         let cases = [(1.0, 0.0), (1.0, -1.0), (1.0, f64::NAN), (1.0, f64::INFINITY)];
         assert_eq!(cases.map(accepts), [true, false, false, false]);
