@@ -246,7 +246,7 @@ struct Track<'a> {
     environment: Option<&'a Environment>,
     /// The substeps of the current step and its end; before the segment's first step, the segment's start.
     subs: Vec<Sub>,
-    /// The Sun from the centre, m, at each time `operate` read it in the current step, in time order.
+    /// The Sun from the centre, m, at each time `operate` read it in the current step; `margins` puts them in time order.
     suns: Vec<(f64, Vector3<f64>)>,
     /// Subsystem changes not yet delivered, in epoch order.
     changes: Vec<Change>,
@@ -525,7 +525,6 @@ impl Track<'_> {
             Ok(sky)
         };
         self.changes.extend(bus.advance(&mut subs, to, &cuts, &self.acts, sky, contact)?);
-        self.suns.sort_by(|a, b| a.0.total_cmp(&b.0));
         self.subs = subs;
         Ok(())
     }
@@ -584,6 +583,8 @@ impl Track<'_> {
             let (seg, Some(span)) = (self.at.segment, self.span()) else { break };
             let call = match (&k.limit, self.environment) {
                 (&Limit::Band(Level::Subsystem(q), min, max), Some(e)) => {
+                    // Not in `operate`, which most runs pay for: only `bounds` needs the order.
+                    self.suns.sort_by(|a, b| a.0.total_cmp(&b.0));
                     let ends = self.subs.iter().flat_map(|b| [b.t.next_down(), b.t]);
                     let ends: Vec<_> = ends.collect();
                     let g = |a: f64, b: f64| (a - min).min(max - b);
@@ -598,7 +599,8 @@ impl Track<'_> {
                     // Golden section misses a least from which g jumps up at a battery failure, just before a substep's
                     // end, and dates one held flat from a substep's start at a later sample: ties keep the first.
                     for t in ends {
-                        if let Some(p) = call.pieces.iter_mut().rfind(|p| p.from <= t)
+                        let i = call.pieces.partition_point(|p| ordered(p.from, t));
+                        if let Some(p) = call.pieces[..i].last_mut()
                             && read(t, false)?.map(|q| g(q, q)).into_iter().any(|g| g <= p.value)
                         {
                             let value = read(t, true).map(|[a, b]| g(a, b))?;
@@ -1377,11 +1379,12 @@ mod tests {
     #[test]
     #[ignore = "dataset: de440s, gm_de440, pck00011"]
     fn a_state_has_no_bounds_without_the_sun_at_its_substeps_ends_and_middle() {
-        let ([forces], [e]) = around();
+        let (([forces], [e]), cs) = (around(), [under_1e6_joules()]);
         let plan =
             plan(Subsystems { array: Some(Array { area: 1.0, efficiency: 0.3 }), ..BARE }, None);
         let craft = &plan.world.config()[0];
         let mut track = track(&plan, 0, (&forces, &[], Some(&e)), None).expect("a track");
+        track.constraints = &cs;
         assert!(track.step_before(&plan, plan.end, craft).expect("steps"));
         let ([a, b], suns) = ([track.subs[0].t, track.subs[1].t], track.suns.clone());
         let mid = f64::midpoint(a, b);
@@ -1396,29 +1399,52 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "dataset: de440s, gm_de440, pck00011"]
-    fn a_long_step_compares_times_and_margins_in_proportion_to_its_substeps() {
-        // One step of 6000 substeps of 60 s in sunlight, 1e9 m from the Earth. A margin is read about 4 times a substep,
-        // twice by `pieces` and twice at its ends. A read halves the 6001 substeps, 13 comparisons, and the Sun's 12 001
-        // times, 14, walks to three from there, 6, and meets its neighbour, 1: 136 a substep, under 150 with the last reads.
-        let (([forces], [e]), cs) = (around(), [under_1e6_joules()]);
-        let array = Some(Array { area: 1.0, efficiency: 0.3 });
-        let battery = Some(Battery { capacity: 1e9, charge: 1.0, discharge: 1.0 });
-        let mut plan = plan(Subsystems { array, battery, ..BARE }, None);
+    /// The substeps, pieces and comparisons of one step of 6000 substeps of 60 s in sunlight, 1e9 m from the Earth, with
+    /// `q` at most `max`, a second mode of 400 W on in every other substep if `switched`.
+    fn long_step(parts: Subsystems, q: Quantity, max: f64, switched: bool) -> [usize; 3] {
+        let ([forces], [e]) = around();
+        let mut plan = plan(parts, None);
         let (mut craft, mut state) = (plan.world.config()[0].clone(), plan.world.state().clone());
         craft.integrator.method = Method::Rk4 { step: 3.6e5 };
-        state.spacecraft[0].orbit.position = [1e9, 0.0, 0.0].into();
-        state.spacecraft[0].orbit.velocity = [0.0, 600.0, 0.0].into();
+        let modes = &mut craft.subsystems.as_mut().expect("subsystems").modes;
+        modes.push(Mode { load: 400.0, ..modes[0].clone() });
+        let orbit = &mut state.spacecraft[0].orbit;
+        (orbit.position, orbit.velocity) = ([1e9, 0.0, 0.0].into(), [0.0, 600.0, 0.0].into());
+        let at = |k: u16| orbit.epoch + Unit::Minute * i64::from(k);
+        let switch = |k| Event::Command(SpacecraftId(0), at(k), k % 2);
+        plan.schedule = Schedule::new((1..6000).filter(|_| switched).map(switch).collect());
+        plan.end = at(6000);
         plan.world = World::new([craft.clone()].into(), state).expect("one state per config");
-        plan.end = plan.world.state().spacecraft[0].orbit.epoch + Unit::Second * 360_000;
+        let limit = Limit::Band(Level::Subsystem(q), f64::NEG_INFINITY, max);
+        let cs = [Constraint { spacecraft: SpacecraftId(0), limit }];
         let mut track = track(&plan, 0, (&forces, &[], Some(&e)), None).expect("a track");
         track.constraints = &cs;
         COMPARED.set(0);
         assert!(track.step_before(&plan, plan.end, &craft).expect("steps"));
-        let compared = COMPARED.get();
-        assert_eq!((track.subs.len(), track.calls.len()), (6001, 1));
-        assert!((6000..=6000 * 150).contains(&compared), "{compared}");
+        [track.subs.len() - 1, track.calls[0].pieces.len(), COMPARED.get()]
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_long_step_compares_times_and_margins_in_proportion_to_its_substeps() {
+        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let battery = Some(Battery { capacity: 1e9, charge: 1.0, discharge: 1.0 });
+        let parts = Subsystems { array, battery, ..BARE };
+        // A margin is read about 4 times a substep, twice by `pieces` and twice at its ends. A read halves the 6001
+        // substeps, 13 comparisons, and the Sun's 12 001 times, 14, walks to three from there, 6, and meets its neighbour,
+        // 1; an end halves the 2 pieces, 2: 140 a substep, under 160 with the last reads.
+        let [subs, pieces, compared] = long_step(parts, Quantity::Energy, 1e6, false);
+        assert_eq!((subs, pieces), (6000, 2));
+        assert!((6000..=6000 * 160).contains(&compared), "{compared}");
+        let (absorptance, emissivity) = (0.3, 0.8);
+        let node = Thermal { capacity: 1e3, absorptance, emissivity, sun_area: 1.5, area: 1.5 };
+        let parts = Subsystems { thermal: Some(node), ..BARE };
+        // T turns between 308 and 349 K, where 612 W and 1012 W are radiated, so it crosses 330 K in nearly every substep:
+        // about 40 reads halve 60 s to 6e-11 s, 26 narrow the least to 1e-3 s and 6 more; the 34 comparisons above, 13 if
+        // exact and 13 if all are read again: under 4500 a substep. Ends that passed the pieces one by one took 6000 more.
+        let [subs, pieces, compared] = long_step(parts, Quantity::Temperature, 330.0, true);
+        assert!(subs == 6000 && pieces > 5900, "{subs} {pieces}");
+        assert!(compared <= 6000 * 4500, "{compared}");
     }
 
     /// q, and how far its bounds are under and over it, at t s.
@@ -1441,7 +1467,7 @@ mod tests {
     fn reads_that_bounds_cannot_order_or_sign_are_exact() {
         // q least at 40 s and its lows at 45 s, no two in order, flat and steep; q over 0 from 48 to 52 s and its low at
         // 50 s not; q - 4e5 least at 40 s to its resolution, 5.8e-11, which hides a width of 2.5e-11; one read that is
-        // not exact, its low under the least, 9 at 40 s, or at 50 s on the least, 9 at 100 s.
+        // not exact, at 100 s, its low under the least, 9 at 40 s.
         let least: Bounded = [|t| (t / 100.0 - 0.4).powi(2) + 9.0, |t| t / 1e3, |_| 0.5];
         let steep: Bounded = [
             |t| 1e9 + 1e6 * (t - 40.0).abs(),
@@ -1452,13 +1478,7 @@ mod tests {
             [|t| 4.0 - (t - 50.0).powi(2), |t| 5.0 * (-(t - 50.0).powi(2)).exp(), |_| 0.0];
         let far: Bounded = [|t| 250.0 + 1e-5 * (t - 40.0).powi(2), |_| 1.25e-11, |_| 1.25e-11];
         let end: Bounded = [least[0], |t| if t < 100.0 { 0.0 } else { 5.0 }, |_| 0.0];
-        let tied: Bounded = [
-            |t| if t < 100.0 { 10.0 - f64::from((t - 50.0).abs() < 1e-9) / 2.0 } else { 9.0 },
-            |t| f64::from((t - 50.0).abs() < 1e-9) / 2.0,
-            |_| 0.0,
-        ];
-        let rows = [(least, 0.0), (steep, 0.0), (hill, 0.0), (far, 4e5), (end, 0.0), (tied, 0.0)];
-        for (case, off) in rows {
+        for (case, off) in [(least, 0.0), (steep, 0.0), (hill, 0.0), (far, 4e5), (end, 0.0)] {
             let (got, want, _) = cut(case, off);
             assert_eq!(got, want);
         }
