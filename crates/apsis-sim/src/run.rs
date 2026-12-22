@@ -492,18 +492,19 @@ impl Track<'_> {
             let (seg, Some(span)) = (self.at.segment, self.span()) else { break };
             let call = match (&k.limit, self.environment) {
                 (&Limit::Band(Level::Subsystem(q), min, max), Some(e)) => {
-                    let ends: Vec<_> = self.subs.iter().map(|b| b.t.next_down()).collect();
+                    let ends = self.subs.iter().flat_map(|b| [b.t.next_down(), b.t]);
+                    let ends: Vec<_> = ends.collect();
                     let mut g = |t| {
                         let q = self.subsystems(e, t, craft)?.and_then(|z| value(&z, q));
                         Ok(band(q.unwrap_or(f64::NAN), min, max))
                     };
                     let mut call = Call::new(k, c, seg.epoch, span, &mut g)?;
-                    // A battery failure can make g jump up from its least, which golden section then misses: read g
-                    // just before.
+                    // Golden section misses a least from which g jumps up at a battery failure, just before a substep's
+                    // end, and dates one held flat from a substep's start at a later sample: ties keep the first.
                     for t in ends {
                         if let Some(p) = call.pieces.iter_mut().rfind(|p| p.from <= t) {
                             let value = g(t)?;
-                            if value < p.value {
+                            if (value, t) < (p.value, p.at) {
                                 (p.at, p.value) = (t, value);
                             }
                         }
