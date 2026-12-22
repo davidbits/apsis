@@ -557,7 +557,7 @@ fn cell(orbit: State, modes: Vec<Mode>, rules: Vec<Rule>, energy: f64) -> Craft 
 #[test]
 #[ignore = "dataset: de440s"]
 fn changes_then_acts_then_maneuvers_then_the_sample_at_one_epoch() {
-    // Item 5. Load 100 W, no array, eta_d 1: E = 1e5 - 100 t, 4e4 J at 600 s. A falling rule on 4e4 + 4e-7 J fires 4 ns
+    // Item 5. Load 100 W, no array, eta_d 1: E = 2e5 - 100 t, 1.4e5 J at 600 s, 8e4 J at the end (never empty). A falling rule on 1.4e5 + 4e-7 J fires 4 ns
     // before 600 s, into mode 1 (no thrust); a Command at 600 s sets mode 2 (thrust); a 1 m/s maneuver and the sample
     // are at 600 s. In the order changes, acts, maneuvers, sample: the sample's mode is 2 (acts after changes) and the
     // maneuver applies (it sees mode 2: if it saw mode 1 it would be skipped), so the orbit is that of the plan
@@ -565,12 +565,12 @@ fn changes_then_acts_then_maneuvers_then_the_sample_at_one_epoch() {
     let e = ephemeris(&["DE440S"]);
     let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
     let modes = [true, false, true].map(|thrust| Mode { load: 100.0, ..mode(thrust) }).to_vec();
-    let rules = vec![rule(1e5 - 600.0 * 100.0 + 4e-7, false, Some(1))];
+    let rules = vec![rule(2e5 - 600.0 * 100.0 + 4e-7, false, Some(1))];
     let (command, shove) =
         (Event::Command(ID, after(600.0), 2), maneuver(600.0, Vector3::y(), Axes::Rtn));
     let bare = plan(&[(state(T0, TURIN), None)], 1200.0, 60.0, vec![shove]);
     for events in [vec![shove, command], vec![command, shove]] {
-        let craft = cell(state(T0, TURIN), modes.clone(), rules.clone(), 1e5);
+        let craft = cell(state(T0, TURIN), modes.clone(), rules.clone(), 2e5);
         let all = calls(
             &mut run_of(&plan(&[craft], 1200.0, 60.0, events), &f, &env, None).expect("valid plan"),
         );
@@ -829,4 +829,26 @@ fn branch_commands_and_failures_change_the_run_from_their_epoch() {
     let configure = |run: &Run, config| run.fork().expect("forked").configure(ID, config, 200.0);
     assert_eq!(configure(&a, dropped), Err(BranchError::Spacecraft));
     assert_eq!(configure(&b, added), Err(BranchError::Spacecraft));
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_branch_that_holds_more_than_its_battery_does_not_start() {
+    // Item 8 (lead): the state a run starts from is checked, a checkpoint's too. 8e5 J at 100 W is 7.82e5 J at the fork
+    // (180 s). `configure` keeps the parts, so it is allowed; a battery of 5e5 J then holds more than kC: `InvalidPlan`;
+    // one of 9e5 J starts.
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let craft = cell(state(T0, TURIN), vec![Mode { load: 100.0, ..mode(true) }], vec![], 8e5);
+    let mut run = run_of(&plan(&[craft], 600.0, 60.0, vec![]), &f, &env, None).expect("valid plan");
+    for _ in 0..4 {
+        run.next_sample().expect("propagates");
+    }
+    for (capacity, starts) in [(5e5, false), (9e5, true)] {
+        let mut config = run.world().config()[0].clone();
+        config.subsystems.as_mut().expect("subsystems").battery = Some(battery(capacity, 1.0, 1.0));
+        let mut branch = run.fork().expect("forked");
+        branch.configure(ID, config, 200.0).expect("same parts");
+        assert_eq!(branch.start().err(), (!starts).then_some(RunError::InvalidPlan), "{capacity}");
+    }
 }
