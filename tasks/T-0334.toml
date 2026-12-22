@@ -1,0 +1,25 @@
+title = "Compare the subsystem and change files in replay"
+agent = "implementer"
+owns = ["apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/replay.rs"]
+max_lines = 90
+goal = """
+`replay` in `apps/apsis-cli/src/lib.rs` reruns a scenario and compares the tracks, the events file and, with
+constraints, the violations and margins files against the stored ones. It does not yet compare the two
+files a scenario with subsystems writes: `<stem>.<name>.subsystems.csv` (one per craft with subsystems,
+path from `subsystems_path`) and `<stem>.changes.csv` (`changes_path`), written by `write_tracks` and read
+by `load_record` through `apsis_io::trajectory::{read_subsystems_csv, read_changes_csv}`.
+
+Make `replay` compare both, in the same way and with the same kind of report as the files it compares
+today (read how the constraint files are handled and follow it: same error type, same wording pattern,
+same treatment of a missing stored file). A scenario without subsystems must behave exactly as now.
+Use `scenarios/leo-power.toml` as the scenario with subsystems. Write the tests first.
+"""
+accept = [
+  "tests/replay.rs: replay of a run of scenarios/leo-power.toml succeeds on untouched output",
+  "tests/replay.rs: one changed value in a stored subsystems file makes replay fail and name that file",
+  "tests/replay.rs: one changed epoch or one removed row in the stored changes file makes replay fail and name that file",
+  "tests/replay.rs: a stored subsystems or changes file that is missing is reported as the other compared files are",
+  "every existing test of apps/apsis-cli passes unchanged",
+  "cargo xtask mutants: no missed mutant in the changed lines",
+  "cargo xtask verify passes",
+]
