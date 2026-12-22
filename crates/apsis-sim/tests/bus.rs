@@ -630,6 +630,23 @@ fn a_level_at_zero_at_the_substeps_start_is_no_crossing_and_its_return_is() {
 }
 
 #[test]
+fn a_battery_failure_to_zero_holds_energy_at_zero_whatever_the_net_power() {
+    // Items 2 and 5: Battery(0.0) is valid (b in [0, 1)): k = 0, kC = 0, E = min(E, 0) = 0 at u = 100 s, and the Decision
+    // requires 0 <= E <= kC = 0. Both bounds hold at once: at 0 the rate is max(r, 0), at kC = 0 it is min(r, 0), so
+    // it is 0 for either sign. Rows: load 100 (P_n = pa - 100 > 0, E' = 645 W, would fill) and load 1000 (E' < 0,
+    // would drain). Every sub from 100 s to 400 s (substeps of 50 s, a cut at 250 s) has E == 0 exactly and health.battery
+    // 0; the clip is no Full or Empty (item 4: a bound does not cross at an act) and no rule exists: no change at all.
+    for load in [100.0, 1000.0] {
+        let g = Go { to: 400.0, cuts: &[250.0], acts: &[fail(100.0, Failure::Battery(0.0))], ..GO };
+        let (subs, changes) = go(&config(&[load]), z(0, 2e5), g);
+        let after: Vec<_> = subs.iter().filter(|s| s.t >= 100.0).collect();
+        assert!(after.len() > 6);
+        assert!(after.iter().all(|s| energy(s) == 0.0 && s.health.battery == 0.0), "{after:?}");
+        assert_eq!(changes, []);
+    }
+}
+
+#[test]
 fn a_level_below_zero_at_the_substeps_start_landing_on_exactly_zero_is_no_crossing() {
     // Item 4: crosses only from > 0 at t_k. Rising rule through 4e5 J, no mode: level - E = -7500 at the start (E0 =
     // 407500 J), 0.0 at the end. Load 100 W, lit 0: P_n = -100 W, E' = -100 / 0.8 = -125 W (exact in f64: the quotient
