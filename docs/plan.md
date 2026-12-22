@@ -786,6 +786,10 @@ extended-precision reference on the pinned DE440 kernel.
   0 W; found by T-0316/T-0317. Open it before T-0317 merges (validator's condition); disjoint files.
   After both: ADR 0054 T8 (`Level::Subsystem`, test the `wh * 3600.0` scale); io T8 (scenario keys,
   `scenarios/leo-power.toml`, the loader's coverage refusal for a craft with subsystems) and T9 (CSV, CLI).
+- Open: T-0319 (implementer, apsis-net only): a flaky test on `main` since T-0311
+  (`a_scheduled_command_is_accepted_and_its_plan_cannot_start_a_run`, 13 of 600 runs on one core): `serve`
+  replies before it publishes the estimate. It can fail any `verify` or merge at random: rerun on that test
+  only, never on another failure. Found by the T-0317 worker.
 - Tooling to change: the mutation run's time limit (3 times the baseline) gives false timeouts now that one
   mutant's tests run in turn (T-0317: two mutants killed before their test); raise the multiplier.
 - Tooling done (retro, from T-0315): `cargo xtask mutants` caps each process at 6 GB of address space and runs
