@@ -768,18 +768,26 @@ extended-precision reference on the pinned DE440 kernel.
   Lessons: a first run of the model against reference tests found three test defects and the validator two
   gaps the mutation run had labelled equivalent: an equivalence claim needs a proof from the callee's code,
   not from the tests that happen to exist.
-- **Paused 2026-12-21 at the user's request**, with the T-0316 test author still running (nothing merging,
-  T-0317 not dispatched). On resume: check `git log main..task/T-0316` and the worktree's status first; the
-  worker may have finished, blocked on the Basilisk install, or stopped at its turn limit.
-  State at the pause: the worker stopped at its turn limit mid-work (last words: "refactor with helpers
-  and append tests 10 and 11"), with 4 commits on the branch and 1 uncommitted paths in its worktree.
-  Resume it with SendMessage (it keeps its context): finish, commit, verify, report. Not reviewed.
-- Open: T-0316 (test-author) + T-0317 (numerics-engineer): subsystems in the run (amendment T6 + T7),
-  `Run::with_subsystems`, `Run::changes`; stub is `run.rs` with the two methods. T-0316 needs Basilisk
-  2.12.2 in scratch for `subsystems_bsk.*`. On the test author's DONE: reviewer, then dispatch T-0317; on its
-  DONE: reviewer and validator; `cargo xtask merge T-0317`.
-  After it: ADR 0054 T8 (`Level::Subsystem`, test the `wh * 3600.0` scale); io T8 (scenario keys,
+- Open: T-0316 (test-author) + T-0317 (numerics-engineer): **subsystems in the run** (amendment T6 + T7),
+  `Run::with_subsystems`, `Run::changes`. State 2026-12-22: the model passes every test (1230), measured
+  Basilisk E 32.5 / 70 J, T 0.00482 / 0.01 K, gfposc 1.19 / 20 bit, +0.0018 % instructions without
+  subsystems. Validator INVALID three times, each a real defect, each fixed test first: (1) `hold` dropped
+  a NaN rate at a bound (a full battery hid a lost Sun); samples inside a substep overshot kC and a
+  displaced branch was refused; no test of the lost Sun. (2) pending: a rule on another quantity firing
+  inside an overshoot carries E > kC into the next substep (8482 J gained): the state at a crossing t* is to
+  be `Bus::at`'s (validator's checked fix at subsystem.rs about 274); the test author is writing the test
+  (limit 1050), then the model worker applies it and removes the data clamp (never cuts: dead) (limit 550),
+  then a fourth validator pass, then `cargo xtask merge T-0317`.
+  Lead decisions made on the way (to add to ADR 0050 after the merge): with a checkpoint the run checks the
+  checkpoint's state against the bounds and the config, not the plan's start; `Bus::at` clamps E and D,
+  substep ends and crossings do not; a NaN rate is never held; on a rectilinear path only `rtn` is NaN.
+  Accepted: stations given to a craft without subsystems are ignored.
+- Open: T-0318 (implementer, apsis-core only): `Array::power` drops a NaN pointing through `max` and gives
+  0 W; found by T-0316/T-0317. Open it before T-0317 merges (validator's condition); disjoint files.
+  After both: ADR 0054 T8 (`Level::Subsystem`, test the `wh * 3600.0` scale); io T8 (scenario keys,
   `scenarios/leo-power.toml`, the loader's coverage refusal for a craft with subsystems) and T9 (CSV, CLI).
+- Tooling to change: the mutation run's time limit (3 times the baseline) gives false timeouts now that one
+  mutant's tests run in turn (T-0317: two mutants killed before their test); raise the multiplier.
 - Tooling done (retro, from T-0315): `cargo xtask mutants` caps each process at 6 GB of address space and runs
   the tests of one mutant in turn (a substep-count mutant exhausted the host's memory three times). Not yet
   exercised by a run: watch the first one (T-0317's).
