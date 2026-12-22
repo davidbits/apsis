@@ -297,7 +297,7 @@ type Row = (&'static str, Edits, &'static str);
 
 // Each row: its case, the edits of `offline`, the key refused.
 #[rustfmt::skip]
-const REFUSALS: [Row; 55] = [
+const REFUSALS: [Row; 57] = [
     ("no ephemeris", &[], "spacecraft[0].subsystems"),
     ("a body normal", &[("efficiency = 0.3", "efficiency = 0.3, normal_body = [1, 0, 0]")], "spacecraft[0].subsystems.array.normal_body"),
     ("no array area", &[("area_m2 = 1.0, eff", "area_m2 = 0.0, eff")], "spacecraft[0].subsystems.array.area_m2"),
@@ -341,6 +341,8 @@ const REFUSALS: [Row; 55] = [
     ("a command before the start", &[("[spacecraft.subsystems]", "commands = [{ epoch_utc = \"2025-03-19T23:59:59Z\", mode = \"safe\" }]\n[spacecraft.subsystems]")], "spacecraft[0].commands[0].epoch_utc"),
     ("a command at the start", &[("[spacecraft.subsystems]", "commands = [{ epoch_utc = \"2025-03-20T00:00:00Z\", mode = \"safe\" }]\n[spacecraft.subsystems]")], "spacecraft[0].commands[0].epoch_utc"),
     ("a battery failure at the start below the energy held", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T00:00:00Z\", battery_fraction = 0.5 }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[0].battery_fraction"),
+    ("two battery failures at the start that together leave too little", &[("energy_wh = 150.0", "energy_wh = 75.0"), ("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T00:00:00Z\", battery_fraction = 0.6 }, { epoch_utc = \"2025-03-20T00:00:00Z\", battery_fraction = 0.6 }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[1].battery_fraction"),
+    ("a failure before the start", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-19T23:59:59Z\", off = \"thruster\" }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[0].epoch_utc"),
     ("a failure after the end", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T06:00:01Z\", off = \"thruster\" }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[0].epoch_utc"),
     ("two commands at one epoch", &[("[spacecraft.subsystems]", "commands = [{ epoch_utc = \"2025-03-20T03:00:00Z\", mode = \"safe\" }, { epoch_utc = \"2025-03-20T03:00:00Z\", mode = \"nominal\" }]\n[spacecraft.subsystems]")], "spacecraft[0].commands[1].epoch_utc"),
     ("a command to an unknown mode", &[("[spacecraft.subsystems]", "commands = [{ epoch_utc = \"2025-03-20T03:00:00Z\", mode = \"sleep\" }]\n[spacecraft.subsystems]")], "spacecraft[0].commands[0].mode"),
