@@ -1,0 +1,38 @@
+title = "Carry constraint violations and margins in a session's prediction"
+agent = "implementer"
+owns = [
+  "crates/apsis-net/proto/apsis.proto",
+  "crates/apsis-net/src/session.rs",
+  "crates/apsis-net/src/wire.rs",
+  "crates/apsis-net/tests/proto.rs",
+  "crates/apsis-net/tests/session.rs",
+  "crates/apsis-net/tests/service.rs",
+]
+max_lines = 170
+goal = """
+ADR 0054 task T15 (read the ADR's Decision). A session (`crates/apsis-net/src/session.rs`) is spawned with
+a whole `Scenario`, whose `constraints` (`apsis_io::scenario`) it ignores: `predict` forks the twin,
+starts the branch's run and publishes `Prediction { provenance, samples, events, stop }`.
+
+Make a prediction carry the constraint results of its run:
+1. `predict` gives the scenario's constraints to the branch (`Branch::constrain`, as the CLI does in
+   `apps/apsis-cli/src/lib.rs`; `Branch::start` then calls `Run::constrain`) and, when the run is drained,
+   reads `Run::violations()` and `Run::least()`.
+2. `Prediction` gains `violations: Vec<Violation>` and `least: Vec<Option<(f64, Epoch)>>` (one per
+   constraint, in the scenario's order; both empty without constraints).
+3. `apsis.proto`: `Prediction` gains two repeated fields with new field numbers (existing numbers and
+   messages keep their meaning): a `Violation` message (constraint index, optional start and end epochs,
+   worst, its epoch) and a `Margin` message (optional value and epoch; absent for `None`). Encode epochs
+   exactly as `Crossing` and `Estimate` already do. `wire.rs` encodes both, following `crossing()`.
+A scenario without constraints must publish byte-identical messages to today's. Tests first. If a change
+outside `owns` proves necessary (the CLI's `serve`, apsis-sim), stop and report it.
+"""
+accept = [
+  "tests/session.rs: a session on a scenario with a Band constraint its plan breaks publishes a prediction whose violations and least equal, bit for bit, those of a plain Run of the same plan with the same constraints",
+  "tests/session.rs: after a newer plan (a maneuver that removes the violation) the next prediction has no violation and a positive least margin",
+  "tests/proto.rs: a prediction with an open violation (start None), a closed one and a least of None encodes and decodes to the same values through the generated proto types",
+  "a scenario without constraints: the encoded prediction bytes equal those of main for the existing round-trip test's input",
+  "every existing apsis-net test passes unchanged, apart from added fields in struct literals",
+  "cargo xtask mutants: no missed mutant in the changed lines",
+  "cargo xtask verify passes",
+]
