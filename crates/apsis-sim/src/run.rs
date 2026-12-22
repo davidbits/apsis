@@ -1135,7 +1135,7 @@ mod tests {
         ephemeris::Ephemeris,
         force::PointMass,
         frame::FrameId,
-        propagator::{Integrator, Method},
+        propagator::{Integrator, Method, Piece},
     };
     use hifitime::Unit;
     use std::path::Path;
@@ -1363,6 +1363,52 @@ mod tests {
                 assert!(low <= z && z <= high && high - low < 5e-4, "{t}: {low} {z} {high}");
                 assert!(!is_kept || kept.value.total_cmp(&(1e6 - z)).is_eq(), "{kept:?} {z}");
             }
+        }
+    }
+
+    /// q, and how far its bounds are under and over it, at t s.
+    type Bounded = [fn(f64) -> f64; 3];
+
+    /// The pieces of q - `far` on [0, 100] s by [`certain`], those by exact reads alone, and how many `certain` made.
+    fn cut([q, under, over]: Bounded, far: f64) -> (Vec<Piece>, Vec<Piece>, usize) {
+        let (limit, epoch) = (under_1e6_joules(), Epoch::from_et_seconds(0.0));
+        let call = |g: &mut dyn FnMut(f64) -> _| Call::new(&limit, 0, epoch, [0.0, 100.0], g);
+        let mut reads = 0;
+        let near = |t, exact| {
+            reads += usize::from(exact);
+            Ok(if exact { [q(t); 2] } else { [q(t) - under(t), q(t) + over(t)] })
+        };
+        let got = certain(|a, _| a - far, near, call).expect("reads").pieces;
+        (got, call(&mut |t| Ok(q(t) - far)).expect("reads").pieces, reads)
+    }
+
+    #[test]
+    fn reads_that_bounds_cannot_order_or_sign_are_exact() {
+        // q least at 40 s and its lows at 45 s, no two in order, flat and steep; q over 0 from 48 to 52 s and its low at
+        // 50 s not; q - 4e5 least at 40 s to its resolution, 5.8e-11, which hides a width of 2.5e-11.
+        let least: Bounded = [|t| (t / 100.0 - 0.4).powi(2) + 9.0, |t| t / 1e3, |_| 0.5];
+        let steep: Bounded = [
+            |t| 1e9 + 1e6 * (t - 40.0).abs(),
+            |t| 1e6 * ((t - 40.0).abs() - (t - 45.0).abs() + 5.0),
+            |_| 1e8,
+        ];
+        let hill: Bounded =
+            [|t| 4.0 - (t - 50.0).powi(2), |t| 5.0 * (-(t - 50.0).powi(2)).exp(), |_| 0.0];
+        let far: Bounded = [|t| 250.0 + 1e-5 * (t - 40.0).powi(2), |_| 1.25e-11, |_| 1.25e-11];
+        for (case, off) in [(least, 0.0), (steep, 0.0), (hill, 0.0), (far, 4e5)] {
+            let (got, want, _) = cut(case, off);
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn bounds_in_order_leave_only_the_kept_value_to_read() {
+        // One piece each: rising 0.01 /s, 2.4e-6 between golden section's last reads, on bounds 2e-12 apart; and flat.
+        let rising: Bounded = [|t| 1.0 + t / 100.0, |_| 1e-12, |_| 1e-12];
+        let flat: Bounded = [|_| 1.0, |_| 0.0, |_| 0.0];
+        for case in [rising, flat] {
+            let (got, want, reads) = cut(case, 0.0);
+            assert_eq!((got, reads), (want, 1));
         }
     }
 
