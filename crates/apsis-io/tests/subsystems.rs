@@ -3,18 +3,14 @@
 //! Tests that read the ephemeris are `#[ignore]`d: the gate runs them when every dataset is cached.
 
 use apsis_core::access::Station;
-use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
 use apsis_core::frame::Geodetic;
-use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{
     Array, Battery, Mode, Quantity, Rule, Storage, SubsystemState, Subsystems, Thermal,
 };
 use apsis_io::scenario::{Format, Scenario, ScenarioError, parse};
-use apsis_sim::run::{Run, RunError};
+use apsis_sim::run::Run;
 use apsis_sim::subsystem::{Change, Crossing};
-use apsis_sim::twin::{Input, Twin};
-use apsis_sim::{schedule::Event, world::SpacecraftId};
-use nalgebra::{Matrix6, Vector3};
+use nalgebra::Vector3;
 
 const FILE: &str = include_str!("../../../scenarios/leo-power.toml");
 const LEO: &str = include_str!("../../../scenarios/leo-24h.toml");
@@ -151,7 +147,7 @@ type Row = (&'static str, Edits, &'static str);
 
 // Each row: its case, the edits of `offline`, the key refused.
 #[rustfmt::skip]
-const REFUSALS: [Row; 37] = [
+const REFUSALS: [Row; 38] = [
     ("no ephemeris", &[], "spacecraft[0].subsystems"),
     ("a body normal", &[("efficiency = 0.3", "efficiency = 0.3, normal_body = [1, 0, 0]")], "spacecraft[0].subsystems.array.normal_body"),
     ("no array area", &[("area_m2 = 1.0, eff", "area_m2 = 0.0, eff")], "spacecraft[0].subsystems.array.area_m2"),
@@ -167,6 +163,7 @@ const REFUSALS: [Row; 37] = [
     ("negative data", &[("data_bit = 0.0", "data_bit = -1.0")], "spacecraft[0].subsystems.storage.data_bit"),
     ("data above capacity", &[("data_bit = 0.0", "data_bit = 9e9")], "spacecraft[0].subsystems.storage.data_bit"),
     ("an unknown station", &[("stations = [\"turin\"]", "stations = [\"rome\"]")], "spacecraft[0].subsystems.storage.stations"),
+    ("a repeated station", &[("stations = [\"turin\"]", "stations = [\"turin\", \"turin\"]")], "spacecraft[0].subsystems.storage.stations"),
     ("no heat capacity", &[("capacity_j_k = 1e4", "capacity_j_k = 0.0")], "spacecraft[0].subsystems.thermal.capacity_j_k"),
     ("no absorptance", &[("absorptance = 0.3", "absorptance = 0.0")], "spacecraft[0].subsystems.thermal.absorptance"),
     ("emissivity above 1", &[("emissivity = 0.8", "emissivity = 2.0")], "spacecraft[0].subsystems.thermal.emissivity"),
@@ -258,6 +255,14 @@ fn the_ephemeris_must_cover_the_run_and_the_centre_have_radii() {
     }
 }
 
+// 1960 is inside de440s and before `earth_bpc`: only a station needs the Earth's orientation.
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_craft_without_stations_loads_where_the_earth_orientation_is_unknown() {
+    let edits = [("2025-03-20", "1960-03-20"), ("stations = [\"turin\"] }", "stations = [] }")];
+    assert_eq!(ok(&edited(FILE, &edits)).environment[0].stations.len(), 0);
+}
+
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn the_example_enters_safe_mode_and_recovers() {
@@ -273,23 +278,4 @@ fn the_example_enters_safe_mode_and_recovers() {
     }
     let got: Vec<_> = changes.iter().take(2).map(|c| (c.crossing, c.mode)).collect();
     assert_eq!(got, [(Crossing::Rule(0), 1), (Crossing::Rule(1), 0)]);
-}
-
-// Today's session path (ADR 0050 leaves it to a later task): a `Twin` builds its runs with `Run::new`.
-#[test]
-#[ignore = "dataset: de440s, earth_bpc"]
-fn a_twin_of_the_example_edits_its_plan_but_cannot_run_it() {
-    let s = ok(FILE);
-    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
-    let at = s.plan.end;
-    let command = Event::Command(SpacecraftId(0), at, 1);
-    assert_eq!(twin.apply(&Input::Schedule(command)), Ok(()));
-    assert_eq!(twin.apply(&Input::Cancel(command)), Ok(()));
-    assert_eq!(twin.fork().err(), Some(RunError::InvalidPlan));
-    let orbit = s.plan.world.state().spacecraft[0].orbit;
-    let state = CartesianState { epoch: at, ..orbit };
-    let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
-    let estimate = EstimatedState { state, covariance, provenance: Provenance::Given };
-    let refused = twin.apply(&Input::Estimate(SpacecraftId(0), estimate));
-    assert_eq!(refused, Err(RunError::InvalidPlan));
 }

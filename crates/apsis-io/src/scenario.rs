@@ -770,6 +770,24 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
 }
 
+/// Refuses at `key` a run over which the ephemeris does not give the Sun, NAIF 10, from the centre.
+fn sun_covered(
+    e: &Ephemeris,
+    frame: FrameId,
+    (start, end): (Epoch, Epoch),
+    key: String,
+) -> Res<()> {
+    let lit = [start, end].iter().all(|&at| e.state(10, frame, at).is_ok());
+    check(lit, key, "needs the Sun from the centre over the run")
+}
+
+/// Refuses at `key` a run over which a station cannot be placed: the Earth's ITRF93 (3000) axes and position.
+fn earth_covered(e: &Ephemeris, frame: FrameId, span: (Epoch, Epoch), key: String) -> Res<()> {
+    let covered = |at| e.rotation(3000, at).is_ok() && e.state(399, frame, at).is_ok();
+    let why = "must cover the Earth's orientation and position";
+    check(covered(span.0) && covered(span.1), key, why)
+}
+
 fn utc(key: String, text: &str) -> Res<Epoch> {
     parse_utc(text).map_err(|source| ScenarioError::Time { key, source })
 }
@@ -973,8 +991,8 @@ const POSITIVE: Bound = (positive, "must be finite and positive");
 const SHARE: Bound = (|x| x > 0.0 && x <= 1.0, "must be in (0, 1]");
 const LEAST: Bound = (|x| x.is_finite() && x >= 0.0, "must be finite, >= 0");
 
-/// A spacecraft's subsystems, their start state and its storage's stations.
-type Fit = (Subsystems, SubsystemState, Vec<Station>);
+/// A spacecraft's subsystems and their start state.
+type Fit = (Subsystems, SubsystemState);
 
 /// The `subsystems` table at `key` in SI, refused as far as the file alone tells (ADR 0050).
 fn fit(s: &SubsystemsSpec, key: &str, known: &[(&String, Station)]) -> Res<Fit> {
@@ -1002,6 +1020,8 @@ fn fit(s: &SubsystemsSpec, key: &str, known: &[(&String, Station)]) -> Res<Fit> 
         need("storage.power_w", s.power_w, LEAST)?;
         let held = (0.0..=s.capacity_bit).contains(&s.data_bit);
         check(held, format!("{key}.storage.data_bit"), "must be in [0, capacity_bit]")?;
+        let distinct = s.stations.iter().enumerate().all(|(j, n)| !s.stations[..j].contains(n));
+        check(distinct, format!("{key}.storage.stations"), "must not repeat a station")?;
         let find = |n| known.iter().find(|k| k.0 == n).map(|k| k.1.clone());
         let stations: Option<Vec<_>> = s.stations.iter().map(find).collect();
         let stations = stations
@@ -1032,9 +1052,8 @@ fn fit(s: &SubsystemsSpec, key: &str, known: &[(&String, Station)]) -> Res<Fit> 
     let modes = modes(&s.modes, key)?;
     let has = [battery.is_some(), storage.is_some(), thermal.is_some()];
     let rules = rules(&s.rules, key, &modes, has)?;
-    let stations = storage.as_ref().map_or(vec![], |s| s.stations.clone());
     let parts = Subsystems { array, battery, storage, thermal, modes, rules };
-    Ok((parts, SubsystemState { mode: 0, energy, data, temperature }, stations))
+    Ok((parts, SubsystemState { mode: 0, energy, data, temperature }))
 }
 
 fn modes(specs: &[ModeSpec], key: &str) -> Res<Vec<Mode>> {
@@ -1116,15 +1135,16 @@ fn equipment(
         return Ok((fits, vec![], vec![]));
     };
     let e = ephemeris.ok_or_else(|| invalid(key(first), "needs an ephemeris"))?;
-    // The Sun is NAIF 10.
-    let lit = [start, end].iter().all(|&at| e.state(10, frame, at).is_ok());
-    check(lit, key(first), "needs the Sun from the centre over the run")?;
-    let lists: Vec<_> = fits.iter().map(|x| x.as_ref().map_or(vec![], |x| x.2.clone())).collect();
+    sun_covered(e, frame, (start, end), key(first))?;
+    let list = |x: &Option<Fit>| {
+        let storage = x.as_ref().and_then(|x| x.0.storage.as_ref());
+        storage.map_or(vec![], |s| s.stations.clone())
+    };
+    let lists: Vec<_> = fits.iter().map(list).collect();
     let see = |(n, list): (usize, &Vec<Station>)| {
-        let covered = |at| e.rotation(3000, at).is_ok() && e.state(399, frame, at).is_ok();
-        let why = "must cover the Earth's orientation and position";
-        let turns = list.is_empty() || covered(start) && covered(end);
-        check(turns, format!("{}.storage.stations", key(n)), why)?;
+        if !list.is_empty() {
+            earth_covered(e, frame, (start, end), format!("{}.storage.stations", key(n)))?;
+        }
         let sunlight = Sunlight::new(Arc::clone(e), frame.centre)
             .map_err(|_| invalid(key(first), "needs the radii of the Sun and the centre"))?;
         let stations = list.iter().map(|s| Access::new(Arc::clone(e), s.clone())).collect();
@@ -1158,7 +1178,7 @@ fn spacecraft(
         .map(|rows| covariance(rows, &format!("{key}.covariance")))
         .transpose()?;
     let orbit = initial(s.initial_state, mu, start, frame, &key)?;
-    let (subsystems, z) = fit.map(|x| (x.0, x.1)).unzip();
+    let (subsystems, z) = fit.unzip();
     let config = SpacecraftConfig {
         name: s.name,
         dry_mass: s.dry_mass_kg,
@@ -1409,8 +1429,7 @@ fn radiation_areas(
         // The Sun is NAIF 10.
         let radii = e.radius(10).is_ok() && (frame.centre == 10 || e.radius(frame.centre).is_ok());
         check(radii, &key, "needs the radii of the Sun and the centre")?;
-        let lit = [start, end].iter().all(|&at| e.state(10, frame, at).is_ok());
-        check(lit, key, "needs the Sun from the centre over the run")
+        sun_covered(e, frame, (start, end), key)
     };
     let make = |coefficient, area| RadiationArea { coefficient, area };
     let words = ("repeats solar_radiation", "needs a solar_radiation force");
@@ -1492,9 +1511,7 @@ fn limit(
     let need = || ephemeris.ok_or_else(|| invalid(key("ephemeris"), "needs an ephemeris"));
     let access = |s: &[Station]| {
         let e = need()?;
-        let covered = |at| e.rotation(3000, at).is_ok() && e.state(399, frame, at).is_ok();
-        let why = "must cover the Earth's orientation and position";
-        check(covered(start) && covered(end), key("ephemeris"), why)?;
+        earth_covered(e, frame, (start, end), key("ephemeris"))?;
         Ok::<_, ScenarioError>(s.iter().map(|s| Access::new(Arc::clone(e), s.clone())).collect())
     };
     Ok(match kind {
@@ -1638,9 +1655,7 @@ fn detectors(
             DetectorSpec::Access(_) => {
                 let found = stations.iter().find(|(n, _)| *n == name).filter(|_| unique);
                 let station = found.ok_or_else(|| invalid(key("station"), "unknown or taken"))?;
-                let covered = |at| e.rotation(3000, at).is_ok() && e.state(399, frame, at).is_ok();
-                let why = "must cover the Earth's orientation and position";
-                check(covered(start) && covered(end), key("ephemeris"), why)?;
+                earth_covered(e, frame, (start, end), key("ephemeris"))?;
                 for list in &mut lists {
                     let function = Box::new(Access::new(Arc::clone(e), station.1.clone()));
                     list.push(Detector { id, function });
