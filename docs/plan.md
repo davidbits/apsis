@@ -824,14 +824,36 @@ extended-precision reference on the pinned DE440 kernel.
   APPROVE. Each refusal drilled by hand. Sized 700, landed 752 with a CLI test file added to `owns`.
   Known and not pinned by a test: `Twin` still uses `Run::new`, so a session on a scenario with subsystems
   edits its plan but gives `InvalidPlan` when it needs a run.
+- T-0325 (merged 2026-12-22): **output of a run with subsystems** (io T9): `<stem>.<name>.subsystems.csv`
+  and `<stem>.changes.csv`, writers and readers in `trajectory.rs`, written by the CLI's `propagate`; a
+  resumed run writes the unbroken run's bytes; `run --from` and `replay --from` now need both files in the
+  record. Reviewer: CHANGES (a sample without a state was skipped, shifting later rows on a resume: now
+  refused, `TrajectoryError::NoSubsystemState`; four writer refusals untested), fixed, merged without a
+  second review (both fixes fully specified). Open: `replay` does not compare the two files.
+- T-0324 (merged 2026-12-22): **commands and failures in scenario files** (rest of io T8): `commands`,
+  `failures` on a spacecraft, 16 refusal rows; an energy constraint in Wh reaches the run in J, its
+  violation at the closed form to 1e-6 s. Found on the way: campaign column names and the Monte Carlo
+  `maneuver = j` index counted commands and failures as maneuvers (both fixed, `campaign.rs` added to
+  `owns`). Reviewer: CHANGES twice (campaign columns, two untested edges, a doc line; then one simplify
+  item), then merged. Limit, from the run not the loader: a command or failure exactly at the run's start
+  is refused, a maneuver there is accepted. Sized 380, landed under 440.
 - Open: T-0323 (numerics-engineer): read a subsystem constraint's margin without integrating again (the
-  +82 %); bit for bit, no test changed, target at most +15 %, figures into `docs/benchmarks.md`. On DONE:
-  reviewer and validator, merge.
+  +82 %); bit for bit, no test changed. First version: 12.3 % over no constraint (validator's own counts
+  agree), by bounding g with an interpolated Sun and integrating exactly near a root. Validator INVALID:
+  `low + width` at `run.rs:315` rounds a width under half an ulp of g away, the read counts as exact and
+  golden section takes another bracket (1 of 15000 plans, seed 8421, limit 4e5 K: epoch moves 0.24 ms);
+  suggested `(low + width).next_up()`. Reviewer CHANGES: a test that cannot fail, no test that the cheap
+  path is taken (count exact reads), benchmarks.md wording. Seven "equivalent" misses: one (319:13) sits on
+  the defect. Sent back as six items, limit 190; the worker was cut off by a session stop and resumed
+  (worktree `.claude/worktrees/agent-aea15b6f85de6a5a5`, three commits). On DONE: validator again (same
+  agent if it still answers, else fresh), reviewer's items checked, merge.
 - Next: (a) `pieces` in apsis-core at g == 0 for every level (test pair; `propagator.rs:152`, zero case at
-  960 to 967) and the limit in ADR 0054; (b) rest of io T8 (`commands`, `failures`, the `wh * 3600.0`
-  scale of an energy constraint in a file); (c) io T9 (`<stem>.<name>.subsystems.csv`,
-  `<stem>.changes.csv`, CLI); (d) `Twin` with subsystems. Sizes: count cases; tests for a model landed at
-  1.7 to 2.7 times my figure three times running: budget rows for the defects review will find.
+  960 to 967) and the limit in ADR 0054; (b) `Twin` with subsystems (session path uses `Run::new`; touches
+  `twin.rs`, apsis-io session, CLI `replay_session`), with a test that pins it; (c) `replay` compares the
+  two new files; (d) an accessor for the radii on `Sunlight` (removes `radii` in `run.rs`); (e) a command
+  at the run's start: accept as a maneuver is, or state the limit in ADR 0050. Then ADR 0054 T11 to T15,
+  ADR 0051 task 5, ADR 0053 T4, ADR 0052 T4, ADR 0055 milestone. Sizes: count cases; tests for a model
+  landed at 1.7 to 2.7 times my figure three times running: budget rows for the defects review will find.
 - Tooling done: the mutation run's time limit is 6 times the baseline (was 3: false timeouts with one test
   thread).
 - Tooling done (retro, from T-0315): `cargo xtask mutants` caps each process at 6 GB of address space and runs
