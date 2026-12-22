@@ -188,19 +188,18 @@ impl Bus<'_> {
         Ok(log.changes)
     }
 
-    /// The state at `t` within the substep `sub` starts, E and D cut to their bounds: levels are tested at the
-    /// substeps' ends, so inside one the integral can pass a bound and come back.
+    /// The state at `t` within the substep `sub` starts, E cut to its bounds: levels are tested at the substeps'
+    /// ends, so inside one E can pass a bound and come back. D cannot: its rate is constant in a substep.
     pub fn at(
         &self,
         sub: &Sub,
         t: f64,
         sky: impl FnMut(f64) -> Result<Sky, PropagationError>,
     ) -> Result<SubsystemState, PropagationError> {
-        let (c, z) = (self.config, self.integrate(sub, t, sky)?);
+        let z = self.integrate(sub, t, sky)?;
         let full = |b: Battery| sub.health.battery * b.capacity;
-        let energy = z.energy.zip(c.battery).map(|(e, b)| e.clamp(0.0, full(b)));
-        let data = z.data.zip(c.storage.as_ref()).map(|(d, s)| d.clamp(0.0, s.capacity));
-        Ok(SubsystemState { energy, data, ..z })
+        let energy = z.energy.zip(self.config.battery).map(|(e, b)| e.clamp(0.0, full(b)));
+        Ok(SubsystemState { energy, ..z })
     }
 
     /// RK4 to `t` from `sub` (item 3).
