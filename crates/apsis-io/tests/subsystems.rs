@@ -233,14 +233,15 @@ fn unknown_keys_are_refused_by_name() {
     }
 }
 
-// de440s ends in 2150 and `earth_bpc` starts in 1970 here; pck00011 has no radii for the barycentre 5.
+// de440s ends in 2150 and `earth_bpc` covers 1970 to 2120 here; pck00011 has no radii for the barycentre 5.
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn the_ephemeris_must_cover_the_run_and_the_centre_have_radii() {
     #[rustfmt::skip]
-    let rows: [Row; 3] = [
+    let rows: [Row; 4] = [
         ("a run past the kernels", &[("duration_s = 21600.0", "duration_s = 5e9"), ("stations = [\"turin\"]", "stations = []")], "spacecraft[0].subsystems"),
         ("a run before the orientation", &[("2025-03-20", "1960-03-20")], "spacecraft[0].subsystems.storage.stations"),
+        ("a run past the orientation", &[("duration_s = 21600.0", "duration_s = 3.5e9")], "spacecraft[0].subsystems.storage.stations"),
         ("a centre without radii", &[("naif_id = 399", "naif_id = 5")], "spacecraft[0].subsystems"),
     ];
     for (case, edits, key) in rows {
