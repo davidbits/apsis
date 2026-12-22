@@ -1,0 +1,44 @@
+title = "Write subsystem levels and mode changes as CSV"
+agent = "implementer"
+owns = ["crates/apsis-io/src/trajectory.rs", "crates/apsis-io/tests/trajectory.rs", "apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/subsystems.rs"]
+max_lines = 440
+goal = """
+ADR 0050 (line 66) defines two output files of a run with subsystems; neither is written yet. Add them.
+
+1. `<stem>.<name>.subsystems.csv`, one per spacecraft that has subsystems, `<name>` the spacecraft's
+   name. First line `# modes nominal safe` (the craft's mode names in index order, space separated), then
+   the header `et_ns,mode,energy_j,data_bit,temperature_k` and one row per sample of the run, `mode` the
+   index. A part the craft does not have leaves its column empty. Numbers are written as the trajectory
+   CSV in `crates/apsis-io/src/trajectory.rs` writes its own (same epoch form, same float form, so the
+   bytes are deterministic); a NaN level is written as `NaN`.
+2. `<stem>.changes.csv`, one per run that has any spacecraft with subsystems, header
+   `et_ns,spacecraft,crossing,mode`, one row per `Change` from `Run::changes()` in the order the run
+   gives them: `spacecraft` the name, `crossing` one of `full:<quantity>`, `empty:<quantity>`,
+   `rule:<rule name>`, `mode` the name of the mode after the change. Read `apsis_sim::subsystem` for
+   `Change`, `Crossing` and `Quantity`; write a quantity as the lowercase word the scenario file uses for
+   it. `Run::changes()` returns the last call's changes: collect them as the CLI steps the run.
+
+Write both as functions in `trajectory.rs` beside `write_constraints_csv` (same style: a writer and the
+data, no file paths), and call them from the CLI's `propagate` in `apps/apsis-cli/src/lib.rs`, where the
+events and constraint files are written. ADR 0024 fixes how the events file behaves on a resumed run
+(`run --from`): the changes file and the subsystems files follow the same rule, so a run resumed from a
+checkpoint writes the bytes the unbroken run writes. A run with no subsystems writes neither file and its
+other outputs do not change by a byte. Mode and rule names are already limited to `[A-Za-z0-9_-]` and a
+spacecraft named `changes` is refused, so the file names cannot collide.
+
+Tests: unit-level in `crates/apsis-io/tests/trajectory.rs` (exact bytes of both files for a small
+hand-built input, including an absent part and a NaN); in `apps/apsis-cli/tests/subsystems.rs` run
+`scenarios/leo-power.toml` and check that the files exist, that the changes file's rows equal the rule
+crossings the run reports, that the subsystems file has one row per trajectory sample, and that
+`run --from` writes the same bytes as the unbroken run. Do not edit `crates/apsis-io/src/scenario.rs`
+(another task owns it); if you need something from it, stop and report the file and line. One commit adds
+at most 300 Rust lines.
+"""
+accept = [
+  "both writers produce the exact expected bytes for a hand-built input, with an absent part and a NaN",
+  "apsis run on scenarios/leo-power.toml writes <stem>.<name>.subsystems.csv and <stem>.changes.csv",
+  "a resumed run writes the same bytes of both files as the unbroken run",
+  "a scenario without subsystems writes neither file and its existing output tests pass unchanged",
+  "cargo xtask mutants: no mutant missed in the changed lines",
+  "cargo xtask verify passes",
+]

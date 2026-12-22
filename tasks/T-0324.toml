@@ -1,0 +1,43 @@
+title = "Commands and failures in scenario files"
+agent = "implementer"
+owns = ["crates/apsis-io/src/scenario.rs", "crates/apsis-io/tests/subsystems.rs", "crates/apsis-io/tests/scenario.rs"]
+max_lines = 380
+goal = """
+ADR 0050 gives a spacecraft two more keys in a scenario file, and T-0322 loaded only
+`[spacecraft.subsystems]`. Add the two keys to `crates/apsis-io/src/scenario.rs`, exactly as the ADR's TOML
+block (lines 53 to 55) writes them:
+
+    commands = [{ epoch_utc = "2025-03-20T03:00:00Z", mode = "safe" }]
+    failures = [{ epoch_utc = "2025-03-20T05:00:00Z", array_fraction = 0.5 }]
+
+A command becomes `Event::Command(id, epoch, mode index)` in the plan's schedule; a failure becomes
+`Event::Failure(id, epoch, Failure)`, one of `array_fraction`, `battery_fraction` or `off = "<part>"`
+per entry (read `apsis_core::subsystem::Failure` for the variants and which parts can be switched off, and
+`apsis_sim` for how the run orders events at one epoch). Refused, each with the key's path in the message
+as the other refusals of this file do: either key on a spacecraft without `subsystems`; an epoch outside
+the run (before its start or after its end); an unknown mode; an unknown part in `off`, or a part the
+craft does not have; an entry with none or more than one of the three failure keys; a fraction outside
+what `Failure` accepts (take the range from the core's own check, do not invent one); an unknown key.
+Entries need not be in order in the file. Decided: two commands of one craft at the same epoch are refused
+(the order would be the file's, which a reader cannot see in the output).
+
+Also pin the scale of an energy constraint written in a file: a constraint on a spacecraft's stored
+energy is given in Wh and reaches the run in J (`wh * 3600.0`, near the constraint loader in
+`scenario.rs`). Add a test that loads such a constraint beside `[spacecraft.subsystems]` and checks the
+bound the run receives, and one that runs it to a violation whose start matches the closed form to 1e-6 s
+(see `crates/apsis-sim/tests/budgets.rs` for the closed forms; use one, do not derive a new model).
+
+Tests go in `crates/apsis-io/tests/subsystems.rs`: add rows to its `REFUSALS` table for the refusals and
+value tests for what loads. `tests/scenario.rs` is owned only for struct literals that a new field breaks.
+Do not change `scenarios/leo-power.toml`: its output bytes are pinned elsewhere. Remove each refusal by
+hand once and name the row that fails. If a file outside `owns` must change, stop and report the file and
+line. One commit adds at most 300 Rust lines.
+"""
+accept = [
+  "a file with one command and each of the three failure kinds loads to the expected Event values",
+  "a run of a loaded command changes mode at the command's epoch (Run::changes or the sampled mode)",
+  "each refusal listed in the goal has a REFUSALS row with the key's path, and fails when removed by hand",
+  "an energy constraint in Wh reaches the run in J, and its violation starts at the closed form to 1e-6 s",
+  "cargo xtask mutants: no mutant missed in the changed lines",
+  "cargo xtask verify passes",
+]
