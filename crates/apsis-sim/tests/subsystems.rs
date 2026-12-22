@@ -13,6 +13,7 @@ use apsis_core::subsystem::{
     Array, Battery, Environment, Failure, Mode, Quantity, Rule, Storage, SubsystemState,
     Subsystems, Sunlight, Thermal,
 };
+use apsis_sim::branch::BranchError;
 use apsis_sim::run::{Plan, Run, RunCheckpoint, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::subsystem::{Change, Crossing};
@@ -35,6 +36,7 @@ const TURIN: [f64; 6] = [
 /// The start of the run tests, ET s (`access_passes.csv`).
 const T0: f64 = 802_048_000.0;
 const ID: SpacecraftId = SpacecraftId(0);
+const OTHER: SpacecraftId = SpacecraftId(1);
 const NONE: SubsystemState =
     SubsystemState { mode: 0, energy: None, data: None, temperature: None };
 const BSK: &str = include_str!("data/subsystems_bsk.csv");
@@ -161,15 +163,9 @@ fn eclipse_orbit_matches_basilisk() {
         .map(|l| l.split(',').map(|x| x.parse().expect("number")).collect())
         .collect();
     let subs = Subsystems {
-        array: Some(Array { area: 0.3, efficiency: 1.0 }),
-        battery: Some(Battery { capacity: 4e6, charge: 1.0, discharge: 1.0 }),
-        thermal: Some(Thermal {
-            capacity: 2e4,
-            absorptance: 0.3,
-            emissivity: 0.8,
-            sun_area: 1.5,
-            area: 1.5,
-        }),
+        array: Some(array(0.3, 1.0)),
+        battery: Some(battery(4e6, 1.0, 1.0)),
+        thermal: Some(thermal(2e4, 0.3, 0.8, 1.5)),
         modes: vec![Mode { load: 150.0, ..mode(true) }],
         ..empty()
     };
@@ -183,6 +179,24 @@ fn eclipse_orbit_matches_basilisk() {
         assert_abs_diff_eq!(z.energy.expect("energy"), row[1], epsilon = 70.0);
         assert_abs_diff_eq!(z.temperature.expect("temperature"), row[2], epsilon = 0.01);
     }
+}
+
+fn battery(capacity: f64, charge: f64, discharge: f64) -> Battery {
+    Battery { capacity, charge, discharge }
+}
+
+fn array(area: f64, efficiency: f64) -> Array {
+    Array { area, efficiency }
+}
+
+/// A store of `capacity` bit that downlinks `rate` bit/s at `power` W to Turin.
+fn storage(capacity: f64, rate: f64, power: f64) -> Storage {
+    Storage { capacity, rate, power, stations: vec![turin()] }
+}
+
+/// A node of `capacity` J/K that faces the Sun with `area` m^2 and radiates with as much.
+fn thermal(capacity: f64, absorptance: f64, emissivity: f64, area: f64) -> Thermal {
+    Thermal { capacity, absorptance, emissivity, sun_area: area, area }
 }
 
 /// No parts, no modes, no rules.
@@ -246,7 +260,6 @@ fn storage_follows_gfposc_passes() {
     }
 }
 
-/// The epoch `t` s after `T0`.
 fn after(t: f64) -> Epoch {
     Epoch::from_et_seconds(T0) + Duration::from_seconds(t)
 }
@@ -264,7 +277,7 @@ fn samples_read_the_state_after_the_acts_at_their_epoch() {
     let modes =
         vec![Mode { load: 100.0, data: 1e3, ..mode(true) }, Mode { load: 200.0, ..mode(true) }];
     let subs = Subsystems {
-        battery: Some(Battery { capacity: 1e6, charge: 1.0, discharge: 0.8 }),
+        battery: Some(battery(1e6, 1.0, 0.8)),
         storage: Some(Storage { capacity: 1e6, rate: 0.0, power: 0.0, stations: vec![] }),
         modes,
         ..empty()
@@ -331,16 +344,10 @@ fn plain(p: &Plan, f: &[Vec<Box<dyn ForceModel>>]) -> Vec<WorldState> {
 fn rich() -> Craft {
     let nominal = Mode { load: 300.0, data: 2e5, pointing: Some(-Vector3::x()), ..mode(true) };
     let subs = Subsystems {
-        array: Some(Array { area: 0.3, efficiency: 1.0 }),
-        battery: Some(Battery { capacity: 4e5, charge: 0.95, discharge: 0.95 }),
-        storage: Some(Storage { capacity: 8e9, rate: 1e7, power: 30.0, stations: vec![turin()] }),
-        thermal: Some(Thermal {
-            capacity: 2e4,
-            absorptance: 0.3,
-            emissivity: 0.8,
-            sun_area: 1.5,
-            area: 1.5,
-        }),
+        array: Some(array(0.3, 1.0)),
+        battery: Some(battery(4e5, 0.95, 0.95)),
+        storage: Some(storage(8e9, 1e7, 30.0)),
+        thermal: Some(thermal(2e4, 0.3, 0.8, 1.5)),
         modes: vec![nominal, Mode { load: 100.0, ..mode(true) }],
         rules: vec![rule(1.5e5, false, Some(1)), rule(1.8e5, true, Some(0))],
     };
@@ -349,7 +356,6 @@ fn rich() -> Craft {
     (state(T0, TURIN), Some((subs, z)))
 }
 
-/// What moves the orbit, and what only the subsystems see.
 fn rich_motion() -> Vec<Event> {
     vec![burn(1000.0, 200.0), maneuver(2500.0, Vector3::new(0.5, 0.0, 0.2), Axes::Rtn)]
 }
@@ -468,7 +474,7 @@ fn a_mode_change_does_not_stop_a_burn() {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn resume_after_every_sample() {
-    // Item 7: the long run of `rich` (about 20 changes, the eclipse of its orbit, a burn, a maneuver, a command and
+    // Item 7: the long run of `rich` (about 30 changes, an eclipse from 2450 s that empties the battery, a burn, a maneuver, a command and
     // three failures), 101 samples. A run resumed from the checkpoint after each sample, and a fork started there, give
     // the later calls of the unbroken run bit for bit: samples with their subsystem states, and `changes()` of each call,
     // so a change at or before the last delivery is not reported again.
@@ -496,7 +502,7 @@ fn resume_after_every_sample() {
 
 /// A craft with only a battery of 1 MJ, eta 1, holding `energy` J, in `orbit`.
 fn cell(orbit: State, modes: Vec<Mode>, rules: Vec<Rule>, energy: f64) -> Craft {
-    let battery = Some(Battery { capacity: 1e6, charge: 1.0, discharge: 1.0 });
+    let battery = Some(battery(1e6, 1.0, 1.0));
     let z = SubsystemState { energy: Some(energy), ..NONE };
     (orbit, Some((Subsystems { battery, modes, rules, ..empty() }, z)))
 }
@@ -574,4 +580,181 @@ fn one_level_rules_end_in_mode_loop() {
     let mut run =
         run_of(&plan(&[craft], 1200.0, 60.0, vec![]), &f, &env, None).expect("valid plan");
     assert_eq!((0..21).find_map(|_| run.next_sample().err()), Some(RunError::ModeLoop(ID)));
+}
+
+/// Item 8's plan: `rich` and an unequipped craft, a command and a failure after the start, and their environments.
+#[derive(Clone)]
+struct Case {
+    orbit: State,
+    subs: Subsystems,
+    z: SubsystemState,
+    events: Vec<Event>,
+    stations: Vec<usize>,
+    output: f64,
+}
+
+fn fail(f: Failure) -> Event {
+    Event::Failure(ID, after(180.0), f)
+}
+
+type Edit = fn(&mut Case);
+
+fn refused(c: &Case, e: &Arc<Ephemeris>) -> Option<RunError> {
+    let crafts = [(c.orbit, Some((c.subs.clone(), c.z))), (state(T0, LEO), None)];
+    let env: Vec<_> = c.stations.iter().map(|&n| environment(e, &vec![turin(); n])).collect();
+    let f = forces(e, 2);
+    run_of(&plan(&crafts, 600.0, c.output, c.events.clone()), &f, &env, None).err()
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+#[expect(clippy::too_many_lines, reason = "one table row per clause of item 8")]
+fn with_subsystems_refuses_each_clause_of_item_8() {
+    // Item 8's `InvalidPlan` clauses, each row the valid plan with that clause broken: theirs, the environments (3), the
+    // stations (2), `Sunlight::at` at the start, a mode out of range (2), an act at the start or on a craft without
+    // subsystems or a part (6), a rule on an absent part (3), the level order (2), |p| (2), the file's numbers (18),
+    // the state's (6).
+    use Failure::{Array as A, Battery as B};
+    let e = ephemeris(&["DE440S", "EARTH_BPC"]);
+    let (orbit, (subs, z)) = (state(T0, TURIN), rich().1.expect("subsystems"));
+    let events = vec![Event::Command(ID, after(60.0), 1), Event::Failure(ID, after(120.0), A(0.5))];
+    let base = Case { orbit, subs, z, events, stations: vec![1, 0], output: 60.0 };
+    let rows: &[(&str, Edit)] = &[
+        ("output 0", |c| c.output = 0.0),
+        ("one environment", |c| c.stations = vec![1]),
+        ("three environments", |c| c.stations = vec![1, 0, 0]),
+        ("no environment", |c| c.stations = vec![]),
+        ("too few stations", |c| c.stations = vec![0, 0]),
+        ("too many stations", |c| c.stations = vec![2, 0]),
+        ("no Sun at the start", |c| c.orbit.frame = FrameId { centre: 10, orientation: 1 }),
+        ("rule mode", |c| c.subs.rules[0].mode = Some(2)),
+        ("command mode", |c| c.events.push(Event::Command(ID, after(180.0), 2))),
+        ("command at start", |c| c.events.push(Event::Command(ID, after(0.0), 1))),
+        ("failure at start", |c| c.events.push(Event::Failure(ID, after(0.0), Failure::Thruster))),
+        ("command on bare", |c| c.events.push(Event::Command(OTHER, after(180.0), 0))),
+        ("array failure, no array", |c| c.subs.array = None),
+        ("battery failure, no battery", |c| {
+            (c.subs.battery, c.z.energy, c.subs.rules, c.events) =
+                (None, None, vec![], vec![fail(B(0.5))]);
+        }),
+        ("transmitter failure, no storage", |c| {
+            (c.subs.storage, c.z.data, c.stations, c.events) =
+                (None, None, vec![0, 0], vec![fail(Failure::Transmitter)]);
+        }),
+        ("data rule, no storage", |c| {
+            (c.subs.storage, c.z.data, c.stations, c.subs.rules) = (
+                None,
+                None,
+                vec![0, 0],
+                vec![Rule { quantity: Quantity::Data, ..rule(1.0, true, None) }],
+            );
+        }),
+        ("temperature rule, no node", |c| {
+            (c.subs.thermal, c.z.temperature, c.subs.rules) = (
+                None,
+                None,
+                vec![Rule { quantity: Quantity::Temperature, ..rule(300.0, false, None) }],
+            );
+        }),
+        ("energy rule, no battery", |c| (c.subs.battery, c.z.energy) = (None, None)),
+        ("above below the below", |c| c.subs.rules[1].level = 1.4e5),
+        ("above on the below", |c| c.subs.rules[1].level = 1.5e5),
+        ("pointing 1 + 1e-11", |c| c.subs.modes[0].pointing = Some(-Vector3::x() * (1.0 + 1e-11))),
+        ("pointing 0", |c| c.subs.modes[0].pointing = Some(Vector3::zeros())),
+        ("array area 0", |c| c.subs.array = Some(array(0.0, 1.0))),
+        ("array efficiency 0", |c| c.subs.array = Some(array(1.0, 0.0))),
+        ("array efficiency 2", |c| c.subs.array = Some(array(1.0, 2.0))),
+        ("battery capacity 0", |c| {
+            (c.subs.battery, c.z.energy) = (Some(battery(0.0, 1.0, 1.0)), Some(0.0));
+        }),
+        ("charge efficiency 0", |c| c.subs.battery = Some(battery(4e5, 0.0, 1.0))),
+        ("discharge efficiency 2", |c| c.subs.battery = Some(battery(4e5, 1.0, 2.0))),
+        ("storage capacity 0", |c| {
+            (c.subs.storage, c.z.data) = (Some(storage(0.0, 1.0, 1.0)), Some(0.0));
+        }),
+        ("storage rate -1", |c| c.subs.storage = Some(storage(8e9, -1.0, 1.0))),
+        ("storage power -1", |c| c.subs.storage = Some(storage(8e9, 1.0, -1.0))),
+        ("thermal capacity 0", |c| c.subs.thermal = Some(thermal(0.0, 0.3, 0.8, 1.0))),
+        ("absorptance 0", |c| c.subs.thermal = Some(thermal(1.0, 0.0, 0.8, 1.0))),
+        ("emissivity 2", |c| c.subs.thermal = Some(thermal(1.0, 0.3, 2.0, 1.0))),
+        ("thermal area 0", |c| c.subs.thermal = Some(thermal(1.0, 0.3, 0.8, 0.0))),
+        ("mode load -1", |c| c.subs.modes[1].load = -1.0),
+        ("mode data -1", |c| c.subs.modes[1].data = -1.0),
+        ("array fraction 1", |c| c.events[1] = fail(A(1.0))),
+        ("array fraction -0.1", |c| c.events[1] = fail(A(-0.1))),
+        ("battery fraction 1", |c| c.events.push(fail(B(1.0)))),
+        ("energy over kC", |c| c.z.energy = Some(4e5 + 1.0)),
+        ("energy -1", |c| c.z.energy = Some(-1.0)),
+        ("data over C", |c| c.z.data = Some(8e9 + 1.0)),
+        ("stored data -1", |c| c.z.data = Some(-1.0)),
+        ("temperature 0", |c| c.z.temperature = Some(0.0)),
+        ("temperature -1", |c| c.z.temperature = Some(-1.0)),
+    ];
+    assert_eq!(refused(&base, &e), None, "the valid plan");
+    for (name, edit) in rows {
+        let mut c = base.clone();
+        edit(&mut c);
+        assert_eq!(refused(&c, &e), Some(RunError::InvalidPlan), "{name}");
+    }
+    let valid: &[Edit] = &[
+        |c| c.subs.modes[0].pointing = Some(-Vector3::x() * (1.0 + 1e-13)),
+        |c| c.subs.rules[1] = rule(1e5, true, None),
+    ];
+    for (k, edit) in valid.iter().enumerate() {
+        let mut c = base.clone();
+        edit(&mut c);
+        assert_eq!(refused(&c, &e), None, "valid plan {k}");
+    }
+
+    let p = plan(&[rich()], 600.0, 60.0, vec![]);
+    assert_eq!(Run::new(p, &forces(&e, 1), &[], &[]).err(), Some(RunError::InvalidPlan));
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn branch_commands_and_failures_change_the_run_from_their_epoch() {
+    // Item 7: a branch forked after sample 3 (180 s) that schedules a Command to a 200 W mode at 600 s, or a
+    // Battery(0.5) failure at 480 s (E from 8e5 J, 100 W: 752 000 J, taken to 5e5 J), or cancels one the plan has, gives
+    // the later calls of the plan that has or lacks it from the start, bit for bit; unlike the live run, which goes on
+    // without the change; and its provenance lowers to the event's epoch.
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let modes = vec![Mode { load: 100.0, ..mode(true) }, Mode { load: 200.0, ..mode(true) }];
+    let plan_with =
+        |events| plan(&[cell(state(T0, TURIN), modes.clone(), vec![], 8e5)], 1200.0, 60.0, events);
+    let events = [
+        Event::Command(ID, after(600.0), 1),
+        Event::Failure(ID, after(480.0), Failure::Battery(0.5)),
+    ];
+    for event in events {
+        for (live, changed) in [(vec![], vec![event]), (vec![event], vec![])] {
+            let mut run = run_of(&plan_with(live), &f, &env, None).expect("valid plan");
+            for _ in 0..4 {
+                run.next_sample().expect("propagates");
+            }
+            let mut branch = run.fork().expect("forked");
+            let edited =
+                if changed.is_empty() { branch.cancel(&event) } else { branch.schedule(event) };
+            edited.expect("inside the run");
+            assert_eq!(branch.provenance().until, Some(event.epoch()));
+            let from_start =
+                calls(&mut run_of(&plan_with(changed), &f, &env, None).expect("valid plan"));
+            assert_eq!(calls(&mut branch.start().expect("starts")), from_start[4..]);
+            assert_ne!(calls(&mut run), from_start[4..]);
+        }
+    }
+    let with = plan_with(vec![]);
+    let bare = plan(&[(state(T0, TURIN), None)], 1200.0, 60.0, vec![]);
+    let (mut a, mut b) = (
+        run_of(&with, &f, &env, None).expect("valid"),
+        Run::new(bare, &f, &[], &[]).expect("valid"),
+    );
+    let (config_with, config_bare) = (a.world().config()[0].clone(), b.world().config()[0].clone());
+    a.next_sample().expect("propagates");
+    b.next_sample().expect("propagates");
+    let dropped = SpacecraftConfig { subsystems: None, ..config_with.clone() };
+    let added = SpacecraftConfig { subsystems: config_with.subsystems, ..config_bare };
+    let configure = |run: &Run, config| run.fork().expect("forked").configure(ID, config, 200.0);
+    assert_eq!(configure(&a, dropped), Err(BranchError::Spacecraft));
+    assert_eq!(configure(&b, added), Err(BranchError::Spacecraft));
 }
