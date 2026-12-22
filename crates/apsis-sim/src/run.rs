@@ -12,11 +12,12 @@
 //! failures, then maneuvers and burns, then the sample.
 
 use crate::branch::{Branch, BranchError, Origin, Provenance};
-use crate::constraint::{Call, Constraint, Fold, Level, Limit, Tally, Violation, band};
+use crate::constraint::{Call, Constraint, Fold, Level, Limit, Tally, Violation};
 use crate::schedule::{Event, Schedule};
 use crate::subsystem::{Bus, Change, Health, Sky, Sub, valid, value};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
+use apsis_core::event::Discs;
 use apsis_core::force::{ForceModel, Segment};
 use apsis_core::maneuver::{Axes, ManeuverError, Thrust, rtn_to_inertial};
 use apsis_core::propagator::{
@@ -35,6 +36,10 @@ use std::{
         atomic::{AtomicBool, Ordering::Relaxed},
     },
 };
+
+/// Bound on the visible fraction of an interpolated Sun: a quadratic over a substep, h <= 60 s, errs by |jerk| h^3 / 125,
+/// 2e-6 m from the Earth and 0.2 m from Phobos, so by 1e-12 rad and 2e-10 of the disc.
+const SLACK: f64 = 1e-8;
 
 /// Everything that fixes a run's trajectories; the same plan is given to `Run::new` and `Run::resume`.
 #[derive(Clone, Debug, Serialize)]
@@ -183,6 +188,7 @@ fn sample_epoch(plan: &Plan, start: Epoch, k: u64) -> Epoch {
     start + plan.output * i64::try_from(k).unwrap_or(i64::MAX)
 }
 
+type Res<T> = Result<T, PropagationError>;
 type States = Result<[CartesianState; 2], PropagationError>;
 
 /// The overlap [lo, hi] of tracks `ids`' current steps, in the first's segment seconds u, with that segment and
@@ -240,6 +246,10 @@ struct Track<'a> {
     environment: Option<&'a Environment>,
     /// The substeps of the current step and its end; before the segment's first step, the segment's start.
     subs: Vec<Sub>,
+    /// The Sun from the centre, m, at each time `operate` read it in the current step.
+    suns: Vec<(f64, Vector3<f64>)>,
+    /// Radii of the centre and the Sun, m.
+    radii: [f64; 2],
     /// Subsystem changes not yet delivered, in epoch order.
     changes: Vec<Change>,
 }
@@ -274,6 +284,50 @@ fn sky(e: &Environment, s: &Segment, t: f64, y: &Vector6<f64>) -> Sky {
     let orbit = CartesianState { epoch: s.epoch, frame: s.frame, position, velocity };
     let (sun, lit) = e.sunlight.at(s, t, y).unwrap_or((Vector3::repeat(f64::NAN), f64::NAN));
     Sky { sun, lit, rtn: rtn_to_inertial(&orbit).unwrap_or(Matrix3::repeat(f64::NAN)) }
+}
+
+/// The radii [centre, Sun], m, of `e`'s shadow edges, from the discs they see at `at`; 0 around the Sun.
+fn radii(e: &Environment, at: &SpacecraftCheckpoint) -> [f64; 2] {
+    let (s, t, y) = (&at.segment, at.step_start.t, &at.step_start.y);
+    let [umbra, penumbra] = e.sunlight.edges() else { return [0.0; 2] };
+    let (r, d) = (y.fixed_rows::<3>(0).into_owned(), sky(e, s, t, y).sun);
+    let (u, p) = (umbra.value(s, t, y), penumbra.value(s, t, y));
+    let c = Discs::new(&r, &(r + d), 0.0, 0.0).separation;
+    [r.norm() * (c - f64::midpoint(u, p)).sin(), d.norm() * ((u - p) / 2.0).sin()]
+}
+
+/// `call` on g(q, q), for q between the two bounds of `read(t, exact)`, equal if `exact`; g rises in its first argument
+/// and falls in its second, rounding included, so g(a, b) and g(b, a) are its ends for q between a and b. `pieces`
+/// only compares g with g and with 0: while no two reads overlap, unless both are exact, the low ends take it the way
+/// g does; else all are read exactly. The values kept are.
+#[expect(clippy::float_cmp, reason = "one read a time, bit for bit")]
+fn certain(
+    g: impl Fn(f64, f64) -> f64,
+    mut read: impl FnMut(f64, bool) -> Res<[f64; 2]>,
+    call: impl Fn(&mut dyn FnMut(f64) -> Res<f64>) -> Res<Call>,
+) -> Res<Call> {
+    let mut reads = vec![];
+    let mut found = call(&mut |t| {
+        let [a, b] = read(t, false)?;
+        let (mut low, mut high) = (g(a, b).min(g(b, a)), g(a, b).max(g(b, a)));
+        // Bisection's reads are as far apart as from the root: 3 widths keep them clear.
+        if low.abs() <= 3.0 * (high - low) {
+            low = read(t, true).map(|[a, b]| g(a, b))?;
+            high = low;
+        }
+        reads.push((t, low, high));
+        Ok(low)
+    })?;
+    let unsure = |&(t, low, high): &(f64, f64, f64)| {
+        low < high && reads.iter().any(|r| r.0 != t && r.1 <= high && low <= r.2)
+    };
+    if reads.iter().any(unsure) {
+        return call(&mut |t| read(t, true).map(|[a, b]| g(a, b)));
+    }
+    for p in &mut found.pieces {
+        p.value = read(p.at, true).map(|[a, b]| g(a, b))?;
+    }
+    Ok(found)
 }
 
 /// The track at the start of the segment from `s` with transition matrix `phi` and attitude `a`, before its first
@@ -465,7 +519,13 @@ impl Track<'_> {
             Ok(e.stations.iter().any(|g| g.value(&seg, t, &y) >= 0.0))
         };
         let (bus, mut subs) = (Bus { config, id: self.id, epoch: seg.epoch }, vec![start]);
-        let sky = |t| Ok(sky(e, &seg, t, &y(t)?));
+        self.suns.clear();
+        let sky = |t| {
+            let y = y(t)?;
+            let sky = sky(e, &seg, t, &y);
+            self.suns.push((t, sky.sun + y.fixed_rows::<3>(0)));
+            Ok(sky)
+        };
         self.changes.extend(bus.advance(&mut subs, to, &cuts, &self.acts, sky, contact)?);
         self.subs = subs;
         Ok(())
@@ -485,6 +545,31 @@ impl Track<'_> {
         Ok(Some(Bus { config, id: self.id, epoch: seg.epoch }.at(sub, t, sky)?))
     }
 
+    /// [`Track::subsystems`] with the Sun interpolated in its substep and [`SLACK`] less, then more, of it visible: over
+    /// so small a change a quantity moves one way with the light, up or down, so it is between the two. `None` at the
+    /// step's end and without a Sun there.
+    #[expect(clippy::float_cmp, reason = "the times of `operate`'s reads, bit for bit")]
+    fn bounds(&mut self, t: f64, craft: &SpacecraftConfig) -> Res<Option<[SubsystemState; 2]>> {
+        let epoch = self.at.segment.epoch;
+        let subs = self.subs.windows(2).find(|w| w[0].t <= t && t < w[1].t);
+        let (Some(config), Some(&[b, n])) = (&craft.subsystems, subs) else { return Ok(None) };
+        let sun = |t| self.suns.iter().find(|s| s.0 == t && s.1.x.is_finite()).map(|s| s.1);
+        let suns = [b.t, f64::midpoint(b.t, n.t), n.t].map(sun);
+        let [Some(s0), Some(s1), Some(s2)] = suns else { return Ok(None) };
+        let mut at = |slack| {
+            Bus { config, id: self.id, epoch }.at(&b, t, |t| {
+                let orbit = self.interpolate(t, epoch)?;
+                let (x, y) = ((t - b.t) / (n.t - b.t), (n.t - t) / (n.t - b.t));
+                let sun = s0 * y * (y - x) + s1 * 4.0 * x * y + s2 * x * (x - y);
+                let discs = Discs::new(&orbit.position, &sun, self.radii[0], self.radii[1]);
+                let (sun, lit) = (sun - orbit.position, 1.0 - discs.shadow_fraction() + slack);
+                let rtn = rtn_to_inertial(&orbit).unwrap_or(Matrix3::repeat(f64::NAN));
+                Ok(Sky { sun, lit, rtn })
+            })
+        };
+        Ok(Some([at(-SLACK)?, at(SLACK)?]))
+    }
+
     /// Keeps one call of each of its constraints but ranges on the step just taken.
     fn margins(&mut self, craft: &SpacecraftConfig) -> Result<(), PropagationError> {
         let (own, id) = (self.constraints.iter().enumerate(), self.id);
@@ -496,16 +581,22 @@ impl Track<'_> {
                     let ends: Vec<_> = ends.collect();
                     // A level can rest on a bound, which is met, but `pieces` cuts where g reaches 0 and not where it
                     // leaves it: g is lifted off 0, by a term that rounding drops from any other g.
-                    let mut g = |t| {
+                    let g = |a: f64, b: f64| (a - min).min(max - b) + f64::MIN_POSITIVE;
+                    let mut read = |t, exact: bool| {
+                        if !exact && let Some(z) = self.bounds(t, craft)? {
+                            return Ok(z.map(|z| value(&z, q).unwrap_or(f64::NAN)));
+                        }
                         let q = self.subsystems(e, t, craft)?.and_then(|z| value(&z, q));
-                        Ok(band(q.unwrap_or(f64::NAN), min, max) + f64::MIN_POSITIVE)
+                        Ok([q.unwrap_or(f64::NAN); 2])
                     };
-                    let mut call = Call::new(k, c, seg.epoch, span, &mut g)?;
+                    let mut call = certain(g, &mut read, |g| Call::new(k, c, seg.epoch, span, g))?;
                     // Golden section misses a least from which g jumps up at a battery failure, just before a substep's
                     // end, and dates one held flat from a substep's start at a later sample: ties keep the first.
                     for t in ends {
-                        if let Some(p) = call.pieces.iter_mut().rfind(|p| p.from <= t) {
-                            let value = g(t)?;
+                        if let Some(p) = call.pieces.iter_mut().rfind(|p| p.from <= t)
+                            && read(t, false)?.map(|q| g(q, q)).into_iter().any(|g| g <= p.value)
+                        {
+                            let value = read(t, true).map(|[a, b]| g(a, b))?;
                             if (value, t) < (p.value, p.at) {
                                 (p.at, p.value) = (t, value);
                             }
@@ -673,6 +764,8 @@ fn track<'a>(
         calls: vec![],
         environment,
         subs,
+        suns: vec![],
+        radii: environment.map_or([0.0; 2], |e| radii(e, &at)),
         changes: vec![],
     })
 }
@@ -1245,6 +1338,31 @@ mod tests {
             let (value, at) = run.least()[0].expect("a piece");
             approx::assert_abs_diff_eq!(value, least, epsilon = 0.13);
             approx::assert_abs_diff_eq!((at - run.start).to_seconds(), u, epsilon = 1e-3);
+        }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn the_bounds_of_a_state_hold_it_and_a_margin_kept_is_exact() {
+        // Through sunlight, both penumbrae and the umbra (above). SLACK either way of 408 W over 60 s: 4.9e-4 J apart.
+        let (([forces], [e]), cs) = (around(), [under_1e6_joules()]);
+        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let battery = Some(Battery { capacity: 1e7, charge: 1.0, discharge: 1.0 });
+        let plan = plan(Subsystems { array, battery, ..BARE }, None);
+        let craft = &plan.world.config()[0];
+        let mut track = track(&plan, 0, (&forces, &[], Some(&e)), None).expect("a track");
+        track.constraints = &cs;
+        while track.step_before(&plan, plan.end, craft).expect("steps") {
+            let ([a, b], kept) = (track.span().expect("a step"), track.calls.remove(0).pieces[0]);
+            for t in (0..40).map(|i| a + (b - a) * f64::from(i) / 40.0).chain([kept.at]) {
+                let z = track.subsystems(&e, t, craft).expect("reads").expect("parts");
+                let is_kept = t.total_cmp(&kept.at).is_eq();
+                let near = track.bounds(t, craft).expect("reads").or(is_kept.then_some([z; 2]));
+                let [low, high] = near.expect("bounded");
+                let [low, z, high] = [low, z, high].map(|z| z.energy.expect("a battery"));
+                assert!(low <= z && z <= high && high - low < 5e-4, "{t}: {low} {z} {high}");
+                assert!(!is_kept || kept.value.total_cmp(&(1e6 - z)).is_eq(), "{kept:?} {z}");
+            }
         }
     }
 
