@@ -523,7 +523,7 @@ fn a_range_leaving_zero_is_violated_over_a_zero_ceiling_from_the_maneuver() {
     assert!(near(Some(got[0].at), Some(KICK + quarter), 1e-2, at), "{got:?}");
 }
 
-/// The lunar orbit of `lunar` from `orbit`, and the altitude of its start as the level computes it: g = 0 there.
+/// A plan on a Moon orbit from `position` and `velocity`, and the altitude there as the level computes it: g = 0.
 fn from_bound(position: Vector3<f64>, velocity: Vector3<f64>, end: f64) -> (Plan, f64) {
     let frame = FrameId { centre: 301, orientation: 1 };
     let orbit = State { epoch: start(), frame, position, velocity };
@@ -620,8 +620,8 @@ fn an_inclination_resting_on_a_bound_is_violated_only_when_a_maneuver_takes_it_o
 
 #[test]
 fn resume_and_fork_while_resting_give_the_unbroken_runs_violations_and_least() {
-    // d = 0 at every time (row 1), then up to the maneuver: from each checkpoint the later calls, and a fork's there
-    // (which copies the tallies), equal the whole run's bit for bit.
+    // d = 0 at every time without a maneuver, and up to it with one: from each checkpoint the later calls, and a fork's
+    // there (which copies the tallies), equal the whole run's bit for bit.
     let range = Level::Range(SpacecraftId(1));
     let cs = [band(0, range, 0.0, f64::INFINITY), band(0, range, f64::NEG_INFINITY, 0.0)];
     let f = forces(2, MU);
