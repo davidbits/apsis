@@ -19,7 +19,7 @@ use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::subsystem::{Change, Crossing};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
-use nalgebra::Vector3;
+use nalgebra::{Vector3, Vector6};
 use std::{env, path::Path, sync::Arc};
 
 const EARTH: FrameId = FrameId::EARTH_J2000;
@@ -867,5 +867,105 @@ fn a_branch_checks_the_state_it_holds_not_the_plans_start() {
         let mut branch = run.fork().expect("forked");
         branch.configure(ID, config, 200.0).expect("same parts");
         assert_eq!(branch.start().err(), (!starts).then_some(RunError::InvalidPlan), "{capacity}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_lost_sun_gives_nan_values_and_the_orbit_goes_on() {
+    // Lead decision: `Sunlight::at` `None` after the start gives NaN values, not darkness. de440s ends at ET 4735368000
+    // s; the run starts 500 s before, samples every 60 s: k <= 8 (480 s) is finite, k >= 9 (540 s) reads the sky outside
+    // the coverage, so E (a full battery too) and T are NaN. The start is covered; the orbit is that of the run without.
+    let e = ephemeris(&["DE440S"]);
+    let t0 = 4_735_368_000.0 - 500.0;
+    let subs = Subsystems {
+        array: Some(array(0.3, 1.0)),
+        battery: Some(battery(4e5, 1.0, 1.0)),
+        thermal: Some(thermal(2e4, 0.3, 0.8, 1.5)),
+        modes: vec![Mode { load: 100.0, ..mode(true) }],
+        ..empty()
+    };
+    let z = SubsystemState { mode: 0, energy: Some(4e5), data: None, temperature: Some(290.0) };
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let p = plan(&[(state(t0, LEO), Some((subs, z)))], 1000.0, 60.0, vec![]);
+    let got = samples(calls(&mut run_of(&p, &f, &env, None).expect("the start is covered")));
+    let bare = plain(&plan(&[(state(t0, LEO), None)], 1000.0, 60.0, vec![]), &f);
+    assert_eq!(motion(&got), motion(&bare));
+    for (k, s) in got.iter().enumerate() {
+        let (orbit, z) = (s.spacecraft[0].orbit, s.spacecraft[0].subsystems.expect("z"));
+        assert!(orbit.position.iter().chain(orbit.velocity.iter()).all(|x| x.is_finite()));
+        let nan = (z.energy.expect("E").is_nan(), z.temperature.expect("T").is_nan());
+        assert_eq!(nan, (k >= 9, k >= 9), "sample {k}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn samples_never_exceed_the_battery_and_a_fork_there_starts() {
+    // `Bus::at` clamps to [0, kC] (decided). Turin's craft, an array of 0.3 m^2 (eta 1) with its normal along +R, 100 W,
+    // from 1000 J, 5 s samples to 2100 s. My two-body emulation (apparent Sun, no eclipse before 2450 s) peaks at 385 284 J
+    // at 1839 s, good to some tens of J, so the capacities are 3 to 150 J under it: where the peak falls in a 60 s substep
+    // decides if the unclamped value overshoots. Every sample is at most kC; a fork at the most energetic one starts after
+    // `displace` by zero (it restarts the track and checks its state).
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    for capacity in [-150.0, -100.0, -60.0, -30.0, -10.0, -3.0].map(|d| 385_284.0 + d) {
+        let mode = Mode { load: 100.0, pointing: Some(Vector3::x()), ..mode(true) };
+        let subs = Subsystems {
+            array: Some(array(0.3, 1.0)),
+            battery: Some(battery(capacity, 1.0, 1.0)),
+            modes: vec![mode],
+            ..empty()
+        };
+        let z = SubsystemState { energy: Some(1000.0), ..NONE };
+        let p = plan(&[(state(T0, TURIN), Some((subs, z)))], 2100.0, 5.0, vec![]);
+        let energy = |w: &WorldState| w.spacecraft[0].subsystems.expect("z").energy.expect("E");
+        let got = samples(calls(&mut run_of(&p, &f, &env, None).expect("valid plan")));
+        assert!(got.iter().all(|w| energy(w) <= capacity), "above {capacity}");
+        let top = (0..got.len()).max_by(|&a, &b| energy(&got[a]).total_cmp(&energy(&got[b])));
+        let mut run = run_of(&p, &f, &env, None).expect("valid plan");
+        for _ in 0..=top.expect("samples") {
+            run.next_sample().expect("propagates");
+        }
+        let mut branch = run.fork().expect("forked");
+        branch.displace(ID, &Vector6::zeros()).expect("a zero displacement");
+        assert!(branch.start().is_ok(), "start at {capacity}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_checkpoint_must_match_the_config() {
+    // Item 8 (reviewer): with a checkpoint, each track's `subsystems` has the config's parts and a mode in range. Spacecraft
+    // 0 is `rich` (every part, 2 modes), 1 has modes only, 2 has no subsystems; a real checkpoint after sample 2, one
+    // thing changed in each row: `InvalidPlan`. The unchanged checkpoint resumes.
+    fn z_of(c: &mut RunCheckpoint, i: usize) -> &mut SubsystemState {
+        c.spacecraft[i].subsystems.as_mut().expect("equipped")
+    }
+    type Break = fn(&mut RunCheckpoint);
+    let e = ephemeris(&["DE440S", "EARTH_BPC"]);
+    let crafts = [rich(), coaster(vec![mode(true)]), (state(T0, LEO), None)];
+    let env = [environment(&e, &[turin()]), environment(&e, &[]), environment(&e, &[])];
+    let (f, p) = (forces(&e, 3), plan(&crafts, 600.0, 60.0, vec![]));
+    let mut run = run_of(&p, &f, &env, None).expect("valid plan");
+    for _ in 0..3 {
+        run.next_sample().expect("propagates");
+    }
+    let rows: &[(&str, Break)] = &[
+        ("none on an equipped craft", |c| c.spacecraft[0].subsystems = None),
+        ("some on a bare craft", |c| c.spacecraft[2].subsystems = Some(NONE)),
+        ("mode 2 of 2", |c| z_of(c, 0).mode = 2),
+        ("no energy with a battery", |c| z_of(c, 0).energy = None),
+        ("no data with a store", |c| z_of(c, 0).data = None),
+        ("no temperature with a node", |c| z_of(c, 0).temperature = None),
+        ("energy without a battery", |c| z_of(c, 1).energy = Some(1.0)),
+        ("temperature without a node", |c| z_of(c, 1).temperature = Some(290.0)),
+    ];
+    let resume = |c: RunCheckpoint| run_of(&p, &f, &env, Some(c)).err();
+    assert_eq!(resume(run.checkpoint()), None, "the unchanged checkpoint");
+    for (name, edit) in rows {
+        let mut c = run.checkpoint();
+        edit(&mut c);
+        assert_eq!(resume(c), Some(RunError::InvalidPlan), "{name}");
     }
 }

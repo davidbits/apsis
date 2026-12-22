@@ -652,10 +652,9 @@ fn a_level_below_zero_at_the_substeps_start_landing_on_exactly_zero_is_no_crossi
 
 #[test]
 fn a_lost_sun_gives_nan_even_at_a_bound() {
-    // Decided: a NaN rate is never held. The sky is NaN from 100 s in its Sun, or in its lit fraction (a lost `rtn`
-    // is not tested: `Array::power` takes `NaN.max(0.0)` = 0 W there). Substeps of 60 s: [60, 120] reads 120 s, so the
-    // Subs from 120 s hold NaN and those at 0 and 60 s are finite. E starts at 0, between and at kC = 1e6 J: `hold`
-    // would turn the NaN rate into 0 at a bound and the full battery would hide the lost Sun. The node's T is NaN too.
+    // Decided: a NaN rate is never held. The sky is NaN from 100 s in its Sun or its lit fraction (a lost `rtn` is not
+    // tested: `Array::power` takes `NaN.max(0.0)` = 0 W). Substeps of 60 s: the Subs from 120 s hold NaN, those at 0 and
+    // 60 s are finite, for E0 = 0, between and kC = 1e6 J (`hold` would turn NaN into 0 there) and for T.
     let mut c = config(&[100.0]);
     c.thermal = Some(NODE);
     for kind in 0..2 {
@@ -682,13 +681,10 @@ fn a_lost_sun_gives_nan_even_at_a_bound() {
 
 #[test]
 fn at_clamps_the_energy_inside_a_substep_to_its_bounds() {
-    // `at` returns E in [0, kC] (decided; substep ends and crossings unchanged). P_n = pa lit - 400 W. Fading, lit = 1 - t/60:
-    // E' = 0.9 P_n = 375 W at 0 s, 0.9 x 8.3 = 7.5 W at 30 s, -400 / 0.8 = -500 W at 60 s, so E(60) = E0 + 60/6 (375 +
-    // 30 - 500) = E0 - 950: under kC, no crossing at the end. At 30 s (rates 375, 191.3 at 15 s, 7.5) Simpson gives E0 +
-    // 30/6 (375 + 765 + 7.5) = E0 + 5737: with E0 = kC - 100 that is 5.6e3 J over kC, which `at` must cut to kC exactly.
-    // Mirror, rising lit = t/60 from E0 = 4000 J: E' = -500 W, -244.8 at 15 s, 7.5 at 30 s, 375 at 60 s: E(60) = E0 -
-    // 950 = 3050 J, E(30) = E0 - 7358 under 0: cut to 0. Data cannot overshoot: its rate is constant in a substep, so D
-    // is linear between its two ends, both inside [0, C_D] when no crossing is found.
+    // `at` returns E in [0, kC] (decided). P_n = pa lit - 400 W; fading, lit = 1 - t/60: E' = 375, 7.5 (30 s), -500 W
+    // (60 s), so E(60) = E0 + 10 (375 + 30 - 500) = E0 - 950, no crossing at the end; Simpson to 30 s (rate 191.3 at 15 s)
+    // gives E0 + 5 (375 + 765 + 7.5) = E0 + 5737: from kC - 100 it must be cut to kC. Mirror, rising lit = t/60 from 4000 J:
+    // E(60) = 3050 J, E(30) = 4000 - 7358 under 0, cut to 0. Data cannot overshoot: its rate is constant in a substep.
     let c = config(&[400.0]);
     for (lit, e0, bound) in [(FADE, 1e6 - 100.0, 1e6), (RISE, 4000.0, 0.0)] {
         let mut subs = vec![start(z(0, e0))];
