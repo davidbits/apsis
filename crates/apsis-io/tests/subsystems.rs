@@ -1,0 +1,270 @@
+//! Subsystems in the scenario file against ADR 0050: values, refusals, round trip and `leo-power.toml` run.
+//!
+//! Tests that read the ephemeris are `#[ignore]`d: the gate runs them when every dataset is cached.
+
+use apsis_core::access::Station;
+use apsis_core::frame::Geodetic;
+use apsis_core::subsystem::{
+    Array, Battery, Mode, Quantity, Rule, Storage, SubsystemState, Subsystems, Thermal,
+};
+use apsis_io::scenario::{Format, Scenario, ScenarioError, parse};
+use apsis_sim::run::Run;
+use apsis_sim::subsystem::{Change, Crossing};
+use nalgebra::Vector3;
+
+const FILE: &str = include_str!("../../../scenarios/leo-power.toml");
+const LEO: &str = include_str!("../../../scenarios/leo-24h.toml");
+
+fn edited(text: &str, edits: &[(&str, &str)]) -> String {
+    edits.iter().fold(text.to_owned(), |text, (from, to)| {
+        assert!(text.contains(from), "{from}");
+        text.replacen(from, to, 1)
+    })
+}
+
+fn ok(text: &str) -> Scenario {
+    parse(text, Format::Toml).unwrap_or_else(|e| panic!("{e}\n{text}"))
+}
+
+fn refusal(text: &str) -> ScenarioError {
+    parse(text, Format::Toml).err().unwrap_or_else(|| panic!("accepted\n{text}"))
+}
+
+fn turin() -> Station {
+    let (latitude, longitude) = (45.0_f64.to_radians(), 7.5_f64.to_radians());
+    let location = Geodetic { latitude, longitude, height: 300.0 };
+    Station { location, mask: vec![(0.0, 5.0_f64.to_radians())], availability: None }
+}
+
+fn mode(name: &str, load: f64, data: f64) -> Mode {
+    let name = name.to_owned();
+    Mode { name, load, data, pointing: None, thrust: true, transmit: true }
+}
+
+fn rule(name: &str, level: f64, rising: bool, mode: u16) -> Rule {
+    let name = name.to_owned();
+    Rule { name, quantity: Quantity::Energy, level, rising, mode: Some(mode) }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn the_example_loads_to_its_subsystems_state_and_environment() {
+    let s = ok(FILE);
+    // 1 Wh = 3600 J: 150, 45 and 120 Wh are exactly 540 000, 162 000 and 432 000 J.
+    let want = Subsystems {
+        array: Some(Array { area: 1.0, efficiency: 0.3 }),
+        battery: Some(Battery { capacity: 540_000.0, charge: 0.95, discharge: 0.95 }),
+        storage: Some(Storage { capacity: 8e9, rate: 1e7, power: 30.0, stations: vec![turin()] }),
+        thermal: Some(Thermal {
+            capacity: 1e4,
+            absorptance: 0.3,
+            emissivity: 0.8,
+            sun_area: 1.0,
+            area: 1.0,
+        }),
+        modes: vec![
+            Mode { pointing: Some(-Vector3::x()), ..mode("nominal", 150.0, 2e5) },
+            Mode { thrust: false, transmit: false, ..mode("safe", 60.0, 0.0) },
+        ],
+        rules: vec![rule("low", 162_000.0, false, 1), rule("charged", 432_000.0, true, 0)],
+    };
+    assert_eq!(s.plan.world.config()[0].subsystems, Some(want));
+    let state = SubsystemState {
+        mode: 0,
+        energy: Some(540_000.0),
+        data: Some(0.0),
+        temperature: Some(290.0),
+    };
+    assert_eq!(s.plan.world.state().spacecraft[0].subsystems, Some(state));
+    assert_eq!(s.environment.iter().map(|e| e.stations.len()).collect::<Vec<_>>(), [1]);
+    assert_eq!(s.physics.subsystem_stations, [vec![turin()]]);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_craft_without_subsystems_beside_one_with_them_gets_an_environment_without_stations() {
+    let (head, craft) = FILE.split_once("[[spacecraft]]").expect("tables");
+    let bare = craft.split_once("[spacecraft.subsystems]").expect("table").0;
+    let bare = bare.replace("\"leo\"", "\"bare\"");
+    let s = ok(&format!("{head}[[spacecraft]]{bare}[[spacecraft]]{craft}"));
+    assert_eq!(s.plan.world.config()[0].subsystems, None);
+    assert_eq!(s.plan.world.state().spacecraft[0].subsystems, None);
+    assert_eq!(s.environment.iter().map(|e| e.stations.len()).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(s.physics.subsystem_stations, [vec![], vec![turin()]]);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn parts_left_out_have_no_state_and_a_pointing_is_normalised() {
+    let edits = [
+        ("array = {", "# {"),
+        ("battery = {", "# {"),
+        ("storage = {", "# {"),
+        ("thermal = {", "# {"),
+        ("[-1.0, 0.0, 0.0]", "[0.0, 3.0, 4.0]"),
+    ];
+    let text = edited(FILE, &edits);
+    let s = ok(text.split_once("rules = [").expect("key").0);
+    let got = s.plan.world.config()[0].subsystems.clone().expect("subsystems");
+    assert_eq!((got.array, got.battery, got.storage, got.thermal), (None, None, None, None));
+    assert_eq!(got.rules, []);
+    assert_eq!(got.modes[0].pointing, Some(Vector3::new(0.0, 0.6, 0.8)));
+    let state = SubsystemState { mode: 0, energy: None, data: None, temperature: None };
+    assert_eq!(s.plan.world.state().spacecraft[0].subsystems, Some(state));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn the_file_written_back_as_json_loads_equal() {
+    let value: toml::Value = toml::from_str(FILE).expect("toml");
+    let json = serde_json::to_string(&value).expect("json");
+    let (a, b) = (ok(FILE), parse(&json, Format::Json).expect("reloads"));
+    assert_eq!(a.plan.world.config(), b.plan.world.config());
+    assert_eq!(a.plan.world.state(), b.plan.world.state());
+    assert_eq!(a.physics, b.physics);
+    assert_eq!(a.environment.len(), b.environment.len());
+}
+
+#[test]
+fn a_scenario_without_subsystems_has_no_environment_and_serialises_as_before() {
+    let s = ok(LEO);
+    assert!(s.environment.is_empty() && s.physics.subsystem_stations.is_empty());
+    let text = serde_json::to_string(&s.physics).expect("serialises");
+    assert!(!text.contains("subsystem"), "{text}");
+}
+
+/// `FILE` without its ephemeris, so no dataset is read: valid numbers reach the ephemeris refusal.
+fn offline() -> String {
+    let edits = [
+        ("ephemeris = {", "# {"),
+        ("naif_id = 399 }", "naif_id = 399, mu_m3_s2 = 3.986004418e14 }"),
+    ];
+    edited(FILE, &edits)
+}
+
+type Edits = &'static [(&'static str, &'static str)];
+type Row = (&'static str, Edits, &'static str);
+
+// Each row: its case, the edits of `offline`, the key refused.
+#[rustfmt::skip]
+const REFUSALS: [Row; 35] = [
+    ("no ephemeris", &[], "spacecraft[0].subsystems"),
+    ("a body normal", &[("efficiency = 0.3", "efficiency = 0.3, normal_body = [1, 0, 0]")], "spacecraft[0].subsystems.array.normal_body"),
+    ("no array area", &[("area_m2 = 1.0, eff", "area_m2 = 0.0, eff")], "spacecraft[0].subsystems.array.area_m2"),
+    ("array efficiency above 1", &[("efficiency = 0.3", "efficiency = 1.5")], "spacecraft[0].subsystems.array.efficiency"),
+    ("no battery capacity", &[("capacity_wh = 150.0", "capacity_wh = 0.0")], "spacecraft[0].subsystems.battery.capacity_wh"),
+    ("no charge efficiency", &[(" charge_efficiency = 0.95", " charge_efficiency = 0.0")], "spacecraft[0].subsystems.battery.charge_efficiency"),
+    ("discharge efficiency above 1", &[("discharge_efficiency = 0.95", "discharge_efficiency = 1.5")], "spacecraft[0].subsystems.battery.discharge_efficiency"),
+    ("negative energy", &[("energy_wh = 150.0", "energy_wh = -1.0")], "spacecraft[0].subsystems.battery.energy_wh"),
+    ("energy above capacity", &[("energy_wh = 150.0", "energy_wh = 151.0")], "spacecraft[0].subsystems.battery.energy_wh"),
+    ("no data capacity", &[("capacity_bit = 8e9", "capacity_bit = 0.0")], "spacecraft[0].subsystems.storage.capacity_bit"),
+    ("negative rate", &[("rate_bit_s = 1e7", "rate_bit_s = -1.0")], "spacecraft[0].subsystems.storage.rate_bit_s"),
+    ("infinite transmitter power", &[("power_w = 30.0", "power_w = inf")], "spacecraft[0].subsystems.storage.power_w"),
+    ("negative data", &[("data_bit = 0.0", "data_bit = -1.0")], "spacecraft[0].subsystems.storage.data_bit"),
+    ("data above capacity", &[("data_bit = 0.0", "data_bit = 9e9")], "spacecraft[0].subsystems.storage.data_bit"),
+    ("an unknown station", &[("stations = [\"turin\"]", "stations = [\"rome\"]")], "spacecraft[0].subsystems.storage.stations"),
+    ("no heat capacity", &[("capacity_j_k = 1e4", "capacity_j_k = 0.0")], "spacecraft[0].subsystems.thermal.capacity_j_k"),
+    ("no absorptance", &[("absorptance = 0.3", "absorptance = 0.0")], "spacecraft[0].subsystems.thermal.absorptance"),
+    ("emissivity above 1", &[("emissivity = 0.8", "emissivity = 2.0")], "spacecraft[0].subsystems.thermal.emissivity"),
+    ("no Sun area", &[("sun_area_m2 = 1.0", "sun_area_m2 = 0.0")], "spacecraft[0].subsystems.thermal.sun_area_m2"),
+    ("negative radiating area", &[(" area_m2 = 1.0, temp", " area_m2 = -1.0, temp")], "spacecraft[0].subsystems.thermal.area_m2"),
+    ("no temperature", &[("temperature_k = 290.0", "temperature_k = 0.0")], "spacecraft[0].subsystems.thermal.temperature_k"),
+    ("a repeated mode", &[("name = \"safe\"", "name = \"nominal\"")], "spacecraft[0].subsystems.modes[1].name"),
+    ("negative load", &[("load_w = 60.0", "load_w = -1.0")], "spacecraft[0].subsystems.modes[1].load_w"),
+    ("data rate not a number", &[("data_bit_s = 2e5", "data_bit_s = nan")], "spacecraft[0].subsystems.modes[0].data_bit_s"),
+    ("zero pointing", &[("[-1.0, 0.0, 0.0]", "[0.0, 0.0, 0.0]")], "spacecraft[0].subsystems.modes[0].pointing_rtn"),
+    ("infinite pointing", &[("[-1.0, 0.0, 0.0]", "[-inf, 0.0, 0.0]")], "spacecraft[0].subsystems.modes[0].pointing_rtn"),
+    ("a repeated rule", &[("name = \"charged\"", "name = \"low\"")], "spacecraft[0].subsystems.rules[1].name"),
+    ("an unknown mode", &[("mode = \"safe\"", "mode = \"sleep\"")], "spacecraft[0].subsystems.rules[0].mode"),
+    ("below and above", &[("energy_wh = 45.0 }", "energy_wh = 45.0 }, above = { energy_wh = 46.0 }")], "spacecraft[0].subsystems.rules[0].below"),
+    ("neither below nor above", &[("below = { energy_wh = 45.0 }, ", "")], "spacecraft[0].subsystems.rules[0].below"),
+    ("energy without a battery", &[("battery = {", "# {")], "spacecraft[0].subsystems.rules[0].below.energy_wh"),
+    ("data without storage", &[("storage = {", "# {"), ("energy_wh = 45.0", "data_bit = 45.0")], "spacecraft[0].subsystems.rules[0].below.data_bit"),
+    ("temperature without a node", &[("thermal = {", "# {"), ("energy_wh = 45.0", "temperature_k = 45.0")], "spacecraft[0].subsystems.rules[0].below.temperature_k"),
+    ("a negative level", &[("energy_wh = 45.0", "energy_wh = -1.0")], "spacecraft[0].subsystems.rules[0].below.energy_wh"),
+    ("no gap between the levels", &[("energy_wh = 120.0", "energy_wh = 45.0")], "spacecraft[0].subsystems.rules[1].above"),
+];
+
+#[test]
+fn each_refusal_is_at_its_key() {
+    for (case, edits, key) in REFUSALS {
+        let text = edited(&offline(), edits);
+        let ScenarioError::Invalid { key: got, .. } = refusal(&text) else {
+            panic!("{case}: not Invalid")
+        };
+        assert_eq!(got, key, "{case}");
+    }
+    let base = offline();
+    let (head, tail) = base.split_once("modes = [").expect("modes");
+    let rules = tail.split_once("# A rule").expect("comment").1;
+    let ScenarioError::Invalid { key, .. } = refusal(&format!("{head}modes = []\n# A rule{rules}"))
+    else {
+        panic!("no modes: not Invalid")
+    };
+    assert_eq!(key, "spacecraft[0].subsystems.modes");
+}
+
+// `<stem>.changes.csv` is the changes file, as `<stem>.events.csv` is the events'.
+#[test]
+fn a_spacecraft_named_changes_is_refused_with_or_without_subsystems() {
+    let text = edited(LEO, &[("name = \"leo\"", "name = \"changes\"")]);
+    let ScenarioError::Invalid { key, .. } = refusal(&text) else { panic!("not Invalid") };
+    assert_eq!(key, "spacecraft[0].name");
+}
+
+#[test]
+fn unknown_keys_are_refused_by_name() {
+    #[rustfmt::skip]
+    let rows = [
+        ("[spacecraft.subsystems]", "[spacecraft.subsystems]\nstations = [\"turin\"]", "stations"),
+        ("efficiency = 0.3", "efficiency = 0.3, x = 1", "x"),
+        ("capacity_wh", "capacity_j = 1, capacity_wh", "capacity_j"),
+        ("rate_bit_s", "x = 1, rate_bit_s", "x"),
+        ("absorptance", "x = 1, absorptance", "x"),
+        ("load_w = 150.0", "load = 1, load_w = 150.0", "load"),
+        ("mode = \"safe\"", "mode = \"safe\", x = 1", "x"),
+        ("energy_wh = 45.0", "energy_j = 45.0", "energy_j"),
+    ];
+    for (from, to, key) in rows {
+        let ScenarioError::Toml(e) = refusal(&edited(&offline(), &[(from, to)])) else {
+            panic!("{to}: not a parse error")
+        };
+        assert!(e.to_string().contains(&format!("`{key}`")), "{e}");
+    }
+}
+
+// de440s ends in 2150 and `earth_bpc` starts in 1970 here; pck00011 has no radii for the barycentre 5.
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn the_ephemeris_must_cover_the_run_and_the_centre_have_radii() {
+    #[rustfmt::skip]
+    let rows: [Row; 3] = [
+        ("a run past the kernels", &[("duration_s = 21600.0", "duration_s = 5e9"), ("stations = [\"turin\"]", "stations = []")], "spacecraft[0].subsystems"),
+        ("a run before the orientation", &[("2025-03-20", "1960-03-20")], "spacecraft[0].subsystems.storage.stations"),
+        ("a centre without radii", &[("naif_id = 399", "naif_id = 5")], "spacecraft[0].subsystems"),
+    ];
+    for (case, edits, key) in rows {
+        let ScenarioError::Invalid { key: got, .. } = refusal(&edited(FILE, edits)) else {
+            panic!("{case}: not Invalid")
+        };
+        assert_eq!(got, key, "{case}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn the_example_enters_safe_mode_and_recovers() {
+    let s = ok(FILE);
+    let plan = s.plan.clone();
+    let run = Run::with_subsystems(plan, &s.forces, &[], &[], &s.environment, None);
+    let mut run = run.expect("valid plan");
+    let mut changes: Vec<Change> = vec![];
+    while run.next_sample().expect("propagates").is_some() {
+        changes.extend_from_slice(run.changes());
+    }
+    let mode_changes: Vec<_> = (changes.iter())
+        .filter(|c| matches!(c.crossing, Crossing::Rule(_)))
+        .map(|c| (c.crossing, c.mode))
+        .collect();
+    assert_eq!(mode_changes[..2], [(Crossing::Rule(0), 1), (Crossing::Rule(1), 0)]);
+}
