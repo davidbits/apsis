@@ -1717,6 +1717,21 @@ fn read(text: &str, format: Format) -> Res<(File, Epoch)> {
     Ok((f, start))
 }
 
+/// Each profile's integrator, refused at the control `parts` names when the propagator refuses it.
+fn integrable(
+    profiles: &[Profile],
+    integrators: &[(Integrator, &str)],
+    orbit: &CartesianState,
+    duration_s: f64,
+) -> Res<()> {
+    for (p, (integrator, bad)) in profiles.iter().zip(integrators) {
+        let valid = Propagator::new(orbit, 1.0, None, &[], integrator, duration_s);
+        let key = format!("{}integrator.{bad}", p.at);
+        check(valid.is_ok(), key, "invalid integrator configuration")?;
+    }
+    Ok(())
+}
+
 fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, ScenarioError> {
     let (f, start) = read(text, format)?;
     let duration_s = f.duration_s;
@@ -1741,11 +1756,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let (constraint_terms, constraints) = constraints(&f, ephemeris.as_ref(), mu, frame, span)?;
     let at = (mu, frame, span);
     let (config, states, schedule) = all(f.spacecraft, &area, (&integrators, &of), at)?;
-    for (p, (integrator, bad)) in profiles.iter().zip(&integrators) {
-        let valid = Propagator::new(&states[0].orbit, 1.0, None, &[], integrator, duration_s);
-        let key = format!("{}integrator.{bad}", p.at);
-        check(valid.is_ok(), key, "invalid integrator configuration")?;
-    }
+    integrable(&profiles, &integrators, &states[0].orbit, duration_s)?;
     let campaign =
         (f.monte_carlo.as_ref()).map(|m| campaign(m, (&config, &states), &schedule, start));
     let campaign = campaign.transpose()?;
