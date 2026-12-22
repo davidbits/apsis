@@ -1,0 +1,53 @@
+title = "Reference tests for subsystem levels as constraints"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/budgets.rs"]
+max_lines = 380
+goal = """
+Write the reference tests of mission constraints on subsystem levels, `Limit::Band(Level::Subsystem(q), min,
+max)`, before the run evaluates them (ADR 0054, task T8: read `docs/adr/0054-mission-constraints.md` whole,
+its "Amendment: the tally" items 2, 3 and 8 are the specification; and ADR 0050 with its amendment and both
+notes). Today `Run::constrain` refuses every such constraint and its margin is NaN. No public signature
+changes: the stub `tasks/T-0321.stub/crates/apsis-sim/src/constraint.rs` is the file as it is, so your tests
+are linted against the present API and cannot pass until T-0321. Read `crates/apsis-sim/tests/
+{constraints,tally,subsystems,bus}.rs` for helpers and style, and the `testing` and `numerics-validation`
+skills.
+Decided (lead):
+- The margin is g(t) = min(q(t) - min, max - q(t)) in J, bit or K, with q(t) the value `Bus::at` gives at t
+  (so E is the clamped one), cut by `pieces` on each step as the other levels are.
+- `Run::constrain` accepts the constraint iff the run was built by `with_subsystems` and the spacecraft has the
+  part of `q` (battery, storage, thermal node); otherwise `InvalidPlan`.
+- A jump of a quantity at an act (`Failure::Battery` clips E) that takes g across zero starts or ends the
+  violation at the act's epoch (chosen).
+- A NaN quantity (a lost Sun) follows item 3's rule for NaN.
+Tests, one behaviour each, each expected value and bound worked in a comment; constant-power cases need no
+ephemeris if the craft has no array and no node (say which tests are dataset-gated and why):
+1. `energy_follows_battery` (the Decision's name): a battery draining at constant load through `min`, then
+   charging after a `Command` to a mode whose load is below the array's power (or, without an array, a plan
+   that only drains and so ends in an open violation: say which you chose): the violation starts at the
+   closed-form epoch to 1e-6 s; `worst`, its epoch and `least` against the closed form.
+2. `temperature_follows_cooling` (the Decision's name): an unlit node cooling through `min` at the closed-form
+   epoch, 1e-3 s as the Decision says; derive in the comment what the RK4 substeps give and tighten if they
+   give more (bus.rs measured 6.2e-8 s for a node with a 2720 s time constant).
+3. Data: a store filling through `max` at its closed-form epoch, and the violation ending when a pass drains
+   it below, if a pass can be had without an ephemeris; otherwise a second mode by `Command`.
+4. A band on both sides: E leaves through `min`, a `Command` brings it back, it later leaves through `max`
+   never (held at kC by `Full`): with max = kC exactly, g = 0 at the bound is not a violation; with max just
+   below kC it is one, starting at the closed-form epoch.
+5. The jump: `Failure::Battery(k)` clipping E below `min`: the violation starts at the act's epoch exactly.
+6. A rule changing mode inside a violation changes the slope: the end epoch follows the second slope.
+7. Bitwise: a run with subsystem constraints gives the samples, subsystem states and changes of the same run
+   without constraints; resumed after every sample, and forked there, it gives the violations, `least` and
+   tallies of the unbroken run (`==`), on a plan with a rule, a command and a battery failure.
+8. A rule plan against the same plan with a `Command` at the rule's epoch: the same violations to 1e-6 s.
+9. Refusals of `constrain`, one row each: on a run from `Run::new`; quantity without its part (three rows);
+   a spacecraft without subsystems; not min < max; and the control that starts.
+10. NaN: a constraint on E through a lost Sun (dataset-gated, as `a_lost_sun_gives_nan_values_and_the_orbit_
+    goes_on` in subsystems.rs) follows item 3's NaN rule: state the reading you pin.
+List in the report every expected value the ADRs did not decide, with the reading you pinned. One commit adds
+at most 300 Rust lines. Do not switch a check off to meet the limit; report if 380 lines do not suffice.
+"""
+accept = [
+  "the ten groups exist, one behaviour per test, each expected value and bound worked in a comment",
+  "cargo xtask verify passes on task/T-0320 against the stub",
+  "the report lists every reading left open",
+]

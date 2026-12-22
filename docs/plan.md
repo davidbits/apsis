@@ -796,8 +796,15 @@ extended-precision reference on the pinned DE440 kernel.
   test failing 13 of 1200 runs on one core since T-0311; now 0 of 1200, and the order is pinned by a
   deterministic test (a waker on the reply records `has_changed()`; fails 100 of 100 with the order
   reverted). Lesson: a test that reads shared state after a reply needs the order pinned, not a retry.
-- Tooling to change: the mutation run's time limit (3 times the baseline) gives false timeouts now that one
-  mutant's tests run in turn (T-0317: two mutants killed before their test); raise the multiplier.
+- Open: T-0320 (test-author) + T-0321 (numerics-engineer): subsystem levels as constraints (ADR 0054 T8):
+  `Band(Level::Subsystem(q), ..)` evaluated in the run on the substeps, g from `Bus::at`; stub is
+  `constraint.rs` unchanged (no signature moves). Lead decisions in the contracts: accepted iff the run has an
+  environment and the craft the part; a jump at an act starts or ends a violation at the act's epoch.
+  Then io T8 (scenario keys, `scenarios/leo-power.toml`, the loader's coverage refusal, the `wh * 3600.0`
+  scale of an energy constraint) and T9 (`<stem>.<name>.subsystems.csv`, `<stem>.changes.csv`, CLI building
+  the environment). Sizes: the amendment's doubled.
+- Tooling done: the mutation run's time limit is 6 times the baseline (was 3: false timeouts with one test
+  thread).
 - Tooling done (retro, from T-0315): `cargo xtask mutants` caps each process at 6 GB of address space and runs
   the tests of one mutant in turn (a substep-count mutant exhausted the host's memory three times). Not yet
   exercised by a run: watch the first one (T-0317's).
