@@ -149,23 +149,18 @@ impl Bus<'_> {
         ends.sort_by(f64::total_cmp);
         ends.dedup();
         let (mut acts, mut log) = (acts.into_iter().peekable(), Log::default());
-        // The sky costs more than the rest of a substep, and neighbours, kinks and levels read the same times.
         let mut read: Vec<(f64, Sky)> = vec![];
-        let mut sky = |t| {
-            if let Some(r) = read.iter().rfind(|r| r.0 == t) {
-                return Ok(r.1);
-            }
-            let s = sky(t)?;
-            read.push((t, s));
-            Ok(s)
-        };
         for c1 in ends {
             // `Propagator`'s parts: the k-th of n equal substeps ends at from + k (c1 - from) / n.
-            let (mut from, mut k) = (sub.t, 1.0);
+            let (mut from, mut k, mut n) = (sub.t, 1.0, 1.0);
             while sub.t < c1 {
-                let lit = if self.seen() { sky(f64::midpoint(from, c1))?.lit } else { 0.0 };
-                let least = if lit > 0.0 && lit < 1.0 { PENUMBRA } else { 1.0 };
-                let n = ((c1 - from) / SUBSTEP).ceil().max(least);
+                read.retain(|r| r.0 >= sub.t);
+                let mut sky = |t| reuse(&mut read, t, &mut sky);
+                if k == 1.0 {
+                    let lit = if self.seen() { sky(f64::midpoint(from, c1))?.lit } else { 0.0 };
+                    let least = if lit > 0.0 && lit < 1.0 { PENUMBRA } else { 1.0 };
+                    n = ((c1 - from) / SUBSTEP).ceil().max(least);
+                }
                 let end = if k == n { c1 } else { from + k * (c1 - from) / n };
                 sub.contact = self.config.storage.is_some() && contact(f64::midpoint(sub.t, end))?;
                 subs.push(sub);
@@ -449,10 +444,63 @@ fn hold(r: f64, q: f64, cap: f64) -> f64 {
     if q == 0.0 && r < 0.0 || q == cap && r > 0.0 { 0.0 } else { r }
 }
 
+/// The sky at `t`, from those `read` if there. It costs more than the rest of a substep, and neighbours, kinks and
+/// levels read the same times.
+fn reuse(read: &mut Vec<(f64, Sky)>, t: f64, sky: &mut impl FnMut(f64) -> Res<Sky>) -> Res<Sky> {
+    let same = |r: &&(f64, Sky)| {
+        #[cfg(test)]
+        tests::COMPARED.set(tests::COMPARED.get() + 1);
+        r.0 == t
+    };
+    if let Some(r) = read.iter().rfind(same) {
+        return Ok(r.1);
+    }
+    let s = sky(t)?;
+    read.push((t, s));
+    Ok(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use apsis_core::subsystem::{Array, Mode, Rule, Storage};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Comparisons of a time with those of the skies kept.
+        pub(super) static COMPARED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    const ARRAY: Array = Array { area: 1.0, efficiency: 0.3 };
+
+    // One mode of `load` W on `ARRAY` and a battery of 1e6 J.
+    fn array_and_battery(load: f64, pointing: Option<Vector3<f64>>) -> Subsystems {
+        let name = String::new();
+        let modes = vec![Mode { name, load, data: 0.0, pointing, thrust: true, transmit: true }];
+        let battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 });
+        let (array, rules) = (Some(ARRAY), vec![]);
+        Subsystems { array, battery, storage: None, thermal: None, modes, rules }
+    }
+
+    #[test]
+    fn a_long_step_reads_and_compares_skies_in_proportion_to_its_substeps() {
+        // 6000 substeps of 60 s in sunlight, the battery full, without a kink: a sky at each end and middle, 12 001. A
+        // substep looks up 9, 3 each for nu n . s, P_n and RK4, among at most 4 kept: its own and the piece's middle.
+        let c = array_and_battery(100.0, None);
+        let bus = Bus { config: &c, id: SpacecraftId(0), epoch: Epoch::from_et_seconds(0.0) };
+        let z = SubsystemState { mode: 0, energy: Some(1e6), data: None, temperature: None };
+        let mut subs = vec![Sub { t: 0.0, z, health: Health::of(&[]), contact: false }];
+        let mut reads = 0;
+        let sky = |_| {
+            reads += 1;
+            Ok(Sky { sun: Vector3::x() * 1.5e11, lit: 1.0, rtn: Matrix3::identity() })
+        };
+        COMPARED.set(0);
+        bus.advance(&mut subs, 3.6e5, &[], &[], sky, |_| panic!("contact")).expect("advances");
+        let compared = COMPARED.get();
+        assert_eq!((subs.len(), reads), (6001, 12_001));
+        assert!((6000..=6000 * 9 * 4).contains(&compared), "{compared}");
+    }
 
     // Two modes of 100 W on a battery only, from `e0` J at t = 0 to 50 s; `sky` and `contact` panic if read.
     fn battery_only(e0: f64, acts: &[Event]) -> (Vec<Sub>, Result<Vec<Change>, RunError>) {
@@ -485,13 +533,8 @@ mod tests {
         // One substep each, the load the array's power at the distance 1: the array edge-on at 20 s in the dark, nu n . s
         // = 0; edge-on at the middle alone and from behind; P_n = 0 exactly at the middle alone, below 0 on both sides,
         // and from 50 s to the end, below 0 before.
-        let array = Array { area: 1.0, efficiency: 0.3 };
-        let (x, name) = (Vector3::x(), String::new());
-        let (load, pointing) = (array.power(&x, &(x * 1.5e11), 1.0), Some(x));
-        let modes = vec![Mode { name, load, data: 0.0, pointing, thrust: true, transmit: true }];
-        let battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 });
-        let array = Some(array);
-        let c = Subsystems { array, battery, storage: None, thermal: None, modes, rules: vec![] };
+        let x = Vector3::x();
+        let c = array_and_battery(ARRAY.power(&x, &(x * 1.5e11), 1.0), Some(x));
         let bus = Bus { config: &c, id: SpacecraftId(0), epoch: Epoch::from_et_seconds(0.0) };
         let z = SubsystemState { mode: 0, energy: Some(5e5), data: None, temperature: None };
         let rows: [(f64, Sun); 4] = [
