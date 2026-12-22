@@ -4,6 +4,8 @@
 //! of at most 60 s (item 3). On a substep E and D are integrated by Simpson's rule and T by classic RK4 on the
 //! rates of item 2, a quantity that starts on a bound held there. A level of item 4 going from above zero to zero
 //! or below is bisected to adjacent f64 by [`apsis_core::propagator::roots`] on the same RK4; substeps restart there.
+//! They also restart where E' has a kink, the array edge-on or no net power, and are finer in a penumbra (ADR 0050,
+//! "Notes on the spread between tolerances").
 #![expect(clippy::float_cmp, reason = "held bounds and tied roots are bit-exact conditions")]
 
 use crate::run::RunError;
@@ -20,6 +22,9 @@ type Res<T> = Result<T, PropagationError>;
 
 /// Longest substep, s (item 3).
 const SUBSTEP: f64 = 60.0;
+
+/// Fewest substeps of a piece whose middle is in a penumbra, where the light bends (ADR 0050's last notes).
+const PENUMBRA: f64 = 8.0;
 
 /// Item 4's bounds, in its order.
 const BOUNDS: [Crossing; 4] = [Empty(Energy), Full(Energy), Empty(Data), Full(Data)];
@@ -148,13 +153,15 @@ impl Bus<'_> {
             // `Propagator`'s parts: the k-th of n equal substeps ends at from + k (c1 - from) / n.
             let (mut from, mut k) = (sub.t, 1.0);
             while sub.t < c1 {
-                let n = ((c1 - from) / SUBSTEP).ceil();
+                let lit = if self.seen() { sky(f64::midpoint(from, c1))?.lit } else { 0.0 };
+                let least = if lit > 0.0 && lit < 1.0 { PENUMBRA } else { 1.0 };
+                let n = ((c1 - from) / SUBSTEP).ceil().max(least);
                 let end = if k == n { c1 } else { from + k * (c1 - from) / n };
                 sub.contact = self.config.storage.is_some() && contact(f64::midpoint(sub.t, end))?;
                 subs.push(sub);
-                let crossed;
-                (sub, crossed) = self.substep(&sub, end, &mut sky, &mut log)?;
-                (from, k) = if crossed { (sub.t, 1.0) } else { (from, k + 1.0) };
+                let cut;
+                (sub, cut) = self.substep(&sub, end, &mut sky, &mut log)?;
+                (from, k) = if cut { (sub.t, 1.0) } else { (from, k + 1.0) };
             }
             if acts.peek().is_none_or(|a| a.0 > c1) {
                 continue;
@@ -212,28 +219,17 @@ impl Bus<'_> {
         if t == sub.t {
             return Ok(sub.z);
         }
-        let (c, z, health) = (self.config, sub.z, sub.health);
+        let (c, z) = (self.config, sub.z);
         let mode = &c.modes[usize::from(z.mode)];
-        let link =
-            c.storage.as_ref().filter(|_| sub.contact && mode.transmit && health.transmitter);
-        let (power, rate) = link.map_or((0.0, 0.0), |s| (s.power, s.rate));
+        let (power, rate) = self.downlink(sub);
         let (h, mid) = (t - sub.t, f64::midpoint(sub.t, t));
-        // Item 1: the sky is read only by an array or a thermal node.
-        let seen = c.array.is_some() || c.thermal.is_some();
         let dark = Sky { sun: Vector3::zeros(), lit: 0.0, rtn: Matrix3::zeros() };
-        let mut read = |t| if seen { sky(t) } else { Ok(dark) };
+        let mut read = |t| if self.seen() { sky(t) } else { Ok(dark) };
         let s = [read(sub.t)?, read(mid)?, read(t)?];
         let simpson = |r: [f64; 3]| h / 6.0 * (r[0] + 4.0 * r[1] + r[2]);
         let energy = z.energy.zip(c.battery).map(|(e, b)| {
-            let solar = s.map(|s| {
-                c.array.map_or(0.0, |a| {
-                    let n = mode.pointing.map_or_else(|| s.sun.normalize(), |p| s.rtn * p);
-                    health.array * a.power(&n, &s.sun, s.lit)
-                })
-            });
-            let r =
-                solar.map(|p| hold(b.rate(p - mode.load - power), e, health.battery * b.capacity));
-            e + simpson(r)
+            let full = sub.health.battery * b.capacity;
+            e + simpson(s.map(|s| hold(b.rate(self.net(sub, &s)[1]), e, full)))
         });
         let data = z
             .data
@@ -250,7 +246,48 @@ impl Bus<'_> {
         Ok(SubsystemState { energy, data, temperature, ..z })
     }
 
-    /// One substep from `sub` to `end` (items 3, 4): the next `Sub`, at the first crossing if a level crossed.
+    /// Item 1: the sky is read only by an array or a thermal node.
+    fn seen(&self) -> bool {
+        self.config.array.is_some() || self.config.thermal.is_some()
+    }
+
+    /// The transmitter's power, W, and rate, bit/s, from `sub`: 0 unless it downlinks (item 2).
+    fn downlink(&self, sub: &Sub) -> (f64, f64) {
+        let c = self.config;
+        let works =
+            sub.contact && c.modes[usize::from(sub.z.mode)].transmit && sub.health.transmitter;
+        c.storage.as_ref().filter(|_| works).map_or((0.0, 0.0), |s| (s.power, s.rate))
+    }
+
+    /// nu n . s, m, and the net power `P_n`, W, under the sky `s` from `sub` (item 2).
+    fn net(&self, sub: &Sub, s: &Sky) -> [f64; 2] {
+        let mode = &self.config.modes[usize::from(sub.z.mode)];
+        let n = mode.pointing.map_or_else(|| s.sun.normalize(), |p| s.rtn * p);
+        let solar =
+            self.config.array.map_or(0.0, |a| sub.health.array * a.power(&n, &s.sun, s.lit));
+        [s.lit * n.dot(&s.sun), solar - mode.load - self.downlink(sub).0]
+    }
+
+    /// The first kink of E' from `sub` to `end`: where nu n . s or `P_n` changes sign between the skies RK4 reads.
+    fn kink(&self, sub: &Sub, end: f64, sky: &mut impl FnMut(f64) -> Res<Sky>) -> Res<Option<f64>> {
+        let mut found = Vec::new();
+        if self.config.array.is_some() && self.config.battery.is_some() {
+            let (a, b) = (sub.t, f64::midpoint(sub.t, end));
+            for i in 0..2 {
+                let mut g = |t| Ok(self.net(sub, &sky(t)?)[i]);
+                let (ga, gb, gc) = (g(a)?, g(b)?, g(end)?);
+                // The last pair: 0 at the middle. A 0 at an end is no change; the shadow's edges are cut already.
+                let pairs = [(ga * gb, a, b), (gb * gc, b, end), (ga * gc, a, end)];
+                if let Some((_, t0, t1)) = pairs.into_iter().find(|p| p.0 < 0.0) {
+                    found.extend(roots(t0, t1, f64::INFINITY, g)?.into_iter().map(|r| r.0));
+                }
+            }
+        }
+        Ok(found.into_iter().min_by(f64::total_cmp))
+    }
+
+    /// One substep from `sub` to `end` (items 3, 4): the next `Sub` and whether it is before `end`, at the first
+    /// crossing or else at a kink.
     fn substep(
         &self,
         sub: &Sub,
@@ -259,6 +296,8 @@ impl Bus<'_> {
         log: &mut Log,
     ) -> Result<(Sub, bool), RunError> {
         let k = sub.health.battery;
+        let kink = self.kink(sub, end, sky)?;
+        let end = kink.unwrap_or(end);
         let z1 = self.integrate(sub, end, &mut *sky)?;
         let mut found = Vec::new();
         for x in BOUNDS.into_iter().chain(self.rules()) {
@@ -268,7 +307,7 @@ impl Bus<'_> {
             }
         }
         let Some(t) = found.iter().map(|f| f.0).min_by(f64::total_cmp) else {
-            return Ok((Sub { t: end, z: z1, ..*sub }, false));
+            return Ok((Sub { t: end, z: z1, ..*sub }, kink.is_some()));
         };
         let mut z = self.at(sub, t, &mut *sky)?;
         for &(_, x) in found.iter().filter(|f| f.0 == t) {
