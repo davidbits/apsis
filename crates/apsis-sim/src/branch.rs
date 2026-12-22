@@ -52,7 +52,7 @@ pub enum BranchError {
     #[error("no such event")]
     NoSuchEvent,
     /// The spacecraft cannot be reconfigured: unknown, burning, or a config that adds or drops drag,
-    /// radiation, `mass_properties` or a part of `subsystems`.
+    /// radiation, `mass_properties`, `subsystems` or a part with a state (battery, storage, thermal node).
     #[error("spacecraft cannot be reconfigured")]
     Spacecraft,
     /// The output interval is not usable.
@@ -171,8 +171,8 @@ impl<'a> Branch<'a> {
         Ok(())
     }
 
-    /// Replaces `id`'s config and propellant (kg) from t0 on; the config must keep `mass_properties`
-    /// and each part of `subsystems` present or absent.
+    /// Replaces `id`'s config and propellant (kg) from t0 on; the config must keep `mass_properties`,
+    /// `subsystems` and each part with a state (battery, storage, thermal node) present or absent.
     pub fn configure(
         &mut self,
         id: SpacecraftId,
