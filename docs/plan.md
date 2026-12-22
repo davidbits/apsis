@@ -882,7 +882,7 @@ extended-precision reference on the pinned DE440 kernel.
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: none yet; merges since: 2** (T-0330, T-0333). Reviewers and validators do not
+  **last batch check: none yet; merges since: 3** (T-0330, T-0333, T-0334). Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
@@ -903,11 +903,17 @@ extended-precision reference on the pinned DE440 kernel.
   6.18e9 instructions, now 0.32e9), fixed with a counting test. ADR 0050, "Notes after the cut". Sized
   420 + 200. Seen and not traced: one plan's D off by 6.5e7 bit on `main` and the branch alike (a station
   pass under 60 s suspected).
+- T-0334 (merged 2026-12-23): `replay` compares each `<stem>.<name>.subsystems.csv` and
+  `<stem>.changes.csv`, rows as text so the epoch column and the header count; a missing or unparsable
+  file is an error that names it. Reviewer CHANGES once (epoch column not compared, no path in a parse
+  error, encoding copied), fix round merged on the gate. With `--from`, edits before sample k go unseen,
+  as for tracks. Sized 90, landed 119.
+- Open: T-0335 (numerics-engineer, dispatched): measure `Track::bounds` in `run.rs` on a long step with a
+  subsystem constraint (linear searches of `self.suns` and `self.subs`, read in the code, not measured) and
+  bound it; radii accessor on `Sunlight` (removes `radii` in `run.rs`); cost of a constraint with limits
+  far from the state. Reviewer only (no model change; bit-identical results required).
 - Next, in order:
-  1. Measure a long cruise step with a subsystem constraint: `Track::bounds` in `run.rs` searches
-     `self.suns` and `self.subs` linearly at each margin read (read in the code, not measured).
-  2. `replay` compares the two new files; an accessor for the radii on `Sunlight` (removes `radii` in
-     `run.rs`); the cost of a subsystem constraint with limits far from the state (not measured).
+  1. (T-0335, open above.)
   Then ADR 0054 T11 to T15, ADR 0051 task 5, ADR 0053 T4, ADR 0052 T4, ADR 0055 milestone. Sizes: count
   cases; tests for a model landed at 1.7 to 2.7 times my figure three times running: budget rows for the
   defects review will find.
