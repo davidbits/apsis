@@ -139,8 +139,14 @@ impl Call {
         mut g: impl FnMut(f64) -> Result<f64, PropagationError>,
     ) -> Result<Self, PropagationError> {
         let least = matches!(k.limit, Limit::Band(..));
-        let pieces = pieces(t0, t1, 60.0, least, &mut g)?;
+        // A level can rest on a bound, which is met, but `pieces` cuts where g reaches 0 and not where it leaves it: a
+        // band's g is lifted off 0, by a term that rounding drops from any |g| above 4e-292.
+        let mut g = |t| g(t).map(|g| if least { g + f64::MIN_POSITIVE } else { g });
+        let mut pieces = pieces(t0, t1, 60.0, least, &mut g)?;
         let negative = if least { g(t0)? } else { pieces[0].value } < 0.0;
+        for p in pieces.iter_mut().filter(|_| least) {
+            p.value -= f64::MIN_POSITIVE;
+        }
         Ok(Self { place, epoch, negative, pieces, end: epoch + Duration::from_seconds(t1) })
     }
 }

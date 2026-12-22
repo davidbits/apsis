@@ -298,8 +298,9 @@ fn radii(e: &Environment, at: &SpacecraftCheckpoint) -> [f64; 2] {
 
 /// `call` on g(q, q), for q between the two bounds of `read(t, exact)`, equal if `exact`; g rises in its first argument
 /// and falls in its second, rounding included, so g(a, b) and g(b, a) are its ends for q between a and b. `pieces`
-/// only compares g with g and with 0: while no two reads overlap, unless both are exact, the low ends take it the way
-/// g does; else all are read exactly. The values kept are.
+/// only compares g with g and with 0, after [`Call::new`]'s lift, which keeps their order and a g of 0 met: while no two
+/// reads overlap, unless both are exact, the low ends take it the way g does; else all are read exactly. The values
+/// kept are.
 #[expect(clippy::float_cmp, reason = "one read a time, bit for bit")]
 fn certain(
     g: impl Fn(f64, f64) -> f64,
@@ -579,9 +580,7 @@ impl Track<'_> {
                 (&Limit::Band(Level::Subsystem(q), min, max), Some(e)) => {
                     let ends = self.subs.iter().flat_map(|b| [b.t.next_down(), b.t]);
                     let ends: Vec<_> = ends.collect();
-                    // A level can rest on a bound, which is met, but `pieces` cuts where g reaches 0 and not where it
-                    // leaves it: g is lifted off 0, by a term that rounding drops from any other g.
-                    let g = |a: f64, b: f64| (a - min).min(max - b) + f64::MIN_POSITIVE;
+                    let g = |a: f64, b: f64| (a - min).min(max - b);
                     let mut read = |t, exact: bool| {
                         if !exact && let Some(z) = self.bounds(t, craft)? {
                             return Ok(z.map(|z| value(&z, q).unwrap_or(f64::NAN)));
@@ -602,7 +601,6 @@ impl Track<'_> {
                             }
                         }
                     }
-                    call.pieces.iter_mut().for_each(|p| p.value -= f64::MIN_POSITIVE);
                     call
                 }
                 _ => Call::new(k, c, seg.epoch, span, |t| {
