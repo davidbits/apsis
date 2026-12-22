@@ -474,6 +474,28 @@ fn the_changes_file_names_the_spacecraft_crossing_and_mode_and_reads_back() {
 }
 
 #[test]
+fn a_sample_without_a_subsystem_state_is_refused_by_the_subsystems_writer() {
+    let written = write_subsystems_csv(&mut vec![], &[], &samples());
+    assert!(matches!(written, Err(TrajectoryError::NoSubsystemState)), "{written:?}");
+}
+
+#[test]
+fn a_change_that_names_nothing_in_the_craft_is_refused_by_the_writer() {
+    let cases = [
+        (2, Crossing::Rule(0), 0),
+        (0, Crossing::Rule(0), 0),
+        (1, Crossing::Rule(1), 0),
+        (1, Crossing::Rule(0), 2),
+    ];
+    for (id, crossing, mode) in cases {
+        let epoch = samples()[0].orbit.epoch;
+        let change = Change { spacecraft: SpacecraftId(id), epoch, crossing, mode };
+        let written = write_changes_csv(&mut vec![], &craft(), [&change]);
+        assert!(matches!(written, Err(TrajectoryError::UnknownName(_))), "{change:?}");
+    }
+}
+
+#[test]
 fn a_change_row_with_an_unknown_name_is_refused() {
     for row in ["x,rule:low,safe", "bare,rule:low,safe", "leo,rule:high,safe", "leo,rule:low,x"] {
         let text = format!("et_ns,spacecraft,crossing,mode\n0,{row}\n");

@@ -75,6 +75,9 @@ pub enum TrajectoryError {
     /// Some samples have an attitude and others do not.
     #[error("samples differ in having an attitude")]
     AttitudeMismatch,
+    /// A sample given to the subsystems writer has no subsystem state.
+    #[error("a sample has no subsystem state")]
+    NoSubsystemState,
     /// The margins given are not one per constraint: (margins, constraints).
     #[error("{0} margins for {1} constraints")]
     MarginsLength(usize, usize),
@@ -432,8 +435,8 @@ pub fn read_violations_csv(
 }
 
 /// Writes the subsystem levels of `samples` as CSV: `# modes` and the names of `modes` in index order, the column
-/// line `et_ns,mode,energy_j,data_bit,temperature_k`, one row per sample with a subsystem state; an absent part is
-/// an empty field.
+/// line `et_ns,mode,energy_j,data_bit,temperature_k`, one row per sample, each with a subsystem state; an absent part
+/// is an empty field.
 pub fn write_subsystems_csv<'a>(
     mut out: impl Write,
     modes: &[Mode],
@@ -443,7 +446,7 @@ pub fn write_subsystems_csv<'a>(
     writeln!(out, "# modes {}\n{SUBSYSTEM_COLUMNS}", modes.join(" "))?;
     let mut csv = csv::Writer::from_writer(out);
     for s in samples {
-        let Some(z) = s.subsystems else { continue };
+        let z = s.subsystems.ok_or(TrajectoryError::NoSubsystemState)?;
         csv.serialize((et_ns(s.orbit.epoch)?, z.mode, z.energy, z.data, z.temperature))?;
     }
     Ok(csv.flush()?)
