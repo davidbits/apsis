@@ -154,3 +154,32 @@ the array fixed along R instead of at the Sun. Before is `ce91316`; after, subst
 | with subsystems, energy at least 3.5e5 J | 3.2702e9 | 3.2994e9 (+0.89 %) | 40 |
 | `R` | 2.8916e9 | 2.9658e9 (+2.57 %) | 71 |
 | `R`, energy at least 3.5e5 J | 3.0964e9 | 3.1896e9 (+3.01 %) | 71 |
+
+One step of many substeps (2026-12-23, T-0335): 24 000 substeps of 60 s from ET 8e8 at 1.5e11 m and 29.7 km/s around the
+Sun, a point mass, in RK4 steps of 1500, 6000 and 24 000 substeps, one sample at the end, the parts under Constraints with
+a 350 W load and 5e8 J in a battery of 1e9 J, with and without an energy band of 1e8 to 9e8 J. Before is `297a544`, whose
+margin reads searched the step's substeps and Suns, and compared the reads, one by one: the band's cost grew with the
+square of the substeps.
+
+| Substeps a step | None, before | None, after | Band, before | Band, after | Band over none, before | after |
+|---|---|---|---|---|---|---|
+| 1500 | 8.1404e7 | 8.2995e7 | 3.5346e9 | 3.1377e8 | 3.4532e9 | 2.3078e8 |
+| 6000 | 8.1299e7 | 8.2837e7 | 1.3252e10 | 3.2023e8 | 1.3171e10 | 2.3739e8 |
+| 24 000 | 8.1597e7 | 8.3125e7 | 5.2132e10 | 3.2881e8 | 5.2051e10 | 2.4568e8 |
+
+The nominal 24 h run under Constraints; the far limits, -1e6 and 3e6 J, stay at least 1.2e6 J, 0.3 of the band, from the
+energy, 2.0e5 to 5.4e5 J. Far limits still cost 9.6 %: the margin is read as often however far they are.
+
+| Constraint | Before | After | Over none, after |
+|---|---|---|---|
+| none | 2.9214e9 | 2.9222e9 (+0.02 %) | |
+| energy at least 3.5e5 J | 3.2994e9 | 3.3005e9 (+0.03 %) | 12.9 % |
+| energy from -1e6 to 3e6 J | 3.2019e9 | 3.2041e9 (+0.07 %) | 9.6 % |
+
+Commands, for a release example of `apsis-sim` built outside the repository that makes the run n times and is given the
+case and n; the row is the count for n less that for 1, over n - 1, with n = 11 here and n = 3 above, the median of three:
+
+```text
+systemd-run --user --scope --quiet --slice=background.slice -- taskset -c 5 perf stat -x, -e instructions:u leo <none|near|far> <n>
+systemd-run --user --scope --quiet --slice=background.slice -- taskset -c 5 perf stat -x, -e instructions:u plans step <substeps a step> <0|1> <n>
+```
