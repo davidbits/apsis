@@ -419,8 +419,8 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_level_below_zero_or_not_finite_is_refused() {
-        // Decision, the file's numbers: `>= 0: rest`, a rule's level among them.
+    fn an_infinite_capacity_and_a_rule_level_below_zero_or_not_finite_are_refused() {
+        // Decision, the file's numbers: a capacity `> 0` and `>= 0: rest`, a rule's level among them; all finite.
         let modes = vec![Mode {
             name: String::new(),
             load: 0.0,
@@ -429,16 +429,17 @@ mod tests {
             thrust: true,
             transmit: true,
         }];
-        let battery = Some(Battery { capacity: 1.0, charge: 1.0, discharge: 1.0 });
         let z = SubsystemState { mode: 0, energy: Some(1.0), data: None, temperature: None };
-        let accepts = |level| {
+        let accepts = |(capacity, level)| {
+            let battery = Some(Battery { capacity, charge: 1.0, discharge: 1.0 });
             let name = String::new();
             let rules = vec![Rule { name, quantity: Energy, level, rising: false, mode: None }];
             let modes = modes.clone();
             let c = Subsystems { array: None, battery, storage: None, thermal: None, modes, rules };
             valid(&c, &z, Epoch::from_et_seconds(0.0), [].iter())
         };
-        let levels = [0.0, 0.5, -1.0, f64::NAN, f64::INFINITY];
-        assert_eq!(levels.map(accepts), [true, true, false, false, false]);
+        let cases = [(1.0, 0.0), (1.0, -1.0), (1.0, f64::NAN), (1.0, f64::INFINITY)];
+        assert_eq!(cases.map(accepts), [true, false, false, false]);
+        assert!(!accepts((f64::INFINITY, 0.0)));
     }
 }

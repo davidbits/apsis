@@ -653,14 +653,13 @@ fn equipped(plan: &Plan, environment: &[Environment]) -> bool {
                 a.spacecraft().0 as usize == i
                     && matches!(a, Event::Command(..) | Event::Failure(..))
             });
-            let e = environment.get(i);
             let Some((c, z)) = craft.subsystems.as_ref().zip(s.subsystems) else {
-                return acts.next().is_none() && e.is_none_or(|e| e.stations.is_empty());
+                return acts.next().is_none();
             };
             let start = (&s.orbit, None, None, None);
             let at = segment_at((&[], &[]), plan.end, start, craft, s.propellant_mass, None, 0);
             let stations = c.storage.as_ref().map_or(0, |s| s.stations.len());
-            e.is_some_and(|e| {
+            environment.get(i).is_some_and(|e| {
                 e.stations.len() == stations
                     && e.sunlight.at(&at.segment, 0.0, &at.step_start.y).is_some()
             }) && valid(c, &z, s.orbit.epoch, acts)
