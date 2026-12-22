@@ -1,4 +1,5 @@
-//! Prediction branches (ADR 0035): a run's plan and checkpoint, started as [`Run::resume`], so unchanged it is the run.
+//! Prediction branches (ADR 0035): a run's plan and checkpoint, continued by [`Run::with_subsystems`], so unchanged
+//! it is the run.
 
 use crate::constraint::Constraint;
 use crate::run::{
@@ -7,6 +8,7 @@ use crate::run::{
 use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World};
 use apsis_core::force::ForceModel;
+use apsis_core::subsystem::Environment;
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::Vector6;
 use std::num::NonZeroUsize;
@@ -49,7 +51,8 @@ pub enum BranchError {
     /// The event to cancel is not scheduled.
     #[error("no such event")]
     NoSuchEvent,
-    /// The spacecraft cannot be reconfigured: unknown, burning, or a config that changes drag, radiation or `mass_properties`.
+    /// The spacecraft cannot be reconfigured: unknown, burning, or a config that adds or drops drag,
+    /// radiation, `mass_properties` or a part of `subsystems`.
     #[error("spacecraft cannot be reconfigured")]
     Spacecraft,
     /// The output interval is not usable.
@@ -65,6 +68,7 @@ pub struct Branch<'a> {
     pub(crate) forces: &'a [Vec<Box<dyn ForceModel>>],
     pub(crate) detectors: &'a [Vec<Detector>],
     pub(crate) pairs: &'a [PairDetector],
+    pub(crate) environment: &'a [Environment],
     pub(crate) constraints: &'a [Constraint],
     pub(crate) provenance: Provenance,
     pub(crate) t0: Epoch,
@@ -155,12 +159,11 @@ impl<'a> Branch<'a> {
         let world = World::new(configs.into(), self.plan.world.state().clone())
             .map_err(|_| BranchError::Spacecraft)?;
         // Nothing is written before this point. `resume` recomputes `segment_end`, so no events or end are needed.
-        let (orbit, propellant) = (&state.orbit, state.propellant_mass);
+        let (orbit, propellant, craft) = (&state.orbit, state.propellant_mass, &world.config()[i]);
         let phi = transition_at(&self.plan, i, &self.forces[i], &self.at.spacecraft[i], self.t0)
             .map_err(|_| BranchError::Spacecraft)?;
         let start = (orbit, phi, state.attitude, state.subsystems);
-        let track =
-            segment_at(&[], self.t0, start, &world.config()[i], propellant, None, next_event);
+        let track = segment_at((&[], &[]), self.t0, start, craft, propellant, None, next_event);
         self.plan.world = world;
         self.at.spacecraft[i] = track;
         self.at.world.spacecraft[i] = *state;
@@ -168,7 +171,8 @@ impl<'a> Branch<'a> {
         Ok(())
     }
 
-    /// Replaces `id`'s config and propellant (kg) from t0 on; the config must keep `mass_properties` present or absent.
+    /// Replaces `id`'s config and propellant (kg) from t0 on; the config must keep `mass_properties`
+    /// and each part of `subsystems` present or absent.
     pub fn configure(
         &mut self,
         id: SpacecraftId,
@@ -202,7 +206,8 @@ impl<'a> Branch<'a> {
 
     /// The branch as a run, from the fork on.
     pub fn start(self) -> Result<Run<'a>, RunError> {
-        Run::resume(self.plan, self.forces, self.detectors, self.pairs, self.at)
+        let (at, environment) = (Some(self.at), self.environment);
+        Run::with_subsystems(self.plan, self.forces, self.detectors, self.pairs, environment, at)
             .and_then(|mut run| run.constrain(self.constraints).map(|()| run))
     }
 }

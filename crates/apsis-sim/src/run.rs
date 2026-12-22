@@ -7,26 +7,33 @@
 //! interleaved, the one whose step ends earliest first, and each pair is searched on the overlap of its two
 //! current steps whenever one of them steps (ADR 0033).
 //! Constraints (ADR 0054) are cut on the same steps and overlaps and folded by the call that reaches a cut's end.
+//! Subsystems (ADR 0050) are integrated over each step once it is taken, on its dense output: they touch the orbit
+//! only by skipping maneuvers and burns and ending a burn. At one epoch their changes come first, then commands and
+//! failures, then maneuvers and burns, then the sample.
 
 use crate::branch::{Branch, BranchError, Origin, Provenance};
 use crate::constraint::{Call, Constraint, Fold, Limit, Tally, Violation};
 use crate::schedule::{Event, Schedule};
+use crate::subsystem::{Bus, Change, Health, Sky, Sub, valid};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
 use apsis_core::force::{ForceModel, Segment};
-use apsis_core::maneuver::{Axes, ManeuverError, Thrust};
+use apsis_core::maneuver::{Axes, ManeuverError, Thrust, rtn_to_inertial};
 use apsis_core::propagator::{
     Checkpoint, EventFunction, PropagationError, Propagator, RawAttitude, roots,
 };
 use apsis_core::state::CartesianState;
-use apsis_core::subsystem::SubsystemState;
+use apsis_core::subsystem::{Environment, Failure, SubsystemState};
 use hifitime::{Duration, Epoch, TimeScale};
-use nalgebra::{Matrix6, UnitQuaternion};
+use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering::Relaxed},
+use std::{
+    cell::RefCell,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
 };
 
 /// Everything that fixes a run's trajectories; the same plan is given to `Run::new` and `Run::resume`.
@@ -47,12 +54,12 @@ pub struct Plan {
 pub struct SpacecraftCheckpoint {
     /// The current integration segment.
     pub segment: Segment,
-    /// Where the current segment ends: this spacecraft's next event epoch, the stop of its active burn or
-    /// the plan's end, whichever is first.
+    /// Where the current segment ends: this spacecraft's next maneuver or burn, the stop of its active burn, at
+    /// a thruster failure if that is earlier, or the plan's end, whichever is first.
     pub segment_end: Epoch,
     /// The propagator checkpoint from before its current step; `resume` retakes that step.
     pub step_start: Checkpoint,
-    /// Index, among this spacecraft's own events in schedule order, of the next to apply.
+    /// Index, among this spacecraft's own maneuvers and burns in schedule order, of the next to apply.
     pub next_event: usize,
     /// When the active burn stops, fixed when it started; `None` while coasting.
     pub burn_stop: Option<Epoch>,
@@ -83,8 +90,9 @@ pub enum RunError {
     /// names a spacecraft not in the world, the world is empty, its orbit epochs differ, the forces, the
     /// detectors (unless empty) or a resumed checkpoint do not have one entry per spacecraft, two burns of
     /// one spacecraft overlap, a burn names a spacecraft whose dry mass is not positive, a body-axes event
-    /// names one without an attitude, a body-axes burn one with a covariance, or a pair names a spacecraft not
-    /// in the world or one spacecraft twice.
+    /// names one without an attitude, a body-axes burn one with a covariance, a pair names a spacecraft not
+    /// in the world or one spacecraft twice, or a spacecraft's subsystems, their state, its environment, its
+    /// commands or its failures are refused (ADR 0050, "Amendment: the integration", item 8).
     #[error("invalid plan")]
     InvalidPlan,
     /// The propagator failed.
@@ -156,6 +164,8 @@ pub struct Run<'a> {
     forces: &'a [Vec<Box<dyn ForceModel>>],
     detectors: &'a [Vec<Detector>],
     pairs: &'a [PairDetector],
+    environment: &'a [Environment],
+    changes: Vec<Change>,
     digest: [u8; 32],
     /// Located pair events not yet delivered, with their pair's place, by epoch and then that place.
     paired: Vec<(usize, StateEvent)>,
@@ -217,24 +227,62 @@ struct Track<'a> {
     detectors: &'a [Detector],
     /// Located state events not yet delivered, in epoch order.
     pending: Vec<StateEvent>,
+    /// Its maneuvers and burns.
     events: Vec<Event>,
+    /// Its commands and failures.
+    acts: Vec<Event>,
     propagator: Propagator<'a>,
     at: SpacecraftCheckpoint,
     constraints: &'a [Constraint],
     /// Calls not yet folded, its own and its ranges', in time order per constraint.
     calls: Vec<Call>,
+    /// `None` without subsystems.
+    environment: Option<&'a Environment>,
+    /// The substeps of the current step and its end; before the segment's first step, the segment's start.
+    subs: Vec<Sub>,
+    /// Subsystem changes not yet delivered, in epoch order.
+    changes: Vec<Change>,
 }
 
-/// Where the segment ends: the next event's epoch, the stop of the active burn or the plan's end, first of them.
-fn segment_end(events: &[Event], end: Epoch, next_event: usize, burn_stop: Option<Epoch>) -> Epoch {
-    events.get(next_event).map_or(end, Event::epoch).min(burn_stop.unwrap_or(end))
+/// Where the segment ends: the next maneuver or burn, the stop of the active burn, which a thruster failure in
+/// `acts` brings forward, or the plan's end, first of them.
+fn segment_end(
+    (events, acts): (&[Event], &[Event]),
+    end: Epoch,
+    next_event: usize,
+    burn_stop: Option<Epoch>,
+) -> Epoch {
+    let failed = |e: &&Event| matches!(e, Event::Failure(_, _, Failure::Thruster));
+    let stop = burn_stop.map_or(end, |b| acts.iter().find(failed).map_or(b, |e| b.min(e.epoch())));
+    events.get(next_event).map_or(end, Event::epoch).min(stop)
+}
+
+/// The subsystems at `at.step_start`, their health from the failures in `acts` up to there.
+fn sub_at(acts: &[Event], at: &SpacecraftCheckpoint) -> Option<Sub> {
+    let (z, t) = (at.subsystems?, at.step_start.t);
+    let failures = acts.iter().filter_map(|e| match *e {
+        Event::Failure(_, u, f) if (u - at.segment.epoch).to_seconds() <= t => Some(f),
+        _ => None,
+    });
+    Some(Sub { t, z, health: Health::of(&failures.collect::<Vec<_>>()), contact: false })
+}
+
+/// What `e` gives a craft at y = [r; v], `t` s past `s.epoch`; NaN without a Sun or RTN axes.
+fn sky(e: &Environment, s: &Segment, t: f64, y: &Vector6<f64>) -> Sky {
+    let (position, velocity) = (y.fixed_rows::<3>(0).into(), y.fixed_rows::<3>(3).into());
+    let orbit = CartesianState { epoch: s.epoch, frame: s.frame, position, velocity };
+    let nan = f64::NAN;
+    e.sunlight.at(s, t, y).zip(rtn_to_inertial(&orbit).ok()).map_or(
+        Sky { sun: Vector3::repeat(nan), lit: nan, rtn: Matrix3::repeat(nan) },
+        |((sun, lit), rtn)| Sky { sun, lit, rtn },
+    )
 }
 
 /// The track at the start of the segment from `s` with transition matrix `phi` and attitude `a`, before its first
 /// step; the attitude integrates from `a`'s unit quaternion with the inertia at `propellant` (ADR 0049).
 /// `sub` is copied through.
 pub(crate) fn segment_at(
-    events: &[Event],
+    events: (&[Event], &[Event]),
     end: Epoch,
     (s, phi, a, sub): (
         &CartesianState,
@@ -308,6 +356,7 @@ impl Track<'_> {
         s.orbit = self.in_segment(epoch)?;
         s.propellant_mass = self.propellant_at(epoch);
         s.attitude = self.attitude(epoch)?;
+        s.subsystems = self.subsystems(epoch, craft)?;
         if let Some(phi) = self.transition(epoch)? {
             let p0 = plan.world.state().spacecraft[self.id.0 as usize].covariance;
             s.covariance = p0.map(|p0| p0.propagate(&phi));
@@ -326,7 +375,7 @@ impl Track<'_> {
         loop {
             let t = (epoch.min(self.at.segment_end) - self.at.segment.epoch).to_seconds();
             if self.propagator.checkpoint().t < t {
-                self.step()?;
+                self.step(craft)?;
                 return Ok(true);
             }
             // A boundary is a pending event or the end of a thrusting segment of positive length.
@@ -341,48 +390,99 @@ impl Track<'_> {
             let (left, a) =
                 (self.propellant_at(self.at.segment_end), self.attitude(self.at.segment_end)?);
             let seg = self.at.segment;
-            let mut burn =
-                (self.at.burn_stop.filter(|&e| e > s.epoch)).zip(seg.thrust).map(|(e, t)| (t, e));
+            let sub = self.subs.last().copied();
+            let works = sub.is_none_or(|b| b.health.thruster);
+            let mode =
+                craft.subsystems.as_ref().zip(sub).map(|(c, b)| &c.modes[usize::from(b.z.mode)]);
+            let starts = works && mode.is_none_or(|m| m.thrust);
+            let mut burn = (self.at.burn_stop.filter(|&e| works && e > s.epoch))
+                .zip(seg.thrust)
+                .map(|(e, t)| (t, e));
             while let Some(e) = self.events.get(self.at.next_event).filter(|e| e.epoch() == s.epoch)
             {
                 match e {
-                    Event::Maneuver(_, m) => {
+                    Event::Maneuver(_, m) if starts => {
                         let m = a.map_or(*m, |a| m.to_inertial(&a.orientation));
                         phi = phi.map(|phi| m.jacobian(&s).map(|j| j * phi)).transpose()?;
                         s = m.apply(&s)?;
                     }
-                    Event::Burn(_, b) => {
+                    Event::Burn(_, b) if starts => {
                         burn = Some(b.stop(left)).filter(|&e| e > s.epoch).map(|e| (b.thrust, e));
                     }
-                    Event::Command(..) | Event::Failure(..) => {
-                        unreachable!("the plan check in `track` refuses commands and failures")
-                    }
+                    // Skipped, still ending the segment; `events` holds no command or failure.
+                    _ => {}
                 }
                 self.at.next_event += 1;
             }
             let next = self.at.next_event;
             self.at = segment_at(
-                &self.events,
+                (&self.events, &self.acts),
                 plan.end,
-                (&s, phi, a, self.at.subsystems),
+                (&s, phi, a, sub.map(|b| b.z)),
                 craft,
                 left,
                 burn,
                 next,
             );
             self.propagator = restore((plan, self.id), self.forces, &self.at)?;
+            self.subs = sub_at(&self.acts, &self.at).into_iter().collect();
         }
     }
 
-    fn step(&mut self) -> Result<(), PropagationError> {
+    fn step(&mut self, craft: &SpacecraftConfig) -> Result<(), RunError> {
         // A retaken step keeps its original start: `restore` clamps its step size to the segment end.
         let before = self.propagator.checkpoint();
         if before.t > self.at.step_start.t {
             self.at.step_start = before;
+            self.at.subsystems = self.subs.last().map(|b| b.z);
         }
         self.propagator.step()?;
         self.locate()?;
-        if self.constraints.is_empty() { Ok(()) } else { self.margins() }
+        self.operate(craft)?;
+        if !self.constraints.is_empty() {
+            self.margins()?;
+        }
+        Ok(())
+    }
+
+    /// Integrates the subsystems over the step just taken, cut at the shadow's edges and the stations' (ADR 0050).
+    fn operate(&mut self, craft: &SpacecraftConfig) -> Result<(), RunError> {
+        let parts = self.environment.zip(craft.subsystems.as_ref());
+        let Some(((e, config), start)) = parts.zip(sub_at(&self.acts, &self.at)) else {
+            return Ok(());
+        };
+        let (seg, to, mut cuts) = (self.at.segment, self.propagator.checkpoint().t, vec![]);
+        let lit = config.array.is_some() || config.thermal.is_some();
+        let edges = e.sunlight.edges().iter().filter(|_| lit).map(|g| g as &dyn EventFunction);
+        for g in edges.chain(e.stations.iter().map(|g| g as _)) {
+            cuts.extend(self.propagator.locate(g)?.into_iter().map(|r| r.0));
+        }
+        let path = RefCell::new(&mut self.propagator);
+        let y = |t| path.borrow_mut().interpolate(t);
+        let contact = |t| {
+            let y = y(t)?;
+            Ok(e.stations.iter().any(|g| g.value(&seg, t, &y) >= 0.0))
+        };
+        let (bus, mut subs) = (Bus { config, id: self.id, epoch: seg.epoch }, vec![start]);
+        let sky = |t| Ok(sky(e, &seg, t, &y(t)?));
+        self.changes.extend(bus.advance(&mut subs, to, &cuts, &self.acts, sky, contact)?);
+        self.subs = subs;
+        Ok(())
+    }
+
+    /// The subsystems at `epoch` in the current segment, as [`Track::in_segment`], after the acts there.
+    fn subsystems(
+        &mut self,
+        epoch: Epoch,
+        craft: &SpacecraftConfig,
+    ) -> Result<Option<SubsystemState>, RunError> {
+        let seg = self.at.segment;
+        let t = (epoch - seg.epoch).to_seconds();
+        let sub = self.subs.iter().rfind(|b| b.t <= t);
+        let parts = self.environment.zip(craft.subsystems.as_ref());
+        let Some(((e, config), sub)) = parts.zip(sub) else { return Ok(None) };
+        let sky = |t| Ok(sky(e, &seg, t, &self.propagator.interpolate(t)?));
+        Ok(Some(Bus { config, id: self.id, epoch: seg.epoch }.at(sub, t, sky)?))
     }
 
     /// Keeps one call of each of its constraints but ranges on the step just taken.
@@ -482,14 +582,18 @@ impl Track<'_> {
 fn track<'a>(
     plan: &Plan,
     i: usize,
-    (forces, detectors): (&'a [Box<dyn ForceModel>], &'a [Detector]),
+    (forces, detectors, environment): (
+        &'a [Box<dyn ForceModel>],
+        &'a [Detector],
+        Option<&'a Environment>,
+    ),
     at: Option<&SpacecraftCheckpoint>,
 ) -> Result<Track<'a>, RunError> {
     let (orbit, config) = (&plan.world.state().spacecraft[i], &plan.world.config()[i]);
-    let events: Vec<_> = (plan.schedule.events().iter())
+    let (events, acts): (Vec<_>, Vec<_>) = (plan.schedule.events().iter())
         .filter(|e| e.spacecraft().0 as usize == i)
         .copied()
-        .collect();
+        .partition(|e| matches!(e, Event::Maneuver(..) | Event::Burn(..)));
     let burns: Vec<_> = (events.iter())
         .filter_map(|e| if let Event::Burn(_, b) = e { Some(b) } else { None })
         .collect();
@@ -503,9 +607,7 @@ fn track<'a>(
         Event::Burn(_, b) => unfit(b.thrust.axes, true),
         Event::Command(..) | Event::Failure(..) => false,
     });
-    let subsystem_event =
-        events.iter().any(|e| matches!(e, Event::Command(..) | Event::Failure(..)));
-    if overlap || body || subsystem_event || (!burns.is_empty() && config.dry_mass <= 0.0) {
+    if overlap || body || (!burns.is_empty() && config.dry_mass <= 0.0) {
         return Err(RunError::InvalidPlan);
     }
     // The plan start is Phi's origin (ADR 0036).
@@ -516,16 +618,53 @@ fn track<'a>(
         orbit.subsystems,
     );
     let at = at.map_or_else(
-        || segment_at(&events, plan.end, start, config, orbit.propellant_mass, None, 0),
+        || segment_at((&events, &acts), plan.end, start, config, orbit.propellant_mass, None, 0),
         |t| {
-            let end = segment_end(&events, plan.end, t.next_event, t.burn_stop);
+            let end = segment_end((&events, &acts), plan.end, t.next_event, t.burn_stop);
             SpacecraftCheckpoint { segment_end: end, ..*t }
         },
     );
     let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
     let propagator = restore((plan, id), forces, &at)?;
-    let (pending, constraints, calls) = (vec![], &[][..], vec![]);
-    Ok(Track { id, forces, detectors, pending, events, propagator, at, constraints, calls })
+    let subs = sub_at(&acts, &at).into_iter().collect();
+    Ok(Track {
+        id,
+        forces,
+        detectors,
+        pending: vec![],
+        events,
+        acts,
+        propagator,
+        at,
+        constraints: &[],
+        calls: vec![],
+        environment: environment.filter(|_| config.subsystems.is_some()),
+        subs,
+        changes: vec![],
+    })
+}
+
+/// Whether a run accepts the environments, and each spacecraft's subsystems and acts with its own (ADR 0050, item 8).
+fn equipped(plan: &Plan, environment: &[Environment]) -> bool {
+    let crafts = plan.world.state().spacecraft.iter().zip(plan.world.config().iter());
+    (environment.is_empty() || environment.len() == crafts.len())
+        && crafts.enumerate().all(|(i, (s, craft))| {
+            let mut acts = plan.schedule.events().iter().filter(|a| {
+                a.spacecraft().0 as usize == i
+                    && matches!(a, Event::Command(..) | Event::Failure(..))
+            });
+            let e = environment.get(i);
+            let Some((c, z)) = craft.subsystems.as_ref().zip(s.subsystems) else {
+                return acts.next().is_none() && e.is_none_or(|e| e.stations.is_empty());
+            };
+            let start = (&s.orbit, None, None, None);
+            let at = segment_at((&[], &[]), plan.end, start, craft, s.propellant_mass, None, 0);
+            let stations = c.storage.as_ref().map_or(0, |s| s.stations.len());
+            e.is_some_and(|e| {
+                e.stations.len() == stations
+                    && e.sunlight.at(&at.segment, 0.0, &at.step_start.y).is_some()
+            }) && valid(c, &z, s.orbit.epoch, acts)
+        })
 }
 
 /// Spacecraft `i`'s Phi at `epoch` in the step its checkpoint `at` holds, that step retaken.
@@ -536,7 +675,7 @@ pub(crate) fn transition_at(
     at: &SpacecraftCheckpoint,
     epoch: Epoch,
 ) -> Result<Option<Matrix6<f64>>, RunError> {
-    let mut track = track(plan, i, (forces, &[]), Some(at))?;
+    let mut track = track(plan, i, (forces, &[], None), Some(at))?;
     while track.step_before(plan, epoch, &plan.world.config()[i])? {}
     track.transition(epoch)
 }
@@ -550,7 +689,7 @@ impl<'a> Run<'a> {
         detectors: &'a [Vec<Detector>],
         pairs: &'a [PairDetector],
     ) -> Result<Self, RunError> {
-        Self::build(plan, forces, detectors, pairs, None)
+        Self::with_subsystems(plan, forces, detectors, pairs, &[], None)
     }
 
     /// Continues `plan` from a [`Run::checkpoint`] of a run with the same plan and forces. The detectors
@@ -562,14 +701,18 @@ impl<'a> Run<'a> {
         pairs: &'a [PairDetector],
         at: RunCheckpoint,
     ) -> Result<Self, RunError> {
-        Self::build(plan, forces, detectors, pairs, Some(at))
+        Self::with_subsystems(plan, forces, detectors, pairs, &[], Some(at))
     }
 
-    fn build(
+    /// Starts `plan`, or continues it from `at`, with `environment[i]` seen by the subsystems of
+    /// `SpacecraftId(i)` (`&[]` when no spacecraft has subsystems); [`Run::new`] and [`Run::resume`] are this
+    /// with `&[]` (ADR 0050, "Amendment: the integration", item 8).
+    pub fn with_subsystems(
         plan: Plan,
         forces: &'a [Vec<Box<dyn ForceModel>>],
         detectors: &'a [Vec<Detector>],
         pairs: &'a [PairDetector],
+        environment: &'a [Environment],
         at: Option<RunCheckpoint>,
     ) -> Result<Self, RunError> {
         let (orbits, config) = (&plan.world.state().spacecraft, plan.world.config());
@@ -587,7 +730,7 @@ impl<'a> Run<'a> {
             || !(detectors.is_empty() || detectors.len() == n)
             || at.as_ref().is_some_and(|a| a.spacecraft.len() != n)
             || !pairs.iter().all(paired)
-            || config.iter().any(|c| c.subsystems.is_some());
+            || !equipped(&plan, environment);
         if invalid {
             return Err(RunError::InvalidPlan);
         }
@@ -599,7 +742,8 @@ impl<'a> Run<'a> {
         let tracks = (0..n)
             .map(|i| {
                 let found = detectors.get(i).map_or(&[][..], Vec::as_slice);
-                track(&plan, i, (&forces[i], found), tracked.as_ref().map(|t| &t[i]))
+                let around = (&forces[i][..], found, environment.get(i));
+                track(&plan, i, around, tracked.as_ref().map(|t| &t[i]))
             })
             .collect::<Result<_, RunError>>()?;
         let world = world.map_err(|_| RunError::InvalidPlan)?;
@@ -620,6 +764,8 @@ impl<'a> Run<'a> {
             forces,
             detectors,
             pairs,
+            environment,
+            changes: vec![],
             digest,
             paired: vec![],
             cancel: None,
@@ -641,6 +787,7 @@ impl<'a> Run<'a> {
         }
         self.events.clear();
         self.violations.clear();
+        self.changes.clear();
         self.sampled = true;
         if self.done {
             return Ok(None);
@@ -659,6 +806,12 @@ impl<'a> Run<'a> {
         self.events.sort_by_key(|e| e.state.epoch);
         if !self.constraints.is_empty() {
             self.deliver(point, past);
+        }
+        if !self.environment.is_empty() {
+            let found = self.tracks.iter_mut();
+            let due = found.flat_map(|t| t.changes.extract_if(.., |c| c.epoch <= point));
+            self.changes.extend(due.filter(|c| from.is_none_or(|d| c.epoch > d)));
+            self.changes.sort_by_key(|c| c.epoch);
         }
         (self.next_sample, self.delivered, self.done) = (self.next_sample + 1, Some(point), past);
         Ok((!past).then(|| self.world.state()))
@@ -688,6 +841,12 @@ impl<'a> Run<'a> {
     #[must_use]
     pub fn events(&self) -> &[StateEvent] {
         &self.events
+    }
+
+    /// The subsystem changes found by the last [`Run::next_sample`], by epoch then spacecraft.
+    #[must_use]
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
     }
 
     /// Watches these constraints from here on (ADR 0054); refused after a [`Run::next_sample`] call.
@@ -766,6 +925,7 @@ impl<'a> Run<'a> {
             forces: self.forces,
             detectors: self.detectors,
             pairs: self.pairs,
+            environment: self.environment,
             constraints: self.constraints,
             provenance: Provenance { origin: self.origin(), until: None },
         })

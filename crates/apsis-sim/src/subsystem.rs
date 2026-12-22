@@ -319,6 +319,62 @@ impl Bus<'_> {
     }
 }
 
+/// Whether a run from `start` accepts the subsystems `c`, their state `z` there and the commands and failures
+/// `acts`: amendment item 8 and the numbers the Decision's file refuses.
+pub(crate) fn valid<'e>(
+    c: &Subsystems,
+    z: &SubsystemState,
+    start: Epoch,
+    mut acts: impl Iterator<Item = &'e Event>,
+) -> bool {
+    let positive = |x: f64| x.is_finite() && x > 0.0;
+    let least = |x: f64| x.is_finite() && x >= 0.0;
+    let share = |x: f64| x > 0.0 && x <= 1.0;
+    let within = |q: Option<f64>, cap: f64| q.is_some_and(|q| (0.0..=cap).contains(&q));
+    let left = |f: f64| (0.0..1.0).contains(&f);
+    let mode = |m: u16| usize::from(m) < c.modes.len();
+    let has = |q| match q {
+        Energy => c.battery.is_some(),
+        Data => c.storage.is_some(),
+        Temperature => c.thermal.is_some(),
+    };
+    // Changes travel the gap between the falling and the rising rules that set a mode.
+    let sets = |rising| c.rules.iter().filter(move |r| r.rising == rising && r.mode.is_some());
+    c.array.is_none_or(|a| positive(a.area) && share(a.efficiency))
+        && c.battery.is_none_or(|b| {
+            positive(b.capacity)
+                && share(b.charge)
+                && share(b.discharge)
+                && within(z.energy, b.capacity)
+        })
+        && c.storage.as_ref().is_none_or(|s| {
+            positive(s.capacity) && least(s.rate) && least(s.power) && within(z.data, s.capacity)
+        })
+        && c.thermal.is_none_or(|n| {
+            [n.capacity, n.sun_area, n.area].into_iter().all(positive)
+                && share(n.absorptance)
+                && share(n.emissivity)
+                && z.temperature.is_some_and(positive)
+        })
+        && c.modes.iter().all(|m| {
+            // 1e-12: item 8.
+            let unit = m.pointing.is_none_or(|p| (p.norm() - 1.0).abs() <= 1e-12);
+            least(m.load) && least(m.data) && unit
+        })
+        && c.rules.iter().all(|r| has(r.quantity) && least(r.level) && r.mode.is_none_or(mode))
+        && sets(true).all(|a| sets(false).all(|b| a.quantity != b.quantity || a.level > b.level))
+        && acts.all(|e| {
+            let fits = match *e {
+                Event::Command(_, _, m) => mode(m),
+                Event::Failure(_, _, Failure::Array(f)) => c.array.is_some() && left(f),
+                Event::Failure(_, _, Failure::Battery(f)) => c.battery.is_some() && left(f),
+                Event::Failure(_, _, Failure::Transmitter) => c.storage.is_some(),
+                _ => true,
+            };
+            fits && e.epoch() > start
+        })
+}
+
 /// The rate `r` of a quantity `q` with capacity `cap`: held at zero or at the capacity (item 2).
 /// Both apply when a failed battery makes the capacity 0.
 fn hold(r: f64, q: f64, cap: f64) -> f64 {
@@ -329,7 +385,7 @@ fn hold(r: f64, q: f64, cap: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apsis_core::subsystem::{Battery, Mode};
+    use apsis_core::subsystem::{Battery, Mode, Rule};
 
     // Two modes of 100 W on a battery only, from 5e5 J at t = 0 to 50 s; `sky` and `contact` panic if read.
     fn battery_only(acts: &[Event]) -> (Vec<Sub>, Result<Vec<Change>, RunError>) {
@@ -360,5 +416,29 @@ mod tests {
         let (subs, _) =
             battery_only(&[Event::Command(SpacecraftId(0), Epoch::from_et_seconds(0.0), 1)]);
         assert_eq!(subs.iter().map(|s| s.z.mode).collect::<Vec<_>>(), [0, 0]);
+    }
+
+    #[test]
+    fn a_rule_level_below_zero_or_not_finite_is_refused() {
+        // Decision, the file's numbers: `>= 0: rest`, a rule's level among them.
+        let modes = vec![Mode {
+            name: String::new(),
+            load: 0.0,
+            data: 0.0,
+            pointing: None,
+            thrust: true,
+            transmit: true,
+        }];
+        let battery = Some(Battery { capacity: 1.0, charge: 1.0, discharge: 1.0 });
+        let z = SubsystemState { mode: 0, energy: Some(1.0), data: None, temperature: None };
+        let accepts = |level| {
+            let name = String::new();
+            let rules = vec![Rule { name, quantity: Energy, level, rising: false, mode: None }];
+            let modes = modes.clone();
+            let c = Subsystems { array: None, battery, storage: None, thermal: None, modes, rules };
+            valid(&c, &z, Epoch::from_et_seconds(0.0), [].iter())
+        };
+        let levels = [0.0, 0.5, -1.0, f64::NAN, f64::INFINITY];
+        assert_eq!(levels.map(accepts), [true, true, false, false, false]);
     }
 }
