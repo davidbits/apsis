@@ -169,7 +169,7 @@ pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
     // A mutant of a loop bound can allocate without end: T-0315's exhausted the host's memory three times with
     // tests side by side, so each process gets 6 GB of address space and the tests of one mutant run in turn.
     let capped = ["NEXTEST_TEST_THREADS=1", "RUST_TEST_THREADS=1", "prlimit", "--as=6144000000"];
-    let mutants = ["cargo", "mutants", "--no-shuffle", "--jobs", "4", "--timeout-multiplier", "3"];
+    let mutants = ["cargo", "mutants", "--no-shuffle", "--jobs", "4", "--timeout-multiplier", "6"];
     let mutants = [&capped[..], &mutants, &["--in-diff", &diff, "--output", &output]].concat();
     // The first failure kills the tests still running: waiting for a slow one turned caught mutants into timeouts.
     let ignored: &[&str] = if all {
