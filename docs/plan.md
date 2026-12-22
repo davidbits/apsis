@@ -865,8 +865,14 @@ extended-precision reference on the pinned DE440 kernel.
     On resume: read the reviewer's verdict (rerun the reviewer if none arrived), then
     `cargo xtask merge T-0327`.
   - T-0328 (implementer, worktree under `.claude/worktrees/`, branch `task/T-0328`): sessions and the CLI
-    call `Twin::with_environment`; the loader accepts a failure at the run's start. Running at the pause.
-    On its DONE: reviewer (no validator: wiring), then `cargo xtask merge T-0328`.
+    call `Twin::with_environment`; the loader accepts a failure at the run's start.
+    Reported DONE after the pause (not reviewed, not merged; worktree
+    `.claude/worktrees/agent-ab4de1e5979bc4bf0`, three commits): the session, replay and loader tests
+    pass, each `with_environment` removed fails a named test, verify passing. For the reviewer: one
+    mutant (`*` to `/` in `acts`) was missed on the first commit and is said to be killed by the later
+    test commit (checked by hand only); the loader now mirrors the run's start battery bound (two places
+    to keep in step); the CLI test's shared script cancels the burn when a plan has no filed event.
+    On resume: reviewer (no validator: wiring), then `cargo xtask merge T-0328`.
 - Next, in order:
   1. (T-0328 and T-0327, open above.) Wire sessions and the CLI to the twin with subsystems: `apsis-net/src/session.rs` (79, 154, 166, 189,
      201), CLI `lib.rs:653`, a session test on `scenarios/leo-power.toml`; the loader's own refusal of a
