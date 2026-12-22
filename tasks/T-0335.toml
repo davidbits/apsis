@@ -1,7 +1,7 @@
 title = "Keep a subsystem margin read linear in a step's substeps"
 agent = "numerics-engineer"
 owns = ["crates/apsis-sim/src/run.rs", "crates/apsis-core/src/subsystem.rs", "docs/benchmarks.md"]
-max_lines = 140
+max_lines = 170
 goal = """
 With a `Level::Subsystem` constraint (ADR 0054), `Track::bounds` in `crates/apsis-sim/src/run.rs` finds the
 substep that holds `t` in `self.subs` and the Sun's position in `self.suns` by a linear search at each
