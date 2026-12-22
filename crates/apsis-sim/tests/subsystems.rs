@@ -646,8 +646,8 @@ fn refused(c: &Case, e: &Arc<Ephemeris>) -> Option<RunError> {
 #[expect(clippy::too_many_lines, reason = "one table row per clause of item 8")]
 fn with_subsystems_refuses_each_clause_of_item_8() {
     // Item 8's `InvalidPlan` clauses, each row the valid plan with that clause broken: theirs, the environments (3), the
-    // stations (2), `Sunlight::at` at the start, a mode out of range (2), an act at the start or on a craft without
-    // subsystems or a part (7), a rule on an absent part (3), the level order (2), |p| (2), the file's numbers (25),
+    // stations (2), `Sunlight::at` at the start, a mode out of range (2), a command at the start, an act on a craft without
+    // subsystems or a part (6 with it), a rule on an absent part (3), the level order (2), |p| (2), the file's numbers (25),
     // the state's (6).
     use Failure::{Array as A, Battery as B};
     let e = ephemeris(&["DE440S", "EARTH_BPC"]);
@@ -665,7 +665,6 @@ fn with_subsystems_refuses_each_clause_of_item_8() {
         ("rule mode", |c| c.subs.rules[0].mode = Some(2)),
         ("command mode", |c| c.events.push(Event::Command(ID, after(180.0), 2))),
         ("command at start", |c| c.events.push(Event::Command(ID, after(0.0), 1))),
-        ("failure at start", |c| c.events.push(Event::Failure(ID, after(0.0), Failure::Thruster))),
         ("command on bare", |c| c.events.push(Event::Command(OTHER, after(180.0), 0))),
         ("array failure, no array", |c| c.subs.array = None),
         ("battery failure, no battery", |c| {
@@ -769,6 +768,46 @@ fn with_subsystems_refuses_each_clause_of_item_8() {
 
     let p = plan(&[rich()], 600.0, 60.0, vec![]);
     assert_eq!(Run::new(p, &forces(&e, 1), &[], &[]).err(), Some(RunError::InvalidPlan));
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_failure_at_the_start_is_in_force_once_from_the_first_substep() {
+    // ADR 0050, notes after the twin; in the Sun, at most 410 W. Battery(0.5) of 1e6 J: E fills to exactly kC = 5e5 J, not
+    // to 1e6 J (never applied) nor 2.5e5 J (twice). Array(0.0) with 100 W at eta 1: E = 8e5 - 100 t, and a run where it
+    // failed at 60 s goes on so from its state at 120 s (1e-6 J: 8.6e3 ulps). Thruster: a burn at the start is skipped.
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let craft = |orbit, energy| {
+        let (array, battery) = (Some(array(0.3, 1.0)), Some(battery(1e6, 1.0, 1.0)));
+        let modes = vec![Mode { load: 100.0, ..mode(true) }];
+        let z = SubsystemState { energy: Some(energy), ..NONE };
+        (orbit, Some((Subsystems { array, battery, modes, ..empty() }, z)))
+    };
+    let run = |craft, end, events| {
+        let p = plan(&[craft], end, 60.0, events);
+        let all = samples(calls(&mut run_of(&p, &f, &env, None).expect("valid plan")));
+        all.into_iter().map(|w| w.spacecraft[0]).collect::<Vec<_>>()
+    };
+    let energy = |s: &SpacecraftState| s.subsystems.and_then(|z| z.energy).expect("energy");
+    let failure = |t, f| Event::Failure(ID, after(t), f);
+    let from = |energy, events| run(craft(state(T0, TURIN), energy), 900.0, events);
+    let half = from(4e5, vec![failure(0.0, Failure::Battery(0.5))]);
+    assert_eq!([&half[0], &half[15]].map(|s| energy(s).to_bits()), [4e5, 5e5].map(f64::to_bits));
+
+    let dead = |t| vec![failure(t, Failure::Array(0.0))];
+    for (k, s) in from(8e5, dead(0.0)).iter().enumerate() {
+        assert_abs_diff_eq!(energy(s), 8e5 - 6000.0 * k as f64, epsilon = 1e-6);
+    }
+    let whole = from(8e5, dead(60.0));
+    let later = run(craft(whole[2].orbit, energy(&whole[2])), 780.0, dead(120.0));
+    assert_eq!(later.len(), 14);
+    for (a, b) in later.iter().zip(&whole[2..]) {
+        assert_abs_diff_eq!(energy(a), energy(b), epsilon = 1e-6);
+    }
+
+    let burnt = from(4e5, vec![failure(0.0, Failure::Thruster), burn(0.0, 300.0)]);
+    assert!(burnt.iter().all(|s| s.propellant_mass.to_bits() == 200.0_f64.to_bits()));
 }
 
 #[test]

@@ -385,15 +385,12 @@ pub(crate) fn valid<'e>(
         })
         && c.rules.iter().all(|r| has(r.quantity) && least(r.level) && r.mode.is_none_or(mode))
         && sets(true).all(|a| sets(false).all(|b| a.quantity != b.quantity || a.level > b.level))
-        && acts.all(|e| {
-            let fits = match *e {
-                Event::Command(_, _, m) => mode(m),
-                Event::Failure(_, _, Failure::Array(f)) => c.array.is_some() && left(f),
-                Event::Failure(_, _, Failure::Battery(f)) => c.battery.is_some() && left(f),
-                Event::Failure(_, _, Failure::Transmitter) => c.storage.is_some(),
-                _ => true,
-            };
-            fits && e.epoch() > start
+        && acts.all(|e| match *e {
+            Event::Command(_, u, m) => mode(m) && u > start,
+            Event::Failure(_, _, Failure::Array(f)) => c.array.is_some() && left(f),
+            Event::Failure(_, _, Failure::Battery(f)) => c.battery.is_some() && left(f),
+            Event::Failure(_, _, Failure::Transmitter) => c.storage.is_some(),
+            _ => true,
         })
 }
 
