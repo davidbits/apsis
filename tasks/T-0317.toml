@@ -6,7 +6,7 @@ owns = [
   "crates/apsis-sim/src/branch.rs",
   "crates/apsis-sim/src/subsystem.rs",
 ]
-max_lines = 480
+max_lines = 500
 goal = """
 Integrate spacecraft subsystems in the run: `Run::with_subsystems` and `Run::changes` (ADR 0050, task T7 of
 its "Amendment: the integration": read the whole ADR; items 3 and 5 to 8 and the closing notes are the
