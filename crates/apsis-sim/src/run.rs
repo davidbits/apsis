@@ -1485,6 +1485,28 @@ mod tests {
     }
 
     #[test]
+    fn an_exact_read_on_the_low_end_of_a_later_wide_one_makes_both_exact() {
+        // 5 at 1 s, then 5 to 6 at 2 s: which is the least is not known.
+        let mut exact = vec![];
+        let read = |t, e: bool| {
+            exact.extend(e.then_some(t));
+            Ok([5.0, if e || t < 2.0 { 5.0 } else { 6.0 }])
+        };
+        let (epoch, limit) = (Epoch::from_et_seconds(0.0), under_1e6_joules());
+        certain(
+            |a, _| a,
+            read,
+            |g| {
+                g(1.0)?;
+                g(2.0)?;
+                Ok(Call { pieces: vec![], ..Call::new(&limit, 0, epoch, [0.0, 1.0], |_| Ok(1.0))? })
+            },
+        )
+        .expect("reads");
+        assert_eq!(exact, [1.0, 2.0]);
+    }
+
+    #[test]
     fn bounds_in_order_leave_only_the_kept_value_to_read() {
         // One piece each: rising 0.01 /s, 2.4e-6 between golden section's last reads, on bounds 2e-12 apart; flat; and
         // flat on the bound, where g is 0.
