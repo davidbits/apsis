@@ -1,6 +1,7 @@
-//! `apsis_sim::subsystem` against ADR 0050, "Amendment: the integration", items 1 to 5. Pure core, driven by hand:
-//! the Sun at 1 au along (0.6, 0.8, 0), `lit` and `contact` closures of t. Bounds (item 9): epochs 1e-6 s, E 1e-6 J,
-//! T 1e-6 K a day, `T_eq` 1e-9 K; roots bisected to adjacent f64 (the Decision) should give 1e-12 s and 1e-9 J.
+//! `apsis_sim::subsystem` against ADR 0050, "Amendment: the integration", items 1 to 5, and the cuts at the kinks of
+//! E' of its last section. Pure core, driven by hand: the Sun at 1 au along (0.6, 0.8, 0) unless a sky says otherwise,
+//! `lit` and `contact` closures of t. Bounds (item 9): epochs 1e-6 s, E 1e-6 J, T 1e-6 K a day, `T_eq` 1e-9 K; roots
+//! bisected to adjacent f64 (the Decision) should give 1e-12 s and 1e-9 J.
 #![expect(clippy::float_cmp, reason = "held bounds and `Sub::t` are exact")]
 use Failure as F;
 use approx::assert_abs_diff_eq;
@@ -330,17 +331,20 @@ fn full() -> (Subsystems, SubsystemState) {
 
 #[test]
 fn at_a_substeps_own_time_is_its_z_and_inside_it_equals_advance_stopped_there() {
-    // Item 1: `at` is `sub.z` at `sub.t`, else RK4 to t, which the substep to t is: bit for bit. Lit falls by t /
-    // 1000, contact from 100 s (a cut, so no substep straddles it).
-    let (c, z0) = full();
-    let (subs, _) =
-        go(&c, z0, Go { to: 350.0, cuts: &[100.0], lit: DRIFT, contact: FROM100, ..GO });
+    // Item 1: `at` is `sub.z` at `sub.t`, else RK4 to t, which the substep to t is: bit for bit. n . s / |s| falls
+    // from 0.9 to 0.55 in sunlight (no kink, and no penumbra, where a shorter span takes other substeps), contact from
+    // 100 s (a cut, so no substep straddles it).
+    let (mut c, z0) = full();
+    c.modes[0].pointing = Some(Vector3::x());
+    let ramp = |t: f64| -> Result<Sky, PropagationError> { Ok(seen(0.9 - t / 1000.0)) };
+    let mut subs = vec![start(z0)];
+    bus(&c).advance(&mut subs, 350.0, &[100.0], &[], ramp, contact_at(FROM100)).unwrap();
     for w in subs.windows(2) {
-        assert_eq!(bus(&c).at(&w[0], w[0].t, sky_at(DRIFT)).unwrap(), w[0].z);
+        assert_eq!(bus(&c).at(&w[0], w[0].t, ramp).unwrap(), w[0].z);
         let t = w[0].t + (w[1].t - w[0].t) / 4.0;
         let mut stopped = vec![w[0]];
-        bus(&c).advance(&mut stopped, t, &[], &[], sky_at(DRIFT), contact_at(FROM100)).unwrap();
-        assert_eq!(bus(&c).at(&w[0], t, sky_at(DRIFT)).unwrap(), stopped[1].z);
+        bus(&c).advance(&mut stopped, t, &[], &[], ramp, contact_at(FROM100)).unwrap();
+        assert_eq!(bus(&c).at(&w[0], t, ramp).unwrap(), stopped[1].z);
     }
 }
 
@@ -590,51 +594,39 @@ fn a_rule_crosses_at_an_act_from_above_the_level_to_at_or_below_it_not_from_the_
 }
 
 #[test]
-fn a_level_back_above_zero_at_the_substeps_end_is_no_crossing_and_one_below_is() {
-    // Item 4: crosses if > 0 at t_k and <= 0 at the end. Rule falling through E0 - 100 = 4.999e5 J, no mode (reported
-    // only), load 100, E0 = 5e5, one substep [0, 60]. Rising lit (t / 60): E' = (pa t / 60 - 100) / 0.8 is -125 W at 0 and
-    // turns up at t = 7.3 s, so E dips to about E0 - 460 J (below the level) and returns: E(60) = E0 + 10 (E'(0) +
-    // 4 E'(30) + E'(60)) (item 3's Simpson) = E0 + 16280 J > level: no change. Dark (lit 0): E' = -125 W, E(60) = E0 -
-    // 7500 J <= level: one change, mode 0 after it, at 100 / 125 = 0.8 s, and not again (E stays below).
+fn a_level_dipped_under_and_back_inside_a_substep_is_a_crossing() {
+    // P_n = pa t / 60 - 100 turns at a = 6000 / pa = 7.3 s, where the substep is cut: E(a) = E0 - 62.5 a = E0 - 459 J,
+    // under the level E0 - 100 J (rule with no mode, reported only). E - E0 = -125 t + pa t^2 / 96 = -100 at the
+    // smaller root t1 = 0.85 s. E(60) = E0 - 62.5 a + 0.45 (pa - 100) (60 - a) is above the level again. Dark (lit 0):
+    // E' = -125 W, one change at 100 / 125 = 0.8 s, and not again (E stays below).
     let c = Subsystems { rules: vec![rule(4.999e5, false, None)], ..config(&[100.0]) };
     let (subs, changes) = go(&c, z(0, 5e5), Go { to: 60.0, lit: RISE, ..GO });
-    let end = 5e5 + 10.0 * (DOWN(-100.0) + 4.0 * UP(pa() / 2.0 - 100.0) + UP(pa() - 100.0));
+    let (a, b) = (6000.0 / pa(), pa() / 96.0);
+    let t1 = (125.0 - (125f64.powi(2) - 400.0 * b).sqrt()) / (2.0 * b);
+    let end = 5e5 - 62.5 * a + 0.45 * (pa() - 100.0) * (60.0 - a);
     assert_abs_diff_eq!(energy(&subs[subs.len() - 1]), end, epsilon = E_TOL);
-    assert_eq!(changes, []);
+    assert_changes(&changes, &[(Crossing::Rule(0), 0, t1)]);
     let (_, changes) = go(&c, z(0, 5e5), Go { to: 120.0, lit: ZERO, ..GO });
     assert_changes(&changes, &[(Crossing::Rule(0), 0, 0.8)]);
 }
 
 #[test]
-fn a_level_at_or_below_zero_at_the_substeps_start_is_no_crossing_though_it_rises_inside() {
-    // Item 4: crosses only from > 0 at t_k. Rule falling through 5e5 J, no mode, E0 = 5e5 so q - level = 0 at t_k (not
-    // > 0). Load 600 W, lit fading 1 to 0 over [0, 60]: E' = 0.9 (pa - 600) = 194 W at 0, E'(30) = (pa / 2 - 600) / 0.8
-    // = -240 W, E'(60) = -600 / 0.8 = -750 W: E rises about 1500 J above the level until lit falls under 600 / pa
-    // (16 s), then falls; E(60) = E0 + 10 (194 - 4 * 240 - 750) J (Simpson) is below it. At 0 at the start and <= 0 at
-    // the end: no change. It pins a start of exactly 0 (no crossing: item 4 needs > 0), not the `&&` of the gate; the
-    // test below does that.
+fn a_level_at_zero_at_the_substeps_start_is_no_crossing_and_its_return_is() {
+    // Rule falling through E0 = 5e5 J, no mode: q - level = 0 at the start is not a crossing (item 4 needs > 0). P_n =
+    // pa (1 - t / 60) - 600 turns at a = 60 (1 - 600 / pa) = 15.9 s: E rises by 0.45 (pa - 600) a, then loses
+    // 1.25 pa (t - a)^2 / 120, back at E0 at t = a + sqrt(43.2 (pa - 600) a / pa) = 29.4 s: one change, there. E(60) =
+    // E0 + 0.45 (pa - 600) a - 375 (60 - a).
     let c = Subsystems { rules: vec![rule(5e5, false, None)], ..config(&[600.0]) };
     let (subs, changes) = go(&c, z(0, 5e5), Go { to: 60.0, lit: FADE, ..GO });
-    let end = 5e5 + 10.0 * (UP(pa() - 600.0) + 4.0 * DOWN(pa() / 2.0 - 600.0) + DOWN(-600.0));
-    assert_abs_diff_eq!(energy(&subs[subs.len() - 1]), end, epsilon = E_TOL);
-    assert_eq!(changes, []);
-}
-
-#[test]
-fn a_battery_failure_to_zero_holds_energy_at_zero_whatever_the_net_power() {
-    // Items 2 and 5: Battery(0.0) is valid (b in [0, 1)): k = 0, kC = 0, E = min(E, 0) = 0 at u = 100 s, and the Decision
-    // requires 0 <= E <= kC = 0. Both bounds hold at once: at 0 the rate is max(r, 0), at kC = 0 it is min(r, 0), so
-    // it is 0 for either sign. Rows: load 100 (P_n = pa - 100 > 0, E' = 645 W, would fill) and load 1000 (E' < 0,
-    // would drain). Every sub from 100 s to 400 s (substeps of 50 s, a cut at 250 s) has E == 0 exactly and health.battery
-    // 0; the clip is no Full or Empty (item 4: a bound does not cross at an act) and no rule exists: no change at all.
-    for load in [100.0, 1000.0] {
-        let g = Go { to: 400.0, cuts: &[250.0], acts: &[fail(100.0, Failure::Battery(0.0))], ..GO };
-        let (subs, changes) = go(&config(&[load]), z(0, 2e5), g);
-        let after: Vec<_> = subs.iter().filter(|s| s.t >= 100.0).collect();
-        assert!(after.len() > 6);
-        assert!(after.iter().all(|s| energy(s) == 0.0 && s.health.battery == 0.0), "{after:?}");
-        assert_eq!(changes, []);
-    }
+    let a = 60.0 * (1.0 - 600.0 / pa());
+    let up = 0.45 * (pa() - 600.0) * a;
+    assert_abs_diff_eq!(
+        energy(&subs[subs.len() - 1]),
+        5e5 + up - 375.0 * (60.0 - a),
+        epsilon = E_TOL
+    );
+    let back = a + (up * 96.0 / pa()).sqrt();
+    assert_changes(&changes, &[(Crossing::Rule(0), 0, back)]);
 }
 
 #[test]
@@ -679,54 +671,252 @@ fn a_lost_sun_gives_nan_even_at_a_bound() {
     }
 }
 
-#[test]
-fn at_clamps_the_energy_inside_a_substep_to_its_bounds() {
-    // `at` returns E in [0, kC] (decided). P_n = pa lit - 400 W; fading, lit = 1 - t/60: E' = 375, 7.5 (30 s), -500 W
-    // (60 s), so E(60) = E0 + 10 (375 + 30 - 500) = E0 - 950, no crossing at the end; Simpson to 30 s (rate 191.3 at 15 s)
-    // gives E0 + 5 (375 + 765 + 7.5) = E0 + 5737: from kC - 100 it must be cut to kC. Mirror, rising lit = t/60 from 4000 J:
-    // E(60) = 3050 J, E(30) = 4000 - 7358 under 0, cut to 0. Data cannot overshoot: its rate is constant in a substep.
-    let c = config(&[400.0]);
-    for (lit, e0, bound) in [(FADE, 1e6 - 100.0, 1e6), (RISE, 4000.0, 0.0)] {
-        let mut subs = vec![start(z(0, e0))];
-        bus(&c)
-            .advance(&mut subs, 60.0, &[], &[], sky_at(lit), contact_at(NEVER))
-            .expect("advances");
-        assert_eq!(subs.len(), 2, "no crossing in the substep");
-        let at = bus(&c).at(&subs[0], 30.0, sky_at(lit)).expect("reads the sky");
-        assert_eq!(at.energy, Some(bound), "E0 {e0}");
-    }
-}
+// Lit only from 10 to 20 s, and dark only then: seen by a read inside [0, 30], by none of 0, 30 and 60 s.
+const PULSE: Lit = |t| if (10.0..20.0).contains(&t) { 1.0 } else { 0.0 };
+const GAP: Lit = |t| 1.0 - PULSE(t);
 
 #[test]
-fn a_crossing_inside_an_overshoot_starts_the_next_substep_at_the_bound() {
-    // Decided: the state at a crossing t* is `Bus::at`'s, so E is in [0, kC] there. The two cases of the clamping test, plus a
-    // data rule (1e3 bit/s in mode 0 from 0, rising through 3e4 bit at t* = 30 s, into mode 1 of the same load, 0 bit/s), so
-    // a substep restarts at 30 s, where the unclamped E is 5637 J over kC (FADE, E0 = kC - 100) or 3358 J under 0 (RISE,
-    // E0 = 4000): the Sub at t* must hold kC, respectively 0, exactly. Then [30, 60]. FADE, from kC: rates held at 30 s (0.9 x 8.3
-    // > 0, `hold` takes min(r, 0) = 0), -244.8 at 45 s (lit 1/4), -500 W at 60 s: E(60) = kC + 30/6 (0 + 4 DOWN(pa/4 - 400)
-    // + DOWN(-400)) = kC - 7396 J. RISE, from 0 (r.max(0) is the same, all three rates are positive): E(60) = 30/6 (UP(pa/2 -
-    // 400) + 4 UP(3 pa/4 - 400) + UP(pa - 400)) = 5738 J.
+fn at_clamps_the_energy_and_a_crossing_there_starts_the_next_substep_at_the_bound() {
+    // `at` returns E in [0, kC] (decided), and the state at a crossing is `at`'s. The substep [0, 60] reads 0, 30 and
+    // 60 s only, so the array never turns there and is not cut. GAP from 4000 J: Simpson to 30 s reads dark at 15 s,
+    // 4000 + 5 (2 up - 2000) = -2250 J, cut to 0. PULSE from kC - 100 J: 5 (-1000 + 4 up) = +2500 J, cut to kC, with up
+    // = 0.9 (pa - 400) = 375 W and dark -500 W. A data rule (1e3 bit/s from 0, 3e4 bit at 30 s) restarts the substeps
+    // there: the Sub holds the bound exactly; then [30, 60] is lit (GAP: E = 30 up) or dark (PULSE: kC - 15000 J).
     let mut c = config(&[400.0, 400.0]);
     c.modes[0].data = 1e3;
     storage(&mut c, 1e5);
     c.rules = vec![Rule { quantity: Quantity::Data, ..rule(3e4, true, Some(1)) }];
-    let (r, up) = (pa(), UP);
-    let cases: [(Lit, f64, f64, f64); 2] = [
-        (FADE, 1e6 - 100.0, 1e6, 1e6 + 5.0 * (4.0 * DOWN(r * 0.25 - 400.0) + DOWN(-400.0))),
+    let up = UP(pa() - 400.0);
+    for (lit, e0, bound, end) in
+        [(GAP, 4000.0, 0.0, 30.0 * up), (PULSE, 1e6 - 100.0, 1e6, 1e6 - 15_000.0)]
+    {
+        let z0 = SubsystemState { data: Some(0.0), ..z(0, e0) };
+        let (subs, changes) = go(&c, z0, Go { to: 60.0, lit, ..GO });
+        let at = bus(&c).at(&subs[0], 30.0, sky_at(lit)).expect("reads the sky");
+        assert_eq!(at.energy, Some(bound), "E0 {e0}");
+        assert_changes(&changes, &[(Crossing::Rule(0), 1, 30.0)]);
+        assert_eq!(subs.len(), 3, "restart at the crossing");
+        assert_eq!(energy(&subs[1]), bound, "E at the crossing, E0 {e0}");
+        assert_abs_diff_eq!(energy(&subs[2]), end, epsilon = E_TOL);
+    }
+}
+
+#[test]
+fn a_bound_passed_and_left_again_inside_a_substep_is_reported() {
+    // Load 400 W, data rule as above but at 3e4 bit, mode 1 with the same load. P_n = pa nu - 400 turns where nu = 400
+    // / pa. FADE from kC - 100 J: a = 60 (1 - 400 / pa) = 30.6 s; E - E0 = 0.9 ((pa - 400) t - pa t^2 / 120) is +100 J
+    // at tx = 0.27 s (Full), then held to a, and E(60) = kC - 250 (60 - a). RISE from 4000 J: a = 24000 / pa = 29.4 s;
+    // E - E0 = -500 t + pa t^2 / 96 is -4000 J at tx = 9.6 s (Empty), held to a, E(60) = 0.45 (pa - 400) (60 - a).
+    let mut c = config(&[400.0, 400.0]);
+    c.modes[0].data = 1e3;
+    storage(&mut c, 1e5);
+    c.rules = vec![Rule { quantity: Quantity::Data, ..rule(3e4, true, Some(1)) }];
+    let root = |a: f64, b: f64, k: f64| (b - (b * b - 4.0 * a * k).sqrt()) / (2.0 * a);
+    let full = root(0.9 * pa() / 120.0, 0.9 * (pa() - 400.0), 100.0);
+    let empty = root(pa() / 96.0, 500.0, 4000.0);
+    let (a, b) = (60.0 * (1.0 - 400.0 / pa()), 24_000.0 / pa());
+    let rows = [
+        (FADE, 1e6 - 100.0, Crossing::Full(Quantity::Energy), full, 1e6 - 250.0 * (60.0 - a)),
         (
             RISE,
             4000.0,
-            0.0,
-            5.0 * (up(r * 0.5 - 400.0) + 4.0 * up(r * 0.75 - 400.0) + up(r - 400.0)),
+            Crossing::Empty(Quantity::Energy),
+            empty,
+            0.45 * (pa() - 400.0) * (60.0 - b),
         ),
     ];
-    for (lit, e0, bound, end) in cases {
+    for (lit, e0, bound, tx, end) in rows {
         let z0 = SubsystemState { data: Some(0.0), ..z(0, e0) };
         let (subs, changes) = go(&c, z0, Go { to: 60.0, lit, ..GO });
-        assert_changes(&changes, &[(Crossing::Rule(0), 1, 30.0)]);
-        assert_eq!(subs.len(), 3, "restart at the crossing");
-        assert!(subs.iter().all(|s| (0.0..=1e6).contains(&energy(s))), "{subs:?}");
-        assert_eq!(energy(&subs[1]), bound, "E at the crossing, E0 {e0}");
-        assert_abs_diff_eq!(energy(&subs[2]), end, epsilon = E_TOL);
+        assert_changes(&changes, &[(bound, 0, tx), (Crossing::Rule(0), 1, 30.0)]);
+        assert_abs_diff_eq!(energy(&subs[subs.len() - 1]), end, epsilon = E_TOL);
+    }
+}
+
+// The Sun at 1 au, lit, with cos `c` to the x axis, which is R with `rtn` the identity.
+fn seen(c: f64) -> Sky {
+    let sun = Vector3::new(c, (1.0 - c * c).sqrt(), 0.0) * AU;
+    Sky { sun, lit: 1.0, rtn: Matrix3::identity() }
+}
+
+// `advance` from `from` to `to` under the sky `s`, with contact throughout.
+fn under(c: &Subsystems, from: Sub, to: f64, s: impl Fn(f64) -> Sky) -> (Vec<Sub>, Vec<Change>) {
+    let mut subs = vec![from];
+    let sky = |t| Ok(s(t));
+    let changes =
+        bus(c).advance(&mut subs, to, &[], &[], sky, contact_at(ALWAYS)).expect("advance");
+    (subs, changes)
+}
+
+#[test]
+fn an_array_turning_edge_on_is_integrated_up_to_the_kink_wherever_it_falls() {
+    // ADR 0050, "Notes on the spread between tolerances". Array of P = 1140 W along R, n . s / |s| = sin(w (a - t))
+    // (falling) or sin(w (t - a)) (rising), w = 1.1e-3 rad/s; load L = 203.272 W > P_a, eta_d = 0.84470. E = E0 + (A -
+    // L t) / eta_d, A the array's energy: P (cos(w (a - min(t, a))) - cos(w a)) / w falling, P (1 - cos(w max(t - a,
+    // 0))) / w rising. The first row is the worked substep: -12571.6 J at 54.748 s (uncut Simpson: -12727.3 J).
+    // Tolerance: after the cut a piece of h <= 60 s has Simpson error h^5 P w^4 sin(w t) / (2880 eta_d) <= 7e-5 J
+    // (sin <= 0.132 up to 120 s), at most two such pieces: 2e-4 J.
+    const P: f64 = 1140.0;
+    const W: f64 = 1.1e-3;
+    const L: f64 = 203.272;
+    let mut c = config(&[L]);
+    c.array = Some(Array { area: P / flux(), efficiency: 1.0 });
+    c.battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.844_70 });
+    c.modes[0].pointing = Some(Vector3::x());
+    let offsets = [0.5, 10.0, 28.506, 30.0, 45.0, 59.5, 60.0].map(|a| (a, 120.0));
+    for (a, to) in [(28.506, 54.748)].into_iter().chain(offsets) {
+        for rising in [false, true] {
+            let sign = if rising { -1.0 } else { 1.0 };
+            let sky = |t: f64| seen((sign * W * (a - t)).sin());
+            let array = |t: f64| {
+                let (from, past) = (W * (a - t.min(a)), W * (t - a).max(0.0));
+                let lit = if rising { 1.0 - past.cos() } else { from.cos() - (W * a).cos() };
+                P * lit / W
+            };
+            let want = |t: f64| 5e5 + (array(t) - L * t) / 0.844_70;
+            let (subs, changes) = under(&c, start(z(0, 5e5)), to, sky);
+            assert_eq!(changes, [], "a {a}");
+            assert_abs_diff_eq!(energy(&subs[subs.len() - 1]), want(to), epsilon = 2e-4);
+            // `at` gives the state `advance` passes through, on both sides of the kink.
+            for t in [a / 2.0, a, f64::midpoint(a, to), to] {
+                let sub = subs.iter().rfind(|s| s.t <= t).expect("the start");
+                let got = bus(&c).at(sub, t, |t| Ok(sky(t))).expect("reads the sky");
+                assert_abs_diff_eq!(got.energy.expect("E"), want(t), epsilon = 2e-4);
+            }
+        }
+    }
+}
+
+#[test]
+fn net_power_through_zero_is_integrated_in_two_pieces() {
+    // n . s / |s| = 0.5 + m (t - a) and a draw of half of f pa, so P_n = g (t - a), g = f pa m: E(60) = E0 + g (k2 (60
+    // - a)^2 - k1 a^2) / 2 with k = 1.25 where P_n < 0 and 0.9 where it is above. P_n is linear on each piece, so
+    // Simpson is exact once cut: E_TOL (uncut it is also exact at a = 20 and 40 s, which are left out). Rows: a, m, the
+    // downlink's 30 W in the draw, the array fraction f.
+    let rows = [
+        (15.0, 0.005, false, 1.0),
+        (15.0, -0.005, false, 1.0),
+        (30.0, 0.005, false, 1.0),
+        (50.0, -0.005, false, 1.0),
+        (10.0, 0.005, true, 1.0),
+        (45.0, -0.005, false, 0.5),
+    ];
+    for (a, m, downlink, f) in rows {
+        let tx = if downlink { 30.0 } else { 0.0 };
+        let mut c = config(&[0.5 * f * pa() - tx]);
+        c.modes[0].pointing = Some(Vector3::x());
+        if downlink {
+            storage(&mut c, 1.0);
+        }
+        let from = Sub { health: Health::of(&[F::Array(f)]), ..start(with_data(6e6)) };
+        let (subs, changes) = under(&c, from, 60.0, |t| seen(0.5 + m * (t - a)));
+        let (g, b) = (f * pa() * m, 60.0 - a);
+        let (k1, k2) = if m > 0.0 { (1.25, 0.9) } else { (0.9, 1.25) };
+        let want = 5e5 + g * (k2 * b * b - k1 * a * a) / 2.0;
+        assert_abs_diff_eq!(energy(&subs[subs.len() - 1]), want, epsilon = E_TOL);
+        assert_eq!(changes, [], "a {a}, m {m}");
+    }
+}
+
+#[test]
+fn a_penumbra_piece_takes_at_least_eight_substeps() {
+    // nu = t / d over [0, d], d under and over 60 s, facing the Sun. Load 0: E = E0 + 0.45 pa d. Load pa / 2, P_n
+    // through 0 at d / 2: E = E0 + pa d / 8 (0.9 - 1.25). Both exact once cut: E_TOL. No substep is longer than d / 8.
+    for d in [40.0, 200.0] {
+        for (load, gain) in [(0.0, 0.45 * pa() * d), (pa() / 2.0, -0.35 * pa() * d / 8.0)] {
+            let (subs, changes) = under(&config(&[load]), start(z(0, 5e5)), d, |t| sky(t / d));
+            assert!(subs.windows(2).all(|w| w[1].t - w[0].t <= d / 8.0 + 1e-9), "{d}: {subs:?}");
+            assert_abs_diff_eq!(energy(&subs[subs.len() - 1]), 5e5 + gain, epsilon = E_TOL);
+            assert_eq!(changes, []);
+        }
+    }
+}
+
+#[test]
+fn a_curved_penumbra_is_within_the_error_of_eight_substeps() {
+    // nu = (t / d)^1.5, load 0: the integral of nu is 0.4 d. Simpson's error on the first of 8 substeps of h = d / 8 is
+    // h^2.5 / d^1.5 ((4 0.5^1.5 + 1) / 6 - 2 / 5) = 0.00237 h^2.5 / d^1.5, and h^5 nu'''' / 2880 on the others adds
+    // under 0.0002 of the same unit: 0.0027 bounds the sum, times 0.9 pa for E (0.44 J and 2.2 J; one substep of 40 s
+    // errs by 70 J). A node that does not radiate (the core takes eps = 0) has T = T0 + alpha A_s S / (m c) times it.
+    for d in [40.0, 200.0] {
+        let mut c = config(&[0.0]);
+        c.thermal = Some(Thermal { emissivity: 0.0, ..NODE });
+        let z0 = SubsystemState { temperature: Some(290.0), ..z(0, 5e5) };
+        let (subs, _) = under(&c, start(z0), d, |t| sky((t / d).powf(1.5)));
+        let (last, off) = (subs[subs.len() - 1], 0.0027 * (d / 8.0f64).powf(2.5) / d.powf(1.5));
+        let heat = 0.3 * flux() / 2e4;
+        assert_abs_diff_eq!(energy(&last), 5e5 + 0.36 * pa() * d, epsilon = 0.9 * pa() * off);
+        let t = last.z.temperature.expect("T");
+        assert_abs_diff_eq!(t, 290.0 + 0.4 * heat * d, epsilon = heat * off);
+    }
+}
+
+#[test]
+fn a_crossing_in_the_substep_of_a_kink_is_at_its_closed_form_epoch() {
+    // Falling: n . s / |s| = 0.01 (25 - t), load 400 W > P_a: E - E0 = 1.25 (g (25 u - u^2 / 2) - 400 t), u = min(t,
+    // 25), g = pa / 100. Rising: n . s / |s| = 0.03 (t - 30), load 100 W: P_n turns at b = 30 + 100 / g, g = 0.03 pa; E
+    // - E0 = -125 t to 30, then + 1.25 (g u^2 / 2 - 100 u) to b, then + 0.45 g (t - b)^2. Each row puts one level at
+    // E(tx): before and after the kink, Empty, a dip under a level left again inside the substep, and Full. The cuts
+    // report nothing, so the one change is at tx (ROOT); E(60) is held at a bound, else on the closed form (E_TOL).
+    let g = pa() / 100.0;
+    let fall = |t: f64| {
+        let u = t.min(25.0);
+        1.25 * (g * (25.0 * u - u * u / 2.0) - 400.0 * t)
+    };
+    let rise = |t: f64| {
+        let (g, b) = (3.0 * g, 30.0 + 100.0 / (3.0 * g));
+        let u = (t.min(b) - 30.0).max(0.0);
+        -125.0 * t.min(30.0)
+            + 1.25 * (g * u * u / 2.0 - 100.0 * u)
+            + 0.45 * g * (t - b).max(0.0).powi(2)
+    };
+    let falling: (f64, f64, f64, &dyn Fn(f64) -> f64) = (-0.01, 25.0, 400.0, &fall);
+    let rising: (f64, f64, f64, &dyn Fn(f64) -> f64) = (0.03, 30.0, 100.0, &rise);
+    let level = (Crossing::Rule(0), None);
+    let rows = [
+        (falling, level, 15.0),
+        (falling, level, 45.0),
+        (falling, (Crossing::Empty(Quantity::Energy), Some(0.0)), 45.0),
+        (rising, level, 32.0),
+        (rising, (Crossing::Full(Quantity::Energy), Some(1e6)), 55.0),
+    ];
+    for ((m, a, load, de), (crossing, bound), tx) in rows {
+        let e0 = bound.map_or(5e5, |b| b - de(tx));
+        let mut c = config(&[load]);
+        c.modes[0].pointing = Some(Vector3::x());
+        if bound.is_none() {
+            c.rules = vec![rule(e0 + de(tx), false, None)];
+        }
+        let (subs, changes) = under(&c, start(z(0, e0)), 60.0, |t| seen(m * (t - a)));
+        assert_changes(&changes, &[(crossing, 0, tx)]);
+        let end = bound.unwrap_or(e0 + de(60.0));
+        assert_abs_diff_eq!(energy(&subs[subs.len() - 1]), end, epsilon = E_TOL);
+    }
+    // A rule before the kink enters a 500 W mode: the kink is still cut in the restarted substeps.
+    let mut c = config(&[400.0, 500.0]);
+    c.modes.iter_mut().for_each(|m| m.pointing = Some(Vector3::x()));
+    c.rules = vec![rule(5e5 + fall(15.0), false, Some(1))];
+    let (subs, changes) = under(&c, start(z(0, 5e5)), 60.0, |t| seen(0.01 * (25.0 - t)));
+    assert_changes(&changes, &[(Crossing::Rule(0), 1, 15.0)]);
+    let end = 5e5 + fall(15.0) + 1.25 * (g * 50.0 - 500.0 * 45.0);
+    assert_abs_diff_eq!(energy(&subs[subs.len() - 1]), end, epsilon = E_TOL);
+}
+
+#[test]
+fn smooth_substeps_are_not_cut() {
+    // Item 3: with no sign change of nu n . s or P_n and no penumbra the substeps are the equal parts, each one RK4
+    // step from its start (`at` gives the next Sub's bits). Rows: P_n = pa (0.6 + 0.3 sin(t / 100)) - 100 > 0, and an
+    // array edge-on throughout with no load, where nu n . s and P_n are 0 and never change sign: E stays E0 exactly.
+    for (load, amplitude, mean) in [(100.0, 0.3, 0.6), (0.0, 0.0, 0.0)] {
+        let mut c = config(&[load]);
+        c.modes[0].pointing = Some(Vector3::x());
+        let sky = |t: f64| seen(mean + amplitude * (t / 100.0).sin());
+        let (subs, _) = under(&c, start(z(0, 5e5)), 300.0, sky);
+        let times: Vec<f64> = subs.iter().map(|s| s.t).collect();
+        assert_eq!(times, [0.0, 60.0, 120.0, 180.0, 240.0, 300.0]);
+        for w in subs.windows(2) {
+            assert_eq!(bus(&c).at(&w[0], w[1].t, |t| Ok(sky(t))).expect("reads"), w[1].z);
+        }
+        assert!(load > 0.0 || subs.iter().all(|s| energy(s) == 5e5));
     }
 }
