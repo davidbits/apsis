@@ -833,18 +833,35 @@ fn branch_commands_and_failures_change_the_run_from_their_epoch() {
 
 #[test]
 #[ignore = "dataset: de440s"]
-fn a_branch_that_holds_more_than_its_battery_does_not_start() {
-    // Item 8 (lead): the state a run starts from is checked, a checkpoint's too. 8e5 J at 100 W is 7.82e5 J at the fork
-    // (180 s). `configure` keeps the parts, so it is allowed; a battery of 5e5 J then holds more than kC: `InvalidPlan`;
-    // one of 9e5 J starts.
+fn a_branch_checks_the_state_it_holds_not_the_plans_start() {
+    // Item 8 (lead): with a checkpoint `with_subsystems` checks the state of `at`; the plan's start only without one.
+    // `configure` keeps the parts, so it is allowed. Forked at 180 s (sample 3):
+    // (a) charging: a Sun-pointing array of 0.3 m^2 (about 396 W at 1.016 au, lit: the orbit's eclipse is from 2450 s), no
+    //     load, eta 1, from E0 = 2e5 J holds E1 = 2e5 + 396 x 180 = 2.71e5 J. A battery of 2.4e5 J is above the plan's
+    //     start and below the held energy: refused, which a check of the plan's start alone would not do.
+    // (b) draining: 100 W from E0 = 8e5 J holds E1 = 8e5 - 100 x 180 = 7.82e5 J. A battery of 7.9e5 J is below the plan's
+    //     start and above the held energy: it starts, which a check of the plan's start would refuse.
+    // (c) controls: 9e5 J is above E0 and E1 in both: they start.
     let e = ephemeris(&["DE440S"]);
     let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
-    let craft = cell(state(T0, TURIN), vec![Mode { load: 100.0, ..mode(true) }], vec![], 8e5);
-    let mut run = run_of(&plan(&[craft], 600.0, 60.0, vec![]), &f, &env, None).expect("valid plan");
-    for _ in 0..4 {
-        run.next_sample().expect("propagates");
+    let drain =
+        |energy| cell(state(T0, TURIN), vec![Mode { load: 100.0, ..mode(true) }], vec![], energy);
+    let mut charge = drain(2e5);
+    if let Some((subs, _)) = charge.1.as_mut() {
+        (subs.array, subs.modes[0].load) = (Some(array(0.3, 1.0)), 0.0);
     }
-    for (capacity, starts) in [(5e5, false), (9e5, true)] {
+    let rows = [
+        (&charge, 2.4e5, false),
+        (&drain(8e5), 7.9e5, true),
+        (&charge, 9e5, true),
+        (&drain(8e5), 9e5, true),
+    ];
+    for (craft, capacity, starts) in rows {
+        let p = plan(std::slice::from_ref(craft), 600.0, 60.0, vec![]);
+        let mut run = run_of(&p, &f, &env, None).expect("valid plan");
+        for _ in 0..4 {
+            run.next_sample().expect("propagates");
+        }
         let mut config = run.world().config()[0].clone();
         config.subsystems.as_mut().expect("subsystems").battery = Some(battery(capacity, 1.0, 1.0));
         let mut branch = run.fork().expect("forked");
