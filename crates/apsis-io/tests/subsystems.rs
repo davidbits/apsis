@@ -235,6 +235,14 @@ fn a_failure_at_the_start_is_in_force_from_the_first_step() {
 
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
+fn a_battery_failure_at_the_start_that_just_holds_the_energy_loads() {
+    // Half of 150 Wh is the 75 Wh held.
+    let keys = r#"failures = [{ epoch_utc = "2025-03-20T00:00:00Z", battery_fraction = 0.5 }]"#;
+    ok(&edited(&with(keys), &[("energy_wh = 150.0", "energy_wh = 75.0")]));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
 fn a_command_is_not_counted_as_a_maneuver_of_a_campaign() {
     let text = with(r#"commands = [{ epoch_utc = "2025-03-20T00:10:00Z", mode = "safe" }]"#);
     let variation = r#"{ spacecraft = "leo", maneuver = 0, vary = "magnitude", sigma = 0.1 }"#;
