@@ -1,6 +1,7 @@
 //! Round trips of the `apsis.v1` messages (ADR 0046).
 use apsis_net::proto::{
-    Estimate, Frame, Input, Outcome, Plan, Prediction, Range, State, input, outcome,
+    Estimate, Frame, Input, Margin, Outcome, Plan, Prediction, Range, State, Violation, input,
+    outcome,
 };
 use prost::Message;
 
@@ -41,17 +42,44 @@ fn plan_round_trips() {
     assert_eq!(round_trip(&m), m);
 }
 
-#[test]
-fn prediction_round_trips() {
-    let m = Prediction {
+fn prediction() -> Prediction {
+    Prediction {
         plan: vec![1; 32],
         fork: Some(0),
         until: None,
         stop: String::new(),
         samples: vec![estimate()],
         events: vec![],
-    };
+        violations: vec![],
+        least: vec![],
+    }
+}
+
+#[test]
+fn prediction_round_trips() {
+    let m = prediction();
     assert_eq!(round_trip(&m), m);
+}
+
+#[test]
+fn prediction_with_violations_and_margins_round_trips() {
+    let open = Violation { constraint: 0, start: None, end: Some(0), worst: -2.5, worst_epoch: -7 };
+    let closed = Violation { constraint: 1, start: Some(3), end: Some(9), ..open };
+    let least = vec![Margin { value: Some(0.0), epoch: Some(0) }, Margin::default()];
+    let m = Prediction { violations: vec![open, closed], least, ..prediction() };
+    assert_eq!(round_trip(&m), m);
+}
+
+#[test]
+fn a_prediction_without_constraints_keeps_its_bytes() {
+    // The wire format of fields 1, 2 and 5, the only ones this input sets.
+    let want = [
+        &[0x0a, 32][..],
+        &[1; 32],
+        &[0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0x2a],
+        &estimate().encode_length_delimited_to_vec(),
+    ];
+    assert_eq!(prediction().encode_to_vec(), want.concat());
 }
 
 #[test]

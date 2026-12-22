@@ -5,6 +5,8 @@ use apsis_core::filter::{Measurement, Observation};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_io::{scenario::*, session::*};
 use apsis_net::session::{CAPACITY, Prediction, spawn};
+use apsis_sim::constraint::{Constraint, Level, Limit};
+use apsis_sim::optimise::Element;
 use apsis_sim::snapshot::SnapshotError;
 use apsis_sim::{branch::*, run::*, schedule::Event, snapshot::digest, twin::*, world::*};
 use hifitime::Unit;
@@ -100,6 +102,50 @@ fn a_prediction_is_published_for_the_last_plan() {
     assert!(!published.provenance.current(&origin(&s, &s.plan)));
     assert!(published.samples.len() > 100);
     assert_eq!(published.stop, Ok(()));
+}
+
+/// `leo-24h` with its semi-major axis held in each [min, max], m; its burn at 6 h raises it by some 18 km.
+fn bounded(bands: &[(f64, f64)]) -> Scenario {
+    let level = Level::Element(Element::SemiMajorAxis, 3.986_004_418e14);
+    let constraint = |&(min, max)| Constraint {
+        spacecraft: SpacecraftId(0),
+        limit: Limit::Band(level, min, max),
+    };
+    Scenario { constraints: bands.iter().map(constraint).collect(), ..scenario() }
+}
+
+const CEILING: (f64, f64) = (f64::NEG_INFINITY, 6_886_000.0);
+
+#[test]
+fn a_prediction_carries_the_violations_and_margins_of_its_run() {
+    let bands = [CEILING, (6_886_000.0, f64::INFINITY)];
+    let published = run_on(bounded(&bands), "constraints", &[]).prediction.expect("published");
+    let s = bounded(&bands);
+    let mut plain = Run::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs).expect("valid");
+    plain.constrain(&s.constraints).expect("accepted");
+    let mut violations = vec![];
+    while plain.next_sample().expect("runs").is_some() {
+        violations.extend_from_slice(plain.violations());
+    }
+    violations.extend_from_slice(plain.violations());
+    // The floor is broken until the burn, the ceiling from it to the end.
+    let ends: Vec<_> =
+        violations.iter().map(|v| (v.constraint, v.start.is_some(), v.end.is_some())).collect();
+    assert_eq!(ends, [(1, false, true), (0, true, false)]);
+    // Equal nonzero finite doubles have equal bits.
+    assert_eq!(published.violations, violations);
+    assert_eq!(published.least, plain.least());
+}
+
+#[test]
+fn a_newer_plan_that_removes_the_violation_predicts_none_and_a_positive_margin() {
+    let burn = scenario().plan.schedule.events()[0].epoch() - Unit::Second * 1;
+    let back =
+        ImpulsiveManeuver { epoch: burn, delta_v: [0.0, -10.0, 0.0].into(), axes: Axes::Rtn };
+    let input = Input::Schedule(Event::Maneuver(SpacecraftId(0), back));
+    let published = run_on(bounded(&[CEILING]), "removed", &[input]).prediction.expect("published");
+    assert_eq!(published.violations, []);
+    assert!(matches!(published.least[..], [Some((m, _))] if m > 0.0), "{:?}", published.least);
 }
 
 #[test]

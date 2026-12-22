@@ -12,6 +12,7 @@ use apsis_core::frame::FrameId;
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::Failure;
+use apsis_sim::constraint::Violation;
 use apsis_sim::run::{Plan, RunError, StateEvent};
 use apsis_sim::schedule::Event;
 use apsis_sim::twin::Input;
@@ -233,6 +234,21 @@ fn crossing(e: &StateEvent) -> Result<proto::Crossing, WireError> {
     })
 }
 
+fn violation(v: &Violation) -> Result<proto::Violation, WireError> {
+    Ok(proto::Violation {
+        constraint: u32::try_from(v.constraint).expect("fewer than 2^32 constraints"),
+        start: v.start.map(nanos).transpose()?,
+        end: v.end.map(nanos).transpose()?,
+        worst: v.worst,
+        worst_epoch: nanos(v.at)?,
+    })
+}
+
+fn margin(least: Option<(f64, Epoch)>) -> Result<proto::Margin, WireError> {
+    let epoch = least.map(|(_, at)| nanos(at)).transpose()?;
+    Ok(proto::Margin { value: least.map(|(value, _)| value), epoch })
+}
+
 pub(crate) fn prediction(p: &Prediction) -> Result<proto::Prediction, WireError> {
     let origin = p.provenance.origin;
     Ok(proto::Prediction {
@@ -242,6 +258,8 @@ pub(crate) fn prediction(p: &Prediction) -> Result<proto::Prediction, WireError>
         stop: p.stop.as_ref().err().map_or_else(String::new, ToString::to_string),
         samples: estimates(&p.samples)?,
         events: p.events.iter().map(crossing).collect::<Result<_, _>>()?,
+        violations: p.violations.iter().map(violation).collect::<Result<_, _>>()?,
+        least: p.least.iter().copied().map(margin).collect::<Result<_, _>>()?,
     })
 }
 
@@ -265,6 +283,7 @@ pub(crate) fn source(name: &str, h: Health) -> proto::Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use apsis_sim::branch::{Origin, Provenance};
 
     #[test]
     fn a_crossing_keeps_its_ids_direction_state_and_partner() {
@@ -289,5 +308,30 @@ mod tests {
             other: Some(3),
         };
         assert_eq!(crossing(&event), Ok(want));
+    }
+
+    #[test]
+    fn a_prediction_keeps_its_violations_and_margins() {
+        let (start, end, at) = (Some(epoch(3)), Some(epoch(9)), epoch(5));
+        let origin = Origin { plan: [1; 32], fork: None };
+        let p = Prediction {
+            provenance: Provenance { origin, until: None },
+            samples: vec![],
+            events: vec![],
+            violations: vec![Violation { constraint: 2, start, end, worst: -1.5, at }],
+            least: vec![Some((-1.5, at)), None],
+            stop: Ok(()),
+        };
+        let got = prediction(&p).unwrap();
+        let want = proto::Violation {
+            constraint: 2,
+            start: Some(3),
+            end: Some(9),
+            worst: -1.5,
+            worst_epoch: 5,
+        };
+        assert_eq!(got.violations, [want]);
+        let least = proto::Margin { value: Some(-1.5), epoch: Some(5) };
+        assert_eq!(got.least, [least, proto::Margin::default()]);
     }
 }

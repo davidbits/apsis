@@ -3,12 +3,14 @@
 
 use apsis_io::{scenario::Scenario, session::Recorder};
 use apsis_sim::branch::{Branch, Provenance};
+use apsis_sim::constraint::{Constraint, Violation};
 use apsis_sim::run::{Plan, RunError, StateEvent};
 use apsis_sim::snapshot::{SnapshotError, digest};
 use apsis_sim::{
     twin::{Input, Twin},
     world::WorldState,
 };
+use hifitime::Epoch;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -30,6 +32,10 @@ pub struct Prediction {
     pub samples: Vec<WorldState>,
     /// The state events, in order.
     pub events: Vec<StateEvent>,
+    /// The violations the run ended, as emitted; a `constraint` is its place in the scenario's list.
+    pub violations: Vec<Violation>,
+    /// Each constraint's least margin, in its unit, and its epoch, in that list's order; empty if the run failed.
+    pub least: Vec<Option<(f64, Epoch)>>,
     /// How the run ended; never [`RunError::Cancelled`], such a prediction is not published.
     pub stop: Result<(), RunError>,
 }
@@ -60,7 +66,7 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
         let (forks, drained) = channel::<(Branch, Arc<AtomicBool>)>();
         let s = &scenario;
         thread::scope(move |scope| {
-            scope.spawn(move || predict(drained, &prediction_out));
+            scope.spawn(move || predict(drained, &s.constraints, &prediction_out));
             serve(s, record, taken, &forks, &estimate_out)
         })
     });
@@ -118,23 +124,30 @@ fn post<'a>(
 }
 
 /// Drains each fork in order, publishing it unless the twin cancelled it for a newer plan.
-fn predict(
-    forks: Receiver<(Branch, Arc<AtomicBool>)>,
+fn predict<'a>(
+    forks: Receiver<(Branch<'a>, Arc<AtomicBool>)>,
+    constraints: &'a [Constraint],
     out: &watch::Sender<Option<Arc<Prediction>>>,
 ) {
-    for (branch, cancel) in forks {
+    for (mut branch, cancel) in forks {
+        branch.constrain(constraints);
         let (provenance, mut samples, mut events) = (branch.provenance(), vec![], vec![]);
+        let (mut violations, mut least) = (vec![], vec![]);
         let stop = (|| {
             let mut run = branch.start()?;
             run.cancel_on(&cancel);
             while let Some(world) = run.next_sample()? {
                 samples.push(world.clone());
                 events.extend_from_slice(run.events());
+                violations.extend_from_slice(run.violations());
             }
+            violations.extend_from_slice(run.violations());
+            least = run.least();
             Ok(())
         })();
         if !matches!(stop, Err(RunError::Cancelled)) {
-            out.send_replace(Some(Arc::new(Prediction { provenance, samples, events, stop })));
+            let drained = Prediction { provenance, samples, events, violations, least, stop };
+            out.send_replace(Some(Arc::new(drained)));
         }
     }
 }
@@ -157,7 +170,7 @@ mod tests {
         forks.send((twin.fork().expect("forks"), Arc::new(AtomicBool::new(true)))).expect("open");
         drop(forks);
         let (out, published) = watch::channel(None);
-        predict(drained, &out);
+        predict(drained, &[], &out);
         assert!(published.borrow().is_none());
     }
 
@@ -170,7 +183,7 @@ mod tests {
         forks.send((fork, Arc::default())).expect("open");
         drop(forks);
         let (out, published) = watch::channel(None);
-        predict(drained, &out);
+        predict(drained, &[], &out);
         let prediction = published.borrow().clone().expect("published");
         assert_eq!((prediction.provenance, &prediction.stop), (provenance, &Ok(())));
     }
@@ -209,7 +222,7 @@ mod tests {
         post(&mut running, Ok(second), &forks);
         drop(forks);
         let (out, published) = watch::channel(None);
-        predict(drained, &out);
+        predict(drained, &[], &out);
         assert_eq!(published.borrow().as_ref().map(|p| p.provenance), Some(provenance));
     }
 

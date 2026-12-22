@@ -18,7 +18,11 @@ message Input { oneof input { Estimate estimate = 1; Observe observe = 2; Event 
 message Outcome { oneof outcome { bytes plan = 1; string refused = 2; } } // the new plan's digest, or why not
 message Plan { bytes digest = 1; repeated Estimate spacecraft = 2; } // each at the plan start
 message Prediction { bytes plan = 1; optional sfixed64 fork = 2; optional sfixed64 until = 3; string stop = 4;
-  repeated Estimate samples = 5; repeated Crossing events = 6; } // samples by epoch, then id; stop "": ran to its end
+  repeated Estimate samples = 5; repeated Crossing events = 6; // samples by epoch, then id; stop "": ran to its end
+  repeated Violation violations = 7; repeated Margin least = 8; } // a Margin per constraint, in the scenario's order
+message Violation { uint32 constraint = 1; optional sfixed64 start = 2; optional sfixed64 end = 3; double worst = 4;
+  sfixed64 worst_epoch = 5; } // no start: open at the fork; no end: open at the run's end; worst < 0
+message Margin { optional double value = 1; optional sfixed64 epoch = 2; } // the least; in the constraint's unit
 message Crossing { uint32 spacecraft = 1; uint32 detector = 2; bool rising = 3; State state = 4;
   optional uint32 other = 5; } message Sources { repeated Source sources = 1; } // one per --telemetry, in order
 message Source { string transport = 1; bool connected = 2; uint64 connections = 3; uint64 torn = 4; uint64 stale = 5;
