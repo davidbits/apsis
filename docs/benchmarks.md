@@ -126,3 +126,18 @@ instructions, as `perf stat` counts), inclusive shares, which overlap:
 
 One entry dominates: the ephemeris, three quarters of the cost, and within it an `Epoch` built about 43 times
 an evaluation, inside the dependency. Not the field, the output step or the tolerance.
+
+## Constraints
+
+Instructions of one 24 h run (2026-12-22, T-0323), measured as under Prediction (n = 11, one core; the median of three
+repeats, which spread by at most 0.01 %). The plan is the nominal run above, without covariance, with a Sun-pointing
+array (1 m^2, 0.3), a battery (5.4e5 J, efficiencies 0.95) and a 150 W load. Before is `ceb6e3c`.
+
+| Constraint | Before | After | Over none, before | Over none, after |
+|---|---|---|---|---|
+| none | 3.0287e9 | 3.0292e9 (+0.02 %) | | |
+| altitude at least 300 km | 3.0432e9 | 3.0437e9 (+0.01 %) | 0.5 % | 0.5 % |
+| energy at least 3.5e5 J | 5.5226e9 | 3.4018e9 | 82.3 % | 12.3 % |
+
+The cost fell because most reads of the margin now use a Sun interpolated between the step's own reads of the
+ephemeris, enough to order them, and only the few that decide a value are integrated with the ephemeris Sun.
