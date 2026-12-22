@@ -871,6 +871,14 @@ extended-precision reference on the pinned DE440 kernel.
   under max = 0 starts 7.77 ms late; altitude descending from its floor starts 13.8 ms in, not open from
   the start; inclination out of band by a burn starts 15.86 ms late. On DONE: reviewer and validator,
   `cargo xtask merge T-0330`, then state the rule in ADR 0054.
+- Tooling done (2026-12-22, at the user's request: the build held the host near full load): `verify` and
+  `merge` gate the crates a branch changed and their dependents (nextest `rdeps`), a stacked pair once; a
+  path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
+  a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
+  check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
+  **last batch check: none yet; merges since: 0** (count from T-0330). Reviewers and validators do not
+  rerun the gate or mutants; validators start with hundreds of plans. First scoped verify not yet
+  exercised: watch T-0330's merge (the nextest filter `rdeps(=<crate>)`).
 - Next, in order:
   1. The spread of 168 J and 2.9 s between plain runs differing only in tolerance (ADR 0050 quoted 48 J):
      isolate it (validator's guess: the uncut kink at P_n = 0), then cut the step there or state the bound.
