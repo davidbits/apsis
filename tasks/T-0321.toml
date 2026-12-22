@@ -6,7 +6,7 @@ owns = [
   "crates/apsis-sim/src/run.rs",
   "crates/apsis-sim/src/subsystem.rs",
 ]
-max_lines = 260
+max_lines = 280
 goal = """
 Evaluate mission constraints on subsystem levels in the run: `Limit::Band(Level::Subsystem(q), min, max)`
 (ADR 0054 task T8, its "Amendment: the tally" items 2, 3 and 8; ADR 0050 with its amendment and both notes).

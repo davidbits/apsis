@@ -1,7 +1,7 @@
 title = "Reference tests for subsystem levels as constraints"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/budgets.rs"]
-max_lines = 500
+max_lines = 540
 goal = """
 Write the reference tests of mission constraints on subsystem levels, `Limit::Band(Level::Subsystem(q), min,
 max)`, before the run evaluates them (ADR 0054, task T8: read `docs/adr/0054-mission-constraints.md` whole,
