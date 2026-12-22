@@ -5,11 +5,16 @@
 use apsis_core::access::Station;
 use apsis_core::frame::Geodetic;
 use apsis_core::subsystem::{
-    Array, Battery, Mode, Quantity, Rule, Storage, SubsystemState, Subsystems, Thermal,
+    Array, Battery, Failure, Mode, Quantity, Rule, Storage, SubsystemState, Subsystems, Thermal,
 };
+use apsis_core::time::parse_utc;
 use apsis_io::scenario::{Format, Scenario, ScenarioError, parse};
+use apsis_sim::constraint::{Level, Limit};
 use apsis_sim::run::Run;
+use apsis_sim::schedule::Event;
 use apsis_sim::subsystem::{Change, Crossing};
+use apsis_sim::world::SpacecraftId;
+use hifitime::Epoch;
 use nalgebra::Vector3;
 
 const FILE: &str = include_str!("../../../scenarios/leo-power.toml");
@@ -142,12 +147,112 @@ fn offline() -> String {
     edited(FILE, &edits)
 }
 
+fn at(utc: &str) -> Epoch {
+    parse_utc(utc).expect("utc")
+}
+
+/// `FILE` with `keys` added to its spacecraft.
+fn with(keys: &str) -> String {
+    edited(FILE, &[("[spacecraft.subsystems]", &format!("{keys}\n[spacecraft.subsystems]"))])
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn commands_and_failures_load_to_events_in_epoch_order() {
+    let keys = r#"commands = [{ epoch_utc = "2025-03-20T03:00:00Z", mode = "safe" },
+  { epoch_utc = "2025-03-20T01:00:00Z", mode = "nominal" }]
+failures = [{ epoch_utc = "2025-03-20T05:00:00Z", array_fraction = 0.5 },
+  { epoch_utc = "2025-03-20T04:00:00Z", battery_fraction = 0.0 },
+  { epoch_utc = "2025-03-20T02:00:00Z", off = "transmitter" },
+  { epoch_utc = "2025-03-20T03:00:00Z", off = "thruster" }]"#;
+    let id = SpacecraftId(0);
+    let hour = |h| at(&format!("2025-03-20T0{h}:00:00Z"));
+    let want = [
+        Event::Command(id, hour(1), 0),
+        Event::Failure(id, hour(2), Failure::Transmitter),
+        Event::Command(id, hour(3), 1),
+        Event::Failure(id, hour(3), Failure::Thruster),
+        Event::Failure(id, hour(4), Failure::Battery(0.0)),
+        Event::Failure(id, hour(5), Failure::Array(0.5)),
+    ];
+    assert_eq!(ok(&with(keys)).plan.schedule.events(), want);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_loaded_command_changes_the_sampled_mode_at_its_epoch() {
+    let s = ok(&with(r#"commands = [{ epoch_utc = "2025-03-20T00:10:00Z", mode = "safe" }]"#));
+    let run = Run::with_subsystems(s.plan.clone(), &s.forces, &[], &[], &s.environment, None);
+    let mut run = run.expect("valid plan");
+    let command = at("2025-03-20T00:10:00Z");
+    loop {
+        let sample = run.next_sample().expect("propagates").expect("before the command").clone();
+        let craft = &sample.spacecraft[0];
+        let after = craft.orbit.epoch >= command;
+        assert_eq!(craft.subsystems.expect("state").mode, u16::from(after));
+        if after {
+            break;
+        }
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_command_is_not_counted_as_a_maneuver_of_a_campaign() {
+    let text = with(r#"commands = [{ epoch_utc = "2025-03-20T00:10:00Z", mode = "safe" }]"#);
+    let variation = r#"{ spacecraft = "leo", maneuver = 0, vary = "magnitude", sigma = 0.1 }"#;
+    let text = format!("{text}\n[monte_carlo]\nseed = 1\nvariations = [{variation}]\n");
+    let ScenarioError::Invalid { key, reason } = refusal(&text) else { panic!("not Invalid") };
+    assert_eq!((&*key, reason), ("monte_carlo.variations[0].maneuver", "is out of range"));
+}
+
+/// `FILE` for half an hour with a battery alone under a constant load, and an energy constraint.
+fn draining() -> String {
+    let edits = [
+        ("duration_s = 21600.0", "duration_s = 1800.0"),
+        ("array = {", "# {"),
+        ("storage = {", "# {"),
+    ];
+    let limit = "[[constraints]]\nenergy = { name = \"reserve\", spacecraft = \"leo\", at_least_wh = 100.0 }";
+    format!("{}\n{limit}\n", edited(FILE, &edits))
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn an_energy_constraint_in_wh_reaches_the_run_in_j() {
+    let s = ok(&draining());
+    let Limit::Band(Level::Subsystem(Quantity::Energy), least, most) = s.constraints[0].limit
+    else {
+        panic!("not an energy band")
+    };
+    // 1 Wh = 3600 J.
+    assert_eq!((least.to_bits(), most), (360_000.0_f64.to_bits(), f64::INFINITY));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn an_energy_violation_starts_when_the_load_has_drained_to_the_bound() {
+    let s = ok(&draining());
+    let run = Run::with_subsystems(s.plan.clone(), &s.forces, &[], &[], &s.environment, None);
+    let mut run = run.expect("valid plan");
+    run.constrain(&s.constraints).expect("the craft has a battery");
+    let mut violations = vec![];
+    while run.next_sample().expect("propagates").is_some() {
+        violations.extend_from_slice(run.violations());
+    }
+    violations.extend_from_slice(run.violations());
+    // E = E0 - P t / eta_d: (540 000 - 360 000) J at 150 W / 0.95 lasts 1140 s.
+    let start = violations[0].start.expect("starts inside the run");
+    let off = (start - s.plan.world.state().spacecraft[0].orbit.epoch).to_seconds() - 1140.0;
+    assert!(off.abs() <= 1e-6, "{off} s");
+}
+
 type Edits = &'static [(&'static str, &'static str)];
 type Row = (&'static str, Edits, &'static str);
 
 // Each row: its case, the edits of `offline`, the key refused.
 #[rustfmt::skip]
-const REFUSALS: [Row; 38] = [
+const REFUSALS: [Row; 54] = [
     ("no ephemeris", &[], "spacecraft[0].subsystems"),
     ("a body normal", &[("efficiency = 0.3", "efficiency = 0.3, normal_body = [1, 0, 0]")], "spacecraft[0].subsystems.array.normal_body"),
     ("no array area", &[("area_m2 = 1.0, eff", "area_m2 = 0.0, eff")], "spacecraft[0].subsystems.array.area_m2"),
@@ -186,6 +291,22 @@ const REFUSALS: [Row; 38] = [
     ("temperature without a node", &[("thermal = {", "# {"), ("energy_wh = 45.0", "temperature_k = 45.0")], "spacecraft[0].subsystems.rules[0].below.temperature_k"),
     ("a negative level", &[("energy_wh = 45.0", "energy_wh = -1.0")], "spacecraft[0].subsystems.rules[0].below.energy_wh"),
     ("no gap between the levels", &[("energy_wh = 120.0", "energy_wh = 45.0")], "spacecraft[0].subsystems.rules[1].above"),
+    ("commands without subsystems", &[("name = \"leo\"", "name = \"bare\"\ndry_mass_kg = 1.0\npropellant_mass_kg = 0.0\ninitial_state.cartesian = { position_m = [7e6, 0, 0], velocity_m_s = [0, 7500, 0] }\ncommands = []\n[[spacecraft]]\nname = \"leo\"")], "spacecraft[0].commands"),
+    ("failures without subsystems", &[("name = \"leo\"", "name = \"bare\"\ndry_mass_kg = 1.0\npropellant_mass_kg = 0.0\ninitial_state.cartesian = { position_m = [7e6, 0, 0], velocity_m_s = [0, 7500, 0] }\nfailures = []\n[[spacecraft]]\nname = \"leo\"")], "spacecraft[0].failures"),
+    ("a command before the start", &[("[spacecraft.subsystems]", "commands = [{ epoch_utc = \"2025-03-19T23:59:59Z\", mode = \"safe\" }]\n[spacecraft.subsystems]")], "spacecraft[0].commands[0].epoch_utc"),
+    ("a command at the start", &[("[spacecraft.subsystems]", "commands = [{ epoch_utc = \"2025-03-20T00:00:00Z\", mode = \"safe\" }]\n[spacecraft.subsystems]")], "spacecraft[0].commands[0].epoch_utc"),
+    ("a failure after the end", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T06:00:01Z\", off = \"thruster\" }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[0].epoch_utc"),
+    ("two commands at one epoch", &[("[spacecraft.subsystems]", "commands = [{ epoch_utc = \"2025-03-20T03:00:00Z\", mode = \"safe\" }, { epoch_utc = \"2025-03-20T03:00:00Z\", mode = \"nominal\" }]\n[spacecraft.subsystems]")], "spacecraft[0].commands[1].epoch_utc"),
+    ("a command to an unknown mode", &[("[spacecraft.subsystems]", "commands = [{ epoch_utc = \"2025-03-20T03:00:00Z\", mode = \"sleep\" }]\n[spacecraft.subsystems]")], "spacecraft[0].commands[0].mode"),
+    ("an unknown part", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T03:00:00Z\", off = \"array\" }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[0].off"),
+    ("no transmitter to lose", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T03:00:00Z\", off = \"transmitter\" }]\n[spacecraft.subsystems]"), ("storage = {", "# {")], "spacecraft[0].failures[0].off"),
+    ("no array to fail", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T03:00:00Z\", array_fraction = 0.5 }]\n[spacecraft.subsystems]"), ("array = {", "# {")], "spacecraft[0].failures[0].array_fraction"),
+    ("no battery to fail", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T03:00:00Z\", battery_fraction = 0.5 }]\n[spacecraft.subsystems]"), ("battery = {", "# {"), ("below = { energy_wh = 45.0 }", "below = { temperature_k = 45.0 }"), ("above = { energy_wh = 120.0 }", "above = { temperature_k = 120.0 }")], "spacecraft[0].failures[0].battery_fraction"),
+    ("no failure", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T03:00:00Z\" }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[0]"),
+    ("two failures in one entry", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T03:00:00Z\", array_fraction = 0.5, off = \"thruster\" }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[0]"),
+    ("both fractions", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T03:00:00Z\", array_fraction = 0.5, battery_fraction = 0.5 }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[0]"),
+    ("a whole array left", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T03:00:00Z\", array_fraction = 1.0 }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[0].array_fraction"),
+    ("a negative battery fraction", &[("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"2025-03-20T03:00:00Z\", battery_fraction = -0.1 }]\n[spacecraft.subsystems]")], "spacecraft[0].failures[0].battery_fraction"),
 ];
 
 #[test]
@@ -227,6 +348,8 @@ fn unknown_keys_are_refused_by_name() {
         ("load_w = 150.0", "load = 1, load_w = 150.0", "load"),
         ("mode = \"safe\"", "mode = \"safe\", x = 1", "x"),
         ("energy_wh = 45.0", "energy_j = 45.0", "energy_j"),
+        ("[spacecraft.subsystems]", "commands = [{ epoch_utc = \"\", mode = \"safe\", x = 1 }]\n[spacecraft.subsystems]", "x"),
+        ("[spacecraft.subsystems]", "failures = [{ epoch_utc = \"\", of = \"thruster\" }]\n[spacecraft.subsystems]", "of"),
     ];
     for (from, to, key) in rows {
         let ScenarioError::Toml(e) = refusal(&edited(&offline(), &[(from, to)])) else {

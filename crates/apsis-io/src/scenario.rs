@@ -21,8 +21,8 @@ use apsis_core::sight::LineOfSight;
 use apsis_core::space_weather::{SpaceWeather, SpaceWeatherError};
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{
-    Array, Battery, Environment, Mode, Quantity, Rule, Storage, SubsystemState, Subsystems,
-    Sunlight, Thermal,
+    Array, Battery, Environment, Failure, Mode, Quantity, Rule, Storage, SubsystemState,
+    Subsystems, Sunlight, Thermal,
 };
 use apsis_core::time::{TimeError, format_utc, parse_utc};
 use apsis_sim::campaign::{Campaign, Scale, Variation};
@@ -595,6 +595,24 @@ struct Spacecraft {
     propellant_inertia_m2: Option<[[f64; 3]; 3]>,
     attitude: Option<AttitudeSpec>,
     subsystems: Option<SubsystemsSpec>,
+    commands: Option<Vec<CommandSpec>>,
+    failures: Option<Vec<FailureSpec>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandSpec {
+    epoch_utc: String,
+    mode: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FailureSpec {
+    epoch_utc: String,
+    array_fraction: Option<f64>,
+    battery_fraction: Option<f64>,
+    off: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1078,6 +1096,70 @@ fn modes(specs: &[ModeSpec], key: &str) -> Res<Vec<Mode>> {
     specs.iter().enumerate().map(mode).collect()
 }
 
+fn mode_index(modes: &[Mode], name: &str, key: String) -> Res<u16> {
+    let found = modes.iter().position(|m| m.name == name).and_then(|i| u16::try_from(i).ok());
+    found.ok_or_else(|| invalid(key, "names no mode"))
+}
+
+/// The commands and failures of spacecraft `n`, which has `parts`, as events in the run (ADR 0050).
+fn acts(
+    s: &Spacecraft,
+    n: usize,
+    parts: &Subsystems,
+    (start, end): (Epoch, Epoch),
+) -> Res<Vec<Event>> {
+    let id = SpacecraftId(u32::try_from(n).map_err(|_| RunError::InvalidPlan)?);
+    let when = |key: &str, text: &str| {
+        let key = format!("{key}.epoch_utc");
+        let at = utc(key.clone(), text)?;
+        // The run refuses a command or failure at its start.
+        check(start < at && at <= end, key, "must be after the start and not after the end")?;
+        Ok::<_, ScenarioError>(at)
+    };
+    let mut events: Vec<Event> = vec![];
+    for (i, c) in s.commands.iter().flatten().enumerate() {
+        let key = format!("spacecraft[{n}].commands[{i}]");
+        let at = when(&key, &c.epoch_utc)?;
+        let fresh = events.iter().all(|e| e.epoch() != at);
+        check(fresh, format!("{key}.epoch_utc"), "repeats a command's epoch")?;
+        let mode = mode_index(&parts.modes, &c.mode, format!("{key}.mode"))?;
+        events.push(Event::Command(id, at, mode));
+    }
+    for (i, f) in s.failures.iter().flatten().enumerate() {
+        let key = format!("spacecraft[{n}].failures[{i}]");
+        let at = when(&key, &f.epoch_utc)?;
+        let need = |k, has| check(has, format!("{key}.{k}"), "needs its part");
+        let left = |k, x, has| {
+            need(k, has)?;
+            // The range of `Failure`, as the run checks it.
+            check((0.0..1.0).contains(&x), format!("{key}.{k}"), "must be in [0, 1)").map(|()| x)
+        };
+        let failure = match (f.array_fraction, f.battery_fraction, f.off.as_deref()) {
+            (Some(x), None, None) => {
+                Failure::Array(left("array_fraction", x, parts.array.is_some())?)
+            }
+            (None, Some(x), None) => {
+                Failure::Battery(left("battery_fraction", x, parts.battery.is_some())?)
+            }
+            (None, None, Some("transmitter")) => {
+                need("off", parts.storage.is_some())?;
+                Failure::Transmitter
+            }
+            (None, None, Some("thruster")) => Failure::Thruster,
+            (None, None, Some(_)) => {
+                let why = "must be `transmitter` or `thruster`";
+                return Err(invalid(format!("{key}.off"), why));
+            }
+            _ => {
+                let why = "give one of array_fraction, battery_fraction and off";
+                return Err(invalid(key, why));
+            }
+        };
+        events.push(Event::Failure(id, at, failure));
+    }
+    Ok(events)
+}
+
 /// The rules, `has` telling whether the battery, storage and thermal node are declared.
 fn rules(specs: &[RuleSpec], key: &str, modes: &[Mode], has: [bool; 3]) -> Res<Vec<Rule>> {
     let rule = |(i, r): (usize, &RuleSpec)| {
@@ -1097,12 +1179,7 @@ fn rules(specs: &[RuleSpec], key: &str, modes: &[Mode], has: [bool; 3]) -> Res<V
         let own = at(&format!("{side}.{unit}"));
         check(declared, &own, "needs its part")?;
         check((LEAST.0)(level), own, LEAST.1)?;
-        let find = |name: &String| {
-            let found = modes.iter().position(|m| m.name == *name);
-            let found = found.and_then(|i| u16::try_from(i).ok());
-            found.ok_or_else(|| invalid(at("mode"), "names no mode"))
-        };
-        let mode = r.mode.as_ref().map(find).transpose()?;
+        let mode = r.mode.as_ref().map(|name| mode_index(modes, name, at("mode"))).transpose()?;
         Ok(Rule { name: r.name.clone(), quantity, level, rising, mode })
     };
     let rules: Vec<Rule> = specs.iter().enumerate().map(rule).collect::<Res<_>>()?;
@@ -1116,9 +1193,10 @@ fn rules(specs: &[RuleSpec], key: &str, modes: &[Mode], has: [bool; 3]) -> Res<V
     Ok(rules)
 }
 
-type Equipment = (Vec<Option<Fit>>, Vec<Vec<Station>>, Vec<Environment>);
+type Equipment = (Vec<Option<Fit>>, Vec<Vec<Station>>, Vec<Environment>, Vec<Event>);
 
-/// Each spacecraft's subsystems and, when any has them, every spacecraft's stations and environment.
+/// Each spacecraft's subsystems and, when any has them, every spacecraft's stations and environment; and every
+/// command and failure.
 fn equipment(
     f: &File,
     ephemeris: Option<&Arc<Ephemeris>>,
@@ -1127,12 +1205,22 @@ fn equipment(
 ) -> Res<Equipment> {
     let known = stations(f)?;
     let key = |n| format!("spacecraft[{n}].subsystems");
+    let mut events = vec![];
     let own = |(n, s): (usize, &Spacecraft)| {
-        s.subsystems.as_ref().map(|x| fit(x, &key(n), &known)).transpose()
+        let Some(x) = &s.subsystems else {
+            let given = [("commands", s.commands.is_some()), ("failures", s.failures.is_some())];
+            return match given.iter().find(|g| g.1) {
+                Some((k, _)) => Err(invalid(format!("spacecraft[{n}].{k}"), "needs subsystems")),
+                None => Ok(None),
+            };
+        };
+        let fit = fit(x, &key(n), &known)?;
+        events.extend(acts(s, n, &fit.0, (start, end))?);
+        Ok(Some(fit))
     };
     let fits = f.spacecraft.iter().enumerate().map(own).collect::<Res<Vec<_>>>()?;
     let Some(first) = fits.iter().position(Option::is_some) else {
-        return Ok((fits, vec![], vec![]));
+        return Ok((fits, vec![], vec![], events));
     };
     let e = ephemeris.ok_or_else(|| invalid(key(first), "needs an ephemeris"))?;
     sun_covered(e, frame, (start, end), key(first))?;
@@ -1151,7 +1239,7 @@ fn equipment(
         Ok(Environment { sunlight, stations })
     };
     let environment = lists.iter().enumerate().map(see).collect::<Res<_>>()?;
-    Ok((fits, lists, environment))
+    Ok((fits, lists, environment, events))
 }
 
 /// Spacecraft `n`, checked against the `taken` names before it, as its config, start state and events.
@@ -1935,7 +2023,12 @@ fn campaign(
         };
         let target = slot.map(|(name, burn, j)| {
             let of = |&(_, e): &(usize, &Event)| {
-                e.spacecraft() == id && matches!(e, Event::Burn(..)) == burn
+                let slot = match e {
+                    Event::Maneuver(..) => !burn,
+                    Event::Burn(..) => burn,
+                    Event::Command(..) | Event::Failure(..) => false,
+                };
+                e.spacecraft() == id && slot
             };
             let found = events.iter().enumerate().filter(of).nth(j);
             found.map(|(p, _)| (p, name)).ok_or_else(|| invalid(key(name), "is out of range"))
@@ -2039,7 +2132,8 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let (forces, area, terms) = models(&f, (&profiles, &of), ephemeris.as_ref(), mu, frame, span)?;
     let (detectors, pairs, watched) = detectors(&f, ephemeris.as_ref(), frame, span)?;
-    let (fits, subsystem_stations, environment) = equipment(&f, ephemeris.as_ref(), frame, span)?;
+    let (fits, subsystem_stations, environment, acts) =
+        equipment(&f, ephemeris.as_ref(), frame, span)?;
     let central = ephemeris.as_ref().is_none_or(|e| e.covers(frame.centre, start, end));
     check(central, "central_body.naif_id", "is not covered by the ephemeris")?;
     let datasets = datasets(&f, kernels, (&profiles, &of, &terms));
@@ -2047,7 +2141,8 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let process_noise = process_noise(&f.spacecraft)?;
     let (constraint_terms, constraints) = constraints(&f, ephemeris.as_ref(), mu, frame, span)?;
     let at = (mu, frame, span);
-    let (config, states, schedule) = all(f.spacecraft, &area, (&integrators, &of), at, fits)?;
+    let (config, states, mut schedule) = all(f.spacecraft, &area, (&integrators, &of), at, fits)?;
+    schedule.extend(acts);
     integrable(&profiles, &integrators, &states[0].orbit, duration_s)?;
     let campaign =
         (f.monte_carlo.as_ref()).map(|m| campaign(m, (&config, &states), &schedule, start));
