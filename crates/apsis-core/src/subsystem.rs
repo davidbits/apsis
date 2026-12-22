@@ -28,10 +28,12 @@ pub struct Array {
 
 impl Array {
     /// Power, W, for the unit `normal` and the Sun from the spacecraft, m, in the same axes, with the fraction
-    /// `lit` of the Sun's disc visible; zero from behind.
+    /// `lit` of the Sun's disc visible; zero from behind, NaN for a NaN input.
     #[must_use]
     pub fn power(&self, normal: &Vector3<f64>, sun: &Vector3<f64>, lit: f64) -> f64 {
-        self.efficiency * self.area * flux(sun) * lit * normal.dot(&sun.normalize()).max(0.0)
+        let cos = normal.dot(&sun.normalize());
+        // Not `cos.max(0.0)`, which turns NaN into darkness.
+        self.efficiency * self.area * flux(sun) * lit * if cos <= 0.0 { 0.0 } else { cos }
     }
 }
 
