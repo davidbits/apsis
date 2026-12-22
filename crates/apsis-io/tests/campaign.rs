@@ -91,6 +91,26 @@ fn the_branches_file_equals_the_hand_written_text() {
 }
 
 #[test]
+#[ignore = "dataset: de440s"]
+fn a_command_and_a_failure_are_not_counted_in_an_event_column_name() {
+    let acts = r#""subsystems":{"modes":[{"name":"m"}]},"commands":[{"epoch_utc":"2025-06-01T12:30:00Z","mode":"m"}],"failures":[{"epoch_utc":"2025-06-01T12:30:00Z","off":"thruster"}],"maneuvers""#;
+    let ephemeris = r#""ephemeris":{"kernels":["de440s"],"gm":"gm_de440","pck":"pck00011"},"central_body":{"naif_id":399}"#;
+    let text = TEXT.replacen(r#""maneuvers""#, acts, 1).replacen(
+        r#""central_body":{"naif_id":399,"mu_m3_s2":398600441800000.0}"#,
+        ephemeris,
+        1,
+    );
+    let mut s = parse(&text, Format::Json).expect("parses");
+    s.detectors.iter_mut().for_each(|l| l.push(Detector { id: 0, function: Box::new(Never) }));
+    let kind = DetectorKind::Eclipse { body: 399, shadow: Shadow::Umbra };
+    s.physics.detectors.push(DetectorTerm { name: "umbra".into(), kind });
+    let o = outcomes();
+    let written = written(&s, &o, &summarize(&o, 2)).0;
+    let header = written.lines().find(|l| !l.starts_with('#'));
+    assert_eq!(header, Some(&*format!("branch,{INPUTS},{OUTPUTS}")));
+}
+
+#[test]
 fn the_summary_file_has_the_hand_written_header_and_every_number_back_bit_for_bit() {
     let (s, o) = (scenario(), outcomes());
     let m = summarize(&o, 2);

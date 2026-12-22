@@ -36,7 +36,14 @@ fn columns(s: &Scenario, c: &Campaign) -> (Vec<String>, Vec<String>) {
     // The i-th maneuver or burn of its spacecraft, from its global index.
     let event = |g: usize| {
         let (id, burn) = (events[g].spacecraft(), matches!(events[g], Event::Burn(..)));
-        let same = |e: &&Event| e.spacecraft() == id && matches!(e, Event::Burn(..)) == burn;
+        let same = |e: &&Event| {
+            let kind = match e {
+                Event::Maneuver(..) => !burn,
+                Event::Burn(..) => burn,
+                Event::Command(..) | Event::Failure(..) => false,
+            };
+            e.spacecraft() == id && kind
+        };
         let i = events[..g].iter().filter(same).count();
         format!("{}.{}{i}", name(id), if burn { "burn" } else { "maneuver" })
     };
