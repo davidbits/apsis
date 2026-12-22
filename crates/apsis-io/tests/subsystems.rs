@@ -3,14 +3,18 @@
 //! Tests that read the ephemeris are `#[ignore]`d: the gate runs them when every dataset is cached.
 
 use apsis_core::access::Station;
+use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
 use apsis_core::frame::Geodetic;
+use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{
     Array, Battery, Mode, Quantity, Rule, Storage, SubsystemState, Subsystems, Thermal,
 };
 use apsis_io::scenario::{Format, Scenario, ScenarioError, parse};
-use apsis_sim::run::Run;
+use apsis_sim::run::{Run, RunError};
 use apsis_sim::subsystem::{Change, Crossing};
-use nalgebra::Vector3;
+use apsis_sim::twin::{Input, Twin};
+use apsis_sim::{schedule::Event, world::SpacecraftId};
+use nalgebra::{Matrix6, Vector3};
 
 const FILE: &str = include_str!("../../../scenarios/leo-power.toml");
 const LEO: &str = include_str!("../../../scenarios/leo-24h.toml");
@@ -262,12 +266,30 @@ fn the_example_enters_safe_mode_and_recovers() {
     let run = Run::with_subsystems(plan, &s.forces, &[], &[], &s.environment, None);
     let mut run = run.expect("valid plan");
     let mut changes: Vec<Change> = vec![];
-    while run.next_sample().expect("propagates").is_some() {
-        changes.extend_from_slice(run.changes());
+    // Stops at the second: levels set too close would chatter for the rest of the run.
+    while changes.len() < 2 && run.next_sample().expect("propagates").is_some() {
+        let rules = run.changes().iter().filter(|c| matches!(c.crossing, Crossing::Rule(_)));
+        changes.extend(rules.copied());
     }
-    let mode_changes: Vec<_> = (changes.iter())
-        .filter(|c| matches!(c.crossing, Crossing::Rule(_)))
-        .map(|c| (c.crossing, c.mode))
-        .collect();
-    assert_eq!(mode_changes[..2], [(Crossing::Rule(0), 1), (Crossing::Rule(1), 0)]);
+    let got: Vec<_> = changes.iter().take(2).map(|c| (c.crossing, c.mode)).collect();
+    assert_eq!(got, [(Crossing::Rule(0), 1), (Crossing::Rule(1), 0)]);
+}
+
+// Today's session path (ADR 0050 leaves it to a later task): a `Twin` builds its runs with `Run::new`.
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_twin_of_the_example_edits_its_plan_but_cannot_run_it() {
+    let s = ok(FILE);
+    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+    let at = s.plan.end;
+    let command = Event::Command(SpacecraftId(0), at, 1);
+    assert_eq!(twin.apply(&Input::Schedule(command)), Ok(()));
+    assert_eq!(twin.apply(&Input::Cancel(command)), Ok(()));
+    assert_eq!(twin.fork().err(), Some(RunError::InvalidPlan));
+    let orbit = s.plan.world.state().spacecraft[0].orbit;
+    let state = CartesianState { epoch: at, ..orbit };
+    let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
+    let estimate = EstimatedState { state, covariance, provenance: Provenance::Given };
+    let refused = twin.apply(&Input::Estimate(SpacecraftId(0), estimate));
+    assert_eq!(refused, Err(RunError::InvalidPlan));
 }
