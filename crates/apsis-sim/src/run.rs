@@ -995,12 +995,15 @@ mod tests {
     use super::*;
     use crate::world::{SpacecraftConfig, SpacecraftState};
     use apsis_core::maneuver::FiniteBurn;
+    use apsis_core::subsystem::{Array, Mode, Subsystems, Sunlight, Thermal};
     use apsis_core::{
+        ephemeris::Ephemeris,
         force::PointMass,
         frame::FrameId,
         propagator::{Integrator, Method},
     };
     use hifitime::Unit;
+    use std::path::Path;
 
     #[test]
     fn a_burn_checks_the_dry_mass_of_its_own_spacecraft_only() {
@@ -1044,5 +1047,72 @@ mod tests {
             (0..2).map(|_| vec![Box::new(PointMass { mu: 3.986e14 }) as _]).collect();
         assert_eq!(Run::new(plan(0), &forces, &[], &[]).err(), Some(RunError::InvalidPlan));
         assert!(Run::new(plan(1), &forces, &[], &[]).is_ok());
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn an_array_or_a_node_alone_cuts_the_substeps_at_the_shadows_edges() {
+        // Item 3: the shadow's roots are cuts with an array or a thermal node, and only then. The orbit of
+        // `tests/subsystems.rs` has one eclipse in its first 5000 s: into and out of the penumbra and the umbra.
+        let paths = ["DE440S", "GM_DE440", "PCK00011"]
+            .map(|n| std::env::var(format!("APSIS_DATASET_{n}")).expect("dataset"));
+        let [spk, gm, pck] = paths.each_ref().map(Path::new);
+        let e = Arc::new(Ephemeris::load(&[spk], gm, pck).expect("kernels load"));
+        let mu = e.gm(399).expect("GM");
+        let forces: [Vec<Box<dyn ForceModel>>; 1] = [vec![Box::new(PointMass { mu })]];
+        let sunlight = Sunlight::new(e, 399).expect("radii");
+        let environment = [Environment { sunlight, stations: vec![] }];
+        let epoch = Epoch::from_et_seconds(802_048_000.0);
+        let orbit = CartesianState {
+            epoch,
+            frame: FrameId::EARTH_J2000,
+            position: [5_896_957.5, 3_404_610.0, 0.0].into(),
+            velocity: [-2388.063, 4136.247, 6025.972].into(),
+        };
+        let cut = |array: Option<Array>, thermal: Option<Thermal>| {
+            let (name, pointing) = (String::new(), None);
+            let mode = Mode { name, load: 0.0, data: 0.0, pointing, thrust: true, transmit: true };
+            let (modes, rules) = (vec![mode], vec![]);
+            let temperature = thermal.map(|_| 290.0);
+            let subsystems =
+                Some(Subsystems { array, battery: None, storage: None, thermal, modes, rules });
+            let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
+            let config = SpacecraftConfig {
+                name: "s".into(),
+                dry_mass: 1.0,
+                drag: None,
+                radiation: None,
+                integrator: Integrator { method, max_steps: 1000 },
+                mass_properties: None,
+                subsystems,
+            };
+            let state = SpacecraftState {
+                orbit,
+                propellant_mass: 0.0,
+                covariance: None,
+                attitude: None,
+                subsystems: Some(SubsystemState { mode: 0, energy: None, data: None, temperature }),
+            };
+            let world = World::new([config.clone()].into(), WorldState { spacecraft: vec![state] });
+            let (world, end) = (world.expect("one state per config"), epoch + Unit::Second * 5000);
+            let plan =
+                Plan { world, end, output: Unit::Second * 60, schedule: Schedule::new(vec![]) };
+            let run = Run::with_subsystems(plan.clone(), &forces, &[], &[], &environment, None);
+            let (mut run, mut found) = (run.expect("valid plan"), vec![]);
+            let track = &mut run.tracks[0];
+            while track.step_before(&plan, end, &config).expect("steps") {
+                for g in environment[0].sunlight.edges() {
+                    let roots = track.propagator.locate(g).expect("locates");
+                    let starts: Vec<_> = track.subs.iter().map(|b| b.t).collect();
+                    found.extend(roots.iter().map(|(t, _)| starts.contains(t)));
+                }
+            }
+            found
+        };
+        let (capacity, absorptance, emissivity) = (2e4, 0.3, 0.8);
+        let node = Thermal { capacity, absorptance, emissivity, sun_area: 1.5, area: 1.5 };
+        assert_eq!(cut(Some(Array { area: 1.0, efficiency: 0.3 }), None), [true; 4]);
+        assert_eq!(cut(None, Some(node)), [true; 4]);
+        assert_eq!(cut(None, None), [false; 4]);
     }
 }
