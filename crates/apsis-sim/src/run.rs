@@ -246,10 +246,8 @@ struct Track<'a> {
     environment: Option<&'a Environment>,
     /// The substeps of the current step and its end; before the segment's first step, the segment's start.
     subs: Vec<Sub>,
-    /// The Sun from the centre, m, at each time `operate` read it in the current step.
+    /// The Sun from the centre, m, at each time `operate` read it in the current step, in time order.
     suns: Vec<(f64, Vector3<f64>)>,
-    /// Radii of the centre and the Sun, m.
-    radii: [f64; 2],
     /// Subsystem changes not yet delivered, in epoch order.
     changes: Vec<Change>,
 }
@@ -286,14 +284,11 @@ fn sky(e: &Environment, s: &Segment, t: f64, y: &Vector6<f64>) -> Sky {
     Sky { sun, lit, rtn: rtn_to_inertial(&orbit).unwrap_or(Matrix3::repeat(f64::NAN)) }
 }
 
-/// The radii [centre, Sun], m, of `e`'s shadow edges, from the discs they see at `at`; 0 around the Sun.
-fn radii(e: &Environment, at: &SpacecraftCheckpoint) -> [f64; 2] {
-    let (s, t, y) = (&at.segment, at.step_start.t, &at.step_start.y);
-    let [umbra, penumbra] = e.sunlight.edges() else { return [0.0; 2] };
-    let (r, d) = (y.fixed_rows::<3>(0).into_owned(), sky(e, s, t, y).sun);
-    let (u, p) = (umbra.value(s, t, y), penumbra.value(s, t, y));
-    let c = Discs::new(&r, &(r + d), 0.0, 0.0).separation;
-    [r.norm() * (c - f64::midpoint(u, p)).sin(), d.norm() * ((u - p) / 2.0).sin()]
+/// a <= b, counted in tests.
+fn ordered(a: f64, b: f64) -> bool {
+    #[cfg(test)]
+    tests::COMPARED.set(tests::COMPARED.get() + 1);
+    a <= b
 }
 
 /// `call` on g(q, q), for q between the two bounds of `read(t, exact)`, equal if `exact`; g rises in its first argument
@@ -319,10 +314,12 @@ fn certain(
         reads.push((t, low, high));
         Ok(low)
     })?;
-    let unsure = |&(t, low, high): &(f64, f64, f64)| {
-        low < high && reads.iter().any(|r| r.0 != t && r.1 <= high && low <= r.2)
-    };
-    if reads.iter().any(unsure) {
+    // By low ends, the widest first: a read that overlaps a later one overlaps the next that is not itself again.
+    reads.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(b.2.total_cmp(&a.2)));
+    if reads.windows(2).any(|w| {
+        let [(t, low, high), next] = [w[0], w[1]];
+        low < high && t != next.0 && ordered(next.1, high)
+    }) {
         return call(&mut |t| read(t, true).map(|[a, b]| g(a, b)));
     }
     for p in &mut found.pieces {
@@ -528,6 +525,7 @@ impl Track<'_> {
             Ok(sky)
         };
         self.changes.extend(bus.advance(&mut subs, to, &cuts, &self.acts, sky, contact)?);
+        self.suns.sort_by(|a, b| a.0.total_cmp(&b.0));
         self.subs = subs;
         Ok(())
     }
@@ -540,7 +538,7 @@ impl Track<'_> {
         craft: &SpacecraftConfig,
     ) -> Result<Option<SubsystemState>, PropagationError> {
         let seg = self.at.segment;
-        let sub = self.subs.iter().rfind(|b| b.t <= t);
+        let sub = self.subs[..self.subs.partition_point(|b| ordered(b.t, t))].last();
         let Some((config, sub)) = craft.subsystems.as_ref().zip(sub) else { return Ok(None) };
         let sky = |t| Ok(sky(e, &seg, t, &self.propagator.interpolate(t)?));
         Ok(Some(Bus { config, id: self.id, epoch: seg.epoch }.at(sub, t, sky)?))
@@ -552,9 +550,17 @@ impl Track<'_> {
     #[expect(clippy::float_cmp, reason = "the times of `operate`'s reads, bit for bit")]
     fn bounds(&mut self, t: f64, craft: &SpacecraftConfig) -> Res<Option<[SubsystemState; 2]>> {
         let epoch = self.at.segment.epoch;
-        let subs = self.subs.windows(2).find(|w| w[0].t <= t && t < w[1].t);
-        let (Some(config), Some(&[b, n])) = (&craft.subsystems, subs) else { return Ok(None) };
-        let sun = |t| self.suns.iter().find(|s| s.0 == t && s.1.x.is_finite()).map(|s| s.1);
+        let (Some(e), Some(config)) = (self.environment, &craft.subsystems) else {
+            return Ok(None);
+        };
+        let (before, after) = self.subs.split_at(self.subs.partition_point(|b| ordered(b.t, t)));
+        let (Some(&b), Some(&n)) = (before.last(), after.first()) else { return Ok(None) };
+        let [body, disc] = e.sunlight.radii();
+        let suns = &self.suns[self.suns.partition_point(|s| !ordered(b.t, s.0))..];
+        let sun = |t| {
+            let read = suns.iter().find(|s| ordered(t, s.0));
+            read.filter(|s| s.0 == t && s.1.x.is_finite()).map(|s| s.1)
+        };
         let suns = [b.t, f64::midpoint(b.t, n.t), n.t].map(sun);
         let [Some(s0), Some(s1), Some(s2)] = suns else { return Ok(None) };
         let mut at = |slack| {
@@ -562,7 +568,7 @@ impl Track<'_> {
                 let orbit = self.interpolate(t, epoch)?;
                 let (x, y) = ((t - b.t) / (n.t - b.t), (n.t - t) / (n.t - b.t));
                 let sun = s0 * y * (y - x) + s1 * 4.0 * x * y + s2 * x * (x - y);
-                let discs = Discs::new(&orbit.position, &sun, self.radii[0], self.radii[1]);
+                let discs = Discs::new(&orbit.position, &sun, body, disc);
                 let (sun, lit) = (sun - orbit.position, 1.0 - discs.shadow_fraction() + slack);
                 let rtn = rtn_to_inertial(&orbit).unwrap_or(Matrix3::repeat(f64::NAN));
                 Ok(Sky { sun, lit, rtn })
@@ -763,7 +769,6 @@ fn track<'a>(
         environment,
         subs,
         suns: vec![],
-        radii: environment.map_or([0.0; 2], |e| radii(e, &at)),
         changes: vec![],
     })
 }
@@ -1136,7 +1141,12 @@ mod tests {
         propagator::{Integrator, Method, Piece},
     };
     use hifitime::Unit;
-    use std::path::Path;
+    use std::{cell::Cell, path::Path};
+
+    thread_local! {
+        /// Calls of [`ordered`].
+        pub(super) static COMPARED: Cell<usize> = const { Cell::new(0) };
+    }
 
     #[test]
     fn a_burn_checks_the_dry_mass_of_its_own_spacecraft_only() {
@@ -1364,6 +1374,53 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_state_has_no_bounds_without_the_sun_at_its_substeps_ends_and_middle() {
+        let ([forces], [e]) = around();
+        let plan =
+            plan(Subsystems { array: Some(Array { area: 1.0, efficiency: 0.3 }), ..BARE }, None);
+        let craft = &plan.world.config()[0];
+        let mut track = track(&plan, 0, (&forces, &[], Some(&e)), None).expect("a track");
+        assert!(track.step_before(&plan, plan.end, craft).expect("steps"));
+        let ([a, b], suns) = ([track.subs[0].t, track.subs[1].t], track.suns.clone());
+        let mid = f64::midpoint(a, b);
+        assert!(track.bounds(mid, craft).expect("reads").is_some());
+        for lost in [a, mid, b] {
+            let i = suns.iter().position(|s| s.0.total_cmp(&lost).is_eq()).expect("read");
+            track.suns[i].1.x = f64::NAN;
+            assert_eq!(track.bounds(mid, craft), Ok(None));
+            track.suns.remove(i);
+            assert_eq!(track.bounds(mid, craft), Ok(None));
+            track.suns.clone_from(&suns);
+        }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_long_step_compares_times_and_margins_in_proportion_to_its_substeps() {
+        // One step of 6000 substeps of 60 s in sunlight, 1e9 m from the Earth. A margin is read about 4 times a substep,
+        // twice by `pieces` and twice at its ends. A read halves the 6001 substeps, 13 comparisons, and the Sun's 12 001
+        // times, 14, walks to three from there, 6, and meets its neighbour, 1: 136 a substep, under 150 with the last reads.
+        let (([forces], [e]), cs) = (around(), [under_1e6_joules()]);
+        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let battery = Some(Battery { capacity: 1e9, charge: 1.0, discharge: 1.0 });
+        let mut plan = plan(Subsystems { array, battery, ..BARE }, None);
+        let (mut craft, mut state) = (plan.world.config()[0].clone(), plan.world.state().clone());
+        craft.integrator.method = Method::Rk4 { step: 3.6e5 };
+        state.spacecraft[0].orbit.position = [1e9, 0.0, 0.0].into();
+        state.spacecraft[0].orbit.velocity = [0.0, 600.0, 0.0].into();
+        plan.world = World::new([craft.clone()].into(), state).expect("one state per config");
+        plan.end = plan.world.state().spacecraft[0].orbit.epoch + Unit::Second * 360_000;
+        let mut track = track(&plan, 0, (&forces, &[], Some(&e)), None).expect("a track");
+        track.constraints = &cs;
+        COMPARED.set(0);
+        assert!(track.step_before(&plan, plan.end, &craft).expect("steps"));
+        let compared = COMPARED.get();
+        assert_eq!((track.subs.len(), track.calls.len()), (6001, 1));
+        assert!((6000..=6000 * 150).contains(&compared), "{compared}");
+    }
+
     /// q, and how far its bounds are under and over it, at t s.
     type Bounded = [fn(f64) -> f64; 3];
 
@@ -1383,7 +1440,8 @@ mod tests {
     #[test]
     fn reads_that_bounds_cannot_order_or_sign_are_exact() {
         // q least at 40 s and its lows at 45 s, no two in order, flat and steep; q over 0 from 48 to 52 s and its low at
-        // 50 s not; q - 4e5 least at 40 s to its resolution, 5.8e-11, which hides a width of 2.5e-11.
+        // 50 s not; q - 4e5 least at 40 s to its resolution, 5.8e-11, which hides a width of 2.5e-11; one read that is
+        // not exact, its low under the least, 9 at 40 s, or at 50 s on the least, 9 at 100 s.
         let least: Bounded = [|t| (t / 100.0 - 0.4).powi(2) + 9.0, |t| t / 1e3, |_| 0.5];
         let steep: Bounded = [
             |t| 1e9 + 1e6 * (t - 40.0).abs(),
@@ -1393,7 +1451,14 @@ mod tests {
         let hill: Bounded =
             [|t| 4.0 - (t - 50.0).powi(2), |t| 5.0 * (-(t - 50.0).powi(2)).exp(), |_| 0.0];
         let far: Bounded = [|t| 250.0 + 1e-5 * (t - 40.0).powi(2), |_| 1.25e-11, |_| 1.25e-11];
-        for (case, off) in [(least, 0.0), (steep, 0.0), (hill, 0.0), (far, 4e5)] {
+        let end: Bounded = [least[0], |t| if t < 100.0 { 0.0 } else { 5.0 }, |_| 0.0];
+        let tied: Bounded = [
+            |t| if t < 100.0 { 10.0 - f64::from((t - 50.0).abs() < 1e-9) / 2.0 } else { 9.0 },
+            |t| f64::from((t - 50.0).abs() < 1e-9) / 2.0,
+            |_| 0.0,
+        ];
+        let rows = [(least, 0.0), (steep, 0.0), (hill, 0.0), (far, 4e5), (end, 0.0), (tied, 0.0)];
+        for (case, off) in rows {
             let (got, want, _) = cut(case, off);
             assert_eq!(got, want);
         }
