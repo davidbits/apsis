@@ -151,3 +151,6 @@ cannot apply twice. A twin's restart after an update dates each past failure at 
 later let the craft run whole for the gap, cross a bound and fire a rule or repeat `Full` or `Empty`. A command
 at the start stays refused: the mode is in the state. A twin refuses an update while a burn is under way on a
 craft whose mode has since stopped thrust (the new plan would skip the rest of the burn); the plan is unchanged.
+The state bounds still apply to a failure at the start: `Battery(k)` there with E above kC is `InvalidPlan`.
+Measured since: two plain runs that differ only in tolerance (1e-12 against 3e-12) spread by up to 168 J and
+2.9 s in a change's epoch, 87 of 1500 plans above 10 J; the 48 J of the notes after T7 is not a bound (open).

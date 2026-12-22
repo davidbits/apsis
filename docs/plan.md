@@ -846,19 +846,33 @@ extended-precision reference on the pinned DE440 kernel.
   Mutants 79 caught, 0 missed: the seven misses first argued equivalent were all catchable, one sat on the
   defect. Lesson: "only costs instructions" is a claim a counting test can pin. Sized 120, landed 172.
   Not measured: the cost with limits far from the state (more exact reads).
-- Open: T-0326 (numerics-engineer): a twin whose spacecraft have subsystems (`twin.rs`, `tests/twin.rs`;
-  `with_environment(&'a [Environment])`, borrowed as `forces` is). Reported DONE, with reviewer and
-  validator. To decide after them: its `restart` re-dates past failures to 1 ns after the update (the run
-  refuses a failure at the plan's start, `subsystem.rs:396`), and an update during a burn whose mode has
-  stopped thrusting is refused (`run.rs:396-398`). Then the wiring task: `apsis-net/src/session.rs`,
-  CLI `lib.rs:653`, a session test on `scenarios/leo-power.toml`.
-- Next: (a) `pieces` in apsis-core at g == 0 for every level (test pair; `propagator.rs:152`, zero case at
-  960 to 967) and the limit in ADR 0054; (b) `Twin` with subsystems (session path uses `Run::new`; touches
-  `twin.rs`, apsis-io session, CLI `replay_session`), with a test that pins it; (c) `replay` compares the
-  two new files; (d) an accessor for the radii on `Sunlight` (removes `radii` in `run.rs`); (e) a command
-  at the run's start: accept as a maneuver is, or state the limit in ADR 0050. Then ADR 0054 T11 to T15,
-  ADR 0051 task 5, ADR 0053 T4, ADR 0052 T4, ADR 0055 milestone. Sizes: count cases; tests for a model
-  landed at 1.7 to 2.7 times my figure three times running: budget rows for the defects review will find.
+- T-0326 (merged 2026-12-22): **a twin whose spacecraft have subsystems** (`twin.rs`):
+  `Twin::with_environment(&'a [Environment])`, `cut()` and `fork()` on `Run::with_subsystems`; an update
+  moves the orbit only. Validator INVALID first: `restart` dated past failures 1 ns after the update to get
+  round the run's refusal of a failure at its start, so the craft ran whole for 1 ns, crossed a bound and
+  fired a rule at kC or repeated `Empty`/`Full` at every update. Decided (ADR 0050, notes after the twin):
+  a failure at exactly a run's start is accepted, a command is not; `restart` dates past failures at t.
+  VALID then: 200 plans with a failure at the start equal the craft built degraded, bit for bit; 14200
+  resumes; 400 other plans unchanged against main; 1197 updates on 300 twins, no change list differs. A
+  twin refuses an update during a burn whose mode has stopped thrust (stated limit). Sized 300, landed 380.
+  Lesson: the worker worked round a refusal outside `owns` instead of reporting it; the contract said to
+  stop. Reviewer approved that version: a reviewer does not replace the validator on state carried over.
+- Next, in order:
+  1. Wire sessions and the CLI to the twin with subsystems: `apsis-net/src/session.rs` (79, 154, 166, 189,
+     201), CLI `lib.rs:653`, a session test on `scenarios/leo-power.toml`; the loader's own refusal of a
+     failure at the start (`scenario.rs`, `acts`, about 1115, comment now wrong) removed with its row;
+     `a_failure_at_the_start_is_in_force_once_from_the_first_substep` (`apsis-sim/tests/subsystems.rs:775`)
+     passes with the failure applied twice: assert E never falls between samples (separate small task,
+     apsis-sim).
+  2. `pieces` in apsis-core at g == 0 for every level (test pair; `propagator.rs:152`, zero case at 960 to
+     967) and the limit in ADR 0054.
+  3. The spread of 168 J and 2.9 s between plain runs differing only in tolerance (ADR 0050 quoted 48 J):
+     isolate it (validator's guess: the uncut kink at P_n = 0), then cut the step there or state the bound.
+  4. `replay` compares the two new files; an accessor for the radii on `Sunlight` (removes `radii` in
+     `run.rs`); the cost of a subsystem constraint with limits far from the state (not measured).
+  Then ADR 0054 T11 to T15, ADR 0051 task 5, ADR 0053 T4, ADR 0052 T4, ADR 0055 milestone. Sizes: count
+  cases; tests for a model landed at 1.7 to 2.7 times my figure three times running: budget rows for the
+  defects review will find.
 - Tooling done: the mutation run's time limit is 6 times the baseline (was 3: false timeouts with one test
   thread).
 - Tooling done (retro, from T-0315): `cargo xtask mutants` caps each process at 6 GB of address space and runs
