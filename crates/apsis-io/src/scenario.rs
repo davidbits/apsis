@@ -1146,8 +1146,8 @@ fn acts(
                 if at == start {
                     kept *= x;
                     // The run's bound on its start state, which it refuses without a key.
-                    let mut held = parts.battery.zip(state.energy).into_iter();
-                    let fits = held.all(|(b, e)| e <= kept * b.capacity);
+                    let held = parts.battery.zip(state.energy);
+                    let fits = held.is_none_or(|(b, e)| e <= kept * b.capacity);
                     let why = "leaves a capacity below battery.energy_wh";
                     check(fits, format!("{key}.battery_fraction"), why)?;
                 }
