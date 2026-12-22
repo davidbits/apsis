@@ -356,7 +356,9 @@ impl Track<'_> {
         s.orbit = self.in_segment(epoch)?;
         s.propellant_mass = self.propellant_at(epoch);
         s.attitude = self.attitude(epoch)?;
-        s.subsystems = self.subsystems(epoch, craft)?;
+        if let Some(e) = self.environment {
+            s.subsystems = self.subsystems(e, epoch, craft)?;
+        }
         if let Some(phi) = self.transition(epoch)? {
             let p0 = plan.world.state().spacecraft[self.id.0 as usize].covariance;
             s.covariance = p0.map(|p0| p0.propagate(&phi));
@@ -438,7 +440,9 @@ impl Track<'_> {
         }
         self.propagator.step()?;
         self.locate()?;
-        self.operate(craft)?;
+        if let Some(e) = self.environment {
+            self.operate(e, craft)?;
+        }
         if !self.constraints.is_empty() {
             self.margins()?;
         }
@@ -446,11 +450,9 @@ impl Track<'_> {
     }
 
     /// Integrates the subsystems over the step just taken, cut at the shadow's edges and the stations' (ADR 0050).
-    fn operate(&mut self, craft: &SpacecraftConfig) -> Result<(), RunError> {
-        let parts = self.environment.zip(craft.subsystems.as_ref());
-        let Some(((e, config), start)) = parts.zip(sub_at(&self.acts, &self.at)) else {
-            return Ok(());
-        };
+    fn operate(&mut self, e: &Environment, craft: &SpacecraftConfig) -> Result<(), RunError> {
+        let start = sub_at(&self.acts, &self.at);
+        let Some((config, start)) = craft.subsystems.as_ref().zip(start) else { return Ok(()) };
         let (seg, to, mut cuts) = (self.at.segment, self.propagator.checkpoint().t, vec![]);
         let lit = config.array.is_some() || config.thermal.is_some();
         let edges = e.sunlight.edges().iter().filter(|_| lit).map(|g| g as &dyn EventFunction);
@@ -473,14 +475,14 @@ impl Track<'_> {
     /// The subsystems at `epoch` in the current segment, as [`Track::in_segment`], after the acts there.
     fn subsystems(
         &mut self,
+        e: &Environment,
         epoch: Epoch,
         craft: &SpacecraftConfig,
     ) -> Result<Option<SubsystemState>, RunError> {
         let seg = self.at.segment;
         let t = (epoch - seg.epoch).to_seconds();
         let sub = self.subs.iter().rfind(|b| b.t <= t);
-        let parts = self.environment.zip(craft.subsystems.as_ref());
-        let Some(((e, config), sub)) = parts.zip(sub) else { return Ok(None) };
+        let Some((config, sub)) = craft.subsystems.as_ref().zip(sub) else { return Ok(None) };
         let sky = |t| Ok(sky(e, &seg, t, &self.propagator.interpolate(t)?));
         Ok(Some(Bus { config, id: self.id, epoch: seg.epoch }.at(sub, t, sky)?))
     }
