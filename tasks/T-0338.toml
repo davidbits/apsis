@@ -8,7 +8,7 @@ owns = [
   "crates/apsis-net/tests/session.rs",
   "crates/apsis-net/tests/service.rs",
 ]
-max_lines = 170
+max_lines = 195
 goal = """
 ADR 0054 task T15 (read the ADR's Decision). A session (`crates/apsis-net/src/session.rs`) is spawned with
 a whole `Scenario`, whose `constraints` (`apsis_io::scenario`) it ignores: `predict` forks the twin,
