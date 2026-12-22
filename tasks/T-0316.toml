@@ -4,7 +4,7 @@ owns = [
   "crates/apsis-sim/tests/subsystems.rs",
   "crates/apsis-sim/tests/data/subsystems_bsk.*",
 ]
-max_lines = 760
+max_lines = 900
 goal = """
 Write the reference tests of subsystems integrated in the run, `Run::with_subsystems` and `Run::changes`,
 before they exist (ADR 0050: read the whole of `docs/adr/0050-subsystems-modes-commands-failures.md`; the
