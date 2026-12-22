@@ -2,7 +2,7 @@ title = "Count an orbit level resting on a constraint's bound as met"
 agent = "numerics-engineer"
 tests = "T-0329"
 owns = ["crates/apsis-sim/src/constraint.rs", "crates/apsis-sim/src/run.rs"]
-max_lines = 80
+max_lines = 110
 goal = """
 Extend T-0321's rule to every level of a `Band` constraint (ADR 0054): g == 0 is met, a rest on a
 bound starts or ends nothing, a least margin of exactly 0 is 0.0. Today only `Level::Subsystem` has it:
@@ -23,8 +23,9 @@ bands (violations and least, bit for bit) and report the counts.
 """
 accept = [
   "T-0329's rows pass; no other test changes",
-  "random plans with altitude, element and range bands: 0 differences from main, counts reported",
-  "instruction count of a run with an altitude constraint within 0.1 % of main",
+  "random plans with altitude, element and range bands: 0 differences from main for constraints whose g is never exactly 0, counts reported",
+  "instruction count of a run with an altitude constraint within 0.01 % of main on the campaign benchmark (0.2 % on a bare two-body day accepted)",
+  "a subsystem level resting on its bound costs no exact read that main did not make",
   "cargo xtask mutants: no mutant missed in the changed lines",
   "cargo xtask verify passes",
 ]
