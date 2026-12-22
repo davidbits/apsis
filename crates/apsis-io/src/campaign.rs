@@ -6,6 +6,7 @@ use apsis_sim::campaign::{Campaign, Outcome, QUANTILES, Scale, Summary, Variatio
 use apsis_sim::{random::GENERATOR, schedule::Event, snapshot, world::SpacecraftId};
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
+use std::mem::discriminant;
 
 /// The format version of both files.
 pub const VERSION: u16 = 1;
@@ -36,14 +37,8 @@ fn columns(s: &Scenario, c: &Campaign) -> (Vec<String>, Vec<String>) {
     // The i-th maneuver or burn of its spacecraft, from its global index.
     let event = |g: usize| {
         let (id, burn) = (events[g].spacecraft(), matches!(events[g], Event::Burn(..)));
-        let same = |e: &&Event| {
-            let kind = match e {
-                Event::Maneuver(..) => !burn,
-                Event::Burn(..) => burn,
-                Event::Command(..) | Event::Failure(..) => false,
-            };
-            e.spacecraft() == id && kind
-        };
+        let same =
+            |e: &&Event| e.spacecraft() == id && discriminant(*e) == discriminant(&events[g]);
         let i = events[..g].iter().filter(same).count();
         format!("{}.{}{i}", name(id), if burn { "burn" } else { "maneuver" })
     };
