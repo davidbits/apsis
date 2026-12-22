@@ -246,9 +246,11 @@ fn storage_follows_gfposc_passes() {
         }
         d
     };
-    let storage = Storage { capacity: 8e9, rate, power: 30.0, stations: vec![turin()] };
-    let subs =
-        Subsystems { storage: Some(storage), modes: vec![Mode { data, ..mode(true) }], ..empty() };
+    let subs = Subsystems {
+        storage: Some(storage(8e9, rate, 30.0)),
+        modes: vec![Mode { data, ..mode(true) }],
+        ..empty()
+    };
     let z = SubsystemState { mode: 0, energy: None, data: Some(0.0), temperature: None };
     let (f, env) = (forces(&e, 1), [environment(&e, &[turin()])]);
     let p = plan(&[(state(t0, TURIN), Some((subs, z)))], 86_400.0, 60.0, vec![]);
@@ -268,7 +270,7 @@ fn after(t: f64) -> Epoch {
 #[ignore = "dataset: de440s"]
 fn samples_read_the_state_after_the_acts_at_their_epoch() {
     // Item 8's sample: `Bus::at` after the acts at the epoch. No array: the rates are constant, so the integration is
-    // exact and E, D have closed forms to rounding (1e-6 J, 1e-6 bit are 1e5 times the ulp of 8e5 J). Battery of 1e6 J,
+    // exact and E, D have closed forms to rounding (1e-6 J is 8.6e3 ulps of 8e5 J, 1.16e-10 J). Battery of 1e6 J,
     // eta_d 0.8, from 8e5 J; mode 0: 100 W, 1e3 bit/s into a 1e6 bit store, mode 1: 200 W, none. A Command to mode 1
     // at 100 s and Battery(0.5) at 150 s, samples every 25 s so both fall on a sample and the rest inside a 60 s substep.
     // E' = -load / 0.8: -125 W to 100 s: E = 8e5 - 125 t, 787 500 J at 100 s; -250 W after: 775 000 J at 150 s, which the
@@ -365,7 +367,7 @@ fn rich_acts() -> Vec<Event> {
     vec![
         Event::Command(ID, after(3000.0), 1),
         failure(4000.0, Failure::Array(0.5)),
-        failure(5000.0, Failure::Transmitter),
+        failure(800.0, Failure::Transmitter),
         failure(5500.0, Failure::Battery(0.8)),
     ]
 }
@@ -417,6 +419,36 @@ fn no_thrust_skips_a_burn() {
 fn no_thrust_skips_a_maneuver() {
     // Item 6, as for the burn: 1 m/s along T at 600 s is skipped.
     skipped(maneuver(600.0, Vector3::y(), Axes::Rtn));
+}
+
+/// `acts` then a 1 m/s maneuver at 600 s: skipped, so the orbit is that of `zero(600)`; the maneuver alone applies.
+fn acts_skip_the_maneuver(modes: &[Mode], acts: &[Event]) {
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let shove = maneuver(600.0, Vector3::y(), Axes::Rtn);
+    let with = |events| {
+        let p = plan(&[coaster(modes.to_vec())], 1800.0, 60.0, events);
+        samples(calls(&mut run_of(&p, &f, &env, None).expect("valid plan")))
+    };
+    let bare = plan(&[(state(T0, TURIN), None)], 1800.0, 60.0, vec![zero(600.0)]);
+    assert_eq!(motion(&with([acts.to_owned(), vec![shove]].concat())), motion(&plain(&bare, &f)));
+    assert_ne!(motion(&with(vec![shove])), motion(&plain(&bare, &f)));
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_command_to_no_thrust_before_the_event_skips_it() {
+    // Item 6: the boundary reads z(t_b), not z at the segment's start: nothing changes the mode inside the coast
+    // from 0 to 600 s but this Command at 300 s, to a mode that does not thrust.
+    let modes = vec![mode(true), mode(false)];
+    acts_skip_the_maneuver(&modes, &[Event::Command(ID, after(300.0), 1)]);
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_thruster_failure_in_a_coast_skips_a_later_maneuver() {
+    // Item 6: `Health::thruster` is false from 300 s, so the maneuver at 600 s is skipped (no burn is cut here).
+    acts_skip_the_maneuver(&[mode(true)], &[Event::Failure(ID, after(300.0), Failure::Thruster)]);
 }
 
 #[test]
@@ -480,23 +512,38 @@ fn resume_after_every_sample() {
     // so a change at or before the last delivery is not reported again.
     let e = ephemeris(&["DE440S", "EARTH_BPC"]);
     let (f, env) = (forces(&e, 1), [environment(&e, &[turin()])]);
-    let p = plan(&[rich()], 6000.0, 60.0, [rich_motion(), rich_acts()].concat());
-    let mut run = run_of(&p, &f, &env, None).expect("valid plan");
-    let (mut all, mut resume_at) = (vec![], vec![]);
-    loop {
-        let sample = run.next_sample().expect("propagates").cloned();
-        let done = sample.is_none();
-        all.push((sample, run.changes().to_vec()));
-        if done {
-            break;
+    // Second plan: a 600 s burn cut by a thruster failure at 1100 s (its `segment_end` and the health are re-derived
+    // on resume), then a burn and a maneuver, both skipped.
+    let cut =
+        vec![burn(1000.0, 600.0), maneuver(2500.0, Vector3::y(), Axes::Rtn), burn(1800.0, 100.0)];
+    let cut = [cut, vec![Event::Failure(ID, after(1100.0), Failure::Thruster)]].concat();
+    for (n, events) in [[rich_motion(), rich_acts()].concat(), cut].into_iter().enumerate() {
+        let p = plan(&[rich()], 6000.0, 60.0, events);
+        let mut run = run_of(&p, &f, &env, None).expect("valid plan");
+        let (mut all, mut resume_at) = (vec![], vec![]);
+        loop {
+            let sample = run.next_sample().expect("propagates").cloned();
+            let done = sample.is_none();
+            all.push((sample, run.changes().to_vec()));
+            if done {
+                break;
+            }
+            resume_at.push((run.checkpoint(), run.fork().expect("a sample was delivered")));
         }
-        resume_at.push((run.checkpoint(), run.fork().expect("a sample was delivered")));
-    }
-    assert!(all.iter().map(|c| c.1.len()).sum::<usize>() >= 10, "few changes: {all:?}");
-    for (k, (checkpoint, branch)) in resume_at.into_iter().enumerate() {
-        let resumed = calls(&mut run_of(&p, &f, &env, Some(checkpoint)).expect("resumes"));
-        assert_eq!(resumed, all[k + 1..], "resumed after sample {k}");
-        assert_eq!(calls(&mut branch.start().expect("starts")), all[k + 1..], "fork at sample {k}");
+        assert!(all.iter().map(|c| c.1.len()).sum::<usize>() >= 10, "few changes: {all:?}");
+        // The transmitter fails at 800 s, in the pass of 537 to 1205 s. The nominal mode, 2e5 bit/s, runs from about 876
+        // to 972 s (the run's rules): by 960 s D is about 1.7e7 bit, where a downlink would hold it at 0.
+        let d = all[16].0.as_ref().map(|w| w.spacecraft[0].subsystems.expect("z").data);
+        assert!(n == 1 || d.flatten().expect("data") > 1e6, "downlink after the failure");
+        for (k, (checkpoint, branch)) in resume_at.into_iter().enumerate() {
+            let resumed = calls(&mut run_of(&p, &f, &env, Some(checkpoint)).expect("resumes"));
+            assert_eq!(resumed, all[k + 1..], "plan {n} resumed after sample {k}");
+            assert_eq!(
+                calls(&mut branch.start().expect("starts")),
+                all[k + 1..],
+                "plan {n} fork at {k}"
+            );
+        }
     }
 }
 
@@ -544,19 +591,18 @@ fn changes_then_acts_then_maneuvers_then_the_sample_at_one_epoch() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn changes_are_the_last_calls_by_epoch_then_spacecraft() {
-    // Item 8, two spacecraft on 100 W and 200 W from 113 000 J and 120 000 J (no array, eta_d 1), reporting rules A at
-    // 1e5 J (rule 0) and B at 106 000 J (rule 1): E falls through B at 70 s on both, through A at 130 s on the first
-    // and 100 s on the second (113 000 - 100 t = 1e5, 120 000 - 200 t = 1e5, ...). The call to 250 s holds the four,
-    // sorted by epoch and then id, not in id order or rule order; the call to 500 s, no crossing, holds none. Bound
-    // 1e-6 s, the roots' (ADR 0050).
+    // Item 8, two spacecraft with the same orbit, 100 W and 113 000 J (no array, eta_d 1), so their roots are the same
+    // bits: reporting rule 1 on 106 000 J on both, E = 113 000 - 100 t falls through it at 70 s on both (the tie). Rule 0
+    // is 1e5 J on the first, at 130 s, and 103 000 J on the second, at 100 s. The call to 250 s holds the four, sorted by
+    // epoch and then id, not in id order or rule order; the call to 500 s, no crossing, holds none. Bound 1e-6 s, the
+    // roots' (ADR 0050).
     let e = ephemeris(&["DE440S"]);
     let (f, env) = (forces(&e, 2), [environment(&e, &[]), environment(&e, &[])]);
-    let rules = vec![rule(1e5, false, None), rule(106_000.0, false, None)];
-    let craft = |y, load, energy| {
-        cell(state(T0, y), vec![Mode { load, ..mode(true) }], rules.clone(), energy)
+    let craft = |level| {
+        let rules = vec![rule(level, false, None), rule(106_000.0, false, None)];
+        cell(state(T0, TURIN), vec![Mode { load: 100.0, ..mode(true) }], rules, 113_000.0)
     };
-    let p =
-        plan(&[craft(TURIN, 100.0, 113_000.0), craft(LEO, 200.0, 120_000.0)], 500.0, 250.0, vec![]);
+    let p = plan(&[craft(1e5), craft(103_000.0)], 500.0, 250.0, vec![]);
     let all = calls(&mut run_of(&p, &f, &env, None).expect("valid plan"));
     let want = [(70.0, 0, 1), (70.0, 1, 1), (100.0, 1, 0), (130.0, 0, 0)];
     assert_eq!(all.len(), 4);
@@ -612,7 +658,7 @@ fn refused(c: &Case, e: &Arc<Ephemeris>) -> Option<RunError> {
 fn with_subsystems_refuses_each_clause_of_item_8() {
     // Item 8's `InvalidPlan` clauses, each row the valid plan with that clause broken: theirs, the environments (3), the
     // stations (2), `Sunlight::at` at the start, a mode out of range (2), an act at the start or on a craft without
-    // subsystems or a part (6), a rule on an absent part (3), the level order (2), |p| (2), the file's numbers (18),
+    // subsystems or a part (7), a rule on an absent part (3), the level order (2), |p| (2), the file's numbers (25),
     // the state's (6).
     use Failure::{Array as A, Battery as B};
     let e = ephemeris(&["DE440S", "EARTH_BPC"]);
@@ -677,7 +723,33 @@ fn with_subsystems_refuses_each_clause_of_item_8() {
         ("thermal capacity 0", |c| c.subs.thermal = Some(thermal(0.0, 0.3, 0.8, 1.0))),
         ("absorptance 0", |c| c.subs.thermal = Some(thermal(1.0, 0.0, 0.8, 1.0))),
         ("emissivity 2", |c| c.subs.thermal = Some(thermal(1.0, 0.3, 2.0, 1.0))),
-        ("thermal area 0", |c| c.subs.thermal = Some(thermal(1.0, 0.3, 0.8, 0.0))),
+        ("thermal sun area 0", |c| {
+            c.subs.thermal = Some(Thermal {
+                capacity: 1.0,
+                absorptance: 0.3,
+                emissivity: 0.8,
+                sun_area: 0.0,
+                area: 1.0,
+            });
+        }),
+        ("thermal area 0", |c| {
+            c.subs.thermal = Some(Thermal {
+                capacity: 1.0,
+                absorptance: 0.3,
+                emissivity: 0.8,
+                sun_area: 1.0,
+                area: 0.0,
+            });
+        }),
+        ("array area NaN", |c| c.subs.array = Some(array(f64::NAN, 1.0))),
+        ("charge efficiency 2", |c| c.subs.battery = Some(battery(4e5, 2.0, 1.0))),
+        ("discharge efficiency 0", |c| c.subs.battery = Some(battery(4e5, 1.0, 0.0))),
+        ("absorptance 2", |c| c.subs.thermal = Some(thermal(1.0, 2.0, 0.8, 1.0))),
+        ("emissivity 0", |c| c.subs.thermal = Some(thermal(1.0, 0.3, 0.0, 1.0))),
+        ("battery fraction -0.1", |c| c.events.push(fail(B(-0.1)))),
+        ("failure on bare", |c| {
+            c.events.push(Event::Failure(OTHER, after(180.0), Failure::Thruster));
+        }),
         ("mode load -1", |c| c.subs.modes[1].load = -1.0),
         ("mode data -1", |c| c.subs.modes[1].data = -1.0),
         ("array fraction 1", |c| c.events[1] = fail(A(1.0))),
