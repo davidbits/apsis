@@ -149,6 +149,16 @@ impl Bus<'_> {
         ends.sort_by(f64::total_cmp);
         ends.dedup();
         let (mut acts, mut log) = (acts.into_iter().peekable(), Log::default());
+        // The sky costs more than the rest of a substep, and neighbours, kinks and levels read the same times.
+        let mut read: Vec<(f64, Sky)> = vec![];
+        let mut sky = |t| {
+            if let Some(r) = read.iter().rfind(|r| r.0 == t) {
+                return Ok(r.1);
+            }
+            let s = sky(t)?;
+            read.push((t, s));
+            Ok(s)
+        };
         for c1 in ends {
             // `Propagator`'s parts: the k-th of n equal substeps ends at from + k (c1 - from) / n.
             let (mut from, mut k) = (sub.t, 1.0);
