@@ -437,12 +437,13 @@ mod tests {
     }
 
     #[test]
-    fn a_battery_failure_keeps_a_nan_energy() {
+    fn a_nan_is_not_replaced_by_a_failed_capacity_or_held_at_zero() {
         // Decided for a lost Sun: a NaN is never replaced by a bound, here kC = 5e5 J.
         let failure = Failure::Battery(0.5);
         let act = Event::Failure(SpacecraftId(0), Epoch::from_et_seconds(20.0), failure);
         let (subs, _) = battery_only(f64::NAN, &[act]);
         assert!(subs.iter().all(|s| s.z.energy.is_some_and(f64::is_nan)));
+        assert!(hold(f64::NAN, 0.0, 1e6).is_nan());
     }
 
     #[test]
