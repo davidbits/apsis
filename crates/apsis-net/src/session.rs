@@ -142,6 +142,7 @@ fn predict(
 mod tests {
     use super::*;
     use apsis_io::scenario::{Format, parse};
+    use std::task::{Context, Wake, Waker};
 
     fn scenario() -> Scenario {
         parse(include_str!("../../../scenarios/leo-24h.toml"), Format::Toml).expect("valid")
@@ -236,5 +237,32 @@ mod tests {
         assert!(matches!(ended, Err(SnapshotError::Io(_))));
         let (_, flag) = queued.try_recv().expect("the starting plan's fork");
         assert!(flag.load(Relaxed));
+    }
+
+    /// Woken by the reply, on the sending thread: notes whether the estimate was already out.
+    struct OnReply(watch::Receiver<Arc<(Plan, [u8; 32])>>, AtomicBool);
+
+    impl Wake for OnReply {
+        fn wake(self: Arc<Self>) {
+            self.1.store(self.0.has_changed().expect("open"), Relaxed);
+        }
+    }
+
+    #[test]
+    fn the_estimate_is_published_before_the_reply_is_sent() {
+        let s = scenario();
+        let (out, estimate) = watch::channel(Arc::new((s.plan.clone(), [0; 32])));
+        let seen = Arc::new(OnReply(estimate, AtomicBool::new(false)));
+        let (reply, mut answer) = oneshot::channel();
+        let waker = Waker::from(seen.clone());
+        assert!(
+            std::pin::Pin::new(&mut answer).poll(&mut Context::from_waker(&waker)).is_pending()
+        );
+        let (inputs, taken) = mpsc::channel(1);
+        let input = Input::Cancel(s.plan.schedule.events()[0]);
+        inputs.blocking_send((input, Some(reply))).expect("open");
+        drop(inputs);
+        serve(&s, std::io::sink(), taken, &channel().0, &out).expect("recorded");
+        assert!(seen.1.load(Relaxed));
     }
 }
