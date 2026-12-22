@@ -673,6 +673,16 @@ fn equipped(plan: &Plan, environment: &[Environment]) -> bool {
         })
 }
 
+/// Whether each track of `at` has a subsystem state with the parts and a mode its config declares: [`World::new`]'s
+/// check, on the state the tracks continue from.
+fn declared(plan: &Plan, at: &RunCheckpoint) -> bool {
+    let mut held = at.world.clone();
+    for (s, track) in held.spacecraft.iter_mut().zip(&at.spacecraft) {
+        s.subsystems = track.subsystems;
+    }
+    World::new(plan.world.config().clone(), held).is_ok()
+}
+
 /// Spacecraft `i`'s Phi at `epoch` in the step its checkpoint `at` holds, that step retaken.
 pub(crate) fn transition_at(
     plan: &Plan,
@@ -735,7 +745,7 @@ impl<'a> Run<'a> {
             || !plan.schedule.events().iter().all(placed)
             || forces.len() != n
             || !(detectors.is_empty() || detectors.len() == n)
-            || at.as_ref().is_some_and(|a| a.spacecraft.len() != n)
+            || at.as_ref().is_some_and(|a| a.spacecraft.len() != n || !declared(&plan, a))
             || !pairs.iter().all(paired)
             || !equipped(&plan, environment);
         if invalid {
