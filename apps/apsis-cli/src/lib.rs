@@ -21,6 +21,7 @@ use apsis_sim::clock::ClockMode;
 use apsis_sim::constraint::Violation;
 use apsis_sim::run::{Run, RunError, StateEvent};
 use apsis_sim::snapshot;
+use apsis_sim::subsystem::Change;
 use apsis_sim::world::{SpacecraftState as State, World, WorldState};
 use clap::{Args, Parser, Subcommand};
 use hifitime::{Duration, Epoch};
@@ -321,17 +322,41 @@ fn read_violations(s: &Scenario, path: &Path) -> anyhow::Result<Vec<Violation>> 
         .with_context(|| path.display().to_string())
 }
 
+fn changes_path(out: &Output) -> PathBuf {
+    out.path.with_extension("changes.csv")
+}
+
+fn subsystems_path(out: &Output, name: &str) -> PathBuf {
+    out.path.with_extension(format!("{name}.subsystems.csv"))
+}
+
+fn has_subsystems(s: &Scenario) -> bool {
+    s.plan.world.config().iter().any(|c| c.subsystems.is_some())
+}
+
 struct Product {
     tracks: Vec<Vec<State>>,
     events: Vec<StateEvent>,
     violations: Vec<Violation>,
     least: Vec<Option<(f64, Epoch)>>,
+    changes: Vec<Change>,
 }
 
 fn write_tracks(out: &Output, s: &Scenario, p: &Product) -> anyhow::Result<()> {
     let mut files = vec![(events_path(out), encode_events(s, &p.events)?)];
-    for (name, states) in names(s).iter().zip(&p.tracks) {
-        files.push((track_path(out, name), encode(out, frame(s), states)?));
+    let craft = s.plan.world.config();
+    for (c, states) in craft.iter().zip(&p.tracks) {
+        files.push((track_path(out, &c.name), encode(out, frame(s), states)?));
+        if let Some(subsystems) = &c.subsystems {
+            let mut bytes = vec![];
+            trajectory::write_subsystems_csv(&mut bytes, &subsystems.modes, states)?;
+            files.push((subsystems_path(out, &c.name), bytes));
+        }
+    }
+    if has_subsystems(s) {
+        let mut bytes = vec![];
+        trajectory::write_changes_csv(&mut bytes, craft, &p.changes)?;
+        files.push((changes_path(out), bytes));
     }
     if !s.constraints.is_empty() {
         files.extend(constraint_paths(out).into_iter().zip(encode_constraints(s, p)?));
@@ -348,17 +373,34 @@ fn next_due(every: f64, elapsed: f64) -> f64 {
 }
 
 fn load_record(s: &Scenario, out: &Output, k: usize, p: &mut Product) -> anyhow::Result<()> {
-    for (name, track) in names(s).iter().zip(&mut p.tracks) {
-        let path = track_path(out, name);
+    let enough = |path: &Path, n: usize| {
+        ensure!(n >= k, "{} holds fewer than {k} samples", path.display());
+        Ok(())
+    };
+    for (c, track) in s.plan.world.config().iter().zip(&mut p.tracks) {
+        let path = track_path(out, &c.name);
         *track = read_track(out, &path)?;
-        if track.len() < k {
-            bail!("{} holds fewer than {k} samples", path.display());
-        }
+        enough(&path, track.len())?;
         track.truncate(k);
+        if c.subsystems.is_some() {
+            let path = subsystems_path(out, &c.name);
+            let file = File::open(&path).with_context(|| path.display().to_string())?;
+            let levels = trajectory::read_subsystems_csv(file)
+                .with_context(|| path.display().to_string())?;
+            enough(&path, levels.len())?;
+            track.iter_mut().zip(levels).for_each(|(t, z)| t.subsystems = Some(z));
+        }
     }
     let cut = p.tracks[0].last().map(|t| t.orbit.epoch);
     p.events = read_events(s, &events_path(out))?;
     p.events.retain(|e| cut.is_some_and(|c| e.state.epoch <= c));
+    if has_subsystems(s) {
+        let path = changes_path(out);
+        let file = File::open(&path).with_context(|| path.display().to_string())?;
+        p.changes = trajectory::read_changes_csv(file, s.plan.world.config())
+            .with_context(|| path.display().to_string())?;
+        p.changes.retain(|x| cut.is_some_and(|c| x.epoch <= c));
+    }
     if !s.constraints.is_empty() {
         p.violations = read_violations(s, &constraint_paths(out)[0])?;
         p.violations.retain(|v| v.end.zip(cut).is_some_and(|(e, c)| e <= c));
@@ -380,6 +422,7 @@ fn propagate(
         events: vec![],
         violations: vec![],
         least: vec![],
+        changes: vec![],
     };
     let at = match from {
         None => None,
@@ -405,6 +448,7 @@ fn propagate(
         p.tracks.iter_mut().zip(&sample.spacecraft).for_each(|(t, s)| t.push(*s));
         p.events.extend_from_slice(run.events());
         p.violations.extend_from_slice(run.violations());
+        p.changes.extend_from_slice(run.changes());
         let now = (epoch - start.epoch).to_seconds();
         if let Some((e, _)) = due.filter(|&(_, d)| now >= d) {
             p.least = run.least();
@@ -419,6 +463,7 @@ fn propagate(
     }
     p.events.extend_from_slice(run.events());
     p.violations.extend_from_slice(run.violations());
+    p.changes.extend_from_slice(run.changes());
     p.least = run.least();
     if p.tracks[0].last().is_some_and(|last| last.orbit.epoch < s.plan.end) {
         let last = run.finish()?;
