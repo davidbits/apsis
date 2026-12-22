@@ -538,6 +538,45 @@ fn resume_after_every_sample() {
     }
 }
 
+#[test]
+#[ignore = "dataset: de440s"]
+fn resume_and_fork_inside_a_substep_with_a_kink() {
+    // A nadir array turns edge-on where r . (Sun - r) = 0, in sunlight (|r x s| = |r| above the Earth's radius), inside
+    // a substep of at most 60 s. Sampled every 5 s: resumed and forked after each of the 25 samples within 60 s of the
+    // first such turn, the later calls are those of the unbroken run bit for bit.
+    let e = ephemeris(&["DE440S"]);
+    let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
+    let subs = Subsystems {
+        array: Some(array(0.3, 1.0)),
+        battery: Some(battery(1e6, 0.95, 0.9)),
+        modes: vec![Mode { load: 100.0, pointing: Some(-Vector3::x()), ..mode(true) }],
+        ..empty()
+    };
+    let z = SubsystemState { energy: Some(5e5), ..NONE };
+    let p = plan(&[(state(T0, TURIN), Some((subs, z)))], 3600.0, 5.0, vec![]);
+    let all = calls(&mut run_of(&p, &f, &env, None).expect("valid plan"));
+    let facing = |w: &WorldState| {
+        let orbit = w.spacecraft[0].orbit;
+        let sun = e.state(10, EARTH, orbit.epoch).expect("Sun").position;
+        orbit.position.dot(&(sun - orbit.position)) > 0.0
+    };
+    let turn = all.windows(2).position(|w| {
+        let [a, b] = [&w[0], &w[1]].map(|c| c.0.as_ref().map(&facing));
+        a != b
+    });
+    let turn = turn.expect("an edge-on turn");
+    assert!(turn >= 12 && turn + 13 < all.len() - 1, "turn at sample {turn}");
+    let mut run = run_of(&p, &f, &env, None).expect("valid plan");
+    advance(&mut run, turn - 12);
+    for k in turn - 12..=turn + 12 {
+        advance(&mut run, 1);
+        let resumed = calls(&mut run_of(&p, &f, &env, Some(run.checkpoint())).expect("resumes"));
+        assert_eq!(resumed, all[k + 1..], "resumed after sample {k}");
+        let forked = calls(&mut run.fork().expect("after a sample").start().expect("starts"));
+        assert_eq!(forked, all[k + 1..], "forked after sample {k}");
+    }
+}
+
 /// A craft with only a battery of 1 MJ, eta 1, holding `energy` J, in `orbit`.
 fn cell(orbit: State, modes: Vec<Mode>, rules: Vec<Rule>, energy: f64) -> Craft {
     let battery = Some(battery(1e6, 1.0, 1.0));
