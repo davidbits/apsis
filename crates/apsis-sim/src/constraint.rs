@@ -279,3 +279,18 @@ fn lower(m: &mut Option<(f64, Epoch)>, value: f64, at: Epoch) {
         *m = Some((value, at));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_band_has_its_g_lifted() {
+        // -0 is met, and only a g taken as it is keeps the sign bit.
+        let gap = Constraint { spacecraft: SpacecraftId(0), limit: Limit::LongestGap(vec![], 1.0) };
+        let epoch = Epoch::from_et_seconds(0.0);
+        let call = Call::new(&gap, 0, epoch, [0.0, 60.0], |_| Ok(-0.0)).expect("reads");
+        assert_eq!((call.negative, call.pieces.len()), (false, 1));
+        assert_eq!(call.pieces[0].value.to_bits(), (-0.0_f64).to_bits());
+    }
+}
