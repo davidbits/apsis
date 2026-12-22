@@ -865,20 +865,26 @@ extended-precision reference on the pinned DE440 kernel.
   loader mirrors the run's start battery bound to name the key (two places to keep in step). Reviewer
   CHANGES once (two untested checks, one simplify), then merged. Sized 280, landed 109.
   With this, ADR 0050 is in: core, run, constraints, scenario keys, output files, twin, session.
-- Open: T-0329 (test-author, done, reviewed: `.claude/worktrees/agent-a0eb1007d3957614c`) + T-0330
-  (numerics-engineer, running): **g == 0 is met for every level of a Band** (altitude, element, range;
-  the lift moves towards `Call::new`, `pieces` untouched). On `main` three rows fail: range leaving 0
-  under max = 0 starts 7.77 ms late; altitude descending from its floor starts 13.8 ms in, not open from
-  the start; inclination out of band by a burn starts 15.86 ms late. On DONE: reviewer and validator,
-  `cargo xtask merge T-0330`, then state the rule in ADR 0054.
+- T-0329 + T-0330 (merged 2026-12-22): **g == 0 is met for every level of a Band** (altitude, element,
+  range, subsystem): the `MIN_POSITIVE` lift is in `Call::new` only, `pieces` untouched. Three rows that
+  failed on `main` pass (range leaving 0 under max = 0, 7.77 ms late; altitude descending from its floor,
+  13.8 ms in; inclination out of band by a burn, 15.86 ms late). Validator VALID: 24160 constraints never
+  exactly 0, 0 differences; 874 of 9602 that read exactly 0 differ as meant (starts later by at most
+  7.4 us where the violation is deeper than 1e-6, 108 us where it is 1e-10 deep); a bound equal to the
+  level at a sample now agrees with the bound moved by 3e-13 (239 of 800 runs disagreed before). Reviewer
+  found what no test could: the moved lift made every read of a resting subsystem level exact, +75 % to
+  +104 % instructions on a battery resting on its limit, results unchanged; fixed (`low.abs() < 3.0 *
+  (high - low)` in `certain`), +0.012 % now, pinned by a count of exact reads. +0.14 % on a bare two-body
+  day accepted (+0.003 % on the campaign benchmark). Sized 260 + 80. Lesson: a cost regression with equal
+  results needs a counting test or a measured acceptance item for the path that was moved.
 - Tooling done (2026-12-22, at the user's request: the build held the host near full load): `verify` and
   `merge` gate the crates a branch changed and their dependents (nextest `rdeps`), a stacked pair once; a
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: none yet; merges since: 0** (count from T-0330). Reviewers and validators do not
-  rerun the gate or mutants; validators start with hundreds of plans. First scoped verify not yet
-  exercised: watch T-0330's merge (the nextest filter `rdeps(=<crate>)`).
+  **last batch check: none yet; merges since: 1** (T-0330). Reviewers and validators do not
+  rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
+  skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
   meant): the spread between tolerances is the subsystems' own error, not the orbit's (3.9 mm). E' has a
   kink inside a 60 s substep (array edge-on, n . s = 0, in most plans; P_n = 0; a penumbra) and Simpson's

@@ -119,3 +119,10 @@ BRIEF 16, rules 2 and 6. No prototype: pieces are a pure function of the retaken
    `no_bit_changes` (samples, events, checkpoints but `constraints`), `resume_at_every_sample` (and a fork at each),
    refusals; `tests/passes.rs` 120: `eclipse_matches_gfoclt`, `gap_and_contact_match_gfposc` on `apsis-core`'s tables.
    T6 `run.rs`, `branch.rs`, `snapshot.rs`, `constraint.rs` (margins) 200, after T4.
+
+**Notes after T-0330 (2026-12-22, chosen).** For every level of a `Band`, a margin of exactly 0 is met: a level
+resting on its bound starts or ends nothing, and a least margin of exactly 0 is reported as 0.0. `Call::new` adds
+`f64::MIN_POSITIVE` to g before `pieces` and takes it off each piece's value; it rounds away for |g| above 4e-292
+and `pieces` is unchanged. A root search that lands on g == 0 at an ordinary crossing therefore dates the start
+at the first negative g: later by at most 7.4 us where the violation is deeper than 1e-6 of its unit, 108 us
+where it is about 1e-10 deep. The 60 s sampling limit stands: two sign changes inside one 60 s part merge.
