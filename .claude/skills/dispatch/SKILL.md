@@ -17,7 +17,15 @@ description: The lead's build loop - choose the next task, route it to the right
    Run `simplifier` only when the branch adds more than 150 Rust lines or needed its `max_lines` raised: on
    smaller branches written to a tight limit it found one line in six runs.
    Send `CHANGES` or `INVALID` findings back to the original worker with SendMessage.
+   A fix round is not a new review: when the worker reports the listed findings done, merge. Send it back to
+   the reviewer only when the fix went beyond the list. A branch under 60 added Rust lines that changes no
+   physical model (tests, wiring, docs, a fully specified fix) merges on the gate alone; the reviewer reads
+   those together in the next batch (step 7).
 6. Merge (`merge-train`), update `docs/plan.md`, commit it, and go to 1.
+7. Batch check, after every five merges or before a milestone, whichever comes first: on `main` run
+   `cargo xtask check` (the whole workspace, the only time it runs) and give the reviewer the range
+   `<last batch>..main` for the small branches that skipped review. Record the commit in `docs/plan.md`.
+   A failure here is fixed before any further dispatch.
 
 ## Routing
 

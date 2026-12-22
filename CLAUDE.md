@@ -31,10 +31,10 @@ vision and a guideline; decisions live in `docs/adr/`, progress and next steps i
 
 | Command | Use |
 |---|---|
-| `cargo xtask check [-p <crate>]` | The gate: arch, fmt, typos, markers, clippy, tests, doctests, docs, licences, unused deps. Logs in `target/xtask/`. |
+| `cargo xtask check [-p <crate>]` | The gate (whole workspace: lead only, at a batch check): arch, fmt, typos, markers, clippy, tests, doctests, docs, licences, unused deps. Logs in `target/xtask/`. |
 | `cargo xtask fetch` | Download the pinned datasets into the shared cache; `verify` runs it first. With them the gate runs the data tests. |
 | `cargo xtask mutants [<commit>]` | On a task branch: mutation-test the changed Rust code, or only what changed after `<commit>`. |
-| `cargo xtask verify` | On a task branch: scope, size, commit messages, clean tree, then the gate. |
+| `cargo xtask verify` | On a task branch: scope, size, commit messages, clean tree, then the gate on the crates it changed and their dependents. |
 | `cargo xtask merge <id>` | Lead only: land a task on `main`. |
 
 Running the compiler, linter or tests directly through cargo is blocked by a hook; use the gate. Hooks in

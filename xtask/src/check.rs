@@ -12,10 +12,27 @@ use crate::{arch, log_dir};
 const TAIL_LINES: usize = 40;
 /// The leading steps that need no compiling: fmt, typos, markers.
 const TEXT_STEPS: usize = 3;
+/// The steps after them that compile crates: clippy, test, doctest, doc.
+const COMPILE_STEPS: usize = 4;
 
 /// Runs the gate; with `compiles` false, only the steps a branch of not yet compilable tests can pass.
-pub fn run(root: &Path, package: Option<&str>, compiles: bool) -> Result<()> {
-    let scope = package.map_or_else(|| vec!["--workspace"], |p| vec!["--package", p]);
+///
+/// `packages` limits clippy, doctests and docs to those crates, and the tests to them or, with `dependents`,
+/// to them and every crate that depends on one: what a change to them can break. An empty list compiles nothing.
+pub fn run(
+    root: &Path,
+    packages: Option<&[String]>,
+    dependents: bool,
+    compiles: bool,
+) -> Result<()> {
+    let named: Vec<&str> =
+        packages.unwrap_or_default().iter().flat_map(|p| ["--package", p.as_str()]).collect();
+    let scope = if packages.is_some() { named } else { vec!["--workspace"] };
+    let filter = packages.unwrap_or_default().iter().map(|p| format!("rdeps(={p})"));
+    let filter = filter.collect::<Vec<_>>().join(" + ");
+    let tests = if dependents { vec!["--workspace", "-E", &filter] } else { scope.clone() };
+    // `check -p` may name a crate without a library (xtask), which has no doctests to select.
+    let docs = if dependents { scope.clone() } else { vec!["--workspace"] };
     let (data, all) = data_env();
     let ignored: &[&str] = if all { &["--run-ignored", "all"] } else { &[] };
     let data: Vec<&str> = data.iter().map(String::as_str).collect();
@@ -33,23 +50,30 @@ pub fn run(root: &Path, package: Option<&str>, compiles: bool) -> Result<()> {
                 &["env"],
                 &data[..],
                 &["cargo", "nextest", "run", "--no-tests=pass"],
-                &scope[..],
+                &tests[..],
                 ignored,
             ]
             .concat(),
         ),
-        ("doctest", vec!["cargo", "test", "--doc", "--workspace"]),
+        ("doctest", [&["cargo", "test", "--doc"], &docs[..]].concat()),
         (
             "doc",
-            vec!["env", "RUSTDOCFLAGS=-D warnings", "cargo", "doc", "--no-deps", "--workspace"],
+            [&["env", "RUSTDOCFLAGS=-D warnings", "cargo", "doc", "--no-deps"], &docs[..]].concat(),
         ),
         ("deny", vec!["cargo", "deny", "check"]),
         ("shear", vec!["cargo", "shear"]),
     ];
+    let nothing = packages.is_some_and(<[String]>::is_empty);
     fs::create_dir_all(log_dir(root))?;
     arch::check(root)?;
     println!("ok   arch");
-    for (name, argv) in steps.into_iter().take(if compiles { usize::MAX } else { TEXT_STEPS }) {
+    for (i, (name, argv)) in
+        steps.into_iter().enumerate().take(if compiles { usize::MAX } else { TEXT_STEPS })
+    {
+        if nothing && (TEXT_STEPS..TEXT_STEPS + COMPILE_STEPS).contains(&i) {
+            println!("skip {name}: no crate changed");
+            continue;
+        }
         step(root, name, &argv)?;
         println!("ok   {name}");
     }

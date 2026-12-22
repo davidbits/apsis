@@ -23,8 +23,13 @@ enum Cli {
     Fetch,
     /// Reject a staged commit that adds too many Rust lines or leaves the task's owned paths.
     Staged,
-    /// Verify the current task branch: scope, size, commit messages, clean tree, gate.
-    Verify,
+    /// Verify the current task branch: scope, size, commit messages, clean tree, then the gate on the crates
+    /// it changed and the crates that depend on them.
+    Verify {
+        /// Skip the gate: the merge of a stack runs it once, on the top branch.
+        #[arg(long)]
+        no_gate: bool,
+    },
     /// Mutation-test the Rust code changed on the current task branch.
     Mutants {
         /// Mutate only what changed after this commit: the tip the last full run tested.
@@ -37,10 +42,12 @@ enum Cli {
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().context("xtask has no parent")?;
     match Cli::parse() {
-        Cli::Check { package } => check::run(root, package.as_deref(), true),
+        Cli::Check { package } => {
+            check::run(root, package.map(|p| vec![p]).as_deref(), false, true)
+        }
         Cli::Fetch => fetch::run(),
         Cli::Staged => task::staged(root),
-        Cli::Verify => task::verify(root),
+        Cli::Verify { no_gate } => task::verify(root, no_gate),
         Cli::Mutants { since } => task::mutants(root, since.as_deref()),
         Cli::Merge { id } => task::merge(root, &id),
     }

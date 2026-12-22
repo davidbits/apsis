@@ -109,7 +109,7 @@ pub fn staged(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn verify(dir: &Path) -> Result<()> {
+pub fn verify(dir: &Path, no_gate: bool) -> Result<()> {
     let branch = git(dir, &["branch", "--show-current"])?;
     let id = branch
         .strip_prefix("task/")
@@ -134,10 +134,16 @@ pub fn verify(dir: &Path) -> Result<()> {
     let lint = Command::new("committed").arg(format!("{base}..HEAD")).current_dir(dir).output()?;
     ensure!(lint.status.success(), "FAIL commits:\n{}", String::from_utf8_lossy(&lint.stdout));
 
+    if no_gate {
+        return Ok(());
+    }
     match model_of(dir, id)? {
-        None => check::run(dir, None, true),
+        None => {
+            let crates = affected(&git(dir, &["diff", "--name-only", "main...HEAD"])?);
+            check::run(dir, crates.as_deref(), crates.is_some(), true)
+        }
         Some(model) => {
-            check::run(dir, None, false)?;
+            check::run(dir, None, false, false)?;
             // `cargo fmt --all` skips a test file whose crate the model task has yet to create.
             let changed =
                 git(dir, &["diff", "--name-only", &format!("{base}...HEAD"), "--", "*.rs"])?;
@@ -150,6 +156,23 @@ pub fn verify(dir: &Path) -> Result<()> {
             lint_against_stub(dir, &model)
         }
     }
+}
+
+/// The crates `changed` touches, or `None` when a path outside the crates, the docs and the contracts
+/// changed (the workspace manifest, a scenario, the tooling), which any crate may read.
+fn affected(changed: &str) -> Option<Vec<String>> {
+    let mut crates = vec![];
+    for path in changed.lines() {
+        let mut parts = path.split('/');
+        match (parts.next(), parts.next()) {
+            (Some("crates" | "apps"), Some(name)) if !crates.iter().any(|c| c == name) => {
+                crates.push(name.to_owned());
+            }
+            (Some("crates" | "apps" | "docs" | "tasks"), _) => {}
+            _ => return None,
+        }
+    }
+    Some(crates)
 }
 
 /// Mutates the Rust code this branch changed, or changed after `since`; fails if the tests miss a mutant.
@@ -227,8 +250,13 @@ pub fn merge(root: &Path, id: &str) -> Result<()> {
         }
         // The worktree's own xtask, not this one: the dataset manifest is compiled in, so a task that
         // pins a dataset has data tests this binary cannot feed (T-0213).
-        let own =
-            Command::new("cargo").args(["xtask", "verify"]).current_dir(&worktree).status()?;
+        // The gate runs once, on the top of the stack, which holds every commit below it.
+        let gate: &[&str] = if Some(id) == stack.last() { &[] } else { &["--no-gate"] };
+        let own = Command::new("cargo")
+            .args(["xtask", "verify"])
+            .args(gate)
+            .current_dir(&worktree)
+            .status()?;
         ensure!(own.success(), "FAIL verify of {branch}");
         worktrees.push(worktree);
         base = branch;
@@ -274,6 +302,17 @@ fn worktree_of(root: &Path, branch: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::affected;
+
+    #[test]
+    fn affected_names_each_crate_once_and_gives_up_outside_them() {
+        let changed = "crates/a/src/x.rs\napps/b/tests/y.rs\ncrates/a/Cargo.toml\ndocs/plan.md\ntasks/T-1.toml";
+        assert_eq!(affected(changed), Some(vec!["a".to_owned(), "b".to_owned()]));
+        assert_eq!(affected("docs/adr/1.md"), Some(vec![]));
+        assert_eq!(affected("crates/a/src/x.rs\nscenarios/leo.toml"), None);
+        assert_eq!(affected("Cargo.toml"), None);
+    }
+
     #[test]
     fn constructors_names_each_file_that_changes_a_new() {
         let diff = "+++ b/a.rs\n impl A {\n pub fn new(\n+  x: f64,\n fn old() {\n\

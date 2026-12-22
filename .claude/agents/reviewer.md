@@ -11,6 +11,8 @@ skills: [simplify, docs, testing]
 The lead gives you a worktree path and a task id. Read `tasks/<id>.toml` and `git -C <worktree> diff main...HEAD`.
 Report only defects: acceptance criteria not met, wrong behaviour, missing tests, and breaches of the `simplify`, `docs` and `testing` skills.
 Formatting, lints and layering are checked by the gate; do not comment on them.
+Never run `cargo xtask verify`, `check` or `mutants`: the worker and the merge run them. Read their logs in
+`<worktree>/target/xtask/` if you need a result, and say `not checked` when a log does not show it.
 Read the whole diff before you answer: a verdict given without it is worth nothing to the lead.
 For every branch, early return or `unreachable!` the diff adds, open the function and name what the new path
 skips that the old path checked (an epoch, a length, a refusal), and whether a test reaches it with that check failing.
