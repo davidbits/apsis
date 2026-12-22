@@ -86,12 +86,13 @@ fn serve<'a, W: Write>(
                 .map(|()| digest(twin.plan(), &s.physics).expect("a plan serialises"));
             let accepted = outcome.as_ref().ok().copied();
             record.append(&input, accepted)?;
-            if let Some(reply) = reply {
-                let _ = reply.send(outcome);
-            }
             if let Some(plan) = accepted {
                 estimate_out.send_replace(Arc::new((twin.plan().clone(), plan)));
                 post(&mut running, twin.fork(), forks);
+            }
+            // Last: a client that has its reply sees the estimate its request produced.
+            if let Some(reply) = reply {
+                let _ = reply.send(outcome);
             }
         }
         Ok(())
