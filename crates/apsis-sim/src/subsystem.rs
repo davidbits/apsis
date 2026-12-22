@@ -12,7 +12,7 @@ use crate::world::SpacecraftId;
 use Crossing::{Empty, Full};
 use apsis_core::propagator::{PropagationError, roots};
 use apsis_core::subsystem::Quantity::{self, Data, Energy, Temperature};
-use apsis_core::subsystem::{Failure, SubsystemState, Subsystems};
+use apsis_core::subsystem::{Battery, Failure, SubsystemState, Subsystems};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Vector3};
 
@@ -188,13 +188,28 @@ impl Bus<'_> {
         Ok(log.changes)
     }
 
-    /// The state at `t` within the substep `sub` starts.
+    /// The state at `t` within the substep `sub` starts, E and D cut to their bounds: levels are tested at the
+    /// substeps' ends, so inside one the integral can pass a bound and come back.
     pub fn at(
         &self,
         sub: &Sub,
         t: f64,
-        mut sky: impl FnMut(f64) -> Result<Sky, PropagationError>,
+        sky: impl FnMut(f64) -> Result<Sky, PropagationError>,
     ) -> Result<SubsystemState, PropagationError> {
+        let (c, z) = (self.config, self.integrate(sub, t, sky)?);
+        let full = |b: Battery| sub.health.battery * b.capacity;
+        let energy = z.energy.zip(c.battery).map(|(e, b)| e.clamp(0.0, full(b)));
+        let data = z.data.zip(c.storage.as_ref()).map(|(d, s)| d.clamp(0.0, s.capacity));
+        Ok(SubsystemState { energy, data, ..z })
+    }
+
+    /// RK4 to `t` from `sub` (item 3).
+    fn integrate(
+        &self,
+        sub: &Sub,
+        t: f64,
+        mut sky: impl FnMut(f64) -> Res<Sky>,
+    ) -> Res<SubsystemState> {
         if t == sub.t {
             return Ok(sub.z);
         }
@@ -245,18 +260,18 @@ impl Bus<'_> {
         log: &mut Log,
     ) -> Result<(Sub, bool), RunError> {
         let k = sub.health.battery;
-        let z1 = self.at(sub, end, &mut *sky)?;
+        let z1 = self.integrate(sub, end, &mut *sky)?;
         let mut found = Vec::new();
         for x in BOUNDS.into_iter().chain(self.rules()) {
             if self.level(x, &sub.z, k) > 0.0 && self.level(x, &z1, k) <= 0.0 {
-                let g = |t| Ok(self.level(x, &self.at(sub, t, &mut *sky)?, k));
+                let g = |t| Ok(self.level(x, &self.integrate(sub, t, &mut *sky)?, k));
                 found.extend(roots(sub.t, end, f64::INFINITY, g)?.into_iter().map(|r| (r.0, x)));
             }
         }
         let Some(t) = found.iter().map(|f| f.0).min_by(f64::total_cmp) else {
             return Ok((Sub { t: end, z: z1, ..*sub }, false));
         };
-        let mut z = self.at(sub, t, &mut *sky)?;
+        let mut z = self.integrate(sub, t, &mut *sky)?;
         for &(_, x) in found.iter().filter(|f| f.0 == t) {
             self.cross(x, &mut z, k, t, log)?;
         }
@@ -388,7 +403,7 @@ fn hold(r: f64, q: f64, cap: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apsis_core::subsystem::{Battery, Mode, Rule, Storage};
+    use apsis_core::subsystem::{Mode, Rule, Storage};
 
     // Two modes of 100 W on a battery only, from `e0` J at t = 0 to 50 s; `sky` and `contact` panic if read.
     fn battery_only(e0: f64, acts: &[Event]) -> (Vec<Sub>, Result<Vec<Change>, RunError>) {
