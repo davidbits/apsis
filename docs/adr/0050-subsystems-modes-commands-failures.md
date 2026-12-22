@@ -138,3 +138,8 @@ Notes after T5 (2026-12-21): item 9's 1e-6 K holds for a node whose time constan
 substep (2720 s: 7.6e-10 K; 314 s: 3.2e-5 K). x does not depend on D: in contact a transmitting mode draws P_tx
 with an empty store. Item 5's order has no f64 tie on the core (a root t* < u floors a ns under u): T6 tests it.
 `Battery(0)`: kC = 0, both of item 2's holds apply, E' = 0.
+Notes after T7 (2026-12-22, each chosen): with `at`, item 8's state bounds and `World::new`'s match of state to
+config apply to the checkpoint, not to the plan's start. `Bus::at` returns E cut to [0, kC] (D is monotone in a
+substep and needs none), and the state at a crossing t* is `Bus::at`'s: inside a substep E may pass a bound by the
+no-cut error of item 3 (48 J measured), which is dropped there with no `Full` or `Empty` reported. A NaN rate or
+state is never held or clipped; `Sunlight::at` `None` gives NaN E and T, undefined RTN axes a NaN `rtn` only.

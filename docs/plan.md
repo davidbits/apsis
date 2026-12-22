@@ -768,24 +768,30 @@ extended-precision reference on the pinned DE440 kernel.
   Lessons: a first run of the model against reference tests found three test defects and the validator two
   gaps the mutation run had labelled equivalent: an equivalence claim needs a proof from the callee's code,
   not from the tests that happen to exist.
-- Open: T-0316 (test-author) + T-0317 (numerics-engineer): **subsystems in the run** (amendment T6 + T7),
-  `Run::with_subsystems`, `Run::changes`. State 2026-12-22: the model passes every test (1230), measured
-  Basilisk E 32.5 / 70 J, T 0.00482 / 0.01 K, gfposc 1.19 / 20 bit, +0.0018 % instructions without
-  subsystems. Validator INVALID three times, each a real defect, each fixed test first: (1) `hold` dropped
-  a NaN rate at a bound (a full battery hid a lost Sun); samples inside a substep overshot kC and a
-  displaced branch was refused; no test of the lost Sun. (2) pending: a rule on another quantity firing
-  inside an overshoot carries E > kC into the next substep (8482 J gained): the state at a crossing t* is to
-  be `Bus::at`'s (validator's checked fix at subsystem.rs about 274); the test author is writing the test
-  (limit 1050), then the model worker applies it and removes the data clamp (never cuts: dead) (limit 550),
-  then a fourth validator pass, then `cargo xtask merge T-0317`.
-  Lead decisions made on the way (to add to ADR 0050 after the merge): with a checkpoint the run checks the
-  checkpoint's state against the bounds and the config, not the plan's start; `Bus::at` clamps E and D,
-  substep ends and crossings do not; a NaN rate is never held; on a rectilinear path only `rtn` is NaN.
-  Accepted: stations given to a craft without subsystems are ignored.
-- Open: T-0318 (implementer, apsis-core only): `Array::power` drops a NaN pointing through `max` and gives
-  0 W; found by T-0316/T-0317. Open it before T-0317 merges (validator's condition); disjoint files.
-  After both: ADR 0054 T8 (`Level::Subsystem`, test the `wh * 3600.0` scale); io T8 (scenario keys,
-  `scenarios/leo-power.toml`, the loader's coverage refusal for a craft with subsystems) and T9 (CSV, CLI).
+- T-0316 + T-0317 (merged 2026-12-22): **subsystems in the run** (amendment T6 + T7): `Run::with_subsystems`,
+  `Run::changes`; `new` and `resume` are it with `&[]`. Battery, store and node beside the orbit; a no-thrust
+  mode skips and a thruster failure cuts maneuvers and burns; resume and fork bit for bit; `VERSION` stays 20.
+  Measured against bound: Basilisk 2.12.2 E 32.5 / 70 J, T 0.00482 / 0.01 K; gfposc data 1.19 / 20 bit;
+  sample E 0 / 1e-6 J; change epochs 1.0e-9 / 1e-6 s; +0.0017 % instructions without subsystems.
+  Validator INVALID three times, each fixed test first, then VALID (84 rule plans per case, 25284 resumes,
+  none refused, E always in [0, kC]): `hold` dropped a NaN rate at a bound (a full battery hid a lost Sun);
+  samples inside a substep overshot kC and a displaced branch was refused; a rule firing inside an overshoot
+  carried it on (8842 J above kC). Reviewer: a checkpoint's subsystem state was not matched to the config.
+  Lead decisions (in ADR 0050's notes): with a checkpoint the run checks the checkpoint's state, not the
+  plan's start; `Bus::at` clamps E (D needs none: monotone in a substep), and the state at a crossing is
+  `Bus::at`'s; a NaN rate is never held; on a rectilinear path only `rtn` is NaN.
+  Accepted limits: a rule plan differs from the same command plan by up to 48 J (no cut at P_n = 0); E set to
+  a bound at a rule's crossing reports no `Full`/`Empty`; stations given to a craft without subsystems are
+  ignored; a reply of the session does not promise a new prediction. Sized 500 + 360, landed 1050 + 538.
+  Lessons: the validator's probes (run past the ephemeris, rule against command plan, resume after every
+  sample) found what tests written from the specification did not; give the test author such probes as
+  required cases. A decision made mid-task (the start-state check) caused the next defect: ask what a new
+  refusal refuses that used to work.
+- T-0318 (merged 2026-12-22): `Array::power` keeps a NaN pointing (was 0 W through `max`); the file has no
+  other max, min or clamp. Test commit first: it fails the gate alone (not bisectable); next time one commit.
+- Next: ADR 0054 T8 (`Level::Subsystem` constraints, test the `wh * 3600.0` scale); io T8 (scenario keys,
+  `scenarios/leo-power.toml`, the loader's coverage refusal for a craft with subsystems) and T9
+  (`<stem>.<name>.subsystems.csv`, `<stem>.changes.csv`, CLI). Sizes: take the amendment's and double them.
 - Open: T-0319 (implementer, apsis-net only): a flaky test on `main` since T-0311
   (`a_scheduled_command_is_accepted_and_its_plan_cannot_start_a_run`, 13 of 600 runs on one core): `serve`
   replies before it publishes the estimate. It can fail any `verify` or merge at random: rerun on that test
