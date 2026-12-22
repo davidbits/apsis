@@ -814,16 +814,24 @@ extended-precision reference on the pinned DE440 kernel.
   share the flaw, reaching 0 only by coincidence) and the limit stated in ADR 0054; (2) the +82 %: reuse
   the substep states; (3) the comment at `run.rs:497` ("from any other g" holds for |g| above 4e-292).
   Accepted limit: two sign changes inside one 60 s part merge (a 7 s gap between violations vanished).
-- Open, beside it on disjoint files: T-0322 (implementer): **subsystems in scenario files** (io T8, first
-  half): `[spacecraft.subsystems]`, `Scenario::environment`, the loader's check through `with_subsystems`,
-  the CLI's two run sites, `scenarios/leo-power.toml`. Was BLOCKED on `apsis-io/tests/profiles.rs` (runs
-  every shipped scenario through `Run::new`; now owned) at 586 of 700 lines, 1242 of 1243 tests; resumed to
-  fix it, restrict mode and rule names to `[A-Za-z0-9_-]`, drill eight refusals it had only argued, rerun a
-  timed-out mutant. On its DONE: reviewer (no validator: loading, not a model), `cargo xtask merge T-0322`.
-  Known: `Twin` still uses `Run::new`, so the session path refuses a scenario with subsystems (later task).
-  Then the rest of io T8 (commands, failures, the `wh * 3600.0` scale of an energy constraint, after T-0321)
-  and T9 (`<stem>.<name>.subsystems.csv`, `<stem>.changes.csv`, CLI). Sizes: count cases; tests for a model
-  landed at 1.7 to 2.7 times my figure three times running: budget rows for the defects review will find.
+- T-0322 (merged 2026-12-22): **subsystems in scenario files** (io T8, first half):
+  `[spacecraft.subsystems]`, `Scenario::environment`, `Physics::subsystem_stations`, the loader's check
+  through `with_subsystems`, the CLI's run, resume and Monte Carlo sites, `scenarios/leo-power.toml`,
+  helpers `sun_covered` and `earth_covered`. Mode and rule names limited to `[A-Za-z0-9_-]`; a repeated
+  station refused; a craft named `changes` refused (the only file that loaded before and no longer does).
+  Reviewer: CHANGES (six items: repeated station loaded, Monte Carlo and `run --from` untested, the
+  no-stations skip of the Earth orientation check untested, a test of `Twin`, two duplications), then
+  APPROVE. Each refusal drilled by hand. Sized 700, landed 752 with a CLI test file added to `owns`.
+  Known and not pinned by a test: `Twin` still uses `Run::new`, so a session on a scenario with subsystems
+  edits its plan but gives `InvalidPlan` when it needs a run.
+- Open: T-0323 (numerics-engineer): read a subsystem constraint's margin without integrating again (the
+  +82 %); bit for bit, no test changed, target at most +15 %, figures into `docs/benchmarks.md`. On DONE:
+  reviewer and validator, merge.
+- Next: (a) `pieces` in apsis-core at g == 0 for every level (test pair; `propagator.rs:152`, zero case at
+  960 to 967) and the limit in ADR 0054; (b) rest of io T8 (`commands`, `failures`, the `wh * 3600.0`
+  scale of an energy constraint in a file); (c) io T9 (`<stem>.<name>.subsystems.csv`,
+  `<stem>.changes.csv`, CLI); (d) `Twin` with subsystems. Sizes: count cases; tests for a model landed at
+  1.7 to 2.7 times my figure three times running: budget rows for the defects review will find.
 - Tooling done: the mutation run's time limit is 6 times the baseline (was 3: false timeouts with one test
   thread).
 - Tooling done (retro, from T-0315): `cargo xtask mutants` caps each process at 6 GB of address space and runs
