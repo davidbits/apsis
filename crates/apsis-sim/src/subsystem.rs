@@ -21,6 +21,9 @@ type Res<T> = Result<T, PropagationError>;
 /// Longest substep, s (item 3).
 const SUBSTEP: f64 = 60.0;
 
+/// Item 4's bounds, in its order.
+const BOUNDS: [Crossing; 4] = [Empty(Energy), Full(Energy), Empty(Data), Full(Data)];
+
 /// What a subsystem state crossed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Crossing {
@@ -242,9 +245,7 @@ impl Bus<'_> {
         let k = sub.health.battery;
         let z1 = self.at(sub, end, &mut *sky)?;
         let mut found = Vec::new();
-        for x in
-            [Empty(Energy), Full(Energy), Empty(Data), Full(Data)].into_iter().chain(self.rules())
-        {
+        for x in BOUNDS.into_iter().chain(self.rules()) {
             if self.level(x, &sub.z, k) > 0.0 && self.level(x, &z1, k) <= 0.0 {
                 let g = |t| Ok(self.level(x, &self.at(sub, t, &mut *sky)?, k));
                 found.extend(roots(sub.t, end, f64::INFINITY, g)?.into_iter().map(|r| (r.0, x)));
@@ -258,6 +259,12 @@ impl Bus<'_> {
             self.cross(x, &mut z, k, t, log)?;
         }
         Ok((Sub { t, z, ..*sub }, true))
+    }
+
+    /// Whether `sub` is within item 8's bounds at its health; so is a NaN, which a sky without a Sun gives.
+    pub(crate) fn holds(&self, sub: &Sub) -> bool {
+        !BOUNDS.iter().any(|&x| self.level(x, &sub.z, sub.health.battery) < 0.0)
+            && !sub.z.temperature.is_some_and(|t| t <= 0.0)
     }
 
     fn rules(&self) -> impl Iterator<Item = Crossing> + use<'_> {
@@ -385,7 +392,7 @@ fn hold(r: f64, q: f64, cap: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apsis_core::subsystem::{Battery, Mode, Rule};
+    use apsis_core::subsystem::{Battery, Mode, Rule, Storage};
 
     // Two modes of 100 W on a battery only, from 5e5 J at t = 0 to 50 s; `sky` and `contact` panic if read.
     fn battery_only(acts: &[Event]) -> (Vec<Sub>, Result<Vec<Change>, RunError>) {
@@ -416,6 +423,31 @@ mod tests {
         let (subs, _) =
             battery_only(&[Event::Command(SpacecraftId(0), Epoch::from_et_seconds(0.0), 1)]);
         assert_eq!(subs.iter().map(|s| s.z.mode).collect::<Vec<_>>(), [0, 0]);
+    }
+
+    #[test]
+    fn a_state_past_a_bound_is_not_held_and_one_on_it_or_nan_is() {
+        // Item 8: [0, kC], [0, C_D], T > 0, with C = 1e6 J and k = 0.5, so kC = 5e5 J, and C_D = 1e3 bit.
+        let c = Subsystems {
+            array: None,
+            battery: Some(Battery { capacity: 1e6, charge: 1.0, discharge: 1.0 }),
+            storage: Some(Storage { capacity: 1e3, rate: 0.0, power: 0.0, stations: vec![] }),
+            thermal: None,
+            modes: vec![],
+            rules: vec![],
+        };
+        let bus = Bus { config: &c, id: SpacecraftId(0), epoch: Epoch::from_et_seconds(0.0) };
+        let holds = |q: [f64; 3]| {
+            let [energy, data, temperature] = q.map(Some);
+            let z = SubsystemState { mode: 0, energy, data, temperature };
+            let health = Health::of(&[Failure::Battery(0.5)]);
+            bus.holds(&Sub { t: 0.0, z, health, contact: false })
+        };
+        let within = [[0.0, 0.0, 1.0], [5e5, 1e3, 1.0], [f64::NAN, 0.0, f64::NAN]];
+        assert_eq!(within.map(holds), [true; 3]);
+        let past = [[-1.0, 0.0, 1.0], [5e5 + 1.0, 0.0, 1.0], [0.0, -1.0, 1.0], [0.0, 1001.0, 1.0]];
+        assert_eq!(past.map(holds), [false; 4]);
+        assert_eq!([[0.0, 0.0, 0.0], [0.0, 0.0, -1.0]].map(holds), [false; 2]);
     }
 
     #[test]
