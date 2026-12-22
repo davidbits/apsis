@@ -494,9 +494,11 @@ impl Track<'_> {
                 (&Limit::Band(Level::Subsystem(q), min, max), Some(e)) => {
                     let ends = self.subs.iter().flat_map(|b| [b.t.next_down(), b.t]);
                     let ends: Vec<_> = ends.collect();
+                    // A level can rest on a bound, which is met, but `pieces` cuts where g reaches 0 and not where it
+                    // leaves it: g is lifted off 0, by a term that rounding drops from any other g.
                     let mut g = |t| {
                         let q = self.subsystems(e, t, craft)?.and_then(|z| value(&z, q));
-                        Ok(band(q.unwrap_or(f64::NAN), min, max))
+                        Ok(band(q.unwrap_or(f64::NAN), min, max) + f64::MIN_POSITIVE)
                     };
                     let mut call = Call::new(k, c, seg.epoch, span, &mut g)?;
                     // Golden section misses a least from which g jumps up at a battery failure, just before a substep's
@@ -509,6 +511,7 @@ impl Track<'_> {
                             }
                         }
                     }
+                    call.pieces.iter_mut().for_each(|p| p.value -= f64::MIN_POSITIVE);
                     call
                 }
                 _ => Call::new(k, c, seg.epoch, span, |t| {
