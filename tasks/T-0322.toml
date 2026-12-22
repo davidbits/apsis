@@ -5,6 +5,7 @@ owns = [
   "crates/apsis-io/tests/subsystems.rs",
   "crates/apsis-io/tests/scenario.rs",
   "crates/apsis-io/tests/session.rs",
+  "crates/apsis-io/tests/profiles.rs",
   "apps/apsis-cli/src/lib.rs",
   "scenarios/leo-power.toml",
 ]
