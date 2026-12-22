@@ -169,8 +169,10 @@ fn powered(capacity: f64, discharge: f64, load: f64, rules: Vec<Rule>) -> Craft 
 }
 
 /// When [`powered`]'s mode 1, entered at `from` s, has gained `need` J: the mean of P over [from, t] by Simpson,
-/// P = `Array::power` of the Sun less the Kepler position. The Sun is geometric, the run's one light time (499 s)
-/// old: at most 500 m/s x 499 s = 2.5e5 m in 1.5e11, 3.4e-6 of P, so 2.6e-3 s over the longest charge, 756 s.
+/// P = `Array::power` of the Sun less the Kepler position. The run's Sun is as far from the Earth's centre but its
+/// direction is one light time (499 s) old, 1.1e-4 rad at most: |s| differs by 6878 km x 1.1e-4 = 760 m in
+/// 1.47e11, 1.1e-8 of P, 8e-6 s over the longest charge, 756 s. One Simpson panel over P's orbital variation
+/// (9.4e-5 at n = 1.1e-3 rad/s) errs by 756^5 x 9.4e-5 n^4 / 2880 = 1.3e-5 s: [`CHARGE`] bounds their sum.
 fn charged(e: &Ephemeris, from: f64, need: f64) -> f64 {
     let mu = e.gm(399).expect("GM");
     let power = |t: f64| {
@@ -185,7 +187,7 @@ fn charged(e: &Ephemeris, from: f64, need: f64) -> f64 {
 }
 
 /// s, from the error of [`charged`].
-const CHARGE: f64 = 5e-3;
+const CHARGE: f64 = 3e-5;
 
 #[test]
 #[ignore = "dataset: de440s"]
@@ -256,7 +258,8 @@ fn data_filling_through_max_is_violated_until_a_pass_drains_it() {
 fn a_full_battery_on_max_is_met_and_one_over_max_is_not() {
     // 500 W from 4e5 J, kC = 5e5 J: below min = 300 001 J from 99 999 / 500 = 199.998 s until the Command at 400 s
     // (E = 2e5, worst -100 001 J) has brought it back. It then fills to kC and is held there: with max = kC, g = 0,
-    // which is met; with max = 499 000 J it is violated from the 299 000 J epoch to the end, worst -1000 J.
+    // which is met; with max = 499 000 J it is violated from the 299 000 J epoch to the end, worst -1000 J, dated
+    // when E first reaches kC, 300 000 J after 400 s.
     let e = ephemeris(&["DE440S"]);
     for max in [5e5, 499_000.0] {
         let command = Event::Command(ID, after(400.0), 1);
@@ -272,6 +275,39 @@ fn a_full_battery_on_max_is_met_and_one_over_max_is_not() {
             near(over.start, Some(charged(&e, 400.0, 299_000.0)), CHARGE);
             near(over.end, None, 0.0);
             assert!((over.worst + 1000.0).abs() < 1e-6, "{over:?}");
+            near(Some(over.at), Some(charged(&e, 400.0, 300_000.0)), CHARGE);
+        }
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_worst_held_flat_is_dated_when_it_is_first_reached() {
+    // Ties keep the first (item 3). From 4e5 J, E = 4e5 - load t is empty and held from 4e5 / load: 400 s at 1000 W,
+    // 363.636 s at 1100 W; min = 1e5, violated from 3e5 / load, worst -1e5 J. With no load, a Command at 100 s charges
+    // (E under 6.1e5 J) until Battery(0.25) at 605 s cuts it to kC = 2.5e5 J, held: min = 2e5, never violated, least
+    // 5e4 J from 605 s. Epochs to 1e-3 s (ADR 0054); the values are bounds and constants, to 1e-6 J.
+    let e = ephemeris(&["DE440S"]);
+    let cut = vec![
+        Event::Command(ID, after(100.0), 1),
+        Event::Failure(ID, after(605.0), Failure::Battery(0.25)),
+    ];
+    let rows = [
+        (1000.0, 1e5, vec![], -1e5, 400.0),
+        (1100.0, 1e5, vec![], -1e5, 4e5 / 1100.0),
+        (0.0, 2e5, cut, 5e4, 605.0),
+    ];
+    for (load, min, events, low, at) in rows {
+        let cs = [band(0, Quantity::Energy, min, INF)];
+        let (got, least) = watch(&e, plan(&[powered(1e6, 1.0, load, vec![])], 900.0, events), &cs);
+        assert_eq!(got.len(), usize::from(low < 0.0), "{load} W: {got:?}");
+        let (value, epoch) = least.expect("pieces");
+        assert!((value - low).abs() < 1e-6, "{load} W: least {value}");
+        near(Some(epoch), Some(at), 1e-3);
+        if let Some(v) = got.first() {
+            near(v.start, Some((4e5 - min) / load), 1e-6);
+            near(v.end, None, 0.0);
+            worst(v, low, 1e-6, at);
         }
     }
 }
