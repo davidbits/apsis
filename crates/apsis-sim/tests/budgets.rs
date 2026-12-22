@@ -129,20 +129,12 @@ fn craft(subsystems: Subsystems, z: SubsystemState) -> Craft {
     (orbit(T0), Some((subsystems, z)))
 }
 
-/// The violations and the first constraint's least of `craft`'s run to `end` under `cs`.
-fn watch(
-    e: &Arc<Ephemeris>,
-    craft: Craft,
-    end: f64,
-    events: Vec<Event>,
-    cs: &[Constraint],
-) -> (Vec<Violation>, Option<(f64, Epoch)>) {
-    let (f, env) = (forces(e, 1), [environment(e, &[turin()])]);
-    let stations = craft.1.as_ref().is_some_and(|c| c.0.storage.is_some());
-    let dark = [environment(e, &[])];
-    let env = if stations { &env } else { &dark };
-    let p = plan(&[craft], end, events);
-    let mut run = Run::with_subsystems(p, &f, &[], &[], env, None).expect("valid plan");
+/// The violations and the first constraint's least of the one-craft plan `p` under `cs`.
+fn watch(e: &Arc<Ephemeris>, p: Plan, cs: &[Constraint]) -> (Vec<Violation>, Option<(f64, Epoch)>) {
+    let store = p.world.config()[0].subsystems.as_ref().and_then(|s| s.storage.as_ref());
+    let env = [environment(e, store.map_or(&[], |s| &s.stations))];
+    let f = forces(e, 1);
+    let mut run = Run::with_subsystems(p, &f, &[], &[], &env, None).expect("valid plan");
     run.constrain(cs).expect("the craft has the part");
     let all = calls(run);
     let least = all.last().expect("calls").3[0];
@@ -204,7 +196,8 @@ fn energy_follows_battery() {
     let e = ephemeris(&["DE440S"]);
     let command = Event::Command(ID, after(1000.0), 1);
     let cs = [band(0, Quantity::Energy, 300_001.0, INF)];
-    let (got, least) = watch(&e, powered(1e6, 0.8, 100.0, vec![]), 1400.0, vec![command], &cs);
+    let (got, least) =
+        watch(&e, plan(&[powered(1e6, 0.8, 100.0, vec![])], 1400.0, vec![command]), &cs);
     assert_eq!(got.len(), 1, "{got:?}");
     near(got[0].start, Some(799.992), 1e-6);
     near(got[0].end, Some(charged(&e, 1000.0, 25_001.0)), CHARGE);
@@ -230,7 +223,7 @@ fn temperature_follows_cooling() {
     let z = SubsystemState { temperature: Some(300.0), ..NONE };
     let node = craft(Subsystems { thermal, modes: vec![mode(0.0, 0.0, None)], ..EMPTY }, z);
     let cs = [band(0, Quantity::Temperature, 290.0, INF)];
-    let (got, _) = watch(&ephemeris(&["DE440S"]), node, 900.0, vec![], &cs);
+    let (got, _) = watch(&ephemeris(&["DE440S"]), plan(&[node], 900.0, vec![]), &cs);
     let k = 0.8 * 5.670374419e-8 * 1.5 / 2e4;
     assert_eq!(got.len(), 1, "{got:?}");
     near(got[0].start, Some((290f64.powi(-3) - 300f64.powi(-3)) / (3.0 * k)), 1e-6);
@@ -251,7 +244,7 @@ fn data_filling_through_max_is_violated_until_a_pass_drains_it() {
     let modes = vec![mode(0.0, 2e5, None)];
     let store = craft(Subsystems { storage, modes, ..EMPTY }, z);
     let cs = [band(0, Quantity::Data, 0.0, 8e7)];
-    let (got, _) = watch(&ephemeris(&["DE440S", "EARTH_BPC"]), store, 900.0, vec![], &cs);
+    let (got, _) = watch(&ephemeris(&["DE440S", "EARTH_BPC"]), plan(&[store], 900.0, vec![]), &cs);
     assert_eq!(got.len(), 1, "{got:?}");
     near(got[0].start, Some(400.0), 1e-6);
     near(got[0].end, Some(p + (2e5 * p - 8e7) / 9.8e6), 2e-6);
@@ -268,7 +261,8 @@ fn a_full_battery_on_max_is_met_and_one_over_max_is_not() {
     for max in [5e5, 499_000.0] {
         let command = Event::Command(ID, after(400.0), 1);
         let cs = [band(0, Quantity::Energy, 300_001.0, max)];
-        let (got, least) = watch(&e, powered(5e5, 1.0, 500.0, vec![]), 1800.0, vec![command], &cs);
+        let (got, least) =
+            watch(&e, plan(&[powered(5e5, 1.0, 500.0, vec![])], 1800.0, vec![command]), &cs);
         assert_eq!(got.len(), if max < 5e5 { 2 } else { 1 }, "max {max}: {got:?}");
         near(got[0].start, Some(199.998), 1e-6);
         near(got[0].end, Some(charged(&e, 400.0, 100_001.0)), CHARGE);
@@ -296,7 +290,7 @@ fn a_battery_failure_that_jumps_the_energy_across_a_bound_does_so_at_its_epoch()
     ];
     for (min, max, start, end, low, at) in rows {
         let cs = [band(0, Quantity::Energy, min, max)];
-        let (got, _) = watch(&e, powered(1e6, 1.0, 100.0, vec![]), 1200.0, vec![act], &cs);
+        let (got, _) = watch(&e, plan(&[powered(1e6, 1.0, 100.0, vec![])], 1200.0, vec![act]), &cs);
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!((got[0].start, got[0].end), (start.map(after), end.map(after)));
         worst(&got[0], low, 0.1, at);
@@ -306,7 +300,7 @@ fn a_battery_failure_that_jumps_the_energy_across_a_bound_does_so_at_its_epoch()
 /// [`powered`] at 500 W under min = 350 001 J, switched to the charging mode at 200 s by `rules` or `events`.
 fn switched(e: &Arc<Ephemeris>, rules: Vec<Rule>, events: Vec<Event>) -> Violation {
     let cs = [band(0, Quantity::Energy, 350_001.0, INF)];
-    let (got, _) = watch(e, powered(1e6, 1.0, 500.0, rules), 600.0, events, &cs);
+    let (got, _) = watch(e, plan(&[powered(1e6, 1.0, 500.0, rules)], 600.0, events), &cs);
     assert_eq!(got.len(), 1, "{got:?}");
     got[0]
 }
@@ -375,7 +369,7 @@ fn rich() -> Craft {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn subsystem_constraints_change_no_bit_and_survive_resume_and_fork() {
-    // ADR 0054: with constraints the samples, subsystem states and changes are those without. Resumed after every
+    // ADR 0054: with constraints the samples, changes and checkpoints but `constraints` are those without. Resumed after every
     // sample and forked there (no `Branch::constrain`, which counts afresh), the later calls, with violations, least
     // and tallies, are those of the unbroken run. Each constraint is violated, so none of this is vacuous.
     let e = ephemeris(&["DE440S", "EARTH_BPC"]);
@@ -397,7 +391,10 @@ fn subsystem_constraints_change_no_bit_and_survive_resume_and_fork() {
         run
     };
     let (all, bare) = (calls(watched(None)), calls(start(None)));
-    let motion = |c: &[Call]| -> Vec<_> { c.iter().map(|c| (c.0.clone(), c.1.clone())).collect() };
+    let motion = |c: &[Call]| -> Vec<_> {
+        let cp = |c: &Call| RunCheckpoint { constraints: vec![], ..c.4.clone() };
+        c.iter().map(|c| (c.0.clone(), c.1.clone(), cp(c))).collect()
+    };
     assert_eq!(motion(&all), motion(&bare));
     assert!(all.iter().any(|c| !c.1.is_empty()), "no rule fired");
     for k in 0..cs.len() {
@@ -457,23 +454,30 @@ fn constrain_accepts_a_subsystem_level_only_on_a_craft_with_its_part() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn a_lost_sun_is_met_and_leaves_the_least_finite() {
-    // de440s ends at ET 4 735 368 000 s: from 500 s before, E is finite at 480 s and NaN by 540 s (subsystems.rs).
-    // E stays in [3e5, 4e5] J until then. max = 3e5: violated from the start, worst 3e5 - 4e5 at it; NaN is met
-    // (item 3), so the violation ends, and, with a NaN at a part end hiding the cut, as late as the first step that
-    // starts on NaN: in (480, 720] s. min = 1e5: NaN starts no violation and is not a least.
+    // de440s ends at ET 4 735 368 000 s, 500 s after the start, so the sky, and with it E, is finite up to 500 s and
+    // NaN after. RK4 orbit steps of 30 s, each one substep (< 60 s), start at 0, .., 480, 510 s; the output does not
+    // move them. An array of 1e-30 m^2 gives nothing: E = 4e5 - 100 t. max = 3e5: violated from the start, worst
+    // -1e5 J there. The step from 480 s ends on NaN, which is no cut (`roots`), so the run goes on; the step from
+    // 510 s starts on NaN, which is met (item 3): the end is that step start. min = 1e5: no violation, and the least
+    // is E - 1e5 between E(500), the last finite E, and E(480), a step's end: [250 000, 252 000] J, to 1e-6 J.
     let e = ephemeris(&["DE440S"]);
     let t0 = 4_735_368_000.0 - 500.0;
     let mut full = powered(4e5, 1.0, 100.0, vec![]);
     full.0 = orbit(t0);
-    let since = |x: Epoch| (x - full.0.epoch).to_seconds();
+    full.1.as_mut().expect("subsystems").0.array = Some(Array { area: 1e-30, efficiency: 1.0 });
+    let mut p = plan(&[full], 1000.0, vec![]);
+    let mut config = p.world.config().to_vec();
+    config[0].integrator.method = Method::Rk4 { step: 30.0 };
+    p.world = World::new(config.into(), p.world.state().clone()).expect("the same parts");
+    let end = Epoch::from_et_seconds(t0) + Duration::from_seconds(510.0);
     let cs = [band(0, Quantity::Energy, -INF, 3e5)];
-    let (got, least) = watch(&e, full.clone(), 1000.0, vec![], &cs);
+    let (got, least) = watch(&e, p.clone(), &cs);
     assert_eq!(got.len(), 1, "{got:?}");
-    assert_eq!((got[0].start, got[0].worst), (None, -1e5));
-    assert!(got[0].end.is_some_and(|x| since(x) > 480.0 && since(x) <= 720.0), "{got:?}");
+    assert_eq!((got[0].start, got[0].end, got[0].worst), (None, Some(end), -1e5));
     assert_eq!(least.map(|l| l.0), Some(-1e5));
     let cs = [band(0, Quantity::Energy, 1e5, INF)];
-    let (got, least) = watch(&e, full, 1000.0, vec![], &cs);
+    let (got, least) = watch(&e, p, &cs);
     assert_eq!(got, []);
-    assert!(least.is_some_and(|l| (2e5..=3e5).contains(&l.0)), "{least:?}");
+    let (low, high) = (250_000.0 - 1e-6, 252_000.0 + 1e-6);
+    assert!(least.is_some_and(|l| (low..=high).contains(&l.0)), "{least:?}");
 }
