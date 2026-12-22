@@ -792,10 +792,10 @@ extended-precision reference on the pinned DE440 kernel.
 - Next: ADR 0054 T8 (`Level::Subsystem` constraints, test the `wh * 3600.0` scale); io T8 (scenario keys,
   `scenarios/leo-power.toml`, the loader's coverage refusal for a craft with subsystems) and T9
   (`<stem>.<name>.subsystems.csv`, `<stem>.changes.csv`, CLI). Sizes: take the amendment's and double them.
-- Open: T-0319 (implementer, apsis-net only): a flaky test on `main` since T-0311
-  (`a_scheduled_command_is_accepted_and_its_plan_cannot_start_a_run`, 13 of 600 runs on one core): `serve`
-  replies before it publishes the estimate. It can fail any `verify` or merge at random: rerun on that test
-  only, never on another failure. Found by the T-0317 worker.
+- T-0319 (merged 2026-12-22): the session publishes the estimate before it sends the reply. `main` had a
+  test failing 13 of 1200 runs on one core since T-0311; now 0 of 1200, and the order is pinned by a
+  deterministic test (a waker on the reply records `has_changed()`; fails 100 of 100 with the order
+  reverted). Lesson: a test that reads shared state after a reply needs the order pinned, not a retry.
 - Tooling to change: the mutation run's time limit (3 times the baseline) gives false timeouts now that one
   mutant's tests run in turn (T-0317: two mutants killed before their test); raise the multiplier.
 - Tooling done (retro, from T-0315): `cargo xtask mutants` caps each process at 6 GB of address space and runs
