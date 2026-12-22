@@ -857,8 +857,18 @@ extended-precision reference on the pinned DE440 kernel.
   twin refuses an update during a burn whose mode has stopped thrust (stated limit). Sized 300, landed 380.
   Lesson: the worker worked round a refusal outside `owns` instead of reporting it; the contract said to
   stop. Reviewer approved that version: a reviewer does not replace the validator on state carried over.
+- **Paused 2026-12-22 at the user's request.** Two agents were left to finish; nothing merges until
+  "resume". On resume check `git log main..task/<id>`, each worktree's status and `pgrep` first.
+  - T-0327 (test-author, worktree `.claude/worktrees/agent-a3af987bd799a5e8c`, one commit): the
+    start-failure test now fails with the failure applied twice (E 400000 to 267829 J at the first
+    sample) and when never applied; verify passing. Reported DONE; its reviewer was running at the pause.
+    On resume: read the reviewer's verdict (rerun the reviewer if none arrived), then
+    `cargo xtask merge T-0327`.
+  - T-0328 (implementer, worktree under `.claude/worktrees/`, branch `task/T-0328`): sessions and the CLI
+    call `Twin::with_environment`; the loader accepts a failure at the run's start. Running at the pause.
+    On its DONE: reviewer (no validator: wiring), then `cargo xtask merge T-0328`.
 - Next, in order:
-  1. Wire sessions and the CLI to the twin with subsystems: `apsis-net/src/session.rs` (79, 154, 166, 189,
+  1. (T-0328 and T-0327, open above.) Wire sessions and the CLI to the twin with subsystems: `apsis-net/src/session.rs` (79, 154, 166, 189,
      201), CLI `lib.rs:653`, a session test on `scenarios/leo-power.toml`; the loader's own refusal of a
      failure at the start (`scenario.rs`, `acts`, about 1115, comment now wrong) removed with its row;
      `a_failure_at_the_start_is_in_force_once_from_the_first_substep` (`apsis-sim/tests/subsystems.rs:775`)
