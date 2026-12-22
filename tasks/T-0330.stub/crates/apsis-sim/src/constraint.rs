@@ -1,0 +1,275 @@
+//! Mission constraints: margins, violations and their tally (ADR 0054).
+//!
+//! A [`Tally`] folds the pieces of one constraint's margin g, call by call, into [`Violation`]s and a least
+//! margin (ADR 0054, "Amendment: the tally", items 3 to 6). A call's pieces tile its step; E(t) is the call's
+//! segment epoch plus t s, floored to the nanosecond. The sign of a piece is the call's `negative` for its
+//! first, flipped at each cut, and never read from `value`; a piece with `from == to` is skipped. The first
+//! epoch is E(`from`) of the tally's first piece: a run open there has no start.
+//! - [`Fold::Level`]: negative pieces in a row are one run, its worst the least `value`.
+//! - [`Fold::Longest`]: a run longer than L violates from its start + L, worst L minus its length.
+//! - [`Fold::Daily`]: a whole 86 400 s window with met time under L violates, worst that time minus L.
+//!
+//! Margins (ADR 0054): a band's min(q - min, max - q), with each piece's least; else by sign only.
+#![allow(unused, clippy::all, clippy::pedantic, missing_docs)]
+
+use crate::optimise::Element;
+use crate::subsystem::value;
+use crate::world::{SpacecraftId, SpacecraftState};
+use apsis_core::access::Access;
+use apsis_core::elements::to_keplerian;
+use apsis_core::event::Eclipse;
+use apsis_core::force::Segment;
+use apsis_core::propagator::{EventFunction, Piece, PropagationError, pieces};
+use apsis_core::state::CartesianState as State;
+use apsis_core::subsystem;
+use hifitime::{Duration, Epoch};
+use serde::{Deserialize, Serialize};
+
+/// A level quantity of a spacecraft, in its unit.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub enum Level {
+    /// |r| minus this radius, m, about the frame centre.
+    Altitude(f64),
+    /// An osculating element by `to_keplerian` with this mu, m3/s2.
+    Element(Element, f64),
+    /// Distance to another spacecraft, m.
+    Range(SpacecraftId),
+    /// A subsystem quantity: J, bit or K.
+    Subsystem(subsystem::Quantity),
+}
+
+/// What a constraint requires.
+pub enum Limit {
+    /// The level stays in [min, max].
+    Band(Level, f64, f64),
+    /// No stretch without access to any of the stations is longer than this, s.
+    LongestGap(Vec<Access>, f64),
+    /// No eclipse is longer than this, s.
+    LongestEclipse(Eclipse, f64),
+    /// Each whole 86 400 s window from the plan start has at least this much access, s.
+    LeastContactPerDay(Vec<Access>, f64),
+}
+
+/// One limit on one spacecraft.
+pub struct Constraint {
+    /// The spacecraft whose margin is taken.
+    pub spacecraft: SpacecraftId,
+    /// What it requires.
+    pub limit: Limit,
+}
+
+impl Constraint {
+    /// Whether a run accepts it (ADR 0054, amendment item 8): its plan is `span` long, its spacecraft in `crafts`,
+    /// whose subsystem states have the declared parts.
+    pub(crate) fn valid(&self, span: Duration, crafts: &[SpacecraftState]) -> bool {
+        let positive = |x: f64| x.is_finite() && x > 0.0;
+        let band = |lo: f64, hi: f64| lo < hi && !(lo.is_infinite() && hi.is_infinite());
+        let angle = |e| matches!(e, Element::Raan | Element::ArgPeriapsis | Element::TrueAnomaly);
+        let (craft, own) = (|b: SpacecraftId| crafts.get(b.0 as usize), self.spacecraft);
+        let frame = |b| craft(b).map(|s| s.orbit.frame);
+        let ok = match self.limit {
+            Limit::Band(Level::Altitude(r), lo, hi) => positive(r) && band(lo, hi),
+            Limit::Band(Level::Element(e, mu), lo, hi) => !angle(e) && positive(mu) && band(lo, hi),
+            Limit::Band(Level::Range(b), lo, hi) => {
+                b != own && frame(b) == frame(own) && band(lo, hi)
+            }
+            Limit::Band(Level::Subsystem(q), lo, hi) => {
+                let z = craft(own).and_then(|s| s.subsystems);
+                z.is_some_and(|z| value(&z, q).is_some()) && band(lo, hi)
+            }
+            Limit::LongestGap(ref a, _) | Limit::LeastContactPerDay(ref a, _) if a.is_empty() => {
+                false
+            }
+            Limit::LongestGap(_, l) | Limit::LongestEclipse(_, l) => positive(l),
+            Limit::LeastContactPerDay(_, l) => positive(l) && l <= DAY.to_seconds() && span >= DAY,
+        };
+        ok && craft(own).is_some()
+    }
+
+    /// The other spacecraft of a range.
+    pub(crate) fn range(&self) -> Option<SpacecraftId> {
+        if let Limit::Band(Level::Range(b), ..) = self.limit { Some(b) } else { None }
+    }
+
+    /// g at `t` s past `s.epoch` for the state `x` there and, for a range, the other's `b`; NaN for a
+    /// subsystem level, whose g the run takes from the substeps.
+    pub(crate) fn margin(&self, s: &Segment, t: f64, x: &State, b: Option<&State>) -> f64 {
+        match &self.limit {
+            Limit::LongestGap(a, _) | Limit::LeastContactPerDay(a, _) => {
+                a.iter().map(|a| a.value(s, t, &x.to_vector())).reduce(f64::max).unwrap_or(f64::NAN)
+            }
+            Limit::LongestEclipse(e, _) => e.value(s, t, &x.to_vector()),
+            Limit::Band(level, min, max) => {
+                let q = match *level {
+                    Level::Altitude(radius) => x.position.norm() - radius,
+                    Level::Element(Element::SemiMajorAxis, mu) => {
+                        to_keplerian(x, mu).semi_major_axis
+                    }
+                    Level::Element(Element::Eccentricity, mu) => to_keplerian(x, mu).eccentricity,
+                    Level::Element(_, mu) => to_keplerian(x, mu).inclination,
+                    Level::Range(_) => b.map_or(f64::NAN, |b| (x.position - b.position).norm()),
+                    Level::Subsystem(_) => f64::NAN,
+                };
+                band(q, *min, *max)
+            }
+        }
+    }
+}
+
+/// A band's g at `q`.
+pub(crate) fn band(q: f64, min: f64, max: f64) -> f64 {
+    (q - min).min(max - q)
+}
+
+/// One `pieces` call (ADR 0054, amendment item 3): constraint `place`'s pieces in s past `epoch`, until `end`.
+pub(crate) struct Call {
+    pub(crate) place: usize,
+    pub(crate) epoch: Epoch,
+    pub(crate) negative: bool,
+    pub(crate) pieces: Vec<Piece>,
+    pub(crate) end: Epoch,
+}
+
+impl Call {
+    /// Constraint `k`'s call at `place` on [t0, t1] s past `epoch`, its margin `g`: 60 s parts for every margin.
+    pub(crate) fn new(
+        k: &Constraint,
+        place: usize,
+        epoch: Epoch,
+        [t0, t1]: [f64; 2],
+        mut g: impl FnMut(f64) -> Result<f64, PropagationError>,
+    ) -> Result<Self, PropagationError> {
+        let least = matches!(k.limit, Limit::Band(..));
+        let pieces = pieces(t0, t1, 60.0, least, &mut g)?;
+        let negative = if least { g(t0)? } else { pieces[0].value } < 0.0;
+        Ok(Self { place, epoch, negative, pieces, end: epoch + Duration::from_seconds(t1) })
+    }
+}
+
+/// One stretch in which a constraint is not met.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Violation {
+    /// The constraint's place in the slice given to the run.
+    pub constraint: usize,
+    /// `None`: open at the tally's first epoch.
+    pub start: Option<Epoch>,
+    /// `None`: open at the end.
+    pub end: Option<Epoch>,
+    /// The worst margin, in the constraint's unit; negative.
+    pub worst: f64,
+    /// Where `worst` is reached.
+    pub at: Epoch,
+}
+
+/// How a tally folds pieces (ADR 0054, "Amendment: the tally").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fold {
+    /// A band: runs of negative pieces.
+    Level,
+    /// Negative runs longer than this, s.
+    Longest(f64),
+    /// Met time per 86 400 s window from this epoch under this, s.
+    Daily(f64, Epoch),
+}
+
+/// ET seconds in a `Daily` window.
+const DAY: Duration = Duration::from_seconds(86_400.0);
+
+/// The state of one constraint between calls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tally {
+    /// The first epoch, once a piece is folded.
+    first: Option<Epoch>,
+    /// The open run's start, and its least `value` with its epoch.
+    open: Option<(Epoch, Option<(f64, Epoch)>)>,
+    least: Option<(f64, Epoch)>,
+    /// Met time so far in the window holding the next piece's E(`from`): calls tile the plan.
+    contact: Duration,
+}
+
+impl Tally {
+    /// Folds one call's pieces and returns the violations they end.
+    pub fn fold(
+        &mut self,
+        f: Fold,
+        c: usize,
+        epoch: Epoch,
+        negative: bool,
+        p: &[Piece],
+    ) -> Vec<Violation> {
+        let e = |t| epoch + Duration::from_seconds(t);
+        let mut out = Vec::new();
+        for (i, q) in p.iter().filter(|q| q.from < q.to).enumerate() {
+            let (from, to) = (e(q.from), e(q.to));
+            let first = *self.first.get_or_insert(from);
+            let met = negative == (i % 2 == 1);
+            if met {
+                out.extend(self.finish(f, c, from, Some(from)));
+            } else {
+                lower(&mut self.open.get_or_insert((from, None)).1, q.value, e(q.at));
+            }
+            if f == Fold::Level {
+                lower(&mut self.least, q.value, e(q.at));
+            }
+            if let Fold::Daily(l, s) = f {
+                let mut start = s + (from - s).floor(DAY);
+                while to >= start + DAY {
+                    let end = start + DAY;
+                    if met {
+                        self.contact += end - from.max(start);
+                    }
+                    if first <= start {
+                        let m = self.contact.to_seconds() - l;
+                        lower(&mut self.least, m, end);
+                        out.extend((m < 0.0).then_some(Violation {
+                            constraint: c,
+                            start: Some(start),
+                            end: Some(end),
+                            worst: m,
+                            at: end,
+                        }));
+                    }
+                    (start, self.contact) = (end, Duration::ZERO);
+                }
+                if met {
+                    self.contact += to - from.max(start);
+                }
+            }
+        }
+        out
+    }
+
+    /// Ends the tally at the plan's end and returns the violation still open.
+    pub fn close(&mut self, f: Fold, c: usize, end: Epoch) -> Option<Violation> {
+        self.finish(f, c, end, None)
+    }
+
+    /// The least margin so far and its epoch.
+    #[must_use]
+    pub fn least(&self) -> Option<(f64, Epoch)> {
+        self.least
+    }
+
+    /// Ends the open run at `t`, reported as `end` (`None` at `close`), and returns its violation.
+    fn finish(&mut self, f: Fold, c: usize, t: Epoch, end: Option<Epoch>) -> Option<Violation> {
+        let (start, worst) = self.open.take()?;
+        let shown = (Some(start) != self.first).then_some(start);
+        let (start, worst, at) = match f {
+            Fold::Level => worst.filter(|w| w.0 < 0.0).map(|(w, at)| (shown, w, at))?,
+            Fold::Longest(l) => {
+                let m = l - (t - start).to_seconds();
+                lower(&mut self.least, m, t);
+                (m < 0.0).then_some((shown.map(|s| s + Duration::from_seconds(l)), m, t))?
+            }
+            Fold::Daily(..) => return None,
+        };
+        Some(Violation { constraint: c, start, end, worst, at })
+    }
+}
+
+/// Keeps the least value that is not NaN, with its epoch; a tie keeps the first.
+fn lower(m: &mut Option<(f64, Epoch)>, value: f64, at: Epoch) {
+    if !value.is_nan() && m.is_none_or(|(w, _)| value < w) {
+        *m = Some((value, at));
+    }
+}

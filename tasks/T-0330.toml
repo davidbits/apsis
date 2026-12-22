@@ -1,0 +1,30 @@
+title = "Count an orbit level resting on a constraint's bound as met"
+agent = "numerics-engineer"
+tests = "T-0329"
+owns = ["crates/apsis-sim/src/constraint.rs", "crates/apsis-sim/src/run.rs"]
+max_lines = 80
+goal = """
+Extend T-0321's rule to every level of a `Band` constraint (ADR 0054): g == 0 is met, a rest on a
+bound starts or ends nothing, a least margin of exactly 0 is 0.0. Today only `Level::Subsystem` has it:
+`margins` in `crates/apsis-sim/src/run.rs` (about lines 569 to 610) adds `f64::MIN_POSITIVE` to g
+before `Call::new` (`crates/apsis-sim/src/constraint.rs:134`, which calls `pieces` at line 142) and
+takes it off each piece's value after; the `_` arm for altitude, element and range passes `k.margin`
+with no lift. Give the other levels the same treatment, in one place if that keeps the subsystem path
+bit for bit (the natural place is `Call::new`, for `Limit::Band` only; `certain` in `run.rs` reasons
+about the lifted g, so check its argument still holds where you move the lift). Do not change `pieces`
+or anything in apsis-core.
+
+Must hold: every output of a run whose margins are never exactly 0 is bit for bit what it is on
+`main`: the lift drops out by rounding for |g| above 4e-292 (shown in T-0321's validation), NaN stays
+NaN (a range with no other spacecraft), and limits other than `Band` are untouched. No existing test may
+change. The tests of T-0329 (`crates/apsis-sim/tests/constraints.rs`) must pass; if one is wrong, report
+it, do not edit it. Compare `main` and your branch on random plans with altitude, element and range
+bands (violations and least, bit for bit) and report the counts.
+"""
+accept = [
+  "T-0329's rows pass; no other test changes",
+  "random plans with altitude, element and range bands: 0 differences from main, counts reported",
+  "instruction count of a run with an altitude constraint within 0.1 % of main",
+  "cargo xtask mutants: no mutant missed in the changed lines",
+  "cargo xtask verify passes",
+]
