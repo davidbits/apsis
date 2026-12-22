@@ -302,12 +302,7 @@ impl Bus<'_> {
             Empty(Temperature) | Full(Temperature) => None,
             Crossing::Rule(j) => {
                 let r = &c.rules[usize::from(j)];
-                let q = match r.quantity {
-                    Energy => z.energy,
-                    Data => z.data,
-                    Temperature => z.temperature,
-                };
-                q.map(|q| if r.rising { r.level - q } else { q - r.level })
+                value(z, r.quantity).map(|q| if r.rising { r.level - q } else { q - r.level })
             }
         }
         .unwrap_or(f64::NAN)
@@ -342,6 +337,15 @@ impl Bus<'_> {
         }
         log.changes.push(Change { spacecraft: self.id, epoch, crossing: x, mode: z.mode });
         Ok(())
+    }
+}
+
+/// `z`'s `q`, J, bit or K; `None` without its part.
+pub(crate) fn value(z: &SubsystemState, q: Quantity) -> Option<f64> {
+    match q {
+        Energy => z.energy,
+        Data => z.data,
+        Temperature => z.temperature,
     }
 }
 

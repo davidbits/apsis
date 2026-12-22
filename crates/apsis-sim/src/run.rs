@@ -12,9 +12,9 @@
 //! failures, then maneuvers and burns, then the sample.
 
 use crate::branch::{Branch, BranchError, Origin, Provenance};
-use crate::constraint::{Call, Constraint, Fold, Limit, Tally, Violation};
+use crate::constraint::{Call, Constraint, Fold, Level, Limit, Tally, Violation, band};
 use crate::schedule::{Event, Schedule};
-use crate::subsystem::{Bus, Change, Health, Sky, Sub, valid};
+use crate::subsystem::{Bus, Change, Health, Sky, Sub, valid, value};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
 use apsis_core::force::{ForceModel, Segment};
@@ -355,7 +355,8 @@ impl Track<'_> {
         s.propellant_mass = self.propellant_at(epoch);
         s.attitude = self.attitude(epoch)?;
         if let Some(e) = self.environment {
-            s.subsystems = self.subsystems(e, epoch, craft)?;
+            let t = (epoch - self.at.segment.epoch).to_seconds();
+            s.subsystems = self.subsystems(e, t, craft)?;
         }
         if let Some(phi) = self.transition(epoch)? {
             let p0 = plan.world.state().spacecraft[self.id.0 as usize].covariance;
@@ -442,7 +443,7 @@ impl Track<'_> {
             self.operate(e, craft)?;
         }
         if !self.constraints.is_empty() {
-            self.margins()?;
+            self.margins(craft)?;
         }
         Ok(())
     }
@@ -470,15 +471,14 @@ impl Track<'_> {
         Ok(())
     }
 
-    /// The subsystems at `epoch` in the current segment, as [`Track::in_segment`], after the acts there.
+    /// The subsystems at `t` s since the segment epoch, in the current step or at its start, after the acts there.
     fn subsystems(
         &mut self,
         e: &Environment,
-        epoch: Epoch,
+        t: f64,
         craft: &SpacecraftConfig,
-    ) -> Result<Option<SubsystemState>, RunError> {
+    ) -> Result<Option<SubsystemState>, PropagationError> {
         let seg = self.at.segment;
-        let t = (epoch - seg.epoch).to_seconds();
         let sub = self.subs.iter().rfind(|b| b.t <= t);
         let Some((config, sub)) = craft.subsystems.as_ref().zip(sub) else { return Ok(None) };
         let sky = |t| Ok(sky(e, &seg, t, &self.propagator.interpolate(t)?));
@@ -486,15 +486,35 @@ impl Track<'_> {
     }
 
     /// Keeps one call of each of its constraints but ranges on the step just taken.
-    fn margins(&mut self) -> Result<(), PropagationError> {
+    fn margins(&mut self, craft: &SpacecraftConfig) -> Result<(), PropagationError> {
         let (own, id) = (self.constraints.iter().enumerate(), self.id);
         for (c, k) in own.filter(|(_, k)| k.spacecraft == id && k.range().is_none()) {
             let (seg, Some(span)) = (self.at.segment, self.span()) else { break };
-            let g = |t| {
-                let x = self.interpolate(t, seg.epoch + Duration::from_seconds(t))?;
-                Ok(k.margin(&seg, t, &x, None))
+            let call = match (&k.limit, self.environment) {
+                (&Limit::Band(Level::Subsystem(q), min, max), Some(e)) => {
+                    let ends: Vec<_> = self.subs.iter().map(|b| b.t.next_down()).collect();
+                    let mut g = |t| {
+                        let q = self.subsystems(e, t, craft)?.and_then(|z| value(&z, q));
+                        Ok(band(q.unwrap_or(f64::NAN), min, max))
+                    };
+                    let mut call = Call::new(k, c, seg.epoch, span, &mut g)?;
+                    // A battery failure can make g jump up from its least, which golden section then misses: read g
+                    // just before.
+                    for t in ends {
+                        if let Some(p) = call.pieces.iter_mut().rfind(|p| p.from <= t) {
+                            let value = g(t)?;
+                            if value < p.value {
+                                (p.at, p.value) = (t, value);
+                            }
+                        }
+                    }
+                    call
+                }
+                _ => Call::new(k, c, seg.epoch, span, |t| {
+                    let x = self.interpolate(t, seg.epoch + Duration::from_seconds(t))?;
+                    Ok(k.margin(&seg, t, &x, None))
+                })?,
             };
-            let call = Call::new(k, c, seg.epoch, span, g)?;
             self.calls.push(call);
         }
         Ok(())
@@ -868,10 +888,9 @@ impl<'a> Run<'a> {
 
     /// Watches these constraints from here on (ADR 0054); refused after a [`Run::next_sample`] call.
     pub fn constrain(&mut self, c: &'a [Constraint]) -> Result<(), RunError> {
-        let frames: Vec<_> =
-            self.plan.world.state().spacecraft.iter().map(|s| s.orbit.frame).collect();
+        let crafts = &self.plan.world.state().spacecraft;
         let tallied = self.tallies.is_empty() || self.tallies.len() == c.len();
-        let fine = c.iter().all(|k| k.valid(self.plan.end - self.start, &frames));
+        let fine = c.iter().all(|k| k.valid(self.plan.end - self.start, crafts));
         if self.sampled || !tallied || !fine {
             return Err(RunError::InvalidPlan);
         }
@@ -1119,6 +1138,12 @@ mod tests {
         }
     }
 
+    /// Spacecraft 0's energy at most 1e6 J.
+    fn under_1e6_joules() -> Constraint {
+        let limit = Limit::Band(Level::Subsystem(Quantity::Energy), f64::NEG_INFINITY, 1e6);
+        Constraint { spacecraft: SpacecraftId(0), limit }
+    }
+
     const BARE: Subsystems = Subsystems {
         array: None,
         battery: None,
@@ -1191,6 +1216,46 @@ mod tests {
             branch.configure(SpacecraftId(0), config, 0.0).expect("the same parts");
             assert_eq!(branch.start().err(), (!starts).then_some(RunError::InvalidPlan));
         }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn the_least_margin_just_before_a_jump_is_kept() {
+        // 408 W charge 1e6 J; Battery(0.85) clips E to 8.5e5 J, so g = 1e6 - E falls until the failure and jumps up
+        // there. The least is g just before: E extrapolated from the samples at 240 and 300 s. P goes as |s|^-2, |s|
+        // at most 7.7 km/s of 1.5e11 m: 1e-7 /s over 58 s (mid to mid), 408 W and 56 s: 0.13 J. Golden section alone
+        // misses it at 13 % of failure times, these four among them, by 2 to 22 kJ and up to 54 s.
+        let (f, e) = around();
+        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let battery = Some(Battery { capacity: 1e6, charge: 1.0, discharge: 1.0 });
+        let constraints = [under_1e6_joules()];
+        for u in [304.77, 315.5, 334.06, 355.52] {
+            let plan =
+                plan(Subsystems { array, battery, ..BARE }, Some((u, Failure::Battery(0.85))));
+            let mut run = Run::with_subsystems(plan, &f, &[], &[], &e, None).expect("valid plan");
+            run.constrain(&constraints).expect("a battery");
+            let mut energy =
+                || run.next_sample().expect("propagates")?.spacecraft[0].subsystems?.energy;
+            let energy: Vec<_> = (0..12).filter_map(|_| energy()).collect();
+            let least = 1e6 - energy[5] - (energy[5] - energy[4]) / 60.0 * (u - 300.0);
+            let (value, at) = run.least()[0].expect("a piece");
+            approx::assert_abs_diff_eq!(value, least, epsilon = 0.13);
+            approx::assert_abs_diff_eq!((at - run.start).to_seconds(), u, epsilon = 1e-3);
+        }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_margin_that_stays_the_same_keeps_its_first_epoch() {
+        // ADR 0054, amendment item 3: ties keep the first. No array and no load hold E at 8e5 J of 1e6 J.
+        let (f, e) = around();
+        let battery = Some(Battery { capacity: 1e6, charge: 1.0, discharge: 1.0 });
+        let plan = plan(Subsystems { battery, ..BARE }, None);
+        let constraints = [under_1e6_joules()];
+        let mut run = Run::with_subsystems(plan, &f, &[], &[], &e, None).expect("valid plan");
+        run.constrain(&constraints).expect("a battery");
+        while run.next_sample().expect("propagates").is_some() {}
+        assert_eq!(run.least(), [Some((2e5, run.start))]);
     }
 
     #[test]

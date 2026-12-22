@@ -12,12 +12,12 @@
 //! Margins (ADR 0054): a band's min(q - min, max - q), with each piece's least; else by sign only.
 
 use crate::optimise::Element;
-use crate::world::SpacecraftId;
+use crate::subsystem::value;
+use crate::world::{SpacecraftId, SpacecraftState};
 use apsis_core::access::Access;
 use apsis_core::elements::to_keplerian;
 use apsis_core::event::Eclipse;
 use apsis_core::force::Segment;
-use apsis_core::frame::FrameId;
 use apsis_core::propagator::{EventFunction, Piece, PropagationError, pieces};
 use apsis_core::state::CartesianState as State;
 use apsis_core::subsystem;
@@ -58,26 +58,31 @@ pub struct Constraint {
 }
 
 impl Constraint {
-    /// Whether a run accepts it (ADR 0054, amendment item 8): its plan is `span` long, its spacecraft in `frames`.
-    pub(crate) fn valid(&self, span: Duration, frames: &[FrameId]) -> bool {
+    /// Whether a run accepts it (ADR 0054, amendment item 8): its plan is `span` long, its spacecraft in `crafts`,
+    /// whose subsystem states have the declared parts.
+    pub(crate) fn valid(&self, span: Duration, crafts: &[SpacecraftState]) -> bool {
         let positive = |x: f64| x.is_finite() && x > 0.0;
         let band = |lo: f64, hi: f64| lo < hi && !(lo.is_infinite() && hi.is_infinite());
         let angle = |e| matches!(e, Element::Raan | Element::ArgPeriapsis | Element::TrueAnomaly);
-        let (frame, own) = (|b: SpacecraftId| frames.get(b.0 as usize), self.spacecraft);
+        let (craft, own) = (|b: SpacecraftId| crafts.get(b.0 as usize), self.spacecraft);
+        let frame = |b| craft(b).map(|s| s.orbit.frame);
         let ok = match self.limit {
             Limit::Band(Level::Altitude(r), lo, hi) => positive(r) && band(lo, hi),
             Limit::Band(Level::Element(e, mu), lo, hi) => !angle(e) && positive(mu) && band(lo, hi),
             Limit::Band(Level::Range(b), lo, hi) => {
                 b != own && frame(b) == frame(own) && band(lo, hi)
             }
-            Limit::Band(Level::Subsystem(_), ..) => false,
+            Limit::Band(Level::Subsystem(q), lo, hi) => {
+                let z = craft(own).and_then(|s| s.subsystems);
+                z.is_some_and(|z| value(&z, q).is_some()) && band(lo, hi)
+            }
             Limit::LongestGap(ref a, _) | Limit::LeastContactPerDay(ref a, _) if a.is_empty() => {
                 false
             }
             Limit::LongestGap(_, l) | Limit::LongestEclipse(_, l) => positive(l),
             Limit::LeastContactPerDay(_, l) => positive(l) && l <= DAY.to_seconds() && span >= DAY,
         };
-        ok && frame(own).is_some()
+        ok && craft(own).is_some()
     }
 
     /// The other spacecraft of a range.
@@ -85,7 +90,8 @@ impl Constraint {
         if let Limit::Band(Level::Range(b), ..) = self.limit { Some(b) } else { None }
     }
 
-    /// g at `t` s past `s.epoch` for the state `x` there and, for a range, the other's `b`.
+    /// g at `t` s past `s.epoch` for the state `x` there and, for a range, the other's `b`; NaN for a
+    /// subsystem level, whose g the run takes from the substeps.
     pub(crate) fn margin(&self, s: &Segment, t: f64, x: &State, b: Option<&State>) -> f64 {
         match &self.limit {
             Limit::LongestGap(a, _) | Limit::LeastContactPerDay(a, _) => {
@@ -103,10 +109,15 @@ impl Constraint {
                     Level::Range(_) => b.map_or(f64::NAN, |b| (x.position - b.position).norm()),
                     Level::Subsystem(_) => f64::NAN,
                 };
-                (q - min).min(max - q)
+                band(q, *min, *max)
             }
         }
     }
+}
+
+/// A band's g at `q`.
+pub(crate) fn band(q: f64, min: f64, max: f64) -> f64 {
+    (q - min).min(max - q)
 }
 
 /// One `pieces` call (ADR 0054, amendment item 3): constraint `place`'s pieces in s past `epoch`, until `end`.
