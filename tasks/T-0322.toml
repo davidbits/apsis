@@ -1,6 +1,7 @@
 title = "Subsystems in scenario files"
 agent = "implementer"
 owns = [
+  "apps/apsis-cli/tests/subsystems.rs",
   "crates/apsis-io/src/scenario.rs",
   "crates/apsis-io/tests/subsystems.rs",
   "crates/apsis-io/tests/scenario.rs",
@@ -9,7 +10,7 @@ owns = [
   "apps/apsis-cli/src/lib.rs",
   "scenarios/leo-power.toml",
 ]
-max_lines = 700
+max_lines = 780
 goal = """
 Declare spacecraft subsystems in scenario files (ADR 0050, io task T8 of its "Amendment: the integration":
 read `docs/adr/0050-subsystems-modes-commands-failures.md` whole; the Decision's TOML block and its comments
