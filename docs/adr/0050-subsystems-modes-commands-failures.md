@@ -154,3 +154,33 @@ craft whose mode has since stopped thrust (the new plan would skip the rest of t
 The state bounds still apply to a failure at the start: `Battery(k)` there with E above kC is `InvalidPlan`.
 Measured since: two plain runs that differ only in tolerance (1e-12 against 3e-12) spread by up to 168 J and
 2.9 s in a change's epoch, 87 of 1500 plans above 10 J; the 48 J of the notes after T7 is not a bound (open).
+
+## Notes on the spread between tolerances
+2026-12-22, T-0331: measured on a scratch copy; the cut below is proposed, not in the code. 1500 random plans (one
+craft, a 6700 to 9000 km, 1.7 to 24 h, array 0.2 to 1.2 kW fixed in RTN or at the Sun, eta_c, eta_d 0.8 to 1, two
+modes, three rules, half with a station), DOP853 at 1e-12 against 3e-12; median / 99 % / largest difference:
+
+| | E at the end, J | D, bit | T, K | epoch of a `Change`, s |
+|---|---|---|---|---|
+| as it is | 2.5 / 274 / 1023 | 0 / 6.0e4 / 3.5e6 | 1.9e-5 / 2.1e-3 / 1.5e-2 | 0.13 / 3.3 / 676 |
+| orbit alone (fine steps) | 2.7e-6 / 0.012 / 0.058 | 0 / 2.2 / 56 | 1.9e-9 / 5.7e-7 / 3.6e-6 | 1.1e-6 / 1.4e-4 / 211 |
+| with the cut | 4.1e-5 / 0.20 / 0.90 | 0 / 29 / 869 | 4.6e-8 / 9.5e-6 / 5.7e-5 | 2.6e-5 / 2.2e-3 / 676 |
+
+- **Cause**: E' has a kink inside a substep and Simpson's error there depends on where the integrator's steps put the
+  substep. Of the 564 plans above 10 J, most of the spread is from the array edge-on (n . s = 0, not cut) in 366, P_n
+  = 0 in 85, both in 27, a penumbra in 86. Shadow edges are cut; the orbits differ by 3.9 mm at most. D and epochs
+  follow E through the modes, an epoch by dE / |E'|; T also errs in the penumbra, 7e-3 K a substep at most. The 676 s
+  come from a 43 s station pass, under the 60 s sampling of ADR 0054.
+- **Worked**: P_a = 35.750, 1.418, 0 W at 0, 27.374, 54.748 s, load 203.272 W, eta_d 0.84470. P_a falls 1.254 W/s to
+  0 at a = 28.506 s: its energy is 35.750 a / 2 = 509.5 J, 509.4 J with its curvature. Simpson gives 378.0 J, so E
+  changes by -12727.3 J, not -12571.7 J: -155.5 J. The other run's (42.076 s, a = 12.99 s) errs by +9.9 J.
+- **Bound** of one substep of h s, P = f eta A S in W, w the fastest turn of the RTN axes, rad/s: in sunlight P w h^2 /
+  (8 eta_d), 450 s^2 P w / eta_d at 60 s; a kink alone gives a third, the rest is E passing kC and back unseen. In a
+  penumbra (straight limb) 0.144 h P / eta_d. Largest measured: 271 J of 671 J, 2965 J of 10 860 J (h = 59.4 s); no
+  substep passes 0.42 of it. The spread hides what both runs share: the error of E itself is 8.1 / 543 / 1736 J.
+- **Recommended: cut.** In `Bus::substep`, where nu n . s or P_n changes sign between the three skies already read,
+  `roots` finds it and the substep ends there, as at a crossing but with no `Change`; a piece with 0 < nu < 1 at its
+  middle takes at least 8 substeps. E is then off by 1.6 J at most. Cost: 15 % more instructions in a point-mass run
+  with subsystems for the cut, 21 % with the penumbra's; none without subsystems. It reads only the step and z, so
+  resume and fork keep their bits (587 resumes, the run and twin tests); five tests of `bus.rs` pin the uncut
+  substep and must change. The bound as a limit loses: kilojoules in a grazing penumbra, at any tolerance.
