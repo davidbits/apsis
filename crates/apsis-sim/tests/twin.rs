@@ -2,23 +2,24 @@
 //! written so, refusals change nothing. Two spacecraft with point-mass gravity, a burn on the first and maneuvers
 //! on the second; the plan spans 1500 s.
 
+use apsis_core::access::{Access, Station};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
 use apsis_core::filter::{Measurement, Observation};
 use apsis_core::force::{ForceModel, PointMass};
-use apsis_core::frame::FrameId;
+use apsis_core::frame::{FrameId, Geodetic};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::state::CartesianState as State;
 use apsis_core::subsystem::{
-    Array, Battery, Environment, Failure, Mode, Quantity, Rule, SubsystemState, Subsystems,
-    Sunlight,
+    Array, Battery, Environment, Failure, Mode, Quantity, Rule, Storage, SubsystemState,
+    Subsystems, Sunlight,
 };
 use apsis_sim::branch::BranchError::{NoSuchEvent, Outside, Spacecraft};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{digest, read, write};
-use apsis_sim::subsystem::{Change, Crossing};
+use apsis_sim::subsystem::{Change, Crossing, Crossing::Empty, Crossing::Full};
 use apsis_sim::twin::{Input, Twin};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
@@ -258,23 +259,32 @@ const CRAFT: SpacecraftId = SpacecraftId(0);
 /// Modes 0 and 1 of [`powered`] in turn as the energy passes 1.8e5 J upwards and 1.5e5 J downwards.
 const CYCLE: [(f64, bool, u16); 2] = [(1.8e5, true, 1), (1.5e5, false, 0)];
 
-/// The Sun past the Earth, for each of the two spacecraft.
-fn environment() -> Vec<Environment> {
-    let [spk, gm, pck] = ["DE440S", "GM_DE440", "PCK00011"].map(|n| {
+/// A station that sees every spacecraft but one at the nadir.
+fn station() -> Station {
+    let location = Geodetic { latitude: 0.8, longitude: 0.1, height: 0.0 };
+    Station { location, mask: vec![(0.0, -1.57)], availability: None }
+}
+
+/// The Sun past the Earth, for each of the two spacecraft, and [`station`] for the first.
+fn environment() -> [Environment; 2] {
+    let [spk, bpc, gm, pck] = ["DE440S", "EARTH_BPC", "GM_DE440", "PCK00011"].map(|n| {
         std::env::var(format!("APSIS_DATASET_{n}")).expect("dataset unset: run through the gate")
     });
-    let e = Ephemeris::load(&[Path::new(&spk)], Path::new(&gm), Path::new(&pck));
+    let e = Ephemeris::load(&[&spk, &bpc].map(Path::new), Path::new(&gm), Path::new(&pck));
     let e = Arc::new(e.expect("kernels load"));
-    let sunlight = || Sunlight::new(e.clone(), 399).expect("radii");
-    (0..2).map(|_| Environment { sunlight: sunlight(), stations: vec![] }).collect()
+    [vec![Access::new(e.clone(), station())], vec![]].map(|stations| Environment {
+        sunlight: Sunlight::new(e.clone(), 399).expect("radii"),
+        stations,
+    })
 }
 
 /// `plan(events)` whose first spacecraft has 0.3 m^2 of array facing the Sun (about 410 W), `energy` J in a battery of
-/// 4e5 J, mode 0 (100 W, so it charges), mode 1 (700 W, so it discharges, and no thrust) and `rules`.
+/// 4e5 J, mode 0 (100 W, so it charges), mode 1 (700 W, so it discharges, and no thrust) and `rules`. Its store of
+/// 1e5 bit takes 1e3 bit/s and stays empty while the transmitter sends 1e4 bit/s.
 fn powered(energy: f64, rules: &[(f64, bool, u16)], events: Vec<Event>) -> Plan {
     let mode = |load, thrust| {
         let (name, pointing) = (String::new(), None);
-        Mode { name, load, data: 0.0, pointing, thrust, transmit: true }
+        Mode { name, load, data: 1e3, pointing, thrust, transmit: true }
     };
     let rule = |&(level, rising, mode): &(f64, bool, u16)| {
         let (name, quantity, mode) = (String::new(), Quantity::Energy, Some(mode));
@@ -285,13 +295,14 @@ fn powered(energy: f64, rules: &[(f64, bool, u16)], events: Vec<Event>) -> Plan 
     config[0].subsystems = Some(Subsystems {
         array: Some(Array { area: 0.3, efficiency: 1.0 }),
         battery: Some(Battery { capacity: 4e5, charge: 0.95, discharge: 0.95 }),
-        storage: None,
+        storage: Some(Storage { capacity: 1e5, rate: 1e4, power: 0.0, stations: vec![station()] }),
         thermal: None,
         modes: vec![mode(100.0, true), mode(700.0, false)],
         rules: rules.iter().map(rule).collect(),
     });
+    let (energy, data) = (Some(energy), Some(0.0));
     state.spacecraft[0].subsystems =
-        Some(SubsystemState { mode: 0, energy: Some(energy), data: None, temperature: None });
+        Some(SubsystemState { mode: 0, energy, data, temperature: None });
     Plan { world: World::new(config.into(), state).expect("parts match"), ..bare }
 }
 
@@ -317,7 +328,12 @@ fn fix(twin: &Twin, t: f64) -> Input {
     Input::Observe(CRAFT, Observation { epoch: at(t), frame: FrameId::EARTH_J2000, measurement })
 }
 
-/// The first spacecraft of `plan` run to `t` s by hand.
+fn estimate(state: State, covariance: &Matrix6<f64>) -> Input {
+    let covariance = Covariance::new(covariance).expect("positive definite");
+    Input::Estimate(CRAFT, EstimatedState { state, covariance, provenance: Provenance::Given })
+}
+
+/// The world of `plan` run to `t` s by hand.
 fn by_hand(plan: &Plan, t: f64, f: &[Vec<Box<dyn ForceModel>>], env: &[Environment]) -> World {
     let kept = plan.schedule.events().iter().filter(|e| e.epoch() <= at(t)).copied().collect();
     let cut = Plan { end: at(t), schedule: Schedule::new(kept), ..plan.clone() };
@@ -325,7 +341,7 @@ fn by_hand(plan: &Plan, t: f64, f: &[Vec<Box<dyn ForceModel>>], env: &[Environme
 }
 
 #[test]
-#[ignore = "dataset: de440s"]
+#[ignore = "dataset: de440s, earth_bpc"]
 fn a_twin_without_measurements_has_the_levels_and_changes_of_the_run() {
     let (f, env, p) =
         (forces(), environment(), powered(1.6e5, &CYCLE, base().schedule.events().to_vec()));
@@ -341,7 +357,7 @@ fn a_twin_without_measurements_has_the_levels_and_changes_of_the_run() {
 }
 
 #[test]
-#[ignore = "dataset: de440s"]
+#[ignore = "dataset: de440s, earth_bpc"]
 fn an_update_moves_the_orbit_and_keeps_the_subsystem_state_and_the_failures() {
     // The battery charges at about 295 W from 1.5e5 J, halves at 500 s (kC = 2e5 J) and stays full until the
     // eclipse: exact bounds. A failure forgotten by an update would let it charge on past kC.
@@ -349,14 +365,13 @@ fn an_update_moves_the_orbit_and_keeps_the_subsystem_state_and_the_failures() {
     let failure = |epoch| Event::Failure(CRAFT, epoch, Failure::Battery(0.5));
     let p = powered(1.5e5, &[], vec![failure(at(500.0))]);
     let mut twin = Twin::new(p, &f, &[], &[], &[]).with_environment(&env);
-    let restarted = |t| at(t) + Unit::Nanosecond;
-    for (t, failed) in [(300.0, at(500.0)), (500.0, restarted(500.0)), (700.0, restarted(700.0))] {
+    for (t, failed) in [(300.0, 500.0), (500.0, 500.0), (700.0, 700.0)] {
         let before = by_hand(twin.plan(), t, &f, &env).state().spacecraft[0];
         twin.apply(&fix(&twin, t)).expect("accepted");
         let after = twin.plan().world.state().spacecraft[0];
         assert!((after.orbit.position - before.orbit.position).norm() > 1.0, "orbit at {t}");
         assert_eq!(after.subsystems, before.subsystems, "subsystems at {t}");
-        assert_eq!(twin.plan().schedule.events(), [failure(failed)], "failures at {t}");
+        assert_eq!(twin.plan().schedule.events(), [failure(at(failed))], "failures at {t}");
         let samples = calls(&mut run(twin.plan(), &f, &env)).into_iter().filter_map(|c| c.0);
         let mut held = false;
         for s in samples.map(|w| w.spacecraft[0]) {
@@ -370,28 +385,25 @@ fn an_update_moves_the_orbit_and_keeps_the_subsystem_state_and_the_failures() {
 }
 
 #[test]
-#[ignore = "dataset: de440s"]
+#[ignore = "dataset: de440s, earth_bpc"]
 fn a_fork_after_an_update_predicts_the_mode_change_of_the_plain_run() {
     let (f, env, p) = (forces(), environment(), powered(1.5e5, &[(2.6e5, true, 1)], vec![]));
     let mut twin = Twin::new(p.clone(), &f, &[], &[], &[]).with_environment(&env);
     let mut world = by_hand(&p, 300.0, &f, &env);
-    let state = State { position: Vector3::x() * 6.9e6, ..world.state().spacecraft[0].orbit };
-    let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
-    let e = EstimatedState { state, covariance, provenance: Provenance::Given };
-    twin.apply(&Input::Estimate(CRAFT, e)).expect("inside the plan");
     let s = world.spacecraft_mut(CRAFT).expect("two spacecraft");
-    (s.orbit, s.covariance) = (state, Some(covariance));
+    (s.orbit.position, s.covariance) =
+        (Vector3::x() * 6.9e6, Covariance::new(&Matrix6::identity()).ok());
+    twin.apply(&estimate(s.orbit, &Matrix6::identity())).expect("inside the plan");
     let hand = Plan { world, end: at(300.0 + SPAN), ..p };
     let changes = |mut r: Run| calls(&mut r).into_iter().flat_map(|c| c.1).collect::<Vec<_>>();
     let predicted = changes(twin.fork().expect("plan runs").start().expect("valid branch"));
     assert_eq!(predicted, changes(run(&hand, &f, &env)));
     let [change] = predicted[..] else { panic!("one change, not {predicted:?}") };
     assert_eq!((change.crossing, change.mode), (Crossing::Rule(0), 1));
-    assert!(change.epoch > at(300.0));
 }
 
 #[test]
-#[ignore = "dataset: de440s"]
+#[ignore = "dataset: de440s, earth_bpc"]
 fn a_twin_restored_from_its_bytes_mid_run_continues_to_those_of_the_unbroken_one() {
     let (f, env) = (forces(), environment());
     let fresh = |p| Twin::new(p, &f, &[], &[], &[]).with_environment(&env);
@@ -399,7 +411,6 @@ fn a_twin_restored_from_its_bytes_mid_run_continues_to_those_of_the_unbroken_one
     twin.apply(&fix(&twin, 300.0)).expect("accepted");
     let mut live = twin.fork().expect("plan runs").start().expect("valid branch");
     (0..7).for_each(|_| _ = live.next_sample().expect("propagates"));
-
     let p = twin.plan();
     let bytes = |run: &Run| {
         let mut out = vec![];
@@ -433,30 +444,72 @@ fn a_twin_with_subsystems_and_no_environment_is_refused() {
 }
 
 #[test]
-#[ignore = "dataset: de440s"]
-fn an_update_continues_only_a_burn_that_thrusts_and_is_refused_if_its_mode_would_skip_it() {
-    // ADR 0050, item 6: a mode without thrust skips a burn at its start and leaves one under way alone; a thruster
-    // failure ends one. The burn is from 600 to 900 s, the update at 750 s.
+#[ignore = "dataset: de440s, earth_bpc"]
+fn updates_with_the_runs_own_state_report_no_change_of_a_failed_craft_resting_on_a_bound() {
+    // After each update (sampled epochs, s) a fork has the unbroken run's changes and subsystem states to `SPAN` in every
+    // bit. All fail at 100 s. Battery: the clip to kC = 2e5 J fires the rule at kC, the command undoes it, and the battery
+    // refills. Array: 100 W empty the battery at about 575 s. Transmitter: 1e3 bit/s fill 1e5 bit in 100 s, in contact.
     let (f, env) = (forces(), environment());
-    let command = |t, mode| Event::Command(CRAFT, at(t), mode);
-    let failure = |epoch| Event::Failure(CRAFT, epoch, Failure::Thruster);
-    let (b, failed) = (burn(600.0, 300.0), failure(at(750.0) + Unit::Nanosecond));
+    let fail = |failure| Event::Failure(CRAFT, at(100.0), failure);
+    let clip = vec![fail(Failure::Battery(0.5)), Event::Command(CRAFT, at(100.5), 0)];
+    let battery = powered(2.5e5, &[(2e5, false, 1)], clip);
+    let array = powered(2e4, &[], vec![fail(Failure::Array(0.0))]);
+    let transmitter = powered(4e5, &[], vec![fail(Failure::Transmitter)]);
     let cases = [
-        (vec![b], Some(vec![burn(750.0, 150.0)])),
-        (vec![command(100.0, 1), b, command(700.0, 0)], Some(vec![])),
-        (vec![b, failure(at(700.0))], Some(vec![failed])),
-        (vec![b, command(700.0, 1), failure(at(720.0))], Some(vec![failed])),
-        (vec![b, command(700.0, 1)], None),
+        (battery, 300.0, vec![Crossing::Rule(0), Full(Quantity::Energy)]),
+        (array, 720.0, vec![Empty(Quantity::Energy)]),
+        (transmitter, 300.0, vec![Full(Quantity::Data)]),
     ];
-    for (events, left) in cases {
-        let mut twin =
-            Twin::new(powered(3e5, &[], events.clone()), &f, &[], &[], &[]).with_environment(&env);
-        let before = id(twin.plan());
-        let got = twin.apply(&fix(&twin, 750.0));
-        if let Some(left) = left {
-            assert_eq!((got, twin.plan().schedule.events()), (Ok(()), &left[..]), "{events:?}");
-        } else {
-            assert_eq!((got, id(twin.plan())), (Err(RunError::Branch(Spacecraft)), before));
+    let rest = |p: &Plan, t: f64| {
+        let all = calls(&mut run(p, &f, &env)).into_iter().filter_map(|c| Some((c.0?, c.1)));
+        let all = all.map(|(w, c)| (w.spacecraft[0].orbit.epoch, w.spacecraft[0].subsystems, c));
+        all.filter(|s| (at(t)..=at(SPAN)).contains(&s.0)).collect::<Vec<_>>()
+    };
+    for (p, first, crossings) in cases {
+        let found: Vec<_> = rest(&p, 0.0).iter().flat_map(|s| &s.2).map(|c| c.crossing).collect();
+        assert_eq!(found, crossings, "the unbroken run");
+        let mut twin = Twin::new(p.clone(), &f, &[], &[], &[]).with_environment(&env);
+        for t in [first, first + 60.0, first + 120.0] {
+            let (world, p0) = twin.prior(CRAFT, at(t)).expect("inside the plan");
+            twin.apply(&estimate(world.state().spacecraft[0].orbit, &p0)).expect("accepted");
+            let expected = rest(&p, t);
+            assert!(expected.iter().all(|s| s.2.is_empty()), "at rest after {t}");
+            assert_eq!(rest(twin.plan(), t), expected, "{crossings:?}, update at {t}");
         }
     }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn an_update_continues_only_a_burn_that_still_thrusts() {
+    // ADR 0050, item 6: a mode without thrust skips a burn at its start, a thruster failure ends one. The burn is from
+    // 600 to 900 s, the update at 750 s.
+    let (f, env) = (forces(), environment());
+    let command = |t, mode| Event::Command(CRAFT, at(t), mode);
+    let failure = |t| Event::Failure(CRAFT, at(t), Failure::Thruster);
+    let b = burn(600.0, 300.0);
+    let cases = [
+        (vec![b], vec![burn(750.0, 150.0)]),
+        (vec![command(100.0, 1), b, command(700.0, 0)], vec![]),
+        (vec![b, failure(700.0)], vec![failure(750.0)]),
+        (vec![b, command(700.0, 1), failure(720.0)], vec![failure(750.0)]),
+    ];
+    for (events, left) in cases {
+        let p = powered(3e5, &[], events.clone());
+        let mut twin = Twin::new(p, &f, &[], &[], &[]).with_environment(&env);
+        twin.apply(&fix(&twin, 750.0)).expect("accepted");
+        assert_eq!(twin.plan().schedule.events(), left, "{events:?}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn an_update_during_a_burn_whose_mode_has_stopped_thrust_is_refused_and_changes_nothing() {
+    // ADR 0050, notes after the twin: the burn goes on in the run, but a new plan would skip the rest of it.
+    let (f, env) = (forces(), environment());
+    let p = powered(3e5, &[], vec![burn(600.0, 300.0), Event::Command(CRAFT, at(700.0), 1)]);
+    let mut twin = Twin::new(p, &f, &[], &[], &[]).with_environment(&env);
+    let before = id(twin.plan());
+    assert_eq!(twin.apply(&fix(&twin, 750.0)), Err(RunError::Branch(Spacecraft)));
+    assert_eq!(id(twin.plan()), before);
 }

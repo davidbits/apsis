@@ -224,9 +224,8 @@ impl<'a> Twin<'a> {
             |id, b: &FiniteBurn| b.start <= t && b.start + b.duration > t && !idle.contains(&id);
         let skips = |id: SpacecraftId| {
             let i = id.0 as usize;
-            let parts =
-                world.config()[i].subsystems.as_ref().zip(world.state().spacecraft[i].subsystems);
-            parts.is_some_and(|(c, z)| !c.modes[usize::from(z.mode)].thrust)
+            let (c, z) = (&world.config()[i].subsystems, world.state().spacecraft[i].subsystems);
+            c.as_ref().zip(z).is_some_and(|(c, z)| !c.modes[usize::from(z.mode)].thrust)
         };
         let events = self.plan.schedule.events();
         if events.iter().any(|e| matches!(e, Event::Burn(id, b) if under_way(*id, b) && skips(*id)))
@@ -239,9 +238,8 @@ impl<'a> Twin<'a> {
                 id,
                 FiniteBurn { start: t, duration: b.duration - (t - b.start), ..b },
             )),
-            // Failures are permanent but not in the world, and a plan refuses one at its start (ADR 0050, item 8): 1 ns
-            // of full health is at most 1e-9 J per W.
-            Event::Failure(id, u, f) if u <= t => Some(Event::Failure(id, t + Unit::Nanosecond, f)),
+            // A failure is permanent but not in the world: the new plan has it from its start (ADR 0050).
+            Event::Failure(id, u, f) if u <= t => Some(Event::Failure(id, t, f)),
             e => Some(e).filter(|e| e.epoch() > t),
         });
         let schedule = Schedule::new(later.collect());
