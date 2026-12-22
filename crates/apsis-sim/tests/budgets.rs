@@ -141,6 +141,29 @@ fn watch(e: &Arc<Ephemeris>, p: Plan, cs: &[Constraint]) -> (Vec<Violation>, Opt
     (all.into_iter().flat_map(|c| c.2).collect(), least)
 }
 
+/// `p` with its first craft's orbit on RK4 steps of `step` s.
+fn rk4(mut p: Plan, step: f64) -> Plan {
+    let mut config = p.world.config().to_vec();
+    config[0].integrator.method = Method::Rk4 { step };
+    p.world = World::new(config.into(), p.world.state().clone()).expect("the same parts");
+    p
+}
+
+/// An empty store of 8e9 bit that downlinks 1e7 bit/s to Turin, its modes producing `data` bit/s.
+fn stored(data: &[f64]) -> Craft {
+    let storage = Some(Storage { capacity: 8e9, rate: 1e7, power: 30.0, stations: vec![turin()] });
+    let modes = data.iter().map(|&d| mode(0.0, d, None)).collect();
+    let z = SubsystemState { data: Some(0.0), ..NONE };
+    craft(Subsystems { storage, modes, ..EMPTY }, z)
+}
+
+/// The ends of Turin's first pass in `access_passes.csv` (CSPICE gfposc), s; trusted to 1e-6 s (ADR 0026).
+fn pass() -> (f64, f64) {
+    let row = PASSES.lines().find_map(|l| l.strip_prefix("399901.0,0.0,")).expect("a pass");
+    let (p, q) = row.split_once(',').expect("two ends");
+    (p.parse().expect("start"), q.parse().expect("end"))
+}
+
 fn near(got: Option<Epoch>, want: Option<f64>, tol: f64) {
     match (got, want) {
         (Some(g), Some(w)) => {
@@ -239,14 +262,10 @@ fn data_filling_through_max_is_violated_until_a_pass_drains_it() {
     // D = 2e5 t bit passes max = 8e7 at 400 s. In Turin's first pass of `access_passes.csv` (CSPICE gfposc), from p,
     // D' = 2e5 - 1e7 bit/s: back at max (2e5 p - 8e7) / 9.8e6 s after p. The edge is trusted to 1e-6 s (ADR 0026),
     // which moves the end by 1.02e-6 s: bound 2e-6 s. Worst 8e7 - 2e5 p at p, within 9.8e6 bit/s x 1e-3 s = 1e4 bit.
-    let row = PASSES.lines().find_map(|l| l.strip_prefix("399901.0,0.0,")).expect("a pass");
-    let p: f64 = row.split(',').next().expect("start").parse().expect("number");
-    let storage = Some(Storage { capacity: 8e9, rate: 1e7, power: 30.0, stations: vec![turin()] });
-    let z = SubsystemState { data: Some(0.0), ..NONE };
-    let modes = vec![mode(0.0, 2e5, None)];
-    let store = craft(Subsystems { storage, modes, ..EMPTY }, z);
+    let (p, _) = pass();
     let cs = [band(0, Quantity::Data, 0.0, 8e7)];
-    let (got, _) = watch(&ephemeris(&["DE440S", "EARTH_BPC"]), plan(&[store], 900.0, vec![]), &cs);
+    let (got, _) =
+        watch(&ephemeris(&["DE440S", "EARTH_BPC"]), plan(&[stored(&[2e5])], 900.0, vec![]), &cs);
     assert_eq!(got.len(), 1, "{got:?}");
     near(got[0].start, Some(400.0), 1e-6);
     near(got[0].end, Some(p + (2e5 * p - 8e7) / 9.8e6), 2e-6);
@@ -501,10 +520,7 @@ fn a_lost_sun_is_met_and_leaves_the_least_finite() {
     let mut full = powered(4e5, 1.0, 100.0, vec![]);
     full.0 = orbit(t0);
     full.1.as_mut().expect("subsystems").0.array = Some(Array { area: 1e-30, efficiency: 1.0 });
-    let mut p = plan(&[full], 1000.0, vec![]);
-    let mut config = p.world.config().to_vec();
-    config[0].integrator.method = Method::Rk4 { step: 30.0 };
-    p.world = World::new(config.into(), p.world.state().clone()).expect("the same parts");
+    let p = rk4(plan(&[full], 1000.0, vec![]), 30.0);
     let end = Epoch::from_et_seconds(t0) + Duration::from_seconds(510.0);
     let cs = [band(0, Quantity::Energy, -INF, 3e5)];
     let (got, least) = watch(&e, p.clone(), &cs);
@@ -516,4 +532,107 @@ fn a_lost_sun_is_met_and_leaves_the_least_finite() {
     assert_eq!(got, []);
     let (low, high) = (250_000.0 - 1e-6, 252_000.0 + 1e-6);
     assert!(least.is_some_and(|l| (low..=high).contains(&l.0)), "{least:?}");
+}
+
+// A level resting on a bound: g = 0 is met, and neither reaching the bound nor leaving it starts or ends anything.
+// Every rest here is longer than 60 s: shorter ones may merge (ADR 0054's sampling limit). `off` moves the bound
+// that is rested on 1 J or 1 bit off the physical one, where g never touches zero: the control.
+
+/// [`powered`] starting in its charging mode.
+fn charging(capacity: f64, load: f64) -> Craft {
+    let mut full = powered(capacity, 1.0, load, vec![]);
+    full.1.as_mut().expect("subsystems").1.mode = 1;
+    full
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_drain_after_a_rest_at_capacity_is_violated_from_the_lower_bound() {
+    // kC = 420 000 J is full 20 000 J after the start (about 50 s) and rests until the Command at 190 s to 1000 W:
+    // E = 420 000 - 1000 (t - 190) leaves X = 389 999 J at 220.001 s. Open at 300 s: E = 310 000, worst -79 999 J.
+    // Also with one 300 s orbit step, so fill, rest and drain fall in one step.
+    let e = ephemeris(&["DE440S"]);
+    for (step, off) in [(None, 0.0), (None, 1.0), (Some(300.0), 0.0), (Some(300.0), 1.0)] {
+        let command = Event::Command(ID, after(190.0), 0);
+        let p = plan(&[charging(4.2e5, 1000.0)], 300.0, vec![command]);
+        let p = match step {
+            Some(h) => rk4(p, h),
+            None => p,
+        };
+        let cs = [band(0, Quantity::Energy, 389_999.0, 4.2e5 + off)];
+        let (got, least) = watch(&e, p, &cs);
+        assert_eq!(got.len(), 1, "{step:?} {off}: {got:?}");
+        near(got[0].start, Some(220.001), 1e-6);
+        near(got[0].end, None, 0.0);
+        worst(&got[0], -79_999.0, 1e-6, 300.0);
+        assert_eq!(least, Some((got[0].worst, got[0].at)));
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_fill_after_a_rest_at_empty_is_violated_from_the_upper_bound() {
+    // D = 2e5 t passes Y = 2e4 bit at 0.1 s; in the pass [p, q] it loses 9.8e6 bit/s, is back at Y
+    // (2e5 p - 2e4) / 9.8e6 s after p, and rests at 0 from about p + 11 s to q. It passes Y again 0.1 s after q,
+    // close enough for the step that leaves 0 to hold the crossing; open at 1300 s. Worst 2e4 - 2e5 p at p (1e4 bit:
+    // 9.8e6 bit/s x 1e-3 s), then 2e4 - 2e5 (1300 - q) at the end (1 bit: q's 1e-6 s is 0.2 bit).
+    let e = ephemeris(&["DE440S", "EARTH_BPC"]);
+    let (p, q) = pass();
+    for off in [0.0, 1.0] {
+        let cs = [band(0, Quantity::Data, -off, 2e4)];
+        let (got, least) = watch(&e, plan(&[stored(&[2e5])], 1300.0, vec![]), &cs);
+        assert_eq!(got.len(), 2, "{off}: {got:?}");
+        near(got[0].start, Some(0.1), 1e-6);
+        near(got[0].end, Some(p + (2e5 * p - 2e4) / 9.8e6), 2e-6);
+        worst(&got[0], 2e4 - 2e5 * p, 1e4, p);
+        near(got[1].start, Some(q + 0.1), 2e-6);
+        near(got[1].end, None, 0.0);
+        worst(&got[1], 2e4 - 2e5 * (1300.0 - q), 1.0, 1300.0);
+        assert_eq!(least, Some((got[0].worst, got[0].at)));
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_battery_kept_full_is_violated_only_while_it_is_not() {
+    // min = kC = E = 4e5 J, charging. To 180 s nothing happens: least exactly 0 (`off`), from the start. A Command
+    // at 200 s draws 500 W and one at 300 s charges again, from 350 000 J: violated from 200 s + off / 500 until
+    // 50 000 J - off are back. Worst off - 50 000 J at 300 s (0.5 J: 500 W x 1e-3 s).
+    let e = ephemeris(&["DE440S"]);
+    for off in [0.0, 1.0] {
+        let cs = [band(0, Quantity::Energy, 4e5 - off, INF)];
+        let (got, least) = watch(&e, plan(&[charging(4e5, 500.0)], 180.0, vec![]), &cs);
+        assert_eq!((got, least.map(|l| l.0)), (vec![], Some(off)));
+        near(least.map(|l| l.1), Some(0.0), 1e-3);
+        let events = vec![Event::Command(ID, after(200.0), 0), Event::Command(ID, after(300.0), 1)];
+        let (got, least) = watch(&e, plan(&[charging(4e5, 500.0)], 600.0, events), &cs);
+        assert_eq!(got.len(), 1, "{off}: {got:?}");
+        near(got[0].start, Some(200.0 + off / 500.0), 1e-6);
+        near(got[0].end, Some(charged(&e, 300.0, 50_000.0 - off)), CHARGE);
+        worst(&got[0], off - 50_000.0, 0.5, 300.0);
+        assert_eq!(least, Some((got[0].worst, got[0].at)));
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_store_kept_empty_is_violated_only_while_it_is_not() {
+    // max = D = 0. To 180 s nothing is produced: least exactly 0 (`off`), from the start. A Command at 200 s
+    // produces 2e5 bit/s: violated from 200 s + off / 2e5. The pass from p drains 2e5 (p - 200) bit at 9.8e6 bit/s,
+    // back at off bit (2e5 (p - 200) - off) / 9.8e6 s after p, and D rests at 0. Worst off - 2e5 (p - 200) at p.
+    let e = ephemeris(&["DE440S", "EARTH_BPC"]);
+    let (p, _) = pass();
+    for off in [0.0, 1.0] {
+        let cs = [band(0, Quantity::Data, -INF, off)];
+        let (got, least) = watch(&e, plan(&[stored(&[0.0, 2e5])], 180.0, vec![]), &cs);
+        assert_eq!((got, least.map(|l| l.0)), (vec![], Some(off)));
+        near(least.map(|l| l.1), Some(0.0), 1e-3);
+        let command = Event::Command(ID, after(200.0), 1);
+        let (got, least) = watch(&e, plan(&[stored(&[0.0, 2e5])], 900.0, vec![command]), &cs);
+        assert_eq!(got.len(), 1, "{off}: {got:?}");
+        near(got[0].start, Some(200.0 + off / 2e5), 1e-6);
+        near(got[0].end, Some(p + (2e5 * (p - 200.0) - off) / 9.8e6), 2e-6);
+        worst(&got[0], off - 2e5 * (p - 200.0), 1e4, p);
+        assert_eq!(least, Some((got[0].worst, got[0].at)));
+    }
 }
