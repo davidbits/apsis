@@ -1,0 +1,215 @@
+//! `record`'s margin and violation-start columns (ADR 0054) against Kepler and the run's own reports.
+use apsis_core::state::CartesianState as State;
+use apsis_core::{access::*, ephemeris::Ephemeris, force::*, frame::*, maneuver::*, propagator::*};
+use apsis_sim::{campaign::*, constraint::*, optimise::Element, run::*, schedule::*, world::*};
+use hifitime::{Duration, Epoch, Unit};
+use nalgebra::{Vector3, Vector6};
+use std::{env, f64::consts::PI, path::Path, sync::Arc, sync::LazyLock};
+
+/// Moon mu, m3/s2, and radius, m; the ADR's orbit (a, m, and e); the nominal braking, m/s.
+const MOON: f64 = 4.902800066e12;
+const R_MOON: f64 = 1.7374e6;
+const A: f64 = 2.5e6;
+const E: f64 = 0.2;
+const DV: f64 = 17.6;
+const SC: SpacecraftId = SpacecraftId(0);
+static FORCES: LazyLock<Vec<Vec<Box<dyn ForceModel>>>> =
+    LazyLock::new(|| vec![vec![Box::new(PointMass { mu: MOON })]]);
+
+fn start() -> Epoch {
+    Epoch::from_et_seconds(802_048_000.0)
+}
+
+fn period(a: f64) -> f64 {
+    2.0 * PI * (a.powi(3) / MOON).sqrt()
+}
+
+/// Apolune speed, m/s.
+fn va() -> f64 {
+    (MOON * (1.0 - E) / (A * (1.0 + E))).sqrt()
+}
+
+fn plan_of(position: Vector3<f64>, velocity: Vector3<f64>, end: f64, events: Vec<Event>) -> Plan {
+    let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
+    let integrator = Integrator { method, max_steps: 1_000_000 };
+    #[rustfmt::skip]
+    let config = SpacecraftConfig { name: "s".into(), dry_mass: 800.0, integrator,
+        drag: None, radiation: None, mass_properties: None, subsystems: None };
+    let frame = FrameId { centre: 301, orientation: 1 };
+    let orbit = State { epoch: start(), frame, position, velocity };
+    #[rustfmt::skip]
+    let craft = SpacecraftState { orbit, propellant_mass: 200.0,
+        covariance: None, attitude: None, subsystems: None };
+    let world = World::new([config].into(), WorldState { spacecraft: vec![craft] });
+    let (end, output) = (start() + Duration::from_seconds(end), 60.0 * Unit::Second);
+    Plan { world: world.expect("lengths"), end, output, schedule: Schedule::new(events) }
+}
+
+/// From apolune, braking by `DV` one period later.
+fn lunar(end: f64) -> Plan {
+    let epoch = start() + Duration::from_seconds(period(A));
+    let kick = ImpulsiveManeuver { epoch, delta_v: [0.0, -DV, 0.0].into(), axes: Axes::Rtn };
+    let apolune = Vector3::x() * -A * (1.0 + E);
+    plan_of(apolune, Vector3::y() * -va(), end, vec![Event::Maneuver(SC, kick)])
+}
+
+fn band(level: Level, min: f64, max: f64) -> Constraint {
+    Constraint { spacecraft: SC, limit: Limit::Band(level, min, max) }
+}
+
+fn floor(alt: f64) -> Constraint {
+    band(Level::Altitude(R_MOON), alt, f64::INFINITY)
+}
+
+/// After braking by `dv` at apolune, by vis-viva and Kepler's equation: the perilune altitude, m, and the
+/// time from `start()` at which the altitude falls to `alt`, s.
+fn kepler(dv: f64, alt: f64) -> (f64, f64) {
+    let ra = A * (1.0 + E);
+    let a = 1.0 / (2.0 / ra - (va() - dv).powi(2) / MOON);
+    let e = ra / a - 1.0;
+    let big_e = ((1.0 - (R_MOON + alt) / a) / e).acos();
+    let after = (PI - big_e + e * big_e.sin()) * period(a) / (2.0 * PI);
+    (2.0 * a - ra - R_MOON, period(A) + after)
+}
+
+/// The lunar run to `end` s after `samples` samples.
+fn live(end: f64, samples: usize, detectors: &[Vec<Detector>]) -> Run<'_> {
+    let mut run = Run::new(lunar(end), &FORCES, detectors, &[]).expect("valid plan");
+    (0..samples).for_each(|_| _ = run.next_sample().expect("propagates"));
+    run
+}
+
+/// Branch k of a `sigma` braking campaign, forked from `live`'s last sample, under `cs`, and its factor.
+fn branch<'a>(sigma: f64, k: u64, live: &Run<'a>, cs: &'a [Constraint]) -> (f64, Run<'a>) {
+    let c = Campaign { seed: 2026, variations: vec![Variation::Magnitude(0, sigma)] };
+    let (plan, mut b) = (lunar(1.0), live.fork().expect("after a sample"));
+    let inputs = c.apply(k, &plan.schedule, &plan.world, &mut b).expect("accepted");
+    b.constrain(cs);
+    (inputs[0], b.start().expect("valid branch"))
+}
+
+fn constrained<'a>(mut run: Run<'a>, cs: &'a [Constraint]) -> Vec<f64> {
+    run.constrain(cs).expect("valid");
+    record(run, &[]).expect("propagates")
+}
+
+fn bits(x: &[f64]) -> Vec<u64> {
+    x.iter().map(|v| v.to_bits()).collect()
+}
+
+#[test]
+fn margin_and_start_match_kepler() {
+    // 1e-5 m of altitude and 1e-6 s an edge (ADR 0054). Forked at the second sample, 60 s, so times count from there;
+    // a fresh run's count from the plan start. The floor of 200 km is over every drawn perilune and under the first.
+    let (alt, end) = (200e3, 1.6 * period(A));
+    let cs = [floor(alt)];
+    let base = live(end, 2, &[]);
+    let check = |got: Vec<f64>, factor: f64, from: f64| {
+        let (perilune, crossing) = kepler(DV * factor, alt);
+        assert!(perilune < alt && got.len() == 9, "{factor}: {got:?}");
+        assert!((got[7] - (perilune - alt)).abs() < 1e-5, "{got:?} against {}", perilune - alt);
+        assert!((got[8] - (crossing - from)).abs() < 1e-6, "{got:?} against {}", crossing - from);
+    };
+    for k in 0..3 {
+        let (factor, run) = branch(0.1, k, &base, &cs);
+        check(record(run, &[]).expect("propagates"), factor, 60.0);
+    }
+    check(constrained(live(end, 0, &[]), &cs), 1.0, 0.0);
+}
+
+struct Y;
+
+impl EventFunction for Y {
+    fn value(&self, _: &Segment, _: f64, y: &Vector6<f64>) -> f64 {
+        y[1]
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn appended_pairs_equal_the_runs_own_least_and_violations() {
+    // 1.2 days: one contact window, and many breaks of the floor, so only the first may be taken.
+    let var = |d: &str| env::var(format!("APSIS_DATASET_{d}")).expect("run through the gate");
+    let (spk, bpc, gm, pck) = (var("DE440S"), var("EARTH_BPC"), var("GM_DE440"), var("PCK00011"));
+    let paths = [Path::new(&spk), Path::new(&bpc)];
+    let loaded = Ephemeris::load(&paths, Path::new(&gm), Path::new(&pck));
+    let ephemeris = Arc::new(loaded.expect("kernels load"));
+    let [latitude, longitude] = [45.0_f64, 7.5].map(f64::to_radians);
+    let location = Geodetic { latitude, longitude, height: 300.0 };
+    let station = Station { location, mask: vec![(0.0, 0.0)], availability: None };
+    let access = || vec![Access::new(ephemeris.clone(), station.clone())];
+    let limits =
+        [Limit::LongestGap(access(), 600.0), Limit::LeastContactPerDay(access(), 80_000.0)];
+    let mut cs = vec![floor(200e3)];
+    cs.extend(limits.map(|limit| Constraint { spacecraft: SC, limit }));
+    let detectors = vec![vec![Detector { id: 1, function: Box::new(Y) }]];
+    let base = live(103_680.0, 1, &detectors);
+    for k in 0..3 {
+        let got = record(branch(0.1, k, &base, &cs).1, &[(SC, 1)]).expect("propagates");
+        let (mut run, mut found, mut more) = (branch(0.1, k, &base, &cs).1, vec![], true);
+        while more {
+            more = run.next_sample().expect("propagates").is_some();
+            found.extend_from_slice(run.violations());
+        }
+        assert!(found.iter().filter(|v| v.constraint == 0).count() > 1, "{found:?}");
+        let pairs = run.least().into_iter().enumerate().flat_map(|(place, least)| {
+            let first = found.iter().find(|v| v.constraint == place).expect("each is violated");
+            let after = first.start.map_or(0.0, |s| (s - start()).to_seconds());
+            [least.expect("judged").0, after]
+        });
+        assert!(got.len() == 14 && got[7].is_finite(), "the event column comes first: {got:?}");
+        assert_eq!(bits(&got[8..]), bits(&pairs.collect::<Vec<_>>()), "branch {k}");
+    }
+}
+
+#[test]
+fn start_is_zero_at_the_plan_start_and_nan_without_a_violation_or_a_margin() {
+    // At apolune the altitude is under a 1300 km floor and never under 0 m: least, the braked perilune's, 1e-5 m.
+    // A radial fall has h = 0, so no inclination: every margin is NaN and `least` is None.
+    let cs = [floor(1300e3), floor(0.0)];
+    let got = constrained(live(1.6 * period(A), 0, &[]), &cs);
+    let perilune = kepler(DV, 0.0).0;
+    assert!((got[7] - (perilune - 1300e3)).abs() < 1e-5 && got[8] == 0.0, "{got:?}");
+    assert!((got[9] - perilune).abs() < 1e-5 && got[10].is_nan(), "{got:?}");
+    let radial = plan_of(Vector3::x() * 3e6, Vector3::x() * 100.0, 600.0, vec![]);
+    let cs = [band(Level::Element(Element::Inclination, MOON), 0.1, 0.2)];
+    let got = constrained(Run::new(radial, &FORCES, &[], &[]).expect("valid plan"), &cs);
+    assert!(got.len() == 9 && got[7].is_nan() && got[8].is_nan(), "{got:?}");
+}
+
+#[test]
+fn campaign_counts_violations() {
+    // The floor is the nominal braking's perilune, so exactly the factors over 1 break it. Wilson by ADR 0039's
+    // formula, z = 1.959963985; 1e-12 relative: rounding.
+    let cs = [floor(kepler(DV, 0.0).0)];
+    let base = live(1.6 * period(A), 1, &[]);
+    let one = |k| {
+        let (factor, run) = branch(0.2, k, &base, &cs);
+        Outcome { inputs: vec![factor], outputs: record(run, &[]).expect("propagates") }
+    };
+    let all: Vec<_> = (0..200).map(one).collect();
+    let count = all.iter().filter(|o| o.inputs[0] > 1.0).count();
+    assert!(count > 0 && count < 200, "{count}");
+    let column = &summarize(&all, 1).columns[8];
+    let (n, z) = (200.0, 1.959963985_f64);
+    let p = f64::from(u32::try_from(count).expect("small")) / n;
+    let half = z * (p * (1.0 - p) / n + z * z / (4.0 * n * n)).sqrt();
+    let wilson = |h: f64| (p + z * z / (2.0 * n) + h) / (1.0 + z * z / n);
+    for (got, want) in column.fraction.iter().zip([p, wilson(-half), wilson(half)]) {
+        assert!((got - want).abs() <= 1e-12 * want, "{:?} against {want}", column.fraction);
+    }
+    // The same seed again: the same outcomes, bit for bit.
+    for (k, first) in (0..8).zip(&all) {
+        assert_eq!(bits(&one(k).outputs), bits(&first.outputs), "branch {k}");
+    }
+}
+
+#[test]
+fn a_run_without_constraints_records_only_state_and_propellant() {
+    let base = live(1.6 * period(A), 2, &[]);
+    let got = record(branch(0.1, 0, &base, &[]).1, &[]).expect("propagates");
+    let end = branch(0.1, 0, &base, &[]).1.finish().expect("propagates").state().spacecraft[0];
+    let mut want = end.orbit.to_vector().as_slice().to_vec();
+    want.push(end.propellant_mass);
+    assert_eq!(bits(&got), bits(&want), "{got:?} against {want:?}");
+}
