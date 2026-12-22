@@ -939,6 +939,8 @@ fn a_checkpoint_must_match_the_config() {
         ("some on a bare craft", |c| c.spacecraft[2].subsystems = Some(NONE)),
         ("mode 2 of 2", |c| z_of(c, 0).mode = 2),
         ("no energy with a battery", |c| z_of(c, 0).energy = None),
+        ("no data with a store", |c| z_of(c, 0).data = None),
+        ("data without a store", |c| z_of(c, 1).data = Some(1.0)),
         ("no temperature with a node", |c| z_of(c, 0).temperature = None),
         ("energy without a battery", |c| z_of(c, 1).energy = Some(1.0)),
         ("temperature without a node", |c| z_of(c, 1).temperature = Some(290.0)),

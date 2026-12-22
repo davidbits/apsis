@@ -696,3 +696,37 @@ fn at_clamps_the_energy_inside_a_substep_to_its_bounds() {
         assert_eq!(at.energy, Some(bound), "E0 {e0}");
     }
 }
+
+#[test]
+fn a_crossing_inside_an_overshoot_starts_the_next_substep_at_the_bound() {
+    // Decided: the state at a crossing t* is `Bus::at`'s, so E is in [0, kC] there. The two cases of the clamping test, plus a
+    // data rule (1e3 bit/s in mode 0 from 0, rising through 3e4 bit at t* = 30 s, into mode 1 of the same load, 0 bit/s), so
+    // a substep restarts at 30 s, where the unclamped E is 5637 J over kC (FADE, E0 = kC - 100) or 3358 J under 0 (RISE,
+    // E0 = 4000): the Sub at t* must hold kC, respectively 0, exactly. Then [30, 60]. FADE, from kC: rates held at 30 s (0.9 x 8.3
+    // > 0, `hold` takes min(r, 0) = 0), -244.8 at 45 s (lit 1/4), -500 W at 60 s: E(60) = kC + 30/6 (0 + 4 DOWN(pa/4 - 400)
+    // + DOWN(-400)) = kC - 7396 J. RISE, from 0 (r.max(0) is the same, all three rates are positive): E(60) = 30/6 (UP(pa/2 -
+    // 400) + 4 UP(3 pa/4 - 400) + UP(pa - 400)) = 5738 J.
+    let mut c = config(&[400.0, 400.0]);
+    c.modes[0].data = 1e3;
+    storage(&mut c, 1e5);
+    c.rules = vec![Rule { quantity: Quantity::Data, ..rule(3e4, true, Some(1)) }];
+    let (r, up) = (pa(), UP);
+    let cases: [(Lit, f64, f64, f64); 2] = [
+        (FADE, 1e6 - 100.0, 1e6, 1e6 + 5.0 * (4.0 * DOWN(r * 0.25 - 400.0) + DOWN(-400.0))),
+        (
+            RISE,
+            4000.0,
+            0.0,
+            5.0 * (up(r * 0.5 - 400.0) + 4.0 * up(r * 0.75 - 400.0) + up(r - 400.0)),
+        ),
+    ];
+    for (lit, e0, bound, end) in cases {
+        let z0 = SubsystemState { data: Some(0.0), ..z(0, e0) };
+        let (subs, changes) = go(&c, z0, Go { to: 60.0, lit, ..GO });
+        assert_changes(&changes, &[(Crossing::Rule(0), 1, 30.0)]);
+        assert_eq!(subs.len(), 3, "restart at the crossing");
+        assert!(subs.iter().all(|s| (0.0..=1e6).contains(&energy(s))), "{subs:?}");
+        assert_eq!(energy(&subs[1]), bound, "E at the crossing, E0 {e0}");
+        assert_abs_diff_eq!(energy(&subs[2]), end, epsilon = E_TOL);
+    }
+}
