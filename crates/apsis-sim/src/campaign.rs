@@ -6,7 +6,7 @@ use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftConfig, SpacecraftId, World};
 use apsis_core::estimate::Covariance;
 use apsis_core::maneuver::{FiniteBurn, ImpulsiveManeuver, Thrust};
-use hifitime::Unit;
+use hifitime::{Epoch, Unit};
 use nalgebra::{Cholesky, Matrix6, Vector3, Vector6};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -187,29 +187,41 @@ impl Campaign {
 
 /// Drains `run` and returns its outputs: per spacecraft the end state (m, m/s) and propellant (kg), then
 /// for each of `events` (a spacecraft and a detector id) the first such event in s after the epoch the
-/// run starts at (the plan's start, or the fork epoch of a resumed run), NaN if none.
+/// run starts at (the plan's start, or the fork epoch of a resumed run), NaN if none; then, per constraint
+/// given to [`Run::constrain`] and in its order, the least margin in the constraint's unit (NaN if none was
+/// judged) and the first violation's start in s after that epoch (0.0 if open at the start, NaN if none).
 pub fn record(mut run: Run<'_>, events: &[(SpacecraftId, u32)]) -> Result<Vec<f64>, RunError> {
     // A run has a spacecraft, so a fresh one's world is at the plan's start.
     let from = run.origin().fork.or(run.world().state().spacecraft.first().map(|s| s.orbit.epoch));
+    let since = |to: Epoch| from.map_or(f64::NAN, |from| (to - from).to_seconds());
     let mut first = vec![f64::NAN; events.len()];
+    let mut violated = vec![f64::NAN; run.least().len()];
     loop {
         let more = run.next_sample()?.is_some();
         for e in run.events() {
             for (t, id) in first.iter_mut().zip(events) {
                 if t.is_nan() && *id == (e.spacecraft, e.detector) {
-                    *t = from.map_or(f64::NAN, |from| (e.state.epoch - from).to_seconds());
+                    *t = since(e.state.epoch);
                 }
+            }
+        }
+        for v in run.violations() {
+            let t = &mut violated[v.constraint];
+            if t.is_nan() {
+                *t = v.start.map_or(0.0, since);
             }
         }
         if !more {
             break;
         }
     }
-    let mut out = vec![];
+    let (mut out, least) = (vec![], run.least());
     for s in &run.finish()?.state().spacecraft {
         out.extend(s.orbit.to_vector().iter().chain([&s.propellant_mass]));
     }
     out.extend(first);
+    let margins = least.into_iter().map(|l| l.map_or(f64::NAN, |(margin, _)| margin));
+    out.extend(margins.zip(violated).flat_map(<[f64; 2]>::from));
     Ok(out)
 }
 
@@ -219,7 +231,8 @@ pub struct Outcome {
     /// The values drawn for this branch, one per input column.
     pub inputs: Vec<f64>,
     /// Per spacecraft i, outputs 7i..7i+6 are its end state (m, m/s) and 7i+6 its propellant (kg);
-    /// after them, one first-event time (s after the fork) per event column, NaN if none.
+    /// after them, one first-event time (s after the fork) per event column, NaN if none, then per
+    /// constraint its least margin and first violation start, as [`record`] appends them.
     pub outputs: Vec<f64>,
 }
 
