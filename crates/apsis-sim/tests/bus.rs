@@ -649,3 +649,54 @@ fn a_level_below_zero_at_the_substeps_start_landing_on_exactly_zero_is_no_crossi
     assert_eq!(energy(&subs[subs.len() - 1]), 4e5);
     assert_eq!(changes, []);
 }
+
+#[test]
+fn a_lost_sun_gives_nan_even_at_a_bound() {
+    // Decided: a NaN rate is never held. The sky is NaN from 100 s in its Sun, or in its lit fraction (a lost `rtn`
+    // is not tested: `Array::power` takes `NaN.max(0.0)` = 0 W there). Substeps of 60 s: [60, 120] reads 120 s, so the
+    // Subs from 120 s hold NaN and those at 0 and 60 s are finite. E starts at 0, between and at kC = 1e6 J: `hold`
+    // would turn the NaN rate into 0 at a bound and the full battery would hide the lost Sun. The node's T is NaN too.
+    let mut c = config(&[100.0]);
+    c.thermal = Some(NODE);
+    for kind in 0..2 {
+        let lost = move |t: f64| -> Result<Sky, PropagationError> {
+            let s = sky(1.0);
+            Ok(match (t < 100.0, kind) {
+                (true, _) => s,
+                (_, 0) => Sky { sun: Vector3::repeat(f64::NAN), ..s },
+                _ => Sky { lit: f64::NAN, ..s },
+            })
+        };
+        for e0 in [0.0, 5e5, 1e6] {
+            let z =
+                SubsystemState { mode: 0, energy: Some(e0), data: None, temperature: Some(300.0) };
+            let mut subs = vec![start(z)];
+            bus(&c).advance(&mut subs, 300.0, &[], &[], lost, contact_at(NEVER)).expect("advances");
+            for s in &subs {
+                let nan = (s.z.energy.expect("E").is_nan(), s.z.temperature.expect("T").is_nan());
+                assert_eq!(nan, (s.t >= 120.0, s.t >= 120.0), "kind {kind}, E0 {e0}, t {}", s.t);
+            }
+        }
+    }
+}
+
+#[test]
+fn at_clamps_the_energy_inside_a_substep_to_its_bounds() {
+    // `at` returns E in [0, kC] (decided; substep ends and crossings unchanged). P_n = pa lit - 400 W. Fading, lit = 1 - t/60:
+    // E' = 0.9 P_n = 375 W at 0 s, 0.9 x 8.3 = 7.5 W at 30 s, -400 / 0.8 = -500 W at 60 s, so E(60) = E0 + 60/6 (375 +
+    // 30 - 500) = E0 - 950: under kC, no crossing at the end. At 30 s (rates 375, 191.3 at 15 s, 7.5) Simpson gives E0 +
+    // 30/6 (375 + 765 + 7.5) = E0 + 5737: with E0 = kC - 100 that is 5.6e3 J over kC, which `at` must cut to kC exactly.
+    // Mirror, rising lit = t/60 from E0 = 4000 J: E' = -500 W, -244.8 at 15 s, 7.5 at 30 s, 375 at 60 s: E(60) = E0 -
+    // 950 = 3050 J, E(30) = E0 - 7358 under 0: cut to 0. Data cannot overshoot: its rate is constant in a substep, so D
+    // is linear between its two ends, both inside [0, C_D] when no crossing is found.
+    let c = config(&[400.0]);
+    for (lit, e0, bound) in [(FADE, 1e6 - 100.0, 1e6), (RISE, 4000.0, 0.0)] {
+        let mut subs = vec![start(z(0, e0))];
+        bus(&c)
+            .advance(&mut subs, 60.0, &[], &[], sky_at(lit), contact_at(NEVER))
+            .expect("advances");
+        assert_eq!(subs.len(), 2, "no crossing in the substep");
+        let at = bus(&c).at(&subs[0], 30.0, sky_at(lit)).expect("reads the sky");
+        assert_eq!(at.energy, Some(bound), "E0 {e0}");
+    }
+}
