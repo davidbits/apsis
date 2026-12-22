@@ -76,7 +76,8 @@ fn serve<'a, W: Write>(
     estimate_out: &watch::Sender<Arc<(Plan, [u8; 32])>>,
 ) -> Result<(), SnapshotError> {
     let mut record = Recorder::new(record, &s.plan, &s.physics)?;
-    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
+    let twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
+    let mut twin = twin.with_environment(&s.environment);
     let mut running = Arc::<AtomicBool>::default();
     post(&mut running, twin.fork(), forks);
     let ended = (|| {

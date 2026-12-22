@@ -1,6 +1,7 @@
 //! Sessions on `leo-24h` (ADR 0040): replies, record, estimate, prediction, a full channel, cancellation.
 
 use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
+use apsis_core::filter::{Measurement, Observation};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_io::{scenario::*, session::*};
 use apsis_net::session::{CAPACITY, Prediction, spawn};
@@ -38,8 +39,12 @@ struct Done {
 }
 
 fn run(name: &str, inputs: &[Input]) -> Done {
+    run_on(scenario(), name, inputs)
+}
+
+fn run_on(s: Scenario, name: &str, inputs: &[Input]) -> Done {
     let path = format!("{}/../../target/net-{name}.rec", env!("CARGO_MANIFEST_DIR"));
-    let session = spawn(scenario(), File::create(&path).expect("creates"));
+    let session = spawn(s, File::create(&path).expect("creates"));
     let (estimate, prediction) = (session.estimate.clone(), session.prediction.clone());
     let mut replies = vec![];
     for &input in inputs {
@@ -94,6 +99,30 @@ fn a_prediction_is_published_for_the_last_plan() {
     assert!(published.provenance.current(&origin(&s, &done.estimate.0)));
     assert!(!published.provenance.current(&origin(&s, &s.plan)));
     assert!(published.samples.len() > 100);
+    assert_eq!(published.stop, Ok(()));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_session_with_subsystems_takes_a_measurement_and_predicts_its_plan() {
+    let power =
+        || parse(include_str!("../../../scenarios/leo-power.toml"), Format::Toml).expect("valid");
+    let orbit = power().plan.world.state().spacecraft[0].orbit;
+    let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
+    let given = EstimatedState { state: orbit, covariance, provenance: Provenance::Given };
+    let fix = Observation {
+        epoch: orbit.epoch + 600 * Unit::Second,
+        frame: orbit.frame,
+        // The start position 600 s late is thousands of km off: this sigma keeps it inside the gate.
+        measurement: Measurement::Position { r: orbit.position, sigma: 1e8 },
+    };
+    let id = SpacecraftId(0);
+    let done = run_on(power(), "power", &[Input::Estimate(id, given), Input::Observe(id, fix)]);
+    assert!(done.replies.iter().all(Result::is_ok), "{:?}", done.replies);
+    let (s, published) = (power(), done.prediction.expect("published"));
+    let plan = done.estimate.0.clone();
+    let run = Run::with_subsystems(plan, &s.forces, &[], &[], &s.environment, None);
+    assert!(published.provenance.current(&run.expect("valid").origin()));
     assert_eq!(published.stop, Ok(()));
 }
 

@@ -8,18 +8,21 @@ use hifitime::Unit;
 use nalgebra::Matrix6;
 use std::{fs, path::Path, process::Command};
 
+const POWER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/leo-power.toml");
 const LEO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/leo-24h.toml");
 type Edit = fn(&mut Vec<Frame>);
 
-/// An accepted estimate, a cancel, the same cancel refused, then a schedule.
+/// An accepted estimate, a cancel, the same cancel again, then a schedule. The cancels are of the first filed event,
+/// so the second is refused; with none filed both are.
 fn recorded(s: &Scenario) -> Vec<Frame> {
     let orbit = s.plan.world.state().spacecraft[0].orbit;
     let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
     let (id, delta_v) = (SpacecraftId(0), [1.0, 5.0, -4.0].into());
-    let filed = Input::Cancel(s.plan.schedule.events()[0]);
     let epoch = orbit.epoch + 1000 * Unit::Second;
     let burn = Event::Maneuver(id, ImpulsiveManeuver { epoch, delta_v, axes: Axes::Rtn });
-    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
+    let filed = Input::Cancel(*s.plan.schedule.events().first().unwrap_or(&burn));
+    let twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
+    let mut twin = twin.with_environment(&s.environment);
     let mut plan_after =
         |i| twin.apply(&i).ok().map(|()| digest(twin.plan(), &s.physics).expect("serialises"));
     let estimate = EstimatedState { state: orbit, covariance, provenance: Provenance::Given };
@@ -57,6 +60,16 @@ fn run(words: &[&str]) -> (i32, String) {
 fn a_record_replays_with_exit_0_and_its_counts() {
     let (code, out) = replay("ok", LEO, |_| (), 0);
     assert!(code == 0 && out.ends_with(" 4 inputs, 1 refused\n"), "{out}");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_record_on_a_scenario_with_subsystems_replays_twice_to_the_same_bytes() {
+    let file = record("power", POWER, |_| (), 0);
+    let replayed = || run(&["replay", POWER, "--session", &file]);
+    let (code, out) = replayed();
+    assert!(code == 0 && out.ends_with(" 4 inputs, 2 refused\n"), "{out}");
+    assert_eq!(replayed(), (code, out));
 }
 
 #[test]

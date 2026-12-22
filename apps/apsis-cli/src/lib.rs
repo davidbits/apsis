@@ -650,7 +650,8 @@ fn replay_session(path: &Path, file: &Path, stdout: &mut impl Write) -> anyhow::
     let frames = apsis_io::session::read(File::open(file).with_context(name)?, &s.plan, &s.physics)
         .with_context(name)?;
     let q = &s.process_noise;
-    let mut twin = apsis_sim::twin::Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, q);
+    let twin = apsis_sim::twin::Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, q);
+    let mut twin = twin.with_environment(&s.environment);
     for (k, (input, want)) in frames.iter().enumerate() {
         let got = twin.apply(input).ok().map(|()| snapshot::digest(twin.plan(), &s.physics));
         if got.transpose()? != *want {
