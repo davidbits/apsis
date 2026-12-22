@@ -1,7 +1,7 @@
 title = "Read a subsystem constraint's margin without integrating again"
 agent = "numerics-engineer"
 owns = ["crates/apsis-sim/src/run.rs", "crates/apsis-sim/src/subsystem.rs", "docs/benchmarks.md"]
-max_lines = 120
+max_lines = 140
 goal = """
 A run with one energy constraint (`Band(Level::Subsystem(..), ..)`, ADR 0054 T8) costs 82 % more
 instructions than the same run without it (3.03e9 against 5.52e9 on a battery-and-array run, measured in
