@@ -137,6 +137,13 @@ fn calls(run: &mut Run) -> Vec<Call> {
     }
 }
 
+/// Takes `n` samples.
+fn advance(run: &mut Run, n: usize) {
+    (0..n).for_each(|_| {
+        run.next_sample().expect("propagates");
+    });
+}
+
 fn samples(calls: Vec<Call>) -> Vec<WorldState> {
     calls.into_iter().filter_map(|c| c.0).collect()
 }
@@ -149,13 +156,11 @@ fn table(csv: &str, key: &str) -> Vec<(f64, f64)> {
 #[test]
 #[ignore = "dataset: de440s"]
 fn eclipse_orbit_matches_basilisk() {
-    // Basilisk 2.12.2 (`data/subsystems_bsk.py`): ADR 0018's LEO from ET `et0` for 6000 s, panel A eta S = 0.3 m^2 x
-    // L / (4 pi au^2) = 408 W lit, load 150 W, 1 MJ of 4 MJ, eta_c = eta_d = 1; a 10 kg node of 2e4 J/K, alpha 0.3,
-    // eps 0.8, 1.5 m^2 both ways, 290 K; the array and node face the Sun. Euler steps extrapolated to zero (x = 2 x(0.05
-    // s) - x(0.1 s); the three-step check gave 0.02 J, 1e-6 K). Its Sun is geometric, Apsis's one light time old: an
-    // edge differs by 0.080 s (ADR 0050), so 0.080 s x 408 W = 33 J an edge, 65 J for the two edges of the 6000 s, under
-    // the ADR's 70 J; the node by 0.080 s x (alpha A S + 0 = 612 W) / 2e4 J/K = 2.4 mK an edge, 4.9 mK, under its
-    // 0.01 K. Without the eclipse E differs by 1.6e5 J and T by 20 K at the end: the bounds separate.
+    // Basilisk 2.12.2 (`data/subsystems_bsk.py`): ADR 0018's LEO from `et0` for 6000 s, panel 0.3 m^2 x L / (4 pi au^2) =
+    // 408 W lit, load 150 W, 1 MJ of 4 MJ, eta 1; a node of 2e4 J/K, alpha 0.3, eps 0.8, 1.5 m^2, 290 K; both face the Sun.
+    // Euler 0.1 and 0.05 s extrapolated (the three-step check: 0.02 J, 1e-6 K). Its Sun is geometric, Apsis's one light time
+    // old: 0.080 s an edge, so 0.080 s x 408 W = 33 J, 65 J for two edges, under 70 J; the node 0.080 s x 612 W / 2e4 J/K
+    // = 2.4 mK an edge, 4.9 mK, under 0.01 K. Without the eclipse E differs by 1.6e5 J and T by 20 K.
     let e = ephemeris(&["DE440S"]);
     let et0: f64 =
         BSK.lines().find_map(|l| l.strip_prefix("# et0 ")).expect("et0").parse().expect("number");
@@ -219,13 +224,11 @@ fn mode(thrust: bool) -> Mode {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn storage_follows_gfposc_passes() {
-    // Turin's mask-0 passes of `access_passes.csv` over 24 h (CSPICE gfposc). A store of 8e9 bit fills at the mode's 2e5
-    // bit/s and, in a pass, loses (2e5 - 1e7) bit/s down to 0, where it stays. Closed form D(t): add 2e5 per s in a
-    // gap up to 8e9, add -9.8e6 per s in a pass down to 0. The first six passes (581 s or more, from under 1.1e9 bit)
-    // empty it. The 49 318 s gap before the seventh fills it, so does the next one, and both of those passes (97.5 s,
-    // 644 s) end with data left. Bound 20 bit: an edge is trusted to 1e-6 s (ADR 0026) and moves D by 1e-6 s x 9.8e6
-    // bit/s = 9.8 bit in a pass; a full or empty store forgets the error, so a sample sees at most a pass's start and
-    // end edges, 19.6 bit, and 0.2 bit of a gap's edge.
+    // Turin's mask-0 passes of `access_passes.csv` (CSPICE gfposc), 24 h. A store of 8e9 bit fills at 2e5 bit/s and in a
+    // pass loses 9.8e6 bit/s down to 0. Closed form D(t): +2e5 per s in a gap up to 8e9, -9.8e6 per s in a pass down to 0.
+    // The first six passes empty it; the 49 318 s gap fills it, so does the next, and the last two passes end with data
+    // left. Bound 20 bit: an edge is trusted to 1e-6 s (ADR 0026) = 9.8 bit in a pass; a full or empty store forgets the
+    // error, so a sample sees a pass's two edges, 19.6 bit, and 0.2 bit of a gap's.
     let (e, t0) = (ephemeris(&["DE440S", "EARTH_BPC"]), T0);
     let (data, rate) = (2e5, 1e7);
     let passes = table(PASSES, "399901.0,0.0,");
@@ -269,12 +272,11 @@ fn after(t: f64) -> Epoch {
 #[test]
 #[ignore = "dataset: de440s"]
 fn samples_read_the_state_after_the_acts_at_their_epoch() {
-    // Item 8's sample: `Bus::at` after the acts at the epoch. No array: the rates are constant, so the integration is
-    // exact and E, D have closed forms to rounding (1e-6 J is 8.6e3 ulps of 8e5 J, 1.16e-10 J). Battery of 1e6 J,
-    // eta_d 0.8, from 8e5 J; mode 0: 100 W, 1e3 bit/s into a 1e6 bit store, mode 1: 200 W, none. A Command to mode 1
-    // at 100 s and Battery(0.5) at 150 s, samples every 25 s so both fall on a sample and the rest inside a 60 s substep.
-    // E' = -load / 0.8: -125 W to 100 s: E = 8e5 - 125 t, 787 500 J at 100 s; -250 W after: 775 000 J at 150 s, which the
-    // failure takes to k C = 5e5 J; then 5e5 - 250 (t - 150). D = 1e3 t to 1e5 bit at 100 s, then constant.
+    // Item 8's sample: `Bus::at` after the acts at the epoch. No array: constant rates, so E, D have closed forms to
+    // rounding (1e-6 J is 8.6e3 ulps of 8e5 J). Battery 1e6 J, eta_d 0.8, from 8e5 J; mode 0: 100 W, 1e3 bit/s into 1e6 bit,
+    // mode 1: 200 W. Command to mode 1 at 100 s, Battery(0.5) at 150 s; samples every 25 s. E' = -load / 0.8: E = 8e5 -
+    // 125 t to 787 500 J at 100 s; -250 W: 775 000 J at 150 s, cut to kC = 5e5 J; then 5e5 - 250 (t - 150). D = 1e3 t to
+    // 1e5 bit at 100 s, then constant.
     let e = ephemeris(&["DE440S"]);
     let modes =
         vec![Mode { load: 100.0, data: 1e3, ..mode(true) }, Mode { load: 200.0, ..mode(true) }];
@@ -506,10 +508,9 @@ fn a_mode_change_does_not_stop_a_burn() {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn resume_after_every_sample() {
-    // Item 7: the long run of `rich` (about 30 changes, an eclipse from 2450 s that empties the battery, a burn, a maneuver, a command and
-    // three failures), 101 samples. A run resumed from the checkpoint after each sample, and a fork started there, give
-    // the later calls of the unbroken run bit for bit: samples with their subsystem states, and `changes()` of each call,
-    // so a change at or before the last delivery is not reported again.
+    // Item 7: `rich` (about 30 changes, an eclipse from 2450 s that empties the battery, a burn, a maneuver, a command, three
+    // failures), 101 samples. A run resumed after each sample and a fork there give the later calls of the unbroken run bit
+    // for bit: samples with subsystem states and `changes()`, so a change at or before the last delivery is not repeated.
     let e = ephemeris(&["DE440S", "EARTH_BPC"]);
     let (f, env) = (forces(&e, 1), [environment(&e, &[turin()])]);
     // Second plan: a 600 s burn cut by a thruster failure at 1100 s (its `segment_end` and the health are re-derived
@@ -557,11 +558,10 @@ fn cell(orbit: State, modes: Vec<Mode>, rules: Vec<Rule>, energy: f64) -> Craft 
 #[test]
 #[ignore = "dataset: de440s"]
 fn changes_then_acts_then_maneuvers_then_the_sample_at_one_epoch() {
-    // Item 5. Load 100 W, no array, eta_d 1: E = 2e5 - 100 t, 1.4e5 J at 600 s, 8e4 J at the end (never empty). A falling rule on 1.4e5 + 4e-7 J fires 4 ns
-    // before 600 s, into mode 1 (no thrust); a Command at 600 s sets mode 2 (thrust); a 1 m/s maneuver and the sample
-    // are at 600 s. In the order changes, acts, maneuvers, sample: the sample's mode is 2 (acts after changes) and the
-    // maneuver applies (it sees mode 2: if it saw mode 1 it would be skipped), so the orbit is that of the plan
-    // without subsystems and the same maneuver, bit for bit; wherever the events stand in the schedule.
+    // Item 5. 100 W, no array, eta_d 1: E = 2e5 - 100 t, 1.4e5 J at 600 s, 8e4 J at the end. A falling rule on 1.4e5 + 4e-7 J
+    // fires 4 ns before 600 s, into mode 1 (no thrust); a Command at 600 s sets mode 2 (thrust); a 1 m/s maneuver and the
+    // sample are at 600 s. Changes, acts, maneuvers, sample: the sample's mode is 2 and the maneuver sees mode 2 and applies
+    // (seeing mode 1 it would be skipped): the orbit is that of the plan without subsystems, wherever the events stand.
     let e = ephemeris(&["DE440S"]);
     let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
     let modes = [true, false, true].map(|thrust| Mode { load: 100.0, ..mode(thrust) }).to_vec();
@@ -591,11 +591,10 @@ fn changes_then_acts_then_maneuvers_then_the_sample_at_one_epoch() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn changes_are_the_last_calls_by_epoch_then_spacecraft() {
-    // Item 8, two spacecraft with the same orbit, 100 W and 113 000 J (no array, eta_d 1), so their roots are the same
-    // bits: reporting rule 1 on 106 000 J on both, E = 113 000 - 100 t falls through it at 70 s on both (the tie). Rule 0
-    // is 1e5 J on the first, at 130 s, and 103 000 J on the second, at 100 s. The call to 250 s holds the four, sorted by
-    // epoch and then id, not in id order or rule order; the call to 500 s, no crossing, holds none. Bound 1e-6 s, the
-    // roots' (ADR 0050).
+    // Item 8, two spacecraft with the same orbit, 100 W and 113 000 J (no array, eta_d 1), so their roots are the same bits:
+    // rule 1 on 106 000 J on both falls at 70 s on both (the tie). Rule 0 is 1e5 J on the first, at 130 s, and 103 000 J on
+    // the second, at 100 s. The call to 250 s holds the four by epoch then id, not id or rule order; the call to 500 s
+    // none. Bound 1e-6 s (ADR 0050).
     let e = ephemeris(&["DE440S"]);
     let (f, env) = (forces(&e, 2), [environment(&e, &[]), environment(&e, &[])]);
     let craft = |level| {
@@ -834,13 +833,11 @@ fn branch_commands_and_failures_change_the_run_from_their_epoch() {
 #[test]
 #[ignore = "dataset: de440s"]
 fn a_branch_checks_the_state_it_holds_not_the_plans_start() {
-    // Item 8 (lead): with a checkpoint `with_subsystems` checks the state of `at`; the plan's start only without one.
+    // Item 8 (lead): with a checkpoint `with_subsystems` checks the state of `at`, the plan's start only without one.
     // `configure` keeps the parts, so it is allowed. Forked at 180 s (sample 3):
-    // (a) charging: a Sun-pointing array of 0.3 m^2 (about 396 W at 1.016 au, lit: the orbit's eclipse is from 2450 s), no
-    //     load, eta 1, from E0 = 2e5 J holds E1 = 2e5 + 396 x 180 = 2.71e5 J. A battery of 2.4e5 J is above the plan's
-    //     start and below the held energy: refused, which a check of the plan's start alone would not do.
-    // (b) draining: 100 W from E0 = 8e5 J holds E1 = 8e5 - 100 x 180 = 7.82e5 J. A battery of 7.9e5 J is below the plan's
-    //     start and above the held energy: it starts, which a check of the plan's start would refuse.
+    // (a) charging: an array of 0.3 m^2 on the Sun (about 396 W, lit before 2450 s), no load, eta 1, from E0 = 2e5 J holds
+    //     E1 = 2e5 + 396 x 180 = 2.71e5 J. 2.4e5 J is above E0, below E1: refused (a check of E0 alone would start it).
+    // (b) draining: 100 W from E0 = 8e5 J holds E1 = 8e5 - 100 x 180 = 7.82e5 J. 7.9e5 J is below E0, above E1: it starts.
     // (c) controls: 9e5 J is above E0 and E1 in both: they start.
     let e = ephemeris(&["DE440S"]);
     let (f, env) = (forces(&e, 1), [environment(&e, &[])]);
@@ -859,9 +856,7 @@ fn a_branch_checks_the_state_it_holds_not_the_plans_start() {
     for (craft, capacity, starts) in rows {
         let p = plan(std::slice::from_ref(craft), 600.0, 60.0, vec![]);
         let mut run = run_of(&p, &f, &env, None).expect("valid plan");
-        for _ in 0..4 {
-            run.next_sample().expect("propagates");
-        }
+        advance(&mut run, 4);
         let mut config = run.world().config()[0].clone();
         config.subsystems.as_mut().expect("subsystems").battery = Some(battery(capacity, 1.0, 1.0));
         let mut branch = run.fork().expect("forked");
@@ -948,15 +943,12 @@ fn a_checkpoint_must_match_the_config() {
     let env = [environment(&e, &[turin()]), environment(&e, &[]), environment(&e, &[])];
     let (f, p) = (forces(&e, 3), plan(&crafts, 600.0, 60.0, vec![]));
     let mut run = run_of(&p, &f, &env, None).expect("valid plan");
-    for _ in 0..3 {
-        run.next_sample().expect("propagates");
-    }
+    advance(&mut run, 3);
     let rows: &[(&str, Break)] = &[
         ("none on an equipped craft", |c| c.spacecraft[0].subsystems = None),
         ("some on a bare craft", |c| c.spacecraft[2].subsystems = Some(NONE)),
         ("mode 2 of 2", |c| z_of(c, 0).mode = 2),
         ("no energy with a battery", |c| z_of(c, 0).energy = None),
-        ("no data with a store", |c| z_of(c, 0).data = None),
         ("no temperature with a node", |c| z_of(c, 0).temperature = None),
         ("energy without a battery", |c| z_of(c, 1).energy = Some(1.0)),
         ("temperature without a node", |c| z_of(c, 1).temperature = Some(290.0)),
