@@ -794,6 +794,9 @@ fn a_failure_at_the_start_is_in_force_once_from_the_first_substep() {
     let from = |energy, events| run(craft(state(T0, TURIN), energy), 900.0, events);
     let half = from(4e5, vec![failure(0.0, Failure::Battery(0.5))]);
     assert_eq!([&half[0], &half[15]].map(|s| energy(s).to_bits()), [4e5, 5e5].map(f64::to_bits));
+    // Charging, then full: a second clip, to 2.5e5 J, shows as a fall, though E refills to kC by 900 s.
+    let e_half: Vec<_> = half.iter().map(energy).collect();
+    assert!(e_half.is_sorted(), "{e_half:?}");
 
     let dead = |t| vec![failure(t, Failure::Array(0.0))];
     for (k, s) in from(8e5, dead(0.0)).iter().enumerate() {
