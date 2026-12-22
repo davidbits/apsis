@@ -220,6 +220,12 @@ impl Sunlight {
     pub fn edges(&self) -> &[Eclipse] {
         &self.edges
     }
+
+    /// Radii of the body and the Sun, m, that shape the shadow; 0 around the Sun, which shadows nothing.
+    #[must_use]
+    pub fn radii(&self) -> [f64; 2] {
+        if self.body == SUN { [0.0; 2] } else { self.radii }
+    }
 }
 
 /// What a spacecraft's subsystems see.
@@ -228,4 +234,24 @@ pub struct Environment {
     pub sunlight: Sunlight,
     /// The contacts of [`Storage::stations`], in order.
     pub stations: Vec<Access>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn the_radii_are_pck00011s_equatorial_and_zero_around_the_sun() {
+        // pck00011.tpc, BODY399_RADII and BODY10_RADII, km: 6378.1366 and 695700. The Earth's in m is good to one rounding.
+        let paths = ["DE440S", "GM_DE440", "PCK00011"]
+            .map(|n| std::env::var(format!("APSIS_DATASET_{n}")).expect("dataset"));
+        let [spk, gm, pck] = paths.each_ref().map(Path::new);
+        let e = Arc::new(Ephemeris::load(&[spk], gm, pck).expect("kernels load"));
+        let [earth, sun] = [399, 10].map(|c| Sunlight::new(e.clone(), c).expect("known").radii());
+        approx::assert_relative_eq!(earth[0], 6_378_136.6, max_relative = 1e-15);
+        approx::assert_relative_eq!(earth[1], 6.957e8, max_relative = 1e-15);
+        assert_eq!(sun, [0.0; 2]);
+    }
 }
