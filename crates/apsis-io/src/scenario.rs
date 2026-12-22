@@ -52,7 +52,7 @@ pub enum Format {
 /// A validated scenario, ready for `Run::with_subsystems` (with no checkpoint: `None`).
 pub struct Scenario {
     /// The world at the start (`spacecraft[i]` is `SpacecraftId(i)`, with its profile's integrator), the end,
-    /// the output interval and every maneuver and burn as an event.
+    /// the output interval and every maneuver, burn, command and failure as an event.
     pub plan: Plan,
     /// Force models per spacecraft, each its profile's `forces` in order.
     pub forces: Vec<Vec<Box<dyn ForceModel>>>,

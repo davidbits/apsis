@@ -164,7 +164,11 @@ fn commands_and_failures_load_to_events_in_epoch_order() {
 failures = [{ epoch_utc = "2025-03-20T05:00:00Z", array_fraction = 0.5 },
   { epoch_utc = "2025-03-20T04:00:00Z", battery_fraction = 0.0 },
   { epoch_utc = "2025-03-20T02:00:00Z", off = "transmitter" },
-  { epoch_utc = "2025-03-20T03:00:00Z", off = "thruster" }]"#;
+  { epoch_utc = "2025-03-20T03:00:00Z", off = "thruster" },
+  { epoch_utc = "2025-03-20T06:00:00Z", off = "thruster" }]"#;
+    // In ET, 06:00 UTC is not 21 600 s after the start to the nanosecond: the run is made to end there.
+    let length = (at("2025-03-20T06:00:00Z") - at("2025-03-20T00:00:00Z")).to_seconds();
+    let text = edited(&with(keys), &[("21600.0", &format!("{length:?}"))]);
     let id = SpacecraftId(0);
     let hour = |h| at(&format!("2025-03-20T0{h}:00:00Z"));
     let want = [
@@ -174,8 +178,11 @@ failures = [{ epoch_utc = "2025-03-20T05:00:00Z", array_fraction = 0.5 },
         Event::Failure(id, hour(3), Failure::Thruster),
         Event::Failure(id, hour(4), Failure::Battery(0.0)),
         Event::Failure(id, hour(5), Failure::Array(0.5)),
+        Event::Failure(id, hour(6), Failure::Thruster),
     ];
-    assert_eq!(ok(&with(keys)).plan.schedule.events(), want);
+    let s = ok(&text);
+    assert_eq!(s.plan.end, hour(6));
+    assert_eq!(s.plan.schedule.events(), want);
 }
 
 #[test]
@@ -334,6 +341,15 @@ fn a_spacecraft_named_changes_is_refused_with_or_without_subsystems() {
     let text = edited(LEO, &[("name = \"leo\"", "name = \"changes\"")]);
     let ScenarioError::Invalid { key, .. } = refusal(&text) else { panic!("not Invalid") };
     assert_eq!(key, "spacecraft[0].name");
+}
+
+#[test]
+fn a_malformed_epoch_is_a_time_error_at_its_key() {
+    let keys = r#"commands = [{ epoch_utc = "noon", mode = "safe" }]
+[spacecraft.subsystems]"#;
+    let text = edited(&offline(), &[("[spacecraft.subsystems]", keys)]);
+    let ScenarioError::Time { key, .. } = refusal(&text) else { panic!("not Time") };
+    assert_eq!(key, "spacecraft[0].commands[0].epoch_utc");
 }
 
 #[test]
