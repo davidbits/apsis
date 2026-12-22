@@ -367,15 +367,19 @@ fn replay_compares_the_subsystem_and_change_files_of_an_untouched_run() {
 
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
-fn replay_finds_the_first_changed_value_of_the_subsystems_file() {
+fn replay_finds_a_changed_value_epoch_or_header_of_the_subsystems_file() {
+    let name = "leo.subsystems.csv";
     // Two header lines, so line 32 is sample 30; a leading 1 changes its temperature.
-    let (file, text) = powered("power_value", "leo.subsystems.csv", |lines| {
-        for i in [47, 32] {
-            let at = lines[i].rfind(',').expect("columns") + 1;
-            lines[i].insert(at, '1');
-        }
+    let value = powered("power_value", name, |lines| {
+        let at = lines[32].rfind(',').expect("columns") + 1;
+        lines[32].insert(at, '1');
     });
-    assert!(text.contains(&format!("{} differs from sample 30", file.display())), "{text}");
+    let epoch = powered("power_levels_epoch", name, |lines| lines[32].insert(1, '1'));
+    for (file, text) in [value, epoch] {
+        assert!(text.contains(&format!("{} differs from sample 30", file.display())), "{text}");
+    }
+    let (file, text) = powered("power_modes", name, |lines| lines[0].push('x'));
+    assert!(text.ends_with(&format!("error: {} differs\n", file.display())), "{text}");
 }
 
 #[test]
@@ -391,9 +395,13 @@ fn replay_finds_a_changed_epoch_or_a_removed_row_of_the_changes_file() {
 
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
-fn replay_names_a_missing_subsystems_or_changes_file() {
+fn replay_names_a_subsystems_or_changes_file_that_is_missing_or_does_not_parse() {
+    let unparsable = |lines: &mut Vec<String>| lines[3].insert(0, 'x');
     for name in ["leo.subsystems.csv", "changes.csv"] {
-        let (file, text) = powered(&format!("power_no_{name}"), name, Vec::clear);
-        assert!(text.contains(&format!("error: {}: ", file.display())), "{text}");
+        let missing = powered(&format!("power_no_{name}"), name, Vec::clear);
+        let bad = powered(&format!("power_bad_{name}"), name, unparsable);
+        for (file, text) in [missing, bad] {
+            assert!(text.contains(&format!("error: {}: ", file.display())), "{text}");
+        }
     }
 }

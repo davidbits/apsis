@@ -10,7 +10,7 @@
 mod serve;
 
 use anyhow::{Context, bail, ensure};
-use apsis_core::subsystem::SubsystemState;
+use apsis_core::subsystem::{Mode, SubsystemState};
 use apsis_core::{catalogue::Sgp4, frame::FrameId, state::CartesianState, time};
 use apsis_io::catalogue;
 use apsis_io::scenario::{self, Scenario};
@@ -335,6 +335,29 @@ fn has_subsystems(s: &Scenario) -> bool {
     s.plan.world.config().iter().any(|c| c.subsystems.is_some())
 }
 
+fn encode_subsystems(modes: &[Mode], states: &[State]) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = vec![];
+    trajectory::write_subsystems_csv(&mut bytes, modes, states)?;
+    Ok(bytes)
+}
+
+fn read_subsystems(path: &Path) -> anyhow::Result<Vec<SubsystemState>> {
+    let file = File::open(path).with_context(|| path.display().to_string())?;
+    trajectory::read_subsystems_csv(file).with_context(|| path.display().to_string())
+}
+
+fn encode_changes(s: &Scenario, changes: &[Change]) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = vec![];
+    trajectory::write_changes_csv(&mut bytes, s.plan.world.config(), changes)?;
+    Ok(bytes)
+}
+
+fn read_changes(s: &Scenario, path: &Path) -> anyhow::Result<Vec<Change>> {
+    let file = File::open(path).with_context(|| path.display().to_string())?;
+    trajectory::read_changes_csv(file, s.plan.world.config())
+        .with_context(|| path.display().to_string())
+}
+
 struct Product {
     tracks: Vec<Vec<State>>,
     events: Vec<StateEvent>,
@@ -349,15 +372,12 @@ fn write_tracks(out: &Output, s: &Scenario, p: &Product) -> anyhow::Result<()> {
     for (c, states) in craft.iter().zip(&p.tracks) {
         files.push((track_path(out, &c.name), encode(out, frame(s), states)?));
         if let Some(subsystems) = &c.subsystems {
-            let mut bytes = vec![];
-            trajectory::write_subsystems_csv(&mut bytes, &subsystems.modes, states)?;
+            let bytes = encode_subsystems(&subsystems.modes, states)?;
             files.push((subsystems_path(out, &c.name), bytes));
         }
     }
     if has_subsystems(s) {
-        let mut bytes = vec![];
-        trajectory::write_changes_csv(&mut bytes, craft, &p.changes)?;
-        files.push((changes_path(out), bytes));
+        files.push((changes_path(out), encode_changes(s, &p.changes)?));
     }
     if !s.constraints.is_empty() {
         files.extend(constraint_paths(out).into_iter().zip(encode_constraints(s, p)?));
@@ -385,9 +405,7 @@ fn load_record(s: &Scenario, out: &Output, k: usize, p: &mut Product) -> anyhow:
         track.truncate(k);
         if c.subsystems.is_some() {
             let path = subsystems_path(out, &c.name);
-            let file = File::open(&path).with_context(|| path.display().to_string())?;
-            let levels = trajectory::read_subsystems_csv(file)
-                .with_context(|| path.display().to_string())?;
+            let levels = read_subsystems(&path)?;
             enough(&path, levels.len())?;
             track.iter_mut().zip(levels).for_each(|(t, z)| t.subsystems = Some(z));
         }
@@ -396,10 +414,7 @@ fn load_record(s: &Scenario, out: &Output, k: usize, p: &mut Product) -> anyhow:
     p.events = read_events(s, &events_path(out))?;
     p.events.retain(|e| cut.is_some_and(|c| e.state.epoch <= c));
     if has_subsystems(s) {
-        let path = changes_path(out);
-        let file = File::open(&path).with_context(|| path.display().to_string())?;
-        p.changes = trajectory::read_changes_csv(file, s.plan.world.config())
-            .with_context(|| path.display().to_string())?;
+        p.changes = read_changes(s, &changes_path(out))?;
         p.changes.retain(|x| cut.is_some_and(|c| x.epoch <= c));
     }
     if !s.constraints.is_empty() {
@@ -627,14 +642,19 @@ fn replay(
         let key = |t: &State| key(&t.orbit, &[t.propellant_mass]);
         verify(&track_path(record, name), &want, states, old, key, "sample", stdout)?;
         if let Some(subsystems) = &c.subsystems {
-            let (path, mut want) = (subsystems_path(record, name), vec![]);
-            trajectory::write_subsystems_csv(&mut want, &subsystems.modes, states)?;
-            let new: Vec<_> = states.iter().filter_map(|t| t.subsystems).collect();
-            let old = |f: &Path| Ok(trajectory::read_subsystems_csv(File::open(f)?)?);
-            let key = |z: &SubsystemState| {
-                (z.mode, [z.energy, z.data, z.temperature].map(|x| x.map(f64::to_bits)))
+            let want = encode_subsystems(&subsystems.modes, states)?;
+            let text = std::str::from_utf8(&want)?;
+            // Rows as text, so that the epoch counts too; two header lines precede them.
+            let rows = |csv: &str| csv.lines().skip(2).map(str::to_owned).collect::<Vec<_>>();
+            let old = |f: &Path| {
+                read_subsystems(f)?;
+                let csv = fs::read_to_string(f).with_context(|| f.display().to_string())?;
+                let same_header = csv.lines().take(2).eq(text.lines().take(2));
+                ensure!(same_header, "{} differs", f.display());
+                Ok(rows(&csv))
             };
-            verify(&path, &want, &new, old, key, "sample", stdout)?;
+            let path = subsystems_path(record, name);
+            verify(&path, &want, &rows(text), old, String::clone, "sample", stdout)?;
         }
     }
     let key = |e: &StateEvent| ((e.spacecraft.0, e.detector, e.rising), key(&e.state, &[]));
@@ -642,9 +662,8 @@ fn replay(
     let want = encode_events(&s, &p.events)?;
     verify(&events_path(record), &want, &p.events, old, key, "event", stdout)?;
     if has_subsystems(&s) {
-        let (craft, mut want) = (s.plan.world.config(), vec![]);
-        trajectory::write_changes_csv(&mut want, craft, &p.changes)?;
-        let old = |f: &Path| Ok(trajectory::read_changes_csv(File::open(f)?, craft)?);
+        let old = |f: &Path| read_changes(&s, f);
+        let want = encode_changes(&s, &p.changes)?;
         verify(&changes_path(record), &want, &p.changes, old, |c| *c, "change", stdout)?;
     }
     let [violations, margins] = constraint_paths(record);
