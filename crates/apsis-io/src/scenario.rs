@@ -1105,26 +1105,29 @@ fn mode_index(modes: &[Mode], name: &str, key: String) -> Res<u16> {
 fn acts(
     s: &Spacecraft,
     n: usize,
-    parts: &Subsystems,
+    (parts, state): &Fit,
     (start, end): (Epoch, Epoch),
 ) -> Res<Vec<Event>> {
     let id = SpacecraftId(u32::try_from(n).map_err(|_| RunError::InvalidPlan)?);
     let when = |key: &str, text: &str| {
         let key = format!("{key}.epoch_utc");
         let at = utc(key.clone(), text)?;
-        // The run refuses a command or failure at its start.
-        check(start < at && at <= end, key, "must be after the start and not after the end")?;
+        check(start <= at && at <= end, key, "must be within the run")?;
         Ok::<_, ScenarioError>(at)
     };
     let mut events: Vec<Event> = vec![];
     for (i, c) in s.commands.iter().flatten().enumerate() {
         let key = format!("spacecraft[{n}].commands[{i}]");
         let at = when(&key, &c.epoch_utc)?;
+        // The mode at the start is in the state: the run refuses a command there, not a failure (ADR 0050).
+        check(at > start, format!("{key}.epoch_utc"), "must be after the start")?;
         let fresh = events.iter().all(|e| e.epoch() != at);
         check(fresh, format!("{key}.epoch_utc"), "repeats a command's epoch")?;
         let mode = mode_index(&parts.modes, &c.mode, format!("{key}.mode"))?;
         events.push(Event::Command(id, at, mode));
     }
+    // The battery fraction that the failures at the start leave.
+    let mut kept = 1.0;
     for (i, f) in s.failures.iter().flatten().enumerate() {
         let key = format!("spacecraft[{n}].failures[{i}]");
         let at = when(&key, &f.epoch_utc)?;
@@ -1139,7 +1142,16 @@ fn acts(
                 Failure::Array(left("array_fraction", x, parts.array.is_some())?)
             }
             (None, Some(x), None) => {
-                Failure::Battery(left("battery_fraction", x, parts.battery.is_some())?)
+                let x = left("battery_fraction", x, parts.battery.is_some())?;
+                if at == start {
+                    kept *= x;
+                    // The run's bound on its start state, which it refuses without a key.
+                    let mut held = parts.battery.zip(state.energy).into_iter();
+                    let fits = held.all(|(b, e)| e <= kept * b.capacity);
+                    let why = "leaves a capacity below battery.energy_wh";
+                    check(fits, format!("{key}.battery_fraction"), why)?;
+                }
+                Failure::Battery(x)
             }
             (None, None, Some("transmitter")) => {
                 need("off", parts.storage.is_some())?;
@@ -1215,7 +1227,7 @@ fn equipment(
             };
         };
         let fit = fit(x, &key(n), &known)?;
-        events.extend(acts(s, n, &fit.0, (start, end))?);
+        events.extend(acts(s, n, &fit, (start, end))?);
         Ok(Some(fit))
     };
     let fits = f.spacecraft.iter().enumerate().map(own).collect::<Res<Vec<_>>>()?;
