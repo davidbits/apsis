@@ -474,19 +474,21 @@ fn plane_change(normal: bool) -> Case {
     case(&["pc_c0"], events, t2, &vars, &miss)
 }
 
+/// `c` in least-delta-v mode under `conds` (quantity, bound, tolerance) on the first spacecraft.
+fn bounded(mut c: Case, conds: &[(Quantity, Bound, f64)]) -> Case {
+    let condition =
+        |&(quantity, bound, tolerance)| Condition { spacecraft: SC0, quantity, bound, tolerance };
+    c.1.conditions = conds.iter().map(condition).collect();
+    least(c)
+}
+
 /// Least delta-v of one RTN impulse on the circle at the node, over the components `free` (axis, max).
 fn at_node(guess: [f64; 3], free: &[(usize, f64)], conds: &[(Element, Bound, f64)]) -> Case {
     let t = d("pc_et1");
     let vars: Vec<_> = free.iter().map(|&(a, max)| (Control::DeltaV(0, a), -5e3, max)).collect();
-    let mut c = case(&["pc_c0"], vec![impulse(t, guess, Axes::Rtn)], t, &vars, &[]);
-    let condition = |&(e, bound, tolerance)| Condition {
-        spacecraft: SC0,
-        quantity: Quantity::Element(e),
-        bound,
-        tolerance,
-    };
-    c.1.conditions = conds.iter().map(condition).collect();
-    least(c)
+    let c = case(&["pc_c0"], vec![impulse(t, guess, Axes::Rtn)], t, &vars, &[]);
+    let element = |&(e, bound, tolerance)| (Quantity::Element(e), bound, tolerance);
+    bounded(c, &conds.iter().map(element).collect::<Vec<_>>())
 }
 
 /// To `raise_a` or more and to `lower_a` or less, each beside an inclination bound. The raise's, 1e-4 rad over
@@ -522,7 +524,7 @@ fn plane_change_without_a_split_costs_openmdaos_delta_v() {
 #[test]
 fn least_delta_v_plane_change_reaches_openmdaos_optimum() {
     let s = go(&least(plane_change(true)));
-    assert!(s.violated.is_empty(), "{:?}", s.violated);
+    assert_eq!((s.status, s.violated.len()), (Status::Converged, 0), "{:?}", s.violated);
     assert_abs_diff_eq!(s.delta_v, d("pc_dv_opt"), epsilon = 1e-6);
     let split = (-s.x[2]).atan2(d("pc_v1") + s.x[1]).to_degrees();
     assert_abs_diff_eq!(split, d("pc_split_opt"), epsilon = 1e-4);
@@ -618,7 +620,7 @@ fn least_delta_v_gives_the_same_bits_on_one_thread_eight_and_a_repeat() {
 
 // The impulse, 600 s after the start as written, gets cheaper the earlier it is, down to a periapsis before the
 // start: a trial at or before the start is refused (`Outside`). The search must end after it, near the cheapest
-// time left, within 5 m/s of `edge_dv`; targeting ends 30 m/s above.
+// time left, within 0.5 m/s of `edge_dv`; targeting ends 30 m/s above.
 #[test]
 fn a_refused_trial_is_rejected_and_the_least_delta_v_search_goes_on() {
     let free = [
@@ -632,5 +634,126 @@ fn a_refused_trial_is_rejected_and_the_least_delta_v_search_goes_on() {
     assert!(s.violated.is_empty(), "{:?}", s.violated);
     assert!(s.x[0] > -600.0, "{}", s.x[0]);
     let want = d("edge_dv");
-    assert!((want - 1e-6..want + 5.0).contains(&s.delta_v), "{} vs {want}", s.delta_v);
+    assert!((want - 1e-6..want + 0.5).contains(&s.delta_v), "{} vs {want}", s.delta_v);
+}
+
+/// One RTN impulse `dv` on `pc_c0`'s circle at the node, under `vars` (axis, min, max) and `conds` on the velocity,
+/// met to 1e-7 m/s. There R is +x and vy, vz are linear in the impulse.
+fn node_velocity(dv: [f64; 3], vars: &[(usize, f64, f64)], conds: &[(usize, Bound)]) -> Case {
+    let t = d("pc_et1");
+    let vars: Vec<_> =
+        vars.iter().map(|&(a, min, max)| (Control::DeltaV(0, a), min, max)).collect();
+    let conds: Vec<_> = conds.iter().map(|&(k, b)| (Quantity::State(k), b, 1e-7)).collect();
+    bounded(case(&["pc_c0"], vec![impulse(t, dv, Axes::Rtn)], t, &vars, &[]), &conds)
+}
+
+// The normal part's edge alone meets the conditions, so it is the least impulse; reaching it needs a condition that
+// was held on the way released. The first case need not end `Converged`: |dv| has no curvature left there.
+#[test]
+fn a_held_bound_with_a_wrong_signed_multiplier_is_released() {
+    let (vy, vz, wide) = (d("node_vy"), d("node_vz"), (1, -5e3, 5e3));
+    let one = node_velocity(
+        [0.0, 190.0, 200.0],
+        &[wide, (2, 140.0, 5e3)],
+        &[(5, Bound::AtLeast(vz + 80.0))],
+    );
+    let two = node_velocity(
+        [0.0, 110.0, -130.0],
+        &[wide, (2, -5e3, -60.0)],
+        &[(5, Bound::AtLeast(vz - 200.0)), (4, Bound::AtLeast(vy))],
+    );
+    for (c, dv, status) in [(one, 140.0, None), (two, 60.0, Some(Status::Converged))] {
+        let s = go(&c);
+        assert!(s.violated.is_empty(), "{dv}: {:?}", s.violated);
+        assert_abs_diff_eq!(s.delta_v, dv, epsilon = 1e-6);
+        assert!(status.is_none_or(|want| s.status == want), "{dv}: {:?}", s.status);
+    }
+}
+
+// The guess's transverse part is 1 ulp under its max of 20, where it stays. 1e-7 m/s is worth 1.1e-7 of delta-v.
+#[test]
+fn an_edge_missed_by_rounding_is_still_an_edge() {
+    let s = go(&node_velocity(
+        [30.0, 19.999_999_999_999_996, 102.930_204_124_964_29],
+        &[(0, -5e3, 5e3), (1, -5e3, 20.0), (2, -5e3, 5e3)],
+        &[(5, Bound::Equal(d("node_vz") + 100.0))],
+    ));
+    assert_eq!((s.status, s.violated.len()), (Status::Converged, 0));
+    assert_abs_diff_eq!(s.delta_v, d("edge20_dv"), epsilon = 1e-6);
+}
+
+// The tolerances are worth 9e-6 m/s together (a 2.1e-6, i 4.1e-6, e 2.7e-6).
+#[test]
+fn two_impulses_and_a_free_epoch_reach_the_kepler_optimum() {
+    let (t0, t1) = (8_646.135_140_447_31, 14_811.328_410_897_477);
+    let events = vec![
+        impulse(
+            t0,
+            [-33.820_223_024_076_235, -9.203_487_342_719_718, 5.522_507_184_638_251],
+            Axes::Rtn,
+        ),
+        impulse(
+            t1,
+            [163.644_080_507_922_95, -211.263_934_026_675_94, -376.939_504_402_346],
+            Axes::Rtn,
+        ),
+    ];
+    let boxes = [
+        (-177.464_072_159_116_26, 142.518_390_838_146),
+        (-139.214_459_600_594_9, 69.003_149_273_866_82),
+        (-14.006_938_676_802_584, 392.807_430_684_248_5),
+        (95.657_624_400_675_57, 363.269_232_278_752_4),
+        (-4e3, 4e3),
+        (-4e3, 4e3),
+    ];
+    let mut vars: Vec<_> = boxes
+        .iter()
+        .enumerate()
+        .map(|(k, &(min, max))| (Control::DeltaV(k / 3, k % 3), min, max))
+        .collect();
+    vars.push((Control::Epoch(0), -90.0, 500.0));
+    let conds = [
+        (Quantity::Element(Element::SemiMajorAxis), Bound::AtMost(d("c3_a")), 0.01),
+        (Quantity::Element(Element::Inclination), Bound::AtLeast(d("c3_i")), 1e-9),
+        (Quantity::Element(Element::Eccentricity), Bound::AtMost(d("c3_e")), 1e-9),
+    ];
+    let mut c = bounded(case(&["c3"], events, t1, &vars, &[]), &conds);
+    c.1.max_evaluations = 2000;
+    let s = go(&c);
+    assert_eq!((s.status, s.violated.len()), (Status::Converged, 0));
+    assert_abs_diff_eq!(s.delta_v, d("c3_dv"), epsilon = 2e-5);
+}
+
+// Pointing a ends on its min and the start on its max. The tolerances are worth 5.3e-6 m/s together.
+#[test]
+fn a_burn_reaches_its_optimum_on_two_box_edges() {
+    let force = [-45.172_507_441_948_234, -37.756_007_040_078_63, -16.723_591_546_528_9];
+    let burn = FiniteBurn {
+        start: at(4_507.272_906_875_707),
+        duration: Duration::from_seconds(292.816_157_422_887_2),
+        thrust: Thrust { force: force.into(), isp: 250.0, axes: Axes::Rtn },
+    };
+    let vars = [
+        (Control::Duration(0), 1.0, 556.350_699_103_485_7),
+        (Control::Pointing(0, 0), -0.6, 0.6),
+        (Control::Pointing(0, 1), -0.6, 0.6),
+        (Control::Start(0), -90.0, 90.0),
+    ];
+    let conds = [
+        (Quantity::Element(Element::SemiMajorAxis), Bound::AtMost(d("c4_a")), 0.01),
+        (Quantity::Element(Element::Inclination), Bound::AtLeast(d("c4_i")), 1e-9),
+    ];
+    let t = 5_200.089_064_298_594;
+    let mut c = bounded(case(&["c4"], vec![Event::Burn(SC0, burn)], t, &vars, &[]), &conds);
+    c.1.max_evaluations = 2000;
+    let s = go(&c);
+    assert_eq!((s.status, s.violated.len()), (Status::Converged, 0));
+    assert_abs_diff_eq!(s.delta_v, d("c4_dv"), epsilon = 2e-5);
+}
+
+#[test]
+fn least_delta_v_with_nothing_free_returns_the_targeting_result() {
+    let c = case(&["rv_c0"], vec![impulse(600.0, [1.0, 2.0, 3.0], I)], 1200.0, &[], &[]);
+    let targeted = go(&c);
+    assert_eq!(go(&least(c)), targeted);
 }

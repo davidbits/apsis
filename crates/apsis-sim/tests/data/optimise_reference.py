@@ -34,6 +34,14 @@ the closed-form time, from ET - TT = K sin(M + EB sin M) (naif0012: K = 1.657e-3
 - edge_*: an orbit of a = 9000 km, e = 0.2, i = 0.5 rad, periapsis 300 s before the start (edge_c0 the state at 0).
   The impulse reaching edge_a costs sqrt(v^2 + mu (1/a - 1/edge_a)) - v, least where v is greatest, so from the
   start on it is least at the start: edge_dv.
+- node_vy, node_vz: the velocity on pc_c0's circle at the node; edge20_dv: vz raised by 100 m/s with the transverse part
+  held at 20 under its box, so the normal part is (100 - 20 sin i) / cos i and the radial one 0.
+- c3_*, c4_* (the validation of T-0343, cases 3 and 4): initial state, bounds and the delta-v of a local optimum, from
+  Kepler coasts in TT and, for c4's burn, RK4 of two-body motion plus thrust along the turning RTN axes (pointing as in
+  optimise::Control). The KKT conditions of the named active set are solved here and every multiplier's sign asserted.
+  c3: two RTN impulses, the first 90 s early (its box edge), a at most, i at least and e at most their bounds.
+  c4: one burn, started 90 s late and pointed at a = -0.6 (both edges), a at most and i at least their bounds, so
+  duration and pointing b solve those two.
 """
 
 import hashlib
@@ -207,6 +215,168 @@ a1 = mp.mpf(12000000)
 speed = mp.sqrt(vx**2 + vy**2)
 put("edge_a", a1)
 put("edge_dv", mp.sqrt(speed**2 + MU * (1 / a - 1 / a1)) - speed)
+
+# The node of the plane change, and the transverse part on its edge
+vy, vz = v1 * mp.cos(inc), v1 * mp.sin(inc)
+put("node_vy", vy)
+put("node_vz", vz)
+put("edge20_dv", mp.sqrt(20**2 + ((100 - 20 * mp.sin(inc)) / mp.cos(inc)) ** 2))
+
+
+def vec(*v):
+    return mp.matrix([mp.mpf(x) for x in v])
+
+
+def cross(a, b):
+    return vec(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def dot(a, b):
+    return sum(a[k] * b[k] for k in range(3))
+
+
+def unit(a):
+    return a / mp.sqrt(dot(a, a))
+
+
+def rtn(r, v, f):
+    """`f` in the R, T, N axes of (r, v), in inertial ones."""
+    radial, normal = unit(r), unit(cross(r, v))
+    return radial * f[0] + cross(normal, radial) * f[1] + normal * f[2]
+
+
+def tt(t1, t2):
+    """TT seconds from t1 to t2, ET seconds after ET0."""
+
+    def et_minus_tt(t):
+        m = M0 + M1 * (ET0 + t)
+        return K * mp.sin(m + EB * mp.sin(m))
+
+    return t2 - t1 - (et_minus_tt(t2) - et_minus_tt(t1))
+
+
+def coast(r, v, dt):
+    """Kepler motion for dt s, by the difference of eccentric anomaly and Lagrange's f and g."""
+    r0 = mp.sqrt(dot(r, r))
+    a = 1 / (2 / r0 - dot(v, v) / MU)
+    n, s = mp.sqrt(MU / a**3), dot(r, v) / mp.sqrt(MU * a)
+    x = mp.findroot(lambda x: x - (1 - r0 / a) * mp.sin(x) + s * (1 - mp.cos(x)) - n * dt, n * dt)
+    f, g = 1 - a / r0 * (1 - mp.cos(x)), dt - (x - mp.sin(x)) / n
+    r1 = r * f + v * g
+    d1 = mp.sqrt(dot(r1, r1))
+    return r1, r * (-mp.sqrt(MU * a) * mp.sin(x) / (d1 * r0)) + v * (1 - a / d1 * (1 - mp.cos(x)))
+
+
+def elements(r, v):
+    """Semi-major axis, inclination and eccentricity."""
+    d, h = mp.sqrt(dot(r, r)), cross(r, v)
+    ecc = r * (dot(v, v) - MU / d) - v * dot(r, v)
+    return [1 / (2 / d - dot(v, v) / MU), mp.acos(h[2] / mp.sqrt(dot(h, h))), mp.sqrt(dot(ecc, ecc)) / MU]
+
+
+def gradient(f, x):
+    step = mp.mpf("1e-12")
+    at = lambda k, h: f([y + (h if j == k else 0) for j, y in enumerate(x)])
+    return [[(u - w) / (2 * step) for u, w in zip(at(k, step), at(k, -step))] for k in range(len(x))]
+
+
+# Case 3
+c3 = ["-8222526.969140031", "-12752134.15508307", "-5619425.028188959"]
+c3 += ["3993.016029909589", "-3351.3073734584896", "-88.69559691249428"]
+T0, T1_C3 = mp.mpf("8646.13514044731"), mp.mpf("14811.328410897477")
+c3_bounds = [mp.mpf(b) for b in ("16906816.31834066", "0.3868762001561997", "0.17449427829944253")]
+
+
+def c3_elements(x):
+    """x: both impulses (RTN) and the first one's shift."""
+    t = T0 + x[6]
+    r, v = coast(vec(*c3[:3]), vec(*c3[3:]), tt(0, t))
+    r, v = coast(r, v + rtn(r, v, x[:3]), tt(t, T1_C3))
+    return elements(r, v + rtn(r, v, x[3:6]))
+
+
+def c3_dv(x):
+    return mp.sqrt(sum(y**2 for y in x[:3])) + mp.sqrt(sum(y**2 for y in x[3:6]))
+
+
+def c3_kkt(*z):
+    """Stationarity in the six impulse components and the three conditions, z = (dv, multipliers)."""
+    x = list(z[:6]) + [-90]
+    value = lambda y: c3_elements(y + [-90])
+    jac = gradient(value, x[:6])
+    grad = gradient(lambda y: [c3_dv(y)], x[:6])
+    stationary = [grad[k][0] - sum(z[6 + i] * jac[k][i] for i in range(3)) for k in range(6)]
+    return stationary + [(v - b) / b for v, b in zip(value(x[:6]), c3_bounds)]
+
+
+with mp.workdps(40):
+    guess = [-50, -39, 134, 103, -115, -32]
+    jac = gradient(lambda y: c3_elements(y + [-90]), guess)
+    start = mp.lu_solve(mp.matrix(jac), mp.matrix([g[0] for g in gradient(lambda y: [c3_dv(y)], guess)]))
+    z = mp.findroot(c3_kkt, guess + list(start), tol=mp.mpf("1e-40"))
+    x = list(z[:6]) + [-90]
+    shift = gradient(lambda y: c3_elements(x[:6] + y), [-90])[0]
+    assert z[6] < 0 < z[7] and z[8] < 0 < -sum(z[6 + i] * shift[i] for i in range(3))
+    assert mp.mpf("95.65762440067557") < x[3]
+    put_state("c3", [mp.mpf(y) for y in c3])
+    for name, b in zip(("a", "i", "e"), c3_bounds):
+        put(f"c3_{name}", b)
+    put("c3_dv", c3_dv(x))
+
+# Case 4
+c4 = ["-6070790.487550427", "-8693161.357894486", "10453852.402694786"]
+c4 += ["-4393.372583988896", "151.36597351965028", "-1441.957928702686"]
+start4, end4 = mp.mpf("4507.272906875707") + 90, mp.mpf("5200.089064298594")
+force = vec("-45.172507441948234", "-37.75600704007863", "-16.7235915465289")
+c4_bounds = [mp.mpf("11918103.098124677"), mp.mpf("2.199203026991104")]
+exhaust = 250 * mp.mpf("9.80665")
+
+
+def c4_elements(x, steps=50):
+    """x: duration, pointing a, pointing b, shift of the start."""
+    duration, a, b, shift = x
+    t = start4 + shift - 90
+    least = min(range(3), key=lambda k: abs(force[k]))
+    u1 = unit(cross(force, vec(*(int(k == least) for k in range(3)))))
+    u2 = unit(cross(force, u1))
+    size = mp.sqrt(dot(force, force))
+    thrust = unit(unit(force) + u1 * a + u2 * b) * size
+    r, v = coast(vec(*c4[:3]), vec(*c4[3:]), tt(0, t))
+    span = tt(t, t + duration)
+    h = span / steps
+
+    def rate(s, r, v):
+        mass = 60 - size / exhaust * duration * s / span
+        return v, r * (-MU / mp.sqrt(dot(r, r)) ** 3) + rtn(r, v, thrust) / mass
+
+    for k in range(steps):
+        s = k * h
+        k1 = rate(s, r, v)
+        k2 = rate(s + h / 2, r + k1[0] * (h / 2), v + k1[1] * (h / 2))
+        k3 = rate(s + h / 2, r + k2[0] * (h / 2), v + k2[1] * (h / 2))
+        k4 = rate(s + h, r + k3[0] * h, v + k3[1] * h)
+        r = r + (k1[0] + k2[0] * 2 + k3[0] * 2 + k4[0]) * (h / 6)
+        v = v + (k1[1] + k2[1] * 2 + k3[1] * 2 + k4[1]) * (h / 6)
+    r, v = coast(r, v, tt(t + duration, end4))
+    return elements(r, v)[:2]
+
+
+def c4_dv(duration):
+    return exhaust * mp.log(60 / (60 - mp.sqrt(dot(force, force)) / exhaust * duration))
+
+
+with mp.workdps(30):
+    miss = lambda d, b: [(v - w) / w for v, w in zip(c4_elements([d, mp.mpf("-0.6"), b, 90]), c4_bounds)]
+    duration, b = mp.findroot(miss, (mp.mpf(163), mp.mpf("0.37")), tol=mp.mpf("1e-36"))
+    jac = gradient(c4_elements, [duration, mp.mpf("-0.6"), b, mp.mpf(90)])
+    # Rows: variables; the last two columns are the edges of pointing a and the start.
+    active = mp.matrix([[jac[k][0], jac[k][1], int(k == 1), int(k == 3)] for k in range(4)])
+    multiplier = mp.lu_solve(active, mp.matrix([mp.diff(c4_dv, duration), 0, 0, 0]))
+    assert multiplier[0] < 0 < multiplier[1] and multiplier[2] > 0 > multiplier[3] and abs(b) < 0.6
+    put_state("c4", [mp.mpf(y) for y in c4])
+    put("c4_a", c4_bounds[0])
+    put("c4_i", c4_bounds[1])
+    put("c4_dv", c4_dv(duration))
 
 digest = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
 header = [
