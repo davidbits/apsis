@@ -41,7 +41,7 @@ Report again the status, max|d| and delta-v excess on rows 1 and 7, and the resu
 cases in `/home/davidyoung/claude-scratch/apsis-T-0343-val/cases.md`.
 
 Fix round 2 (2026-12-23), after the second validation (INVALID: five plans `Converged` above the optimum).
-Read items 6 to 9 of the ADR's amendment; cases 9 to 14 of `cases.md`. T-0342 gains rows first: when told,
+Read items 6 to 11 of the ADR's amendment; cases 9 to 15 of `cases.md`. T-0342 gains rows first: when told,
 rebase onto `task/T-0342`. To do, nothing else:
 1. Item 6: the KKT system is solved through `symmetric_eigen`, not the SVD (unit test: case 13, the 5 x 5
    that nalgebra's SVD gets wrong). `step` as phase 1 and the restoration use it is not touched.
@@ -49,13 +49,16 @@ rebase onto `task/T-0342`. To do, nothing else:
 3. Item 8: the edge tolerance on an infinite side is 1e-9 max(1, |edge|) (your exact-edge rule brought the
    stall back: case 12); your 1e-12 threshold and the zero row scaled by 1 are accepted.
 4. Item 9: a unit test of `direction` pinning "most wrong first" (case 14).
-5. `cargo xtask mutants` after the last source commit, then verify.
+5. Items 10 and 11: B + 1e-6 max(diag B) I in the KKT matrix; `Converged` needs
+   |K s - rhs| <= 1e-6 |rhs|; a unit test each (case 15 is the reference row for item 10). The edge
+   tolerance applies to finite edges only.
+6. `cargo xtask mutants` after the last source commit, then verify.
 """
 accept = [
   "every test of crates/apsis-sim/tests/optimise.rs passes, unchanged",
   "targeting results are bit-identical to main on the existing tests' cases (state how checked)",
   "the gradient of delta-v used by the SQP agrees with a central difference to 1e-5 relative in a unit test, impulses and a burn",
   "cargo xtask mutants: no missed mutant in the changed lines, or each proven equivalent or pinned",
-  "ADR 0052 amendment 2026-12-23 items 1 to 9, each pinned by a named test",
+  "ADR 0052 amendment 2026-12-23 items 1 to 11, each pinned by a named test",
   "cargo xtask verify passes",
 ]

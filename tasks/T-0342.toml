@@ -55,10 +55,11 @@ each with its plan, `Problem`, reference optimum and the bound a test may hold).
    (item 5).
 All new rows fail or panic on the model as it is on `task/T-0343` today; say which you saw fail.
 
-Fix round 3 (2026-12-23), after the second validation (INVALID again). Read items 6 to 9 of the ADR's
-amendment and cases 9 to 12 of `cases.md`. Add one row each, nothing else changed: case 9 and case 10
+Fix round 3 (2026-12-23), after the second validation (INVALID again). Read items 6 to 11 of the ADR's
+amendment and cases 9 to 15 of `cases.md`. Add one row each, nothing else changed: case 9 and case 10
 (the wrong SVD: delta-v against the reference), case 11 (inconsistent held rows: the assertion `cases.md`
-gives for an honest outcome), case 12 (the edge on a box with an infinite side). Recompute each reference.
+gives for an honest outcome), case 12 (the edge on a box with an infinite side), case 15 (B singular along |dv|: 180 exactly). With items 10
+and 11 decided, cases 11 and 15 assert the optimum within 1e-6 m/s and `Converged`. Recompute each reference.
 Say which fail on the model at a662e54.
 """
 accept = [

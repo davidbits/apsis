@@ -98,6 +98,14 @@ Second validation (commit a662e54; 5540 plans): items 1 to 5 cure the first defe
    not passed; a zero Jacobian row is scaled by 1.
 9. **Release order** stays "most wrong first": observable (50 of 574 000 random cases; right in 40 of them,
    least wrong first in 12), a heuristic and not a guarantee.
+10. **B is kept from singular.** The KKT matrix takes B + 1e-6 max(diag B) I. (|dv| has no curvature along
+   itself, so B's eigenvalue there falls to 1e-15; item 6's cutoff then dropped the direction holding the whole
+   gradient and the step looked spent: 4 of 16 000 plans `Converged` up to 25.5 m/s high.)
+11. **The solve must hold.** `Converged` also needs |K s - rhs| <= 1e-6 |rhs| for the KKT system as solved.
+   Items 8's tolerance applies to finite edges only (an infinite side has no edge to be on).
+With items 6 to 11 in the validator's scratch copy: of 21 300 convex plans none `Converged` more than 1e-5 m/s
+above the exact optimum, 14 ended `Stalled` or `Budget` above that; on the 240 nonlinear plans `Budget` endings
+rose from 1 to 3; the inconsistent-rows case reaches its optimum.
 Known and kept: more rows held than the variables can satisfy gives an infeasible d and `Stalled` a little above
 the optimum (3 of 4000 plans, 4e-4 to 9e-2 m/s). A wall the run refuses (a trial that fails) gives the search
 no gradient: it ends `Stalled` at the wall (0.24 m/s high in the tests' case); put such a wall in the variable's
