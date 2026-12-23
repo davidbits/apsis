@@ -243,6 +243,33 @@ fn range_matches_circles() {
     }
 }
 
+#[test]
+fn a_range_forked_while_rising_takes_its_least_at_the_fork() {
+    // The circles of `range_matches_circles`: closest, 500 km, at 1 / w = 9430 s, and under 600 km for 430 s each
+    // side. Forked 200 s after it, the range only rises until the violation ends. The fork's own positions give the
+    // margin there, 1e-5 m (ADR 0054); epochs may round 1e-6 s before the fork.
+    let (r1, r2, min) = (7e6_f64, 7.5e6_f64, 600e3);
+    let w = (MU / r1.powi(3)).sqrt() - (MU / r2.powi(3)).sqrt();
+    let p = plan(&[circ(r1, 0.0, 0.0), circ(r2, 1.0, 0.0)], 11_000.0, DOP, vec![]);
+    let (f, cs) = (forces(2, MU), [band(0, Level::Range(SpacecraftId(1)), min, f64::INFINITY)]);
+    let mut run = begin(&p, &f, &[], &[], None);
+    while run.origin().fork.is_none_or(|t| t < at(1.0 / w + 200.0)) {
+        _ = run.next_sample().expect("propagates");
+    }
+    let point = run.origin().fork.expect("sampled");
+    let [a, b] = [0, 1].map(|i| run.world().state().spacecraft[i].orbit.position);
+    let want = (a - b).norm() - min;
+    let mut branch = run.fork().expect("after a sample");
+    branch.constrain(&cs);
+    let out = calls(branch.start().expect("starts"));
+    let (got, least) = (violations(&out), out.last().expect("calls").least[0].expect("judged"));
+    assert!(got.len() == 1 && got[0].start.is_none(), "{got:?}");
+    for (value, epoch) in [least, (got[0].worst, got[0].at)] {
+        let after = (epoch - point).to_seconds() > -1e-6;
+        assert!(after && (value - want).abs() < 1e-5, "{value} m at {epoch}, at the fork {want} m");
+    }
+}
+
 struct Z;
 
 impl EventFunction for Z {
