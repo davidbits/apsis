@@ -1,7 +1,7 @@
 title = "Test a campaign's constraint columns on forked and resumed runs"
 agent = "test-author"
-owns = ["crates/apsis-sim/tests/violated.rs"]
-max_lines = 175
+owns = ["crates/apsis-sim/tests/violated.rs", "crates/apsis-sim/tests/constraints.rs"]
+max_lines = 195
 goal = """
 ADR 0054 (Decision): a campaign draw counts from its fork: margins over (fork, epoch], "first violation
 start (s after t0; 0 open, NaN none)". `apsis_sim::campaign::record` (T-0337) appends per constraint the
@@ -27,6 +27,7 @@ them. Add tests to `crates/apsis-sim/tests/violated.rs` (read it and reuse its h
    start. This is the documented limit, not a defect.
 """
 accept = [
+  "constraints.rs `resume_at_every_sample`: its fork part follows the fork rule (a start before the fork is open there, one after it is kept bit for bit; a fork at the plan's end reports nothing); its resume part is unchanged",
   "rows 1 (both cases) fail on main and name the wrong value in their message; row 3 passes on main",
   "row 2's first half fails on main; its second half passes on main",
   "no existing test of the file is changed or removed",

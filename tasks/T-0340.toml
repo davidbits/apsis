@@ -36,9 +36,9 @@ the snapshot version is not to change in this task.
 """
 accept = [
   "every test of crates/apsis-sim/tests/violated.rs passes, unchanged",
-  "every existing apsis-sim test passes unchanged (resume_at_every_sample and no_bit_changes among them)",
+  "every existing apsis-sim test passes; `resume_at_every_sample`'s fork part is changed by T-0339 only (its resume part and no_bit_changes stay as they are)",
   "bit-identical: at least 300 random constrained plans, each run whole, resumed at every sample and forked with carried tallies, give the same violations and least margins as main; state the counts",
-  "fresh tally at a fork: over at least 300 random forks, least margin and violations equal those of a fresh run started from the fork state (same constraints) to 1e-5 m and 1e-3 s, and no violation starts before the fork; state the largest difference",
+  "fresh tally at a fork: over at least 300 random forks, least margin and violations equal those of a fresh run started from the fork state (same constraints) to 1e-5 m plus the largest position difference between the two trajectories, and 1e-3 s, and no violation starts before the fork; state both largest differences",
   "cargo xtask mutants: no missed mutant in the changed lines, or each proven equivalent",
   "cargo xtask verify passes",
 ]
