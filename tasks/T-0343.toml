@@ -1,0 +1,25 @@
+title = "Add least-delta-v SQP to the optimiser"
+agent = "numerics-engineer"
+tests = "T-0342"
+owns = ["crates/apsis-sim/src/optimise.rs"]
+max_lines = 230
+goal = """
+ADR 0052 task T3 (read the Decision and its amendment in full; they fix the method). In
+`crates/apsis-sim/src/optimise.rs`, when `Problem::delta_v` is true, continue from the targeting
+solution with the feasible reduced-gradient SQP the ADR specifies: KKT [B J^T; J 0] with J the equalities,
+the inequalities at their bound and the box edges the step crosses (added singly, rebuilt each iteration);
+B damped BFGS (Powell 0.2, Shanno-Phua scaling after step 1); the largest step in the box up to 1, halved
+to 1e-6; restored by at most 10 chord-Newton steps on the free columns; taken if within tolerance, in the
+box and lower in delta-v. Stop as the ADR says (`Converged` also needs max|d| <= 1e-6; `Stalled`,
+`Budget`, `Cancelled`). A failing trial is rejected. Serial algebra in slot order: 1 and 8 threads give
+the same bits. Signatures stay as in the stub `tasks/T-0343.stub/`. Targeting (`delta_v == false`) must
+keep its results bit for bit. The tests are T-0342's rows in `crates/apsis-sim/tests/optimise.rs`: do not
+change them or the reference data; report a row you believe wrong.
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/optimise.rs passes, unchanged",
+  "targeting results are bit-identical to main on the existing tests' cases (state how checked)",
+  "the gradient of delta-v used by the SQP agrees with a central difference to 1e-5 relative in a unit test, impulses and a burn",
+  "cargo xtask mutants: no missed mutant in the changed lines, or each proven equivalent or pinned",
+  "cargo xtask verify passes",
+]

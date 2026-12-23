@@ -1,0 +1,39 @@
+title = "Test least-delta-v optimisation against Vallado and OpenMDAO"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/optimise.rs", "crates/apsis-sim/tests/data/optimise_*"]
+max_lines = 280
+goal = """
+ADR 0052 (read its Decision, amendment and Tests in full): `apsis_sim::optimise::optimise` has two modes.
+Targeting (`Problem::delta_v == false`) is merged and tested in `crates/apsis-sim/tests/optimise.rs`
+(T-0275, T-0276). Least delta-v (`delta_v == true`: `Equal`, `AtLeast`, `AtMost` conditions, the feasible
+reduced-gradient SQP that starts from the targeting solution) is T-0343. Write its reference tests first.
+The API is the stub `tasks/T-0343.stub/crates/apsis-sim/src/optimise.rs` (public signatures unchanged).
+
+Add to `tests/optimise.rs`, reusing its helpers and style, and extend
+`tests/data/optimise_reference.py` (40-digit `mpmath`) and its `.csv` for every new reference number
+(commit the script and the regenerated file; no host path in either):
+1. OpenMDAO's plane-change transfer (mu 398600.4418 km^3/s^2, 6778 to 42164 km, 28.5 deg): with the
+   plane change split 0 the delta-v is its 4221.581425832 m/s; the optimum is the script's
+   4196.3437702 m/s at 2.2310898 deg at the first burn (OpenMDAO itself: 4196.344172). Tolerances
+   1e-6 m/s on delta-v against the script, 1e-4 deg on the split.
+2. A least-delta-v case with an inequality active at the optimum and one inactive, each with a closed
+   form from the script (for example a two-impulse transfer with an `AtLeast` on the final radius or
+   inclination): the active bound is met within its tolerance, the inactive one is strictly inside,
+   delta-v to 1e-6 m/s.
+3. A variable ending on its box edge at the optimum (closed form: the optimum of the unbounded problem
+   lies outside the box).
+4. Least delta-v never ends above its own phase 1: `Solution::delta_v` <= the targeting solution's on the
+   same problem, and every condition holds within tolerance (`violated` empty) when `Converged`.
+5. `Status`: `Converged` requires max|d| <= 1e-6 as the ADR says (pin through a case that stops at the
+   optimum within the budget); `Budget` at a small `max_evaluations` returns the best feasible x so far
+   with its delta-v, not above phase 1's; a cancel flag set beforehand gives `Cancelled` at the guess.
+6. Bits: 1 thread, 8 threads and a repeat give the same `Solution`, bit for bit, in this mode.
+7. A trial whose run fails inside the SQP's line search is rejected and the search goes on.
+State in the report which rows fail on main and why (what `delta_v: true` does there today).
+"""
+accept = [
+  "every reference number comes from the committed script or a cited source with its page or algorithm; the csv regenerates from the script byte for byte",
+  "rows 1 to 7 exist, each one behaviour per test",
+  "the existing targeting tests are unchanged",
+  "cargo xtask verify passes against the stub",
+]

@@ -1,0 +1,42 @@
+title = "Read an [optimise] table from a scenario file"
+agent = "implementer"
+owns = ["crates/apsis-io/src/scenario.rs", "crates/apsis-io/tests/scenario.rs", "crates/apsis-io/tests/data/optimise*"]
+max_lines = 320
+goal = """
+ADR 0052 task T4, first half (read the ADR's toml block and its "Refused" comment in full): the scenario
+loader in `crates/apsis-io/src/scenario.rs` reads the optional `[optimise]` table into
+`Scenario.optimise: Option<apsis_sim::optimise::Problem>` (`None` without it), for TOML and JSON as every
+other table. `rewrite` is a later task: do not write it.
+
+Mapping, as the ADR's example shows: `epoch_utc` -> `Problem::epoch`; `objective` "delta_v" or "none" ->
+`delta_v`; `max_evaluations` (default 500, 0 refused); each variable names a spacecraft and `maneuver = i`
+or `burn = i` (the i-th maneuver or burn of that spacecraft in the file) and becomes a `Variable` whose
+`Control` carries the event's index in the nominal `events()` order (ADR 0039: the order the loader's
+campaign code already uses for `[monte_carlo]`; reuse its lookup, do not copy it); controls `delta_v`
+(+ `axis` 0..2), `epoch`, `start`, `duration`, `pointing_a`, `pointing_b`; each condition gives a
+quantity (`x_m`..`vz_m_s`, with `relative_to` for `Quantity::Relative`; `range_m` with `to`;
+`semi_major_axis_m`, `eccentricity`, `inclination_deg`, `raan_deg`, `arg_periapsis_deg`,
+`true_anomaly_deg`: degrees in the file, radians in the `Condition`, tolerance converted too), exactly one
+of `equal`, `at_least`, `at_most`, and a `tolerance`.
+
+Refused, each with the key's path in the error as the loader's other refusals have
+(`optimise.variables[i].<key>`): everything the ADR's comment lists (unknown name or event; a control
+its event lacks; axis not 0..2; min >= max; x0 outside [min, max], x0 being the plan's value: 0 for a
+shift, the written component, duration or 0 for a pointing tangent; a repeated variable; more `equal`
+conditions than variables; not exactly one bound; tolerance not finite > 0; `to` itself; an element
+condition on a scenario without mu; an eccentricity bound < 1e-4; `epoch_utc` outside (start, end]; a
+controlled event after the epoch). Decided here (the plan's open note from T-0276): `at_least` and
+`at_most` on `raan_deg`, `arg_periapsis_deg` and `true_anomaly_deg` are refused (a wrapped angle has no
+order); `equal` on them takes any finite value and is stored in (-pi, pi]; `inclination_deg` takes all
+three bounds in [0, 180]. `objective = "none"` with an inequality is refused (ADR: targeting is `Equal`
+only).
+Tests first, in `tests/scenario.rs`, following its style for the other tables.
+"""
+accept = [
+  "the ADR's example table loads to the expected Problem, field for field, from TOML and from JSON",
+  "each control and each quantity kind once, with the event index checked against events() on a file with two spacecraft and interleaved events",
+  "one test row per refusal listed, asserting the key path in the error",
+  "a file without [optimise] loads as on main (optimise None; every existing test unchanged)",
+  "cargo xtask mutants: no missed mutant in the changed lines",
+  "cargo xtask verify passes",
+]
