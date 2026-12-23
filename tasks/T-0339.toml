@@ -1,7 +1,7 @@
 title = "Test a campaign's constraint columns on forked and resumed runs"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/violated.rs"]
-max_lines = 120
+max_lines = 175
 goal = """
 ADR 0054 (Decision): a campaign draw counts from its fork: margins over (fork, epoch], "first violation
 start (s after t0; 0 open, NaN none)". `apsis_sim::campaign::record` (T-0337) appends per constraint the
