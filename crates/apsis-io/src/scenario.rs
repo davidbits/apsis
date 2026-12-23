@@ -2263,9 +2263,9 @@ fn campaign(
     let mut variations = vec![];
     for (i, v) in m.variations.iter().enumerate() {
         let key = |k: &str| format!("monte_carlo.variations[{i}].{k}");
-        let n = (config.iter().position(|c| c.name == v.spacecraft))
-            .ok_or_else(|| invalid(key("spacecraft"), "names no spacecraft"))?;
-        let id = SpacecraftId(u32::try_from(n).map_err(|_| RunError::InvalidPlan)?);
+        let id = named(config, &v.spacecraft);
+        let id = id.ok_or_else(|| invalid(key("spacecraft"), "names no spacecraft"))?;
+        let n = id.0 as usize;
         let slot = match (v.maneuver, v.burn) {
             (None, None) => None,
             (Some(j), None) => Some(("maneuver", false, j)),
