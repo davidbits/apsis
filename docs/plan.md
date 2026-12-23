@@ -943,7 +943,7 @@ extended-precision reference on the pinned DE440 kernel.
      step once per piece (read, not measured: substeps times crossings); the counting test's
      many-crossings row takes about 5 s, try a smaller case; the benchmark drivers for the subsystem rows
      are described in `docs/benchmarks.md` but not in the repo.
-  Then ADR 0054 T11 to T15, ADR 0051 task 5, ADR 0053 T4, ADR 0052 T4, ADR 0055 milestone. Sizes: count
+  Then ADR 0052 T2 to T4 (unblocks ADR 0054 T13, T14), ADR 0051 task 5, ADR 0053 T4, ADR 0055 milestone. Sizes: count
   cases; tests for a model landed at 1.7 to 2.7 times my figure three times running: budget rows for the
   defects review will find.
 - Tooling done: the mutation run's time limit is 6 times the baseline (was 3: false timeouts with one test
