@@ -531,22 +531,13 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-**Handoff (2026-12-23): the lead session was paused at the user's request so a fresh session takes over.**
-State when paused, to check against `git worktree list` and `ls tasks`:
-- T-0342 (test-author, branch `task/T-0342`, worktree `.claude/worktrees/agent-a6563c9af3ea385d7`): **DONE,
-  not yet reviewed** (1 commit; verify passes against the stub). On `main` `delta_v: true` only targets, so
-  8 of its 10 new tests fail, as meant. Next: `reviewer`, then dispatch T-0343 (contract and stub
-  committed), then `reviewer` and `numerics-validator`, then `cargo xtask merge T-0343`. Two points from
-  its report for the reviewer and for T-0343: a Python prototype of the ADR's SQP stalls on the plane
-  change at max|d| about 8e-6 (the gain is below f64 resolution), so row 1 asserts no status and
-  `Converged` is pinned on one-impulse cases only: ADR 0052's stop rule (max|d| <= 1e-6) may need a
-  note; row 7 only asks for delta-v within 5 m/s of the closed form (the prototype stalled 0.24 m/s
-  above it at a refused wall): judge whether that bound is too loose.
-- T-0344 (implementer, branch `task/T-0344`, worktree `.claude/worktrees/agent-a97e3f37840821d6a`): running
-  when the pause was asked. Next: `reviewer`, then `cargo xtask merge T-0344`.
-- If a worker's agent cannot be resumed by a new session, its committed work is on its branch: read
-  `git log main..task/<id>`, and re-dispatch the contract only if the branch is empty.
-- Batch check: last at d77c35a, 2 merges since (the entry below keeps the count).
+**Resumed (2026-12-23, user: "continue with plan").** State, to check against `git worktree list` and `ls tasks`:
+- T-0342 + T-0343 (least delta-v SQP): tests reviewed (one fix round: the release case), model DONE by its
+  worker (24 of 24 tests; rows 1 and 7 end `Stalled`). Next: simplifier, reviewer, numerics-validator, then
+  `cargo xtask merge T-0343`; then the lead's decisions listed under "Open" below.
+- A worker from an earlier session cannot be resumed: its work is on its branch. Remove the old worktree,
+  amend the contract on `main` with a "Fix round", rebase the branch, dispatch a fresh worker told to
+  `git switch` the branch (done for T-0342 and T-0344).
 - Waiting on the user: an `origin` remote exists (the lead did not add it; nothing was pushed, the rule
   is local only); station passes under 60 s (ADR 0054's sampling limit) need a decision; whether
   validators are batched like reviews (kept per model so far).
@@ -903,7 +894,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at d77c35a (2026-12-23), whole gate ok, batch review CHANGES on T-0337 only (T-0339 to T-0341); merges since: 2 (T-0341, T-0340).** Reviewers and validators do not
+  **last batch check: at d77c35a (2026-12-23), whole gate ok, batch review CHANGES on T-0337 only (T-0339 to T-0341); merges since: 3 (T-0341, T-0340, T-0344).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
@@ -956,12 +947,24 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   the old rule and was rewritten by the test author. Tests reviewed three times (a row that could not
   fail, an assertion weaker than its comment, the `Range` clip untested). Sized 120 + 30, landed 231 + 74.
   Lesson: a defect list from a review is a symptom list; ask what rule is broken before sizing the fix.
-- Open (dispatched 2026-12-23): ADR 0052. T-0342 (test-author) + T-0343 (numerics-engineer, after the
-  tests are reviewed; validator after): least-delta-v SQP in `optimise.rs` (ADR 0052 T3; T2's targeting
-  is merged). T-0344 (implementer): `[optimise]` table into `Scenario.optimise` (first half of T4;
-  `rewrite` is a later task, then T5 the CLI). Decided in T-0344: `at_least`/`at_most` on RAAN, argument
-  of periapsis and true anomaly are refused; `equal` on them is stored in (-pi, pi].
-- Blocked: ADR 0054 T13, T14 (`Quantity::Margin`) wait for T-0343 and T-0344 (same files).
+- T-0344 (merged 2026-12-23): **the `[optimise]` table in scenario files** (ADR 0052 T4, first half):
+  `Scenario.optimise: Option<Problem>`, TOML and JSON; event indices checked against the loaded schedule
+  on two spacecraft with interleaved events. Decided: `at_least`/`at_most` on RAAN, argument of periapsis
+  and true anomaly are refused, `equal` on them is stored in (-pi, pi]; a pointing variable on a zero
+  delta-v or zero-thrust direction is refused (shared `directed` check with `[monte_carlo]`). Reviewer
+  CHANGES once (size, the zero-vector pointing NaN, indices not read from the schedule, an untested
+  spacecraft filter, a duplicated lookup), fix round by a fresh worker, merged on the gate. 115 mutants,
+  2 missed then caught by hand after a test-only commit. Sized 320, limit raised to 520, landed about 590
+  lines with tests and data. Not written: `rewrite` (next task of T4), then T5 the CLI.
+- Open: T-0342 + T-0343 (ADR 0052 T3, least-delta-v SQP in `optimise.rs`), model DONE, in review. The
+  worker's findings for the lead to decide after validation: (1) row 1 ends `Stalled` at max|d| 5.7e-6,
+  1.6e-10 m/s under the closed form (a further step gains 1e-14 m/s against an f64 spacing of 9e-13):
+  ADR 0052's `Converged` rule needs a stop on predicted gain; (2) row 7 ends `Stalled` 0.237 m/s above
+  the closed form at a refused wall: tighten the row from 5 to 0.5 m/s; (3) two readings of the ADR to
+  confirm in it: a crossed inequality is held with the remaining distance as right-hand side, and the row
+  passed furthest is added first; (4) held rows are never dropped, so a false `Converged` at a vertex of
+  three or more active bounds is not excluded.
+- Blocked: ADR 0054 T13, T14 (`Quantity::Margin`) wait for T-0343 (same file); T-0344 is in.
 - Lesson: "small" did not mean safe: the 60-line rule let a branch on carried state merge unreviewed.
   A branch that reads tallies, checkpoints or forks gets its review before the merge, whatever its size.
 - Next, in order:
