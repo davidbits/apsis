@@ -1,9 +1,11 @@
-//! Targeting (ADR 0052): two-body, DOP853 1e-13, against `optimise_reference.csv` (`optimise_reference.py`, mpmath)
+//! Targeting and least delta-v (ADR 0052): two-body, DOP853 1e-13, against `optimise_reference.csv` (`optimise_reference.py`, mpmath)
 //! and `lambert::solve`. Closed-form times are TT seconds (ADR 0043): the CSV's `*_et` rows place the events at
 //! the ET that elapses them. A condition met to its tolerance errs a delta-v by about tolerance / sensitivity:
 //! 1e-3 m (1e-2 m over the bi-elliptic 5e5 s) at 1e3 s or more, 1e-7 m/s at 1, under the 1e-6 m/s asked. Plain
 //! runs of the closed forms miss by 4e-5 m, 3e-9 m/s (Hohmann), 2e-3 m, 2e-8 m/s (bi-elliptic), 3e-6 m, 4e-9 m/s
 //! (rendezvous) and 5e-6 m, 3e-9 m/s after a period, so every tolerance sits 5 to 30 times above the noise.
+//! Least delta-v: the plane change's conditions move its delta-v by under 1e-4 (m/s)/m and 1 (m/s)/(m/s), so by 1e-7
+//! m/s at their tolerances; a semi-major axis at 6778 km moves 1.8 km per m/s, so 1e-4 m is 6e-8 m/s.
 
 use approx::assert_abs_diff_eq;
 use apsis_core::force::{ForceModel, PointMass};
@@ -448,4 +450,180 @@ fn an_element_condition_without_mu_is_not_finite_at_the_first_guess() {
     let free = [(Control::DeltaV(0, 0), -1.0, 1.0)];
     let c = case(&["rv_c0"], vec![impulse(600.0, [0.0; 3], I)], 1200.0, &free, &[state, element]);
     assert_eq!(solve_mu(&c, None, 1, false), Err(OptimiseError::NotFinite(1)));
+}
+
+fn least(mut c: Case) -> Case {
+    c.1.delta_v = true;
+    c
+}
+
+/// The `OpenMDAO` transfer, guessed at a plane-change split of 0; without `normal` the first burn cannot turn the plane.
+fn plane_change(normal: bool) -> Case {
+    let (t1, t2) = (d("pc_et1"), d("pc_et2"));
+    let events = vec![
+        impulse(t1, [0.0, d("pc_split0_dv1t"), 0.0], Axes::Rtn),
+        impulse(t2, [0.0, d("pc_split0_dv2y"), d("pc_split0_dv2z")], I),
+    ];
+    let first = if normal { 3 } else { 2 };
+    let free = (0..first).map(|a| (0, a)).chain((0..3).map(|a| (1, a)));
+    let vars: Vec<_> = free.map(|(k, a)| (Control::DeltaV(k, a), -5e3, 5e3)).collect();
+    let miss = [0, 1, 3, 4, 5].map(|k| {
+        let goal = d(&format!("pc_final_{}", AXES[k]));
+        (0, Quantity::State(k), goal, if k < 2 { 1e-3 } else { 1e-7 })
+    });
+    case(&["pc_c0"], events, t2, &vars, &miss)
+}
+
+/// Least delta-v of one RTN impulse on the circle at the node, over the components `free` (axis, max).
+fn at_node(guess: [f64; 3], free: &[(usize, f64)], conds: &[(Element, Bound, f64)]) -> Case {
+    let t = d("pc_et1");
+    let vars: Vec<_> = free.iter().map(|&(a, max)| (Control::DeltaV(0, a), -5e3, max)).collect();
+    let mut c = case(&["pc_c0"], vec![impulse(t, guess, Axes::Rtn)], t, &vars, &[]);
+    let condition = |&(e, bound, tolerance)| Condition {
+        spacecraft: SC0,
+        quantity: Quantity::Element(e),
+        bound,
+        tolerance,
+    };
+    c.1.conditions = conds.iter().map(condition).collect();
+    least(c)
+}
+
+/// To `raise_a` or more and to `lower_a` or less, each beside an inclination bound that holds by 0.1 rad or more.
+fn semi_major_axis_cases() -> [(&'static str, Case); 2] {
+    let one = |key: &str, transverse, a: fn(f64) -> Bound, i| {
+        let conds = [
+            (Element::SemiMajorAxis, a(d(&format!("{key}_a"))), 1e-4),
+            (Element::Inclination, i, 1e-6),
+        ];
+        at_node([6.0, transverse, 4.0], &[(0, 5e3), (1, 5e3), (2, 5e3)], &conds)
+    };
+    [
+        ("raise", one("raise", 2.0, Bound::AtLeast, Bound::AtMost(0.7))),
+        ("lower", one("lower", -2.0, Bound::AtMost, Bound::AtLeast(0.3))),
+    ]
+}
+
+#[test]
+fn plane_change_without_a_split_costs_openmdaos_delta_v() {
+    let mut c = plane_change(false);
+    let mut events = c.0.schedule.events().to_vec();
+    for (event, shift) in events.iter_mut().zip([20.0, -15.0]) {
+        let Event::Maneuver(_, m) = event else { unreachable!() };
+        m.delta_v.y += shift;
+    }
+    c.0.schedule = Schedule::new(events);
+    let s = go(&c);
+    assert_eq!(s.status, Status::Converged);
+    assert_abs_diff_eq!(s.delta_v, d("pc_dv_split0"), epsilon = 1e-6);
+}
+
+#[test]
+fn least_delta_v_plane_change_reaches_openmdaos_optimum() {
+    let s = go(&least(plane_change(true)));
+    assert!(s.violated.is_empty(), "{:?}", s.violated);
+    assert_abs_diff_eq!(s.delta_v, d("pc_dv_opt"), epsilon = 1e-6);
+    let split = (-s.x[2]).atan2(d("pc_v1") + s.x[1]).to_degrees();
+    assert_abs_diff_eq!(split, d("pc_split_opt"), epsilon = 1e-4);
+}
+
+#[test]
+fn an_active_bound_is_met_and_an_inactive_one_left_inside() {
+    for (key, c) in semi_major_axis_cases() {
+        let s = go(&c);
+        assert!(s.violated.is_empty(), "{key}: {:?}", s.violated);
+        assert_abs_diff_eq!(s.values[0], d(&format!("{key}_a")), epsilon = 1e-4);
+        assert!((0.4..0.6).contains(&s.values[1]), "{key}: inclination {}", s.values[1]);
+        assert_abs_diff_eq!(s.delta_v, d(&format!("{key}_dv")).abs(), epsilon = 1e-6);
+    }
+}
+
+#[test]
+fn a_variable_ends_on_its_box_edge_when_the_optimum_lies_outside() {
+    let max = d("box_t_max");
+    let bound = (Element::SemiMajorAxis, Bound::AtLeast(d("box_a")), 1e-4);
+    let s = go(&at_node([1600.0, 0.0, 0.0], &[(0, 5e3), (1, max)], &[bound]));
+    assert!(s.violated.is_empty(), "{:?}", s.violated);
+    assert_abs_diff_eq!(s.x[1], max, epsilon = 1e-9);
+    assert_abs_diff_eq!(s.delta_v, d("box_dv"), epsilon = 1e-6);
+}
+
+// The rendezvous with two impulses has no freedom left; the other two do, and least norm is not least delta-v.
+#[test]
+fn least_delta_v_never_ends_above_the_targeting_solution() {
+    for (c, free) in
+        [(rendezvous(false), false), (rendezvous(true), true), (plane_change(true), true)]
+    {
+        let targeted = go(&c);
+        let s = go(&least(c));
+        assert!(s.violated.is_empty(), "{:?}", s.violated);
+        let (a, b) = (s.delta_v, targeted.delta_v);
+        assert!(a <= b && (!free || a < b), "{a} after {b}");
+    }
+}
+
+// At the optimum a forward difference of h = 1e-3 m/s leaves the off-velocity components h dv / (2 V) = 8e-7 m/s,
+// so 1e-5; a search stopped on a step far over 1e-6 ends further off.
+#[test]
+fn converged_is_at_the_optimum_within_the_budget() {
+    for (key, c) in semi_major_axis_cases() {
+        let s = go(&c);
+        assert_eq!(s.status, Status::Converged, "{key}");
+        assert!(s.evaluations <= c.1.max_evaluations, "{key}: {}", s.evaluations);
+        let want = [0.0, d(&format!("{key}_dv")), 0.0];
+        s.x.iter().zip(want).for_each(|(x, w)| assert_abs_diff_eq!(*x, w, epsilon = 1e-5));
+    }
+}
+
+// The guess is feasible, so targeting ends there after its n + 1 runs: 0 and 3 more runs leave no room for a step
+// and its derivative, 30 do for some steps but not for all.
+#[test]
+fn a_spent_budget_returns_the_best_feasible_plan_so_far() {
+    let targeted = go(&plane_change(true));
+    for more in [0, 3, 30] {
+        let mut c = least(plane_change(true));
+        c.1.max_evaluations = targeted.evaluations + more;
+        let s = go(&c);
+        assert_eq!(s.status, Status::Budget, "{more}");
+        assert!(s.evaluations <= c.1.max_evaluations, "{more}: {}", s.evaluations);
+        assert!(s.violated.is_empty(), "{more}: {:?}", s.violated);
+        assert!(s.delta_v <= targeted.delta_v && (more < 30 || s.delta_v < targeted.delta_v));
+        let norm = |k: usize| Vector3::from_column_slice(&s.x[k..k + 3]).norm();
+        assert_abs_diff_eq!(s.delta_v, norm(0) + norm(3), epsilon = 1e-9);
+    }
+}
+
+#[test]
+fn a_cancel_flag_set_beforehand_gives_least_delta_v_cancelled_at_the_guess() {
+    let s = solve(&least(plane_change(true)), 1, true).expect("a status");
+    assert_eq!((s.status, s.x[1], s.x[2]), (Status::Cancelled, d("pc_split0_dv1t"), 0.0));
+    assert_abs_diff_eq!(s.delta_v, d("pc_dv_split0"), epsilon = 1e-6);
+}
+
+#[test]
+fn least_delta_v_gives_the_same_bits_on_one_thread_eight_and_a_repeat() {
+    let c = least(plane_change(true));
+    assert!(go(&c).delta_v < d("pc_dv_split0") - 1.0, "the search left the guess");
+    let bits = |t| format!("{:?}", solve(&c, t, false));
+    let one = bits(1);
+    assert_eq!((bits(8), bits(1)), (one.clone(), one));
+}
+
+// The impulse, 600 s after the start as written, gets cheaper the earlier it is, down to a periapsis before the
+// start: a trial at or before the start is refused (`Outside`). The search must end after it, near the cheapest
+// time left, within 5 m/s of `edge_dv`; targeting ends 30 m/s above.
+#[test]
+fn a_refused_trial_is_rejected_and_the_least_delta_v_search_goes_on() {
+    let free = [
+        (Control::Epoch(0), -1000.0, 500.0),
+        (Control::DeltaV(0, 0), -5e3, 5e3),
+        (Control::DeltaV(0, 1), -5e3, 5e3),
+    ];
+    let axis = (0, Quantity::Element(Element::SemiMajorAxis), d("edge_a"), 1e-3);
+    let events = vec![impulse(600.0, [100.0, 500.0, 0.0], Axes::Rtn)];
+    let s = go(&least(case(&["edge_c0"], events, 1200.0, &free, &[axis])));
+    assert!(s.violated.is_empty(), "{:?}", s.violated);
+    assert!(s.x[0] > -600.0, "{}", s.x[0]);
+    let want = d("edge_dv");
+    assert!((want - 1e-6..want + 5.0).contains(&s.delta_v), "{} vs {want}", s.delta_v);
 }

@@ -22,6 +22,18 @@ the closed-form time, from ET - TT = K sin(M + EB sin M) (naif0012: K = 1.657e-3
 - q_*: a state read after one period: elements q_a (m), q_e, q_i, q_raan, q_argp, q_nu (rad) of an eccentric orbit,
   its Cartesian state q0_* (Vallado 4e, Algorithm 10, elements to state), a circular companion q1_* of the same
   semi-major axis, 0.3 rad inclined at angle 0.2 rad, and q_rel_* (q0 - q1) and q_range, all at the shared initial epoch.
+- pc_*: OpenMDAO's plane-change transfer (OpenMDAO docs, "Hohmann Transfer Example - Optimizing a Spacecraft
+  Maneuver"): circular 6778 km inclined 28.5 deg to circular equatorial 42164 km, its mu 398600.4418 km^3/s^2. The
+  burns at t1 = 600 s, at the ascending node on +x (pc_c0 the state at 0), and half a transfer period later.
+  Turning d of the 28.5 deg at the first burn costs dv(d) = |v_t1(d) - v_c1| + |v_c2 - v_a(d)|; pc_split0_*: the
+  burns at d = 0 (dv1 transverse in RTN; dv2 y, z inertial); pc_dv_opt, pc_split_opt (deg): the root of dv'(d).
+  OpenMDAO gives 4221.581425832 m/s at d = 0 and an optimum of 4196.344172 m/s.
+- raise_*, lower_*, box_*: one impulse on pc_c0's circle at t1 to the semi-major axis *_a. a depends on the speed V
+  after it alone (vis-viva), so the least impulse lies along the velocity: V - v1 (negative to lower). With the
+  transverse component held at box_t_max < V - v1, the radial one makes up: box_r = sqrt(V^2 - (v1 + box_t_max)^2).
+- edge_*: an orbit of a = 9000 km, e = 0.2, i = 0.5 rad, periapsis 300 s before the start (edge_c0 the state at 0).
+  The impulse reaching edge_a costs sqrt(v^2 + mu (1/a - 1/edge_a)) - v, least where v is greatest, so from the
+  start on it is least at the start: edge_dv.
 """
 
 import hashlib
@@ -143,10 +155,63 @@ put_state("q_rel", [x - y for x, y in zip(s0, s1)])
 put("q_range", mp.sqrt(sum((x - y) ** 2 for x, y in zip(s0[:3], s1[:3]))))
 put("q_et", et_after(2 * mp.pi * mp.sqrt(a**3 / MU)))
 
+# OpenMDAO's plane change
+r1, r2, inc = mp.mpf(6778000), mp.mpf(42164000), mp.radians(mp.mpf("28.5"))
+at = (r1 + r2) / 2
+v1, v2 = mp.sqrt(MU / r1), mp.sqrt(MU / r2)
+vt, va = transfer_speeds(r1, at), transfer_speeds(r2, at)
+
+
+def total_dv(d):
+    return mp.sqrt(v1**2 + vt**2 - 2 * v1 * vt * mp.cos(d)) + mp.sqrt(va**2 + v2**2 - 2 * va * v2 * mp.cos(inc - d))
+
+
+split = mp.findroot(lambda d: mp.diff(total_dv, d), mp.radians(2))
+put_state("pc_c0", circular(r1, inc, -mp.sqrt(MU / r1**3) * T1)(0))
+put("pc_et1", et_after(T1))
+put("pc_et2", et_after(T1 + half_period(at)))
+put_state("pc_final", final_state(r2, mp.pi))
+put("pc_v1", v1)
+put("pc_split0_dv1t", vt - v1)
+put("pc_split0_dv2y", va * mp.cos(inc) - v2)
+put("pc_split0_dv2z", va * mp.sin(inc))
+put("pc_dv_split0", total_dv(0))
+put("pc_dv_opt", total_dv(split))
+put("pc_split_opt", mp.degrees(split))
+
+
+def speed_at(r, a):
+    return mp.sqrt(2 * MU / r - MU / a)
+
+
+# One impulse to a semi-major axis
+for name, a1 in (("raise", 6800000), ("lower", 6760000), ("box", 8000000)):
+    put(f"{name}_a", a1)
+    put(f"{name}_dv", speed_at(r1, a1) - v1)
+t_max = 500
+radial = mp.sqrt(speed_at(r1, 8000000) ** 2 - (v1 + t_max) ** 2)
+put("box_t_max", t_max)
+put("box_r", radial)
+put("box_dv", mp.sqrt(t_max**2 + radial**2))
+
+# The optimum lies before the start
+a, e, i, since = mp.mpf(9000000), mp.mpf("0.2"), mp.mpf("0.5"), 300
+mean = mp.sqrt(MU / a**3) * since
+anomaly = mp.findroot(lambda x: x - e * mp.sin(x) - mean, mean)
+rate = mp.sqrt(MU / a**3) / (1 - e * mp.cos(anomaly))
+b = a * mp.sqrt(1 - e**2)
+px, py = a * (mp.cos(anomaly) - e), b * mp.sin(anomaly)
+vx, vy = -a * mp.sin(anomaly) * rate, b * mp.cos(anomaly) * rate
+put_state("edge_c0", [px, py * mp.cos(i), py * mp.sin(i), vx, vy * mp.cos(i), vy * mp.sin(i)])
+a1 = mp.mpf(12000000)
+speed = mp.sqrt(vx**2 + vy**2)
+put("edge_a", a1)
+put("edge_dv", mp.sqrt(speed**2 + MU * (1 / a - 1 / a1)) - speed)
+
 digest = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
 header = [
-    "# Reference values for tests/optimise.rs, generated 2026-12-17 by optimise_reference.py, mpmath 1.4.1 at 40 digits",
-    f"# source: Vallado 4th edition Algorithms 10, 36, 37 and exact circular motion; generator sha256 {digest}",
+    "# Reference values for tests/optimise.rs, generated 2026-12-23 by optimise_reference.py, mpmath 1.4.1 at 40 digits",
+    f"# source: Vallado 4th edition Algorithms 10, 36, 37, OpenMDAO's Hohmann example and exact two-body motion; generator sha256 {digest}",
     "name,value",
 ]
 rows = [f"{k},{v}" for k, v in out.items()]

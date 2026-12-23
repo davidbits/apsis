@@ -1,5 +1,5 @@
-# Reference values for tests/optimise.rs, generated 2026-12-17 by optimise_reference.py, mpmath 1.4.1 at 40 digits
-# source: Vallado 4th edition Algorithms 10, 36, 37 and exact circular motion; generator sha256 fe7583c19237513fe789020e86fca166f0647c7b517ad6ed4cdc94ea69f6400e
+# Reference values for tests/optimise.rs, generated 2026-12-23 by optimise_reference.py, mpmath 1.4.1 at 40 digits
+# source: Vallado 4th edition Algorithms 10, 36, 37, OpenMDAO's Hohmann example and exact two-body motion; generator sha256 8e5a0ab1757f03bc02053a9c2094a868ded2cb32a18522ee0203067a4e1db607
 name,value
 hohmann_dv1,2425.732707064231
 hohmann_dv2,1466.8243190417763
@@ -88,3 +88,40 @@ q_rel_vy,-11523.38811131148
 q_rel_vz,-621.3457284120828
 q_range,12697651.566644505
 q_et,7121.08157879429
+pc_c0_x,5275325.77381358
+pc_c0_y,-3740109.963716211
+pc_c0_z,-2030714.0220742242
+pc_c0_vx,4815.067805352785
+pc_c0_vy,5245.227512455652
+pc_c0_vz,2847.9261737881366
+pc_et1,600.000000102592
+pc_et2,19648.402550242783
+pc_final_x,-42164000.0
+pc_final_y,1.7430868375744056e-35
+pc_final_z,0.0
+pc_final_vx,-1.2710867872585082e-39
+pc_final_vy,-3074.6662841276843
+pc_final_vz,0.0
+pc_v1,7668.635675197651
+pc_split0_dv1t,2397.5085699579877
+pc_split0_dv2y,-1652.5948443243735
+pc_split0_dv2z,772.1217935342459
+pc_dv_split0,4221.581425832456
+pc_dv_opt,4196.343770200388
+pc_split_opt,2.2310898940207617
+raise_a,6800000.0
+raise_dv,12.395128569282331
+lower_a,6760000.0
+lower_dv,-10.216527528951973
+box_a,8000000.0
+box_dv,1146.4214838864818
+box_t_max,500.0
+box_r,1031.6405472433132
+edge_c0_x,6858360.521796334
+edge_c0_y,2111946.0315411203
+edge_c0_z,1153761.3754466267
+edge_c0_vx,-2248.9113504754064
+edge_c0_vy,6816.671859989807
+edge_c0_vz,3723.964809560534
+edge_a,12000000.0
+edge_dv,657.848540282358
