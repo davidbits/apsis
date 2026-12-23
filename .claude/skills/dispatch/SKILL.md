@@ -20,7 +20,9 @@ description: The lead's build loop - choose the next task, route it to the right
    A fix round is not a new review: when the worker reports the listed findings done, merge. Send it back to
    the reviewer only when the fix went beyond the list. A branch under 60 added Rust lines that changes no
    physical model (tests, wiring, docs, a fully specified fix) merges on the gate alone; the reviewer reads
-   those together in the next batch (step 7).
+   those together in the next batch (step 7). Not when it reads or writes state carried across a fork,
+   a resume or a checkpoint (tallies, snapshots, health): that branch is reviewed before it merges,
+   whatever its size (T-0337: 3 defects in under 30 lines).
 6. Merge (`merge-train`), update `docs/plan.md`, commit it, and go to 1.
 7. Batch check, after every five merges or before a milestone, whichever comes first: on `main` run
    `cargo xtask check` (the whole workspace, the only time it runs) and give the reviewer the range
