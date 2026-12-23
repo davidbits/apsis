@@ -27,13 +27,14 @@ use apsis_core::subsystem::{
 use apsis_core::time::{TimeError, format_utc, parse_utc};
 use apsis_sim::campaign::{Campaign, Scale, Variation};
 use apsis_sim::constraint::{Constraint, Level, Limit};
-use apsis_sim::optimise::Element;
+use apsis_sim::optimise::{self, Condition, Control, Element, Problem, Variable};
 use apsis_sim::run::{Detector, PairDetector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Matrix6, Quaternion, UnitQuaternion, Vector3, Vector4};
 use serde::{Deserialize, Serialize, de::DeserializeOwned, de::IgnoredAny};
+use std::f64::consts::{PI, TAU};
 use std::ops::Range;
 use std::{fs, io, io::BufReader, path::Path, path::PathBuf, sync::Arc};
 
@@ -68,6 +69,8 @@ pub struct Scenario {
     pub pairs: Vec<PairDetector>,
     /// The file's `[monte_carlo]` table as a campaign (ADR 0039); `None` without it.
     pub campaign: Option<Campaign>,
+    /// The file's `[optimise]` table as a search over the plan (ADR 0052); `None` without it.
+    pub optimise: Option<Problem>,
     /// Process noise q of each spacecraft, m^2/s^3, in order (`process_noise[i]` is `SpacecraftId(i)`'s): the
     /// spacecraft's `process_noise_m2_s3`, 0 without the key (ADR 0045).
     pub process_noise: Vec<f64>,
@@ -330,6 +333,42 @@ struct File {
     monte_carlo: Option<MonteCarlo>,
     #[serde(default)]
     constraints: Vec<ConstraintSpec>,
+    optimise: Option<OptimiseSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OptimiseSpec {
+    epoch_utc: String,
+    objective: String,
+    max_evaluations: Option<u64>,
+    variables: Vec<VariableSpec>,
+    conditions: Vec<ConditionSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VariableSpec {
+    spacecraft: String,
+    maneuver: Option<usize>,
+    burn: Option<usize>,
+    control: String,
+    axis: Option<usize>,
+    min: f64,
+    max: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConditionSpec {
+    spacecraft: String,
+    quantity: String,
+    relative_to: Option<String>,
+    to: Option<String>,
+    equal: Option<f64>,
+    at_least: Option<f64>,
+    at_most: Option<f64>,
+    tolerance: f64,
 }
 
 #[derive(Deserialize)]
@@ -2028,6 +2067,183 @@ fn rank(events: &[Event], p: usize) -> usize {
     events.iter().enumerate().filter(before).count()
 }
 
+fn named(config: &[SpacecraftConfig], name: &str) -> Option<SpacecraftId> {
+    config.iter().zip(0..).find_map(|(c, i)| (c.name == name).then_some(SpacecraftId(i)))
+}
+
+/// A variable on one of `events`, the schedule before its epoch sort, read no later than `epoch`.
+fn variable(
+    v: &VariableSpec,
+    key: &dyn Fn(&str) -> String,
+    (config, events): (&[SpacecraftConfig], &[Event]),
+    epoch: Epoch,
+) -> Res<Variable> {
+    let id = named(config, &v.spacecraft);
+    let id = id.ok_or_else(|| invalid(key("spacecraft"), "names no spacecraft"))?;
+    let (name, burn, j) = match (v.maneuver, v.burn) {
+        (Some(j), None) => ("maneuver", false, j),
+        (None, Some(j)) => ("burn", true, j),
+        _ => return Err(invalid(key("maneuver"), "give one of maneuver and burn")),
+    };
+    let p = nth_event(events, id, burn, j);
+    let p = p.ok_or_else(|| invalid(key(name), "is out of range"))?;
+    check(events[p].epoch() <= epoch, key(name), "is after optimise.epoch_utc")?;
+    let i = rank(events, p);
+    // With the value of the plan as written.
+    let (control, x0) = match (v.control.as_str(), &events[p]) {
+        ("delta_v", Event::Maneuver(_, m)) => {
+            let a = v.axis.filter(|&a| a < 3);
+            let a = a.ok_or_else(|| invalid(key("axis"), "must be 0, 1 or 2"))?;
+            (Control::DeltaV(i, a), m.delta_v[a])
+        }
+        ("epoch", Event::Maneuver(..)) => (Control::Epoch(i), 0.0),
+        ("start", Event::Burn(..)) => (Control::Start(i), 0.0),
+        ("duration", Event::Burn(_, b)) => (Control::Duration(i), b.duration.to_seconds()),
+        ("pointing_a", _) => (Control::Pointing(i, 0), 0.0),
+        ("pointing_b", _) => (Control::Pointing(i, 1), 0.0),
+        ("delta_v" | "epoch" | "start" | "duration", _) => {
+            return Err(invalid(key("control"), "does not apply to its event"));
+        }
+        _ => return Err(invalid(key("control"), "is unknown")),
+    };
+    let stray = v.axis.is_some() && !matches!(control, Control::DeltaV(..));
+    check(!stray, key("axis"), "needs control delta_v")?;
+    check(v.min < v.max, key("min"), "must be below max")?;
+    check(v.min <= x0, key("min"), "is above the plan's value")?;
+    check(x0 <= v.max, key("max"), "is below the plan's value")?;
+    Ok(Variable { control, min: v.min, max: v.max })
+}
+
+/// A condition in SI and radians, an angle's value in (-pi, pi].
+fn condition(
+    c: &ConditionSpec,
+    key: &dyn Fn(&str) -> String,
+    config: &[SpacecraftConfig],
+    mu: Option<f64>,
+) -> Res<Condition> {
+    use optimise::{Bound, Quantity};
+    let id = named(config, &c.spacecraft);
+    let id = id.ok_or_else(|| invalid(key("spacecraft"), "names no spacecraft"))?;
+    let other = |k, name: &Option<String>| {
+        let find = |n| named(config, n).filter(|&o| o != id);
+        let why = "must name another spacecraft";
+        name.as_ref().map(|n| find(n).ok_or_else(|| invalid(key(k), why))).transpose()
+    };
+    let states = ["x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s"];
+    let state = states.iter().position(|&q| q == c.quantity);
+    let stray = state.is_none() && c.relative_to.is_some();
+    check(!stray, key("relative_to"), "needs a state quantity")?;
+    check(c.quantity == "range_m" || c.to.is_none(), key("to"), "needs range_m")?;
+    let mut degrees = false;
+    let quantity = match (state, c.quantity.as_str()) {
+        (Some(k), _) => other("relative_to", &c.relative_to)?
+            .map_or(Quantity::State(k), |o| Quantity::Relative(o, k)),
+        (None, "range_m") => {
+            let to = other("to", &c.to)?;
+            Quantity::Range(to.ok_or_else(|| invalid(key("to"), "is needed by range_m"))?)
+        }
+        (None, name) => {
+            let (element, angle) = match name {
+                "semi_major_axis_m" => (Element::SemiMajorAxis, false),
+                "eccentricity" => (Element::Eccentricity, false),
+                "inclination_deg" => (Element::Inclination, true),
+                "raan_deg" => (Element::Raan, true),
+                "arg_periapsis_deg" => (Element::ArgPeriapsis, true),
+                "true_anomaly_deg" => (Element::TrueAnomaly, true),
+                _ => return Err(invalid(key("quantity"), "is unknown")),
+            };
+            check(mu.is_some(), key("quantity"), "needs a GM")?;
+            degrees = angle;
+            Quantity::Element(element)
+        }
+    };
+    let (name, x, bound): (_, _, fn(f64) -> Bound) = match (c.equal, c.at_least, c.at_most) {
+        (Some(x), None, None) => ("equal", x, Bound::Equal),
+        (None, Some(x), None) => ("at_least", x, Bound::AtLeast),
+        (None, None, Some(x)) => ("at_most", x, Bound::AtMost),
+        _ => return Err(invalid(key("equal"), "give one of equal, at_least and at_most")),
+    };
+    check(x.is_finite(), key(name), "must be finite")?;
+    check(positive(c.tolerance), key("tolerance"), "must be finite and positive")?;
+    let si = |x: f64| if degrees { x.to_radians() } else { x };
+    let mut value = si(x);
+    match quantity {
+        Quantity::Element(Element::Eccentricity) => {
+            check(x >= 1e-4, key(name), "must be at least 1e-4")?;
+        }
+        Quantity::Element(Element::Inclination) => {
+            check((0.0..=180.0).contains(&x), key(name), "must be in [0, 180]")?;
+        }
+        Quantity::Element(Element::Raan | Element::ArgPeriapsis | Element::TrueAnomaly) => {
+            check(name == "equal", key(name), "a wrapped angle has no order")?;
+            // Exact for a value already in the range.
+            value -= TAU * ((value - PI) / TAU).ceil();
+        }
+        _ => {}
+    }
+    Ok(Condition { spacecraft: id, quantity, bound: bound(value), tolerance: si(c.tolerance) })
+}
+
+/// The `[optimise]` table (ADR 0052); `events` is the schedule before its epoch sort.
+fn problem(
+    o: &OptimiseSpec,
+    (config, events): (&[SpacecraftConfig], &[Event]),
+    mu: Option<f64>,
+    (start, end): (Epoch, Epoch),
+) -> Res<Problem> {
+    use optimise::{Bound, Quantity};
+    let at = "optimise.epoch_utc";
+    let epoch = utc(at.into(), &o.epoch_utc)?;
+    check(start < epoch && epoch <= end, at, "must be after the start, within the run")?;
+    let delta_v = match o.objective.as_str() {
+        "delta_v" => true,
+        "none" => false,
+        _ => return Err(invalid("optimise.objective", "must be delta_v or none")),
+    };
+    let max_evaluations = o.max_evaluations.unwrap_or(500);
+    check(max_evaluations > 0, "optimise.max_evaluations", "must be positive")?;
+    check(!o.variables.is_empty(), "optimise.variables", "must not be empty")?;
+    let mut variables: Vec<Variable> = vec![];
+    for (i, v) in o.variables.iter().enumerate() {
+        let key = |k: &str| format!("optimise.variables[{i}].{k}");
+        let new = variable(v, &key, (config, events), epoch)?;
+        let fresh = variables.iter().all(|o| o.control != new.control);
+        check(fresh, key("control"), "repeats a variable")?;
+        variables.push(new);
+    }
+    let mut conditions = vec![];
+    let mut equals = 0;
+    for (i, c) in o.conditions.iter().enumerate() {
+        let key = |k: &str| format!("optimise.conditions[{i}].{k}");
+        let new = condition(c, &key, config, mu)?;
+        let why = "is an inequality, which objective none does not take";
+        match new.bound {
+            Bound::Equal(_) => equals += 1,
+            Bound::AtLeast(_) => check(delta_v, key("at_least"), why)?,
+            Bound::AtMost(_) => check(delta_v, key("at_most"), why)?,
+        }
+        check(equals <= variables.len(), key("equal"), "outnumbers the variables")?;
+        conditions.push(new);
+    }
+    // The node, and with it the periapsis' argument, is undefined in the equator's plane.
+    let flat = |s| {
+        conditions.iter().any(|c: &Condition| {
+            c.spacecraft == s
+                && c.quantity == Quantity::Element(Element::Inclination)
+                && matches!(
+                    c.bound,
+                    Bound::Equal(0.0 | PI) | Bound::AtMost(0.0) | Bound::AtLeast(PI)
+                )
+        })
+    };
+    for (i, c) in conditions.iter().enumerate() {
+        let node = matches!(c.quantity, Quantity::Element(Element::Raan | Element::ArgPeriapsis));
+        let key = format!("optimise.conditions[{i}].quantity");
+        check(!node || !flat(c.spacecraft), key, "is undefined at the inclination asked")?;
+    }
+    Ok(Problem { epoch, variables, conditions, delta_v, max_evaluations })
+}
+
 /// The `[monte_carlo]` table as a campaign (ADR 0039); `events` is the schedule before its epoch sort.
 fn campaign(
     m: &MonteCarlo,
@@ -2080,6 +2296,21 @@ fn campaign(
         });
     }
     Ok(Campaign { seed: m.seed, variations })
+}
+
+type Studies = (Option<Campaign>, Option<Problem>);
+
+/// The `[monte_carlo]` and `[optimise]` tables, over the built spacecraft and the unsorted schedule.
+fn studies(
+    (m, o): (Option<&MonteCarlo>, Option<&OptimiseSpec>),
+    (config, events): (&[SpacecraftConfig], &[Event]),
+    states: &[SpacecraftState],
+    mu: Option<f64>,
+    span: (Epoch, Epoch),
+) -> Res<Studies> {
+    let campaign = m.map(|m| campaign(m, (config, states), events, span.0)).transpose()?;
+    let optimise = o.map(|o| problem(o, (config, events), mu, span)).transpose()?;
+    Ok((campaign, optimise))
 }
 
 /// Parses and validates scenario text, and builds its plan and forces. A relative
@@ -2163,9 +2394,9 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let (config, states, mut schedule) = all(f.spacecraft, &area, (&integrators, &of), at, fits)?;
     schedule.extend(acts);
     integrable(&profiles, &integrators, &states[0].orbit, duration_s)?;
-    let campaign =
-        (f.monte_carlo.as_ref()).map(|m| campaign(m, (&config, &states), &schedule, start));
-    let campaign = campaign.transpose()?;
+    let built = (&config[..], &schedule[..]);
+    let tables = (f.monte_carlo.as_ref(), f.optimise.as_ref());
+    let (campaign, optimise) = studies(tables, built, &states, mu, span)?;
     let world = World::new(config.into(), WorldState { spacecraft: states });
     let plan = Plan {
         world: world.map_err(|_| RunError::InvalidPlan)?,
@@ -2192,6 +2423,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
         detectors,
         pairs,
         campaign,
+        optimise,
         constraints,
         environment,
     })

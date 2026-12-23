@@ -1,0 +1,41 @@
+# Two spacecraft with interleaved events. events() order: target.maneuver 0, chaser.maneuver 0, chaser.burn 0,
+# target.burn 0, chaser.maneuver 1. The [optimise] table is ADR 0052's example.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"
+duration_s = 86400.0
+output_step_s = 60.0
+frame_orientation = 1
+central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }
+forces = ["point_mass"]
+integrator = { dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100000 } }
+
+[[spacecraft]]
+name = "chaser"
+dry_mass_kg = 500.0
+propellant_mass_kg = 100.0
+initial_state.cartesian = { position_m = [6878000.0, 0.0, 0.0], velocity_m_s = [0.0, 7600.0, 0.0] }
+maneuvers = [
+  { epoch_utc = "2025-06-01T12:10:00Z", axes = "rtn", delta_v_m_s = [0.0, 10.0, 0.0] },
+  { epoch_utc = "2025-06-01T15:00:00Z", axes = "rtn", delta_v_m_s = [0.0, 20.0, 0.0] },
+]
+burns = [{ start_utc = "2025-06-01T13:00:00Z", duration_s = 600.0, axes = "rtn", thrust_n = [0.0, 0.0, 10.0], isp_s = 300.0 }]
+
+[[spacecraft]]
+name = "target"
+dry_mass_kg = 400.0
+propellant_mass_kg = 50.0
+initial_state.cartesian = { position_m = [6978000.0, 0.0, 0.0], velocity_m_s = [0.0, 7550.0, 0.0] }
+maneuvers = [{ epoch_utc = "2025-06-01T12:05:00Z", axes = "rtn", delta_v_m_s = [0.0, 0.0, 5.0] }]
+burns = [{ start_utc = "2025-06-01T14:00:00Z", duration_s = 600.0, axes = "rtn", thrust_n = [0.0, 0.0, 10.0], isp_s = 300.0 }]
+
+[optimise]
+epoch_utc = "2025-06-01T12:34:20Z"
+objective = "delta_v"
+variables = [
+  { spacecraft = "chaser", maneuver = 0, control = "delta_v", axis = 0, min = -1e3, max = 1e3 },
+  { spacecraft = "chaser", maneuver = 0, control = "epoch", min = -50.0, max = 1500.0 },
+]
+conditions = [
+  { spacecraft = "chaser", relative_to = "target", quantity = "x_m", equal = 0.0, tolerance = 1e-3 },
+  { spacecraft = "chaser", quantity = "inclination_deg", at_least = 51.0, tolerance = 1e-4 },
+]

@@ -12,6 +12,7 @@ use apsis_core::{frame::FrameId, state::CartesianState, time::parse_utc};
 use apsis_io::dataset::{DatasetError, locate, manifest};
 use apsis_io::scenario::{ForceTerm, Format, Physics, Scenario, ScenarioError, load, parse};
 use apsis_sim::campaign::{Campaign, Scale, Variation};
+use apsis_sim::optimise::{Bound, Condition, Control, Element, Problem, Quantity, Variable};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::digest;
@@ -883,4 +884,43 @@ fn leo_digest_is_pinned() {
 fn files_differing_only_in_process_noise_digest_differently() {
     let q = |x: &str| digest_of(&with_noise(x));
     assert_ne!(q("1e-9"), q("2e-9"));
+}
+
+// ADR 0052: `[optimise]`.
+
+const OPTIMISE: &str = include_str!("data/optimise.toml");
+
+const CHASER: SpacecraftId = SpacecraftId(0);
+const TARGET: SpacecraftId = SpacecraftId(1);
+
+fn condition(spacecraft: SpacecraftId, quantity: Quantity, bound: Bound, tol: f64) -> Condition {
+    Condition { spacecraft, quantity, bound, tolerance: tol }
+}
+
+#[test]
+fn the_adr_optimise_table_loads_field_for_field_from_toml_and_json() {
+    let variable = |control, min, max| Variable { control, min, max };
+    let want = Problem {
+        epoch: epoch("2025-06-01T12:34:20Z"),
+        variables: vec![
+            variable(Control::DeltaV(1, 0), -1e3, 1e3),
+            variable(Control::Epoch(1), -50.0, 1500.0),
+        ],
+        conditions: vec![
+            condition(CHASER, Quantity::Relative(TARGET, 0), Bound::Equal(0.0), 1e-3),
+            condition(
+                CHASER,
+                Quantity::Element(Element::Inclination),
+                Bound::AtLeast(51.0_f64.to_radians()),
+                1e-4_f64.to_radians(),
+            ),
+        ],
+        delta_v: true,
+        max_evaluations: 500,
+    };
+    assert_eq!(ok(OPTIMISE).optimise, Some(want.clone()));
+    let json = serde_json::to_string(&toml::from_str::<toml::Value>(OPTIMISE).expect("toml"));
+    let s = parse(&json.expect("json"), Format::Json).expect("parses");
+    assert_eq!(s.optimise, Some(want));
+    assert_eq!(ok(TEXT).optimise, None);
 }
