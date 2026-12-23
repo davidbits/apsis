@@ -5,6 +5,7 @@ owns = [
   "apps/apsis-cli/tests/monte_carlo.rs",
   "crates/apsis-io/src/campaign.rs",
   "crates/apsis-io/tests/campaign.rs",
+  "crates/apsis-io/src/trajectory.rs",
 ]
 max_lines = 200
 goal = """
