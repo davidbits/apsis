@@ -19,7 +19,7 @@ message Outcome { oneof outcome { bytes plan = 1; string refused = 2; } } // the
 message Plan { bytes digest = 1; repeated Estimate spacecraft = 2; } // each at the plan start
 message Prediction { bytes plan = 1; optional sfixed64 fork = 2; optional sfixed64 until = 3; string stop = 4;
   repeated Estimate samples = 5; repeated Crossing events = 6; // samples by epoch, then id; stop "": ran to its end
-  repeated Violation violations = 7; repeated Margin least = 8; } // a Margin per constraint, in the scenario's order
+  repeated Violation violations = 7; repeated Margin least = 8; } // a Margin per constraint, in order; stop not "": no least, and violations still open are not listed
 message Violation { uint32 constraint = 1; optional sfixed64 start = 2; optional sfixed64 end = 3; double worst = 4;
   sfixed64 worst_epoch = 5; } // no start: open at the fork; no end: open at the run's end; worst < 0
 message Margin { optional double value = 1; optional sfixed64 epoch = 2; } // the least; in the constraint's unit

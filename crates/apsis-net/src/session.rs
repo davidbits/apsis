@@ -32,9 +32,10 @@ pub struct Prediction {
     pub samples: Vec<WorldState>,
     /// The state events, in order.
     pub events: Vec<StateEvent>,
-    /// The violations the run ended, as emitted; a `constraint` is its place in the scenario's list.
+    /// The violations the run ended, as emitted; a `constraint` is its place in the scenario's list. When `stop` is
+    /// an error, those still open are not listed.
     pub violations: Vec<Violation>,
-    /// Each constraint's least margin, in its unit, and its epoch, in that list's order; empty if the run failed.
+    /// Each constraint's least margin, in its unit, and its epoch, in that list's order; empty when `stop` is an error.
     pub least: Vec<Option<(f64, Epoch)>>,
     /// How the run ended; never [`RunError::Cancelled`], such a prediction is not published.
     pub stop: Result<(), RunError>,
@@ -155,7 +156,11 @@ fn predict<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
     use apsis_io::scenario::{Format, parse};
+    use apsis_sim::constraint::{Level, Limit};
+    use apsis_sim::{schedule::Event, world::SpacecraftId};
+    use hifitime::Unit;
     use std::task::{Context, Wake, Waker};
 
     fn scenario() -> Scenario {
@@ -186,6 +191,47 @@ mod tests {
         predict(drained, &[], &out);
         let prediction = published.borrow().clone().expect("published");
         assert_eq!((prediction.provenance, &prediction.stop), (provenance, &Ok(())));
+    }
+
+    /// The prediction of `s`'s fork after `inputs`, under `constraint`.
+    fn constrained(s: &Scenario, inputs: &[Input], constraint: Constraint) -> Arc<Prediction> {
+        let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+        for i in inputs {
+            twin.apply(i).expect("accepted");
+        }
+        let (forks, drained) = channel();
+        forks.send((twin.fork().expect("forks"), Arc::default())).expect("open");
+        drop(forks);
+        let (out, published) = watch::channel(None);
+        predict(drained, &[constraint], &out);
+        published.borrow().clone().expect("published")
+    }
+
+    fn band(level: Level, max: f64) -> Constraint {
+        let limit = Limit::Band(level, f64::NEG_INFINITY, max);
+        Constraint { spacecraft: SpacecraftId(0), limit }
+    }
+
+    #[test]
+    fn a_refused_constraint_publishes_only_the_refusal() {
+        let itself = band(Level::Range(SpacecraftId(0)), 1.0);
+        let p = constrained(&scenario(), &[], itself);
+        assert_eq!(p.stop, Err(RunError::InvalidPlan));
+        assert!(p.samples.is_empty() && p.violations.is_empty() && p.least.is_empty());
+    }
+
+    #[test]
+    fn a_run_that_fails_mid_way_lists_no_open_violation_and_no_margin() {
+        let s = scenario();
+        let epoch = s.plan.world.state().spacecraft[0].orbit.epoch + 5000 * Unit::Second;
+        // A speed whose square overflows: the run cannot go on past the maneuver.
+        let delta_v = [1e200, 0.0, 0.0].into();
+        let m = ImpulsiveManeuver { epoch, delta_v, axes: Axes::Inertial };
+        let wild = Input::Schedule(Event::Maneuver(SpacecraftId(0), m));
+        // Broken from the start: |r| - 0 is over 0 m.
+        let p = constrained(&s, &[wild], band(Level::Altitude(1.0), 0.0));
+        assert!(p.stop.is_err() && !p.samples.is_empty(), "{:?}", p.stop);
+        assert!(p.violations.is_empty() && p.least.is_empty());
     }
 
     #[test]
