@@ -943,23 +943,42 @@ fn of(spacecraft: &str, keys: &str) -> String {
 #[test]
 fn every_control_takes_the_index_of_its_event_among_both_spacecraft() {
     let wide = "min = -1000.0, max = 1000.0";
+    // (spacecraft, maneuver or burn, j, control, the loaded control, that event's epoch)
     let cases = [
-        ("chaser", "maneuver = 1, control = \"delta_v\", axis = 1", Control::DeltaV(4, 1)),
-        ("target", "maneuver = 0, control = \"delta_v\", axis = 2", Control::DeltaV(0, 2)),
-        ("chaser", "maneuver = 0, control = \"epoch\"", Control::Epoch(1)),
-        ("chaser", "burn = 0, control = \"start\"", Control::Start(2)),
-        ("target", "burn = 0, control = \"duration\"", Control::Duration(3)),
-        ("chaser", "burn = 0, control = \"pointing_a\"", Control::Pointing(2, 0)),
-        ("target", "maneuver = 0, control = \"pointing_b\"", Control::Pointing(0, 1)),
+        ("chaser", "maneuver", 1, "delta_v\", axis = 1", Control::DeltaV(4, 1), "15:00"),
+        ("target", "maneuver", 0, "delta_v\", axis = 2", Control::DeltaV(0, 2), "12:05"),
+        ("chaser", "maneuver", 0, "epoch\"", Control::Epoch(1), "12:10"),
+        ("chaser", "burn", 0, "start\"", Control::Start(2), "13:00"),
+        ("target", "burn", 0, "duration\"", Control::Duration(3), "14:00"),
+        ("chaser", "burn", 0, "pointing_a\"", Control::Pointing(2, 0), "13:00"),
+        ("target", "maneuver", 0, "pointing_b\"", Control::Pointing(0, 1), "12:05"),
     ];
-    let list: Vec<_> = cases.iter().map(|c| of(c.0, &format!("{}, {wide}", c.1))).collect();
+    let list: Vec<_> = cases
+        .iter()
+        .map(|(name, kind, j, control, ..)| {
+            of(name, &format!("{kind} = {j}, control = \"{control}, {wide}"))
+        })
+        .collect();
     let text = optimise_text(END, "none", &list.join(", "), "").replacen(
         "objective",
         "max_evaluations = 7\nobjective",
         1,
     );
-    let p = ok(&text).optimise.expect("table");
-    assert_eq!(p.variables.iter().map(|v| v.control).collect::<Vec<_>>(), cases.map(|c| c.2));
+    let s = ok(&text);
+    let p = s.optimise.expect("table");
+    assert_eq!(p.variables.iter().map(|v| v.control).collect::<Vec<_>>(), cases.map(|c| c.4));
+    for (name, kind, _, _, control, at) in cases {
+        let (Control::DeltaV(i, _)
+        | Control::Epoch(i)
+        | Control::Start(i)
+        | Control::Duration(i)
+        | Control::Pointing(i, _)) = control;
+        let event = &s.plan.schedule.events()[i];
+        let id = if name == "chaser" { CHASER } else { TARGET };
+        let got = if matches!(event, Event::Burn(..)) { "burn" } else { "maneuver" };
+        let at = epoch(&format!("2025-06-01T{at}:00Z"));
+        assert_eq!((event.spacecraft(), got, event.epoch()), (id, kind, at), "{control:?}");
+    }
     assert_eq!((p.delta_v, p.max_evaluations), (false, 7));
 }
 
@@ -1020,6 +1039,18 @@ fn every_quantity_and_bound_loads_in_si_with_wrapped_angles_in_half_open_pi() {
         // Degrees to radians and one turn taken off: a few ulp of 2 pi.
         assert!((a - b).abs() <= 1e-14 * b.abs().max(1.0), "{text}: {a} {b}");
     }
+}
+
+#[test]
+fn an_equatorial_plane_asked_of_one_spacecraft_leaves_the_others_node_free() {
+    let wide = "maneuver = 0, control = \"epoch\", min = -1.0, max = 1.0";
+    let variables = [of("chaser", wide), of("target", wide)].join(", ");
+    let conditions = [
+        of("chaser", "quantity = \"inclination_deg\", equal = 0.0, tolerance = 1.0"),
+        of("target", "quantity = \"raan_deg\", equal = 1.0, tolerance = 1.0"),
+    ];
+    let text = optimise_text(END, "none", &variables, &conditions.join(", "));
+    assert_eq!(ok(&text).optimise.expect("table").conditions.len(), 2);
 }
 
 const VARIABLE: &str =
