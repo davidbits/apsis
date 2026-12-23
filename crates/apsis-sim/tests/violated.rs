@@ -269,6 +269,47 @@ fn a_draw_forked_inside_a_violation_starts_at_zero() {
     }
 }
 
+/// The altitude of the fork's state, m.
+fn altitude_of(run: &Run<'_>) -> f64 {
+    run.world().state().spacecraft[0].orbit.position.norm() - R_MOON
+}
+
+#[test]
+fn a_draw_forked_while_rising_inside_a_violation_takes_its_least_at_the_fork() {
+    // Forked at 0.55 periods, past the perilune and under the floor. To the end, 1.1 periods, the altitude only rises
+    // to the apolune and is still over 1200 km after it, so the least over (fork, end] is the fork's, 1e-5 m.
+    let (alt, t) = (1000e3, period(A));
+    let cs = [floor(alt)];
+    let nominal = watched(1.1 * t, 0.55 * t, &cs);
+    let (_, fork, got) = drawn(&nominal);
+    let want = altitude_of(&nominal) - alt;
+    assert!((got[7] - want).abs() < 1e-5, "margin {} m, at the fork ({fork} s) {want} m", got[7]);
+    assert!(got[8] == 0.0, "start {} s", got[8]);
+}
+
+#[test]
+fn a_fork_constrained_again_inside_a_violation_counts_from_the_fork() {
+    // As above without a draw. Epochs may round 1e-6 s (ADR 0054's edges) before the fork.
+    let (alt, t) = (1000e3, period(A));
+    let cs = [floor(alt)];
+    let nominal = watched(1.1 * t, 0.55 * t, &cs);
+    let (fork, want) = (nominal.origin().fork.expect("sampled"), altitude_of(&nominal) - alt);
+    let mut b = nominal.fork().expect("after a sample");
+    b.constrain(&cs);
+    let (mut run, mut found) = (b.start().expect("valid branch"), vec![]);
+    while run.next_sample().expect("propagates").is_some() {
+        found.extend_from_slice(run.violations());
+    }
+    found.extend_from_slice(run.violations());
+    let (margin, at) = run.least()[0].expect("judged");
+    assert!((margin - want).abs() < 1e-5, "least {margin} m, at the fork {want} m");
+    assert!(found.first().is_some_and(|v| v.start.is_none()), "{found:?} from {fork}");
+    let epochs = found.iter().flat_map(|v| [v.start, v.end, Some(v.at)]).flatten();
+    for epoch in epochs.chain([at]) {
+        assert!((epoch - fork).to_seconds() > -1e-6, "{epoch} before the fork {fork}");
+    }
+}
+
 #[test]
 fn a_resumed_run_without_constraints_has_no_margins_and_keeps_the_tallies() {
     let end = 1.3 * period(A);
@@ -278,12 +319,15 @@ fn a_resumed_run_without_constraints_has_no_margins_and_keeps_the_tallies() {
     let resume = || Run::resume(lunar(end), &FORCES, &detectors, &[], cp.clone()).expect("valid");
     assert!(resume().least().is_empty(), "least {:?} without constraints", resume().least());
     assert_eq!(resume().checkpoint(), cp);
+    // The next y = 0 is the apolune at one period, where the braking leaves the position; 1e-6 s (ADR 0054's edges).
+    let apolune = period(A) - (cp.world.spacecraft[0].orbit.epoch - start()).to_seconds();
     let got = record(resume(), &[(SC, 1)]).expect("propagates");
     let last = resume().finish().expect("propagates").state().spacecraft[0];
     let mut want = last.orbit.to_vector().as_slice().to_vec();
     want.push(last.propellant_mass);
     let same = got.len() == 8 && bits(&got[..7]) == bits(&want);
     assert!(same, "{got:?} against {want:?} and an event");
+    assert!((got[7] - apolune).abs() < 1e-6, "event at {} s, apolune at {apolune} s", got[7]);
 }
 
 #[test]
