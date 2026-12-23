@@ -489,7 +489,8 @@ fn at_node(guess: [f64; 3], free: &[(usize, f64)], conds: &[(Element, Bound, f64
     least(c)
 }
 
-/// To `raise_a` or more and to `lower_a` or less, each beside an inclination bound that holds by 0.1 rad or more.
+/// To `raise_a` or more and to `lower_a` or less, each beside an inclination bound. The raise's, 1e-4 rad over
+/// `pc_c0`'s 28.5 deg, is passed by the guess's 4 m/s normal impulse (5e-4 rad).
 fn semi_major_axis_cases() -> [(&'static str, Case); 2] {
     let one = |key: &str, transverse, a: fn(f64) -> Bound, i| {
         let conds = [
@@ -499,7 +500,7 @@ fn semi_major_axis_cases() -> [(&'static str, Case); 2] {
         at_node([6.0, transverse, 4.0], &[(0, 5e3), (1, 5e3), (2, 5e3)], &conds)
     };
     [
-        ("raise", one("raise", 2.0, Bound::AtLeast, Bound::AtMost(0.7))),
+        ("raise", one("raise", 2.0, Bound::AtLeast, Bound::AtMost(28.5_f64.to_radians() + 1e-4))),
         ("lower", one("lower", -2.0, Bound::AtMost, Bound::AtLeast(0.3))),
     ]
 }
@@ -527,13 +528,19 @@ fn least_delta_v_plane_change_reaches_openmdaos_optimum() {
     assert_abs_diff_eq!(split, d("pc_split_opt"), epsilon = 1e-4);
 }
 
+// Targeting ends on the raise's inclination bound; the least impulse, along the velocity, keeps OpenMDAO's 28.5 deg,
+// strictly inside. delta-v to 1e-6 m/s leaves a normal part under sqrt(2 x 12 x 1e-6) = 5e-3 m/s, 7e-7 rad.
 #[test]
 fn an_active_bound_is_met_and_an_inactive_one_left_inside() {
+    let inclination = 28.5_f64.to_radians();
+    let [(_, mut raise), _] = semi_major_axis_cases();
+    raise.1.delta_v = false;
+    assert_abs_diff_eq!(go(&raise).values[1], inclination + 1e-4, epsilon = 1e-5);
     for (key, c) in semi_major_axis_cases() {
         let s = go(&c);
         assert!(s.violated.is_empty(), "{key}: {:?}", s.violated);
         assert_abs_diff_eq!(s.values[0], d(&format!("{key}_a")), epsilon = 1e-4);
-        assert!((0.4..0.6).contains(&s.values[1]), "{key}: inclination {}", s.values[1]);
+        assert_abs_diff_eq!(s.values[1], inclination, epsilon = 1e-6);
         assert_abs_diff_eq!(s.delta_v, d(&format!("{key}_dv")).abs(), epsilon = 1e-6);
     }
 }
