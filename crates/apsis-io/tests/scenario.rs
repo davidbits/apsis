@@ -1209,27 +1209,22 @@ fn a_rewritten_file_keeps_everything_but_optimise_and_the_solved_values() {
 #[test]
 fn rewrite_refuses_a_file_without_optimise_and_events_that_are_not_the_files() {
     let events = ok(OPTIMISE).plan.schedule.events().to_vec();
-    let refused = |text: &str, events: Vec<Event>, want: &str| {
-        let got = rewrite(text, Format::Toml, &solution(events));
-        let Err(ScenarioError::Invalid { key, .. }) = got else { panic!("{got:?}") };
-        assert_eq!(key, want);
-    };
     let bare = OPTIMISE.split_once("\n[optimise]").expect("table").0;
-    refused(bare, events.clone(), "optimise");
-    refused(OPTIMISE, events[..4].to_vec(), "optimise");
+    assert_eq!(refusal(bare, Format::Toml, events.clone()), "optimise");
+    assert_eq!(refusal(OPTIMISE, Format::Toml, events[..4].to_vec()), "optimise");
     let mut kinds = events.clone();
     // The chaser's burn, replaced by its maneuver.
     kinds[2] = kinds[1];
-    refused(OPTIMISE, kinds, "optimise");
+    assert_eq!(refusal(OPTIMISE, Format::Toml, kinds), "optimise");
     let mut owners = events.clone();
     // The target's maneuver, replaced by the chaser's.
     owners[0] = owners[1];
-    refused(OPTIMISE, owners, "optimise");
+    assert_eq!(refusal(OPTIMISE, Format::Toml, owners), "optimise");
     let mut leap = events;
     let Event::Maneuver(_, m) = &mut leap[0] else { panic!("maneuver") };
     // The inserted second 2016-12-31T23:59:60, which `parse_utc` refuses.
     m.epoch = epoch("2016-12-31T23:59:59Z") + seconds(1.0);
-    refused(OPTIMISE, leap, "spacecraft[1].maneuvers[0].epoch_utc");
+    assert_eq!(refusal(OPTIMISE, Format::Toml, leap), "spacecraft[1].maneuvers[0].epoch_utc");
     let got = rewrite("schema = 1", Format::Toml, &solution(vec![]));
     assert!(matches!(got, Err(ScenarioError::Version { found: 1 })), "{got:?}");
 }
