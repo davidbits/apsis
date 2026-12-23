@@ -1119,8 +1119,8 @@ fn moved(events: &mut [Event], i: usize, ns: i128) {
         Event::Maneuver(_, m) => (m.epoch, m.delta_v) = (m.epoch + by, changed(m.delta_v)),
         Event::Burn(_, b) => {
             b.start += by;
-            // 1 ns short of a whole second: `to_seconds` of it truncates back to less.
-            b.duration += by - Duration::from_total_nanoseconds(1);
+            // `Duration::from_seconds` of this one's `to_seconds` is 1 ns short.
+            b.duration = Duration::from_total_nanoseconds(1_000_039_352);
             b.thrust.force = changed(b.thrust.force);
         }
         Event::Command(..) | Event::Failure(..) => panic!("not written"),
