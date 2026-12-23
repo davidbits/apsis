@@ -890,6 +890,16 @@ fn files_differing_only_in_process_noise_digest_differently() {
 
 const OPTIMISE: &str = include_str!("data/optimise.toml");
 
+/// The fixture's scenario with its `[optimise]` table replaced by this one.
+fn optimise_text(epoch: &str, objective: &str, variables: &str, conditions: &str) -> String {
+    let scenario = OPTIMISE.split_once("\n[optimise]").expect("table").0;
+    format!(
+        "{scenario}\n[optimise]\nepoch_utc = \"{epoch}\"\nobjective = \"{objective}\"\n\
+         variables = [{variables}]\nconditions = [{conditions}]\n"
+    )
+}
+
+const END: &str = "2025-06-02T12:00:00Z";
 const CHASER: SpacecraftId = SpacecraftId(0);
 const TARGET: SpacecraftId = SpacecraftId(1);
 
@@ -923,4 +933,128 @@ fn the_adr_optimise_table_loads_field_for_field_from_toml_and_json() {
     let s = parse(&json.expect("json"), Format::Json).expect("parses");
     assert_eq!(s.optimise, Some(want));
     assert_eq!(ok(TEXT).optimise, None);
+}
+
+/// `{ spacecraft = "chaser", <keys> }`.
+fn of(spacecraft: &str, keys: &str) -> String {
+    format!("{{ spacecraft = \"{spacecraft}\", {keys} }}")
+}
+
+#[test]
+fn every_control_takes_the_index_of_its_event_among_both_spacecraft() {
+    let wide = "min = -1000.0, max = 1000.0";
+    let cases = [
+        ("chaser", "maneuver = 1, control = \"delta_v\", axis = 1", Control::DeltaV(4, 1)),
+        ("target", "maneuver = 0, control = \"delta_v\", axis = 2", Control::DeltaV(0, 2)),
+        ("chaser", "maneuver = 0, control = \"epoch\"", Control::Epoch(1)),
+        ("chaser", "burn = 0, control = \"start\"", Control::Start(2)),
+        ("target", "burn = 0, control = \"duration\"", Control::Duration(3)),
+        ("chaser", "burn = 0, control = \"pointing_a\"", Control::Pointing(2, 0)),
+        ("target", "maneuver = 0, control = \"pointing_b\"", Control::Pointing(0, 1)),
+    ];
+    let list: Vec<_> = cases.iter().map(|c| of(c.0, &format!("{}, {wide}", c.1))).collect();
+    let text = optimise_text(END, "none", &list.join(", "), "").replacen(
+        "objective",
+        "max_evaluations = 7\nobjective",
+        1,
+    );
+    let p = ok(&text).optimise.expect("table");
+    assert_eq!(p.variables.iter().map(|v| v.control).collect::<Vec<_>>(), cases.map(|c| c.2));
+    assert_eq!((p.delta_v, p.max_evaluations), (false, 7));
+}
+
+#[test]
+fn every_quantity_and_bound_loads_in_si_with_wrapped_angles_in_half_open_pi() {
+    use {Bound::*, Element::*, Quantity::State};
+    let r = f64::to_radians;
+    let element = Quantity::Element;
+    let cases = [
+        ("y_m\", equal = 1.0", State(1), Equal(1.0), 0.5),
+        (
+            "z_m\", relative_to = \"target\", at_most = -2.0",
+            Quantity::Relative(TARGET, 2),
+            AtMost(-2.0),
+            0.5,
+        ),
+        ("vx_m_s\", at_least = 3.0", State(3), AtLeast(3.0), 0.5),
+        ("vy_m_s\", equal = 4.0", State(4), Equal(4.0), 0.5),
+        ("vz_m_s\", equal = 5.0", State(5), Equal(5.0), 0.5),
+        ("range_m\", to = \"target\", at_most = 6.0", Quantity::Range(TARGET), AtMost(6.0), 0.5),
+        ("semi_major_axis_m\", equal = 7e6", element(SemiMajorAxis), Equal(7e6), 0.5),
+        ("eccentricity\", at_most = 1e-4", element(Eccentricity), AtMost(1e-4), 0.5),
+        ("inclination_deg\", at_most = 180.0", element(Inclination), AtMost(r(180.0)), r(0.5)),
+        ("raan_deg\", equal = 370.0", element(Raan), Equal(r(10.0)), r(0.5)),
+        ("arg_periapsis_deg\", equal = -180.0", element(ArgPeriapsis), Equal(r(180.0)), r(0.5)),
+        ("true_anomaly_deg\", equal = 270.0", element(TrueAnomaly), Equal(r(-90.0)), r(0.5)),
+    ];
+    let list: Vec<_> = cases
+        .iter()
+        .map(|c| of("chaser", &format!("quantity = \"{}, tolerance = 0.5", c.0)))
+        .collect();
+    let variables: Vec<_> = ["x", "y", "z"]
+        .iter()
+        .zip(0..)
+        .map(|(_, a)| {
+            format!("maneuver = 0, control = \"delta_v\", axis = {a}, min = -50.0, max = 50.0")
+        })
+        .chain(
+            ["epoch", "pointing_a", "pointing_b"]
+                .map(|c| format!("maneuver = 0, control = \"{c}\", min = -1.0, max = 1.0")),
+        )
+        .chain(
+            ["start", "pointing_a"]
+                .map(|c| format!("burn = 0, control = \"{c}\", min = -1.0, max = 1.0")),
+        )
+        .map(|v| of("chaser", &v))
+        .collect();
+    let text = optimise_text(END, "delta_v", &variables.join(", "), &list.join(", "));
+    let got = ok(&text).optimise.expect("table").conditions;
+    assert_eq!(got.len(), cases.len());
+    for (got, (text, quantity, bound, tolerance)) in got.iter().zip(cases) {
+        assert_eq!((got.spacecraft, got.quantity, got.tolerance), (CHASER, quantity, tolerance));
+        let ((Equal(a), Equal(b)) | (AtLeast(a), AtLeast(b)) | (AtMost(a), AtMost(b))) =
+            (got.bound, bound)
+        else {
+            panic!("{text}: {:?}", got.bound)
+        };
+        // Degrees to radians and one turn taken off: a few ulp of 2 pi.
+        assert!((a - b).abs() <= 1e-14 * b.abs().max(1.0), "{text}: {a} {b}");
+    }
+}
+
+const VARIABLE: &str =
+    "{ spacecraft = \"chaser\", maneuver = 0, control = \"epoch\", min = -1.0, max = 1.0 }";
+const CONDITION: &str =
+    "{ spacecraft = \"chaser\", quantity = \"x_m\", equal = 0.0, tolerance = 1.0 }";
+
+#[test]
+fn bad_optimise_tables_are_refused_naming_the_key() {
+    let good = optimise_text("2025-06-01T12:34:20Z", "delta_v", VARIABLE, CONDITION);
+    assert!(ok(&good).optimise.is_some());
+    // Rows of `|`-separated edits of `good` as (from, to), then the key under `optimise.`.
+    let rows = include_str!("data/optimise_refused.txt").lines().filter(|l| !l.starts_with('#'));
+    for row in rows {
+        let mut parts: Vec<_> = row.split('|').collect();
+        let key = parts.pop().expect("key");
+        let text = parts.chunks(2).fold(good.clone(), |text, edit| {
+            assert!(text.contains(edit[0]), "no `{}`: {row}", edit[0]);
+            text.replacen(edit[0], &edit[1].replace("\\n", "\n"), 1)
+        });
+        assert_eq!(error_of(&text), ("invalid", format!("optimise.{key}")), "{row}\n{text}");
+    }
+    rejected(
+        &good.replace("epoch_utc = \"2025-06-01T12:34:20Z\"", "epoch_utc = \"x\""),
+        "time",
+        "optimise.epoch_utc",
+    );
+    rejected(&good.replace("control", "bogus"), "toml", "bogus");
+    let no_mu = with_state(CARTESIAN)
+        .replace(CENTRE, "central_body = { naif_id = 399 }")
+        .replace("[\"point_mass\"]", "[]");
+    let table = format!(
+        "[optimise]\nepoch_utc = \"{END}\"\nobjective = \"none\"\nvariables = [{}]\nconditions = [{}]",
+        VARIABLE.replace("chaser", "leo"),
+        CONDITION.replace("chaser", "leo").replace("x_m", "eccentricity").replace("0.0", "0.1"),
+    );
+    rejected_key(&format!("{no_mu}\n{table}"), "optimise.conditions[0].quantity");
 }

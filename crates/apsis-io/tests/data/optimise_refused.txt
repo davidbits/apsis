@@ -1,0 +1,67 @@
+# Edits of the test's good table as from|to|..., then the refused key under `optimise.`.
+12:34:20Z|12:00:00Z|epoch_utc
+2025-06-01T12:34:20Z|2025-06-02T12:00:01Z|epoch_utc
+"delta_v"|"fuel"|objective
+objective|max_evaluations = 0\nobjective|max_evaluations
+{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }||variables
+spacecraft = "chaser"|spacecraft = "z"|variables[0].spacecraft
+maneuver = 0|maneuver = 2|variables[0].maneuver
+maneuver = 0|burn = 1|variables[0].burn
+maneuver = 0, ||variables[0].maneuver
+maneuver = 0|maneuver = 0, burn = 0|variables[0].maneuver
+12:34:20Z|12:09:59Z|variables[0].maneuver
+maneuver = 0|burn = 0|variables[0].burn
+"epoch"|"thrust"|variables[0].control
+"epoch"|"start"|variables[0].control
+"epoch"|"duration"|variables[0].control
+maneuver = 0|burn = 0|12:34:20Z|13:00:00Z|variables[0].control
+maneuver = 0|burn = 0|12:34:20Z|13:00:00Z|"epoch"|"delta_v", axis = 0|variables[0].control
+"epoch"|"delta_v"|variables[0].axis
+"epoch"|"delta_v", axis = 3|variables[0].axis
+"epoch"|"epoch", axis = 0|variables[0].axis
+max = 1.0|max = -1.0|variables[0].min
+min = -1.0|min = nan|variables[0].min
+min = -1.0|min = 0.5|variables[0].min
+min = -1.0, max = 1.0|min = -1.0, max = -0.5|variables[0].max
+"epoch"|"delta_v", axis = 1|max = 1.0|max = 9.0|variables[0].max
+"epoch"|"delta_v", axis = 1|max = 1.0|max = 20.0|min = -1.0|min = 11.0|variables[0].min
+maneuver = 0, control = "epoch"|burn = 0, control = "duration"|min = -1.0, max = 1.0|min = 601.0, max = 700.0|12:34:20Z|13:00:00Z|variables[0].min
+{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }, { spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }|variables[1].control
+tolerance = 1.0 }|tolerance = 1.0 }, { spacecraft = "chaser", quantity = "y_m", equal = 0.0, tolerance = 1.0 }|conditions[1].equal
+spacecraft = "chaser", quantity|spacecraft = "z", quantity|conditions[0].spacecraft
+"x_m"|"w_m"|conditions[0].quantity
+, equal = 0.0||conditions[0].equal
+equal = 0.0|equal = 0.0, at_most = 1.0|conditions[0].equal
+equal = 0.0|equal = inf|conditions[0].equal
+tolerance = 1.0|tolerance = 0.0|conditions[0].tolerance
+tolerance = 1.0|tolerance = -1.0|conditions[0].tolerance
+tolerance = 1.0|tolerance = inf|conditions[0].tolerance
+tolerance = 1.0|tolerance = nan|conditions[0].tolerance
+"x_m"|"x_m", relative_to = "z"|conditions[0].relative_to
+"x_m"|"x_m", relative_to = "chaser"|conditions[0].relative_to
+"x_m"|"range_m", relative_to = "target"|conditions[0].relative_to
+"x_m"|"x_m", to = "target"|conditions[0].to
+"x_m"|"range_m"|conditions[0].to
+"x_m"|"range_m", to = "chaser"|conditions[0].to
+"x_m"|"range_m", to = "z"|conditions[0].to
+quantity = "x_m", equal = 0.0|quantity = "eccentricity", equal = 9e-5|conditions[0].equal
+quantity = "x_m", equal = 0.0|quantity = "eccentricity", at_least = 9e-5|conditions[0].at_least
+quantity = "x_m", equal = 0.0|quantity = "eccentricity", at_most = 9e-5|conditions[0].at_most
+quantity = "x_m", equal = 0.0|quantity = "inclination_deg", equal = -1.0|conditions[0].equal
+quantity = "x_m", equal = 0.0|quantity = "inclination_deg", at_least = 181.0|conditions[0].at_least
+quantity = "x_m", equal = 0.0|quantity = "raan_deg", at_least = 1.0|conditions[0].at_least
+quantity = "x_m", equal = 0.0|quantity = "raan_deg", at_most = 1.0|conditions[0].at_most
+quantity = "x_m", equal = 0.0|quantity = "arg_periapsis_deg", at_least = 1.0|conditions[0].at_least
+quantity = "x_m", equal = 0.0|quantity = "arg_periapsis_deg", at_most = 1.0|conditions[0].at_most
+quantity = "x_m", equal = 0.0|quantity = "true_anomaly_deg", at_least = 1.0|conditions[0].at_least
+quantity = "x_m", equal = 0.0|quantity = "true_anomaly_deg", at_most = 1.0|conditions[0].at_most
+"delta_v"|"none"|equal = 0.0|at_least = 0.0|conditions[0].at_least
+"delta_v"|"none"|equal = 0.0|at_most = 0.0|conditions[0].at_most
+quantity = "x_m", equal = 0.0|quantity = "raan_deg", equal = 1.0|tolerance = 1.0 }|tolerance = 1.0 }, { spacecraft = "chaser", quantity = "inclination_deg", equal = 0.0, tolerance = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }, { spacecraft = "chaser", maneuver = 0, control = "pointing_a", min = -1.0, max = 1.0 }|conditions[0].quantity
+quantity = "x_m", equal = 0.0|quantity = "raan_deg", equal = 1.0|tolerance = 1.0 }|tolerance = 1.0 }, { spacecraft = "chaser", quantity = "inclination_deg", equal = 180.0, tolerance = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }, { spacecraft = "chaser", maneuver = 0, control = "pointing_a", min = -1.0, max = 1.0 }|conditions[0].quantity
+quantity = "x_m", equal = 0.0|quantity = "raan_deg", equal = 1.0|tolerance = 1.0 }|tolerance = 1.0 }, { spacecraft = "chaser", quantity = "inclination_deg", at_most = 0.0, tolerance = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }, { spacecraft = "chaser", maneuver = 0, control = "pointing_a", min = -1.0, max = 1.0 }|conditions[0].quantity
+quantity = "x_m", equal = 0.0|quantity = "raan_deg", equal = 1.0|tolerance = 1.0 }|tolerance = 1.0 }, { spacecraft = "chaser", quantity = "inclination_deg", at_least = 180.0, tolerance = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }, { spacecraft = "chaser", maneuver = 0, control = "pointing_a", min = -1.0, max = 1.0 }|conditions[0].quantity
+quantity = "x_m", equal = 0.0|quantity = "arg_periapsis_deg", equal = 1.0|tolerance = 1.0 }|tolerance = 1.0 }, { spacecraft = "chaser", quantity = "inclination_deg", equal = 0.0, tolerance = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }, { spacecraft = "chaser", maneuver = 0, control = "pointing_a", min = -1.0, max = 1.0 }|conditions[0].quantity
+quantity = "x_m", equal = 0.0|quantity = "arg_periapsis_deg", equal = 1.0|tolerance = 1.0 }|tolerance = 1.0 }, { spacecraft = "chaser", quantity = "inclination_deg", equal = 180.0, tolerance = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }, { spacecraft = "chaser", maneuver = 0, control = "pointing_a", min = -1.0, max = 1.0 }|conditions[0].quantity
+quantity = "x_m", equal = 0.0|quantity = "arg_periapsis_deg", equal = 1.0|tolerance = 1.0 }|tolerance = 1.0 }, { spacecraft = "chaser", quantity = "inclination_deg", at_most = 0.0, tolerance = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }, { spacecraft = "chaser", maneuver = 0, control = "pointing_a", min = -1.0, max = 1.0 }|conditions[0].quantity
+quantity = "x_m", equal = 0.0|quantity = "arg_periapsis_deg", equal = 1.0|tolerance = 1.0 }|tolerance = 1.0 }, { spacecraft = "chaser", quantity = "inclination_deg", at_least = 180.0, tolerance = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }|{ spacecraft = "chaser", maneuver = 0, control = "epoch", min = -1.0, max = 1.0 }, { spacecraft = "chaser", maneuver = 0, control = "pointing_a", min = -1.0, max = 1.0 }|conditions[0].quantity
