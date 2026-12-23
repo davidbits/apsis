@@ -1,0 +1,42 @@
+title = "Rewrite a scenario file with an optimiser's solved schedule"
+agent = "implementer"
+owns = ["crates/apsis-io/src/scenario.rs", "crates/apsis-io/tests/scenario.rs", "crates/apsis-io/tests/data/rewrite*"]
+max_lines = 320
+goal = """
+ADR 0052 task T4, second half (read the ADR's `rewrite` signature and the last two comment lines of its
+toml block). In `crates/apsis-io/src/scenario.rs`:
+
+    pub fn rewrite(text: &str, format: Format, solution: &Solution) -> Result<String, ScenarioError>
+
+`text` is a scenario file that `parse` accepts and that has an `[optimise]` table; `solution` is what
+`apsis_sim::optimise::optimise` returned for it. The result is the same file, in the same format, with
+- the `optimise` table removed;
+- every maneuver and burn of every spacecraft carrying the values of `solution.events` (epoch, delta-v
+  components; a burn's start, duration and thrust direction), each event written back to the entry it came
+  from: `solution.events` is in the nominal `events()` order (ADR 0039), so use the lookup T-0344 added
+  for `[optimise]` variables (file entry <-> sorted index) in reverse; do not copy it;
+- everything else as parsed (comments are lost: the file goes through `toml::Table`, or `serde_json::Value`
+  for JSON; key order is whatever the serialiser gives).
+The property that matters: `parse(rewrite(text, f, s), f)` gives a plan whose schedule equals
+`solution.events` bit for bit (every f64 and every epoch to the nanosecond), and whose other parts equal
+`parse(text, f)`'s. Write epochs and numbers so that this holds; if a value cannot be written to its bits
+with the file's keys as they are (for instance a UTC text epoch that does not carry the nanosecond, or a
+unit conversion that does not invert), stop and report BLOCKED with the case: do not add keys or change
+the schema.
+Errors: a text `parse` refuses gives that error; a text without `[optimise]`, or a `solution.events` whose
+length or kinds do not match the file's events, is `ScenarioError::Invalid` at `optimise` (follow the
+loader's existing refusal style). Commands and failures in the schedule are not written and stay as in
+the file.
+No optimiser runs in these tests: build each `Solution` by hand from the parsed scenario's own events with
+values changed (the fields other than `events` are not read by `rewrite`; say so in its doc).
+Tests first, in `tests/scenario.rs`, in its style.
+"""
+accept = [
+  "round trip to the bits, TOML and JSON: two spacecraft with interleaved maneuvers and a burn, every delta-v component, epoch (moved by a whole and by a fractional number of ns-resolved seconds), burn start, duration and direction changed; values chosen so that a decimal with fewer than 17 digits would fail",
+  "an epoch shift that reorders two events of one spacecraft still lands each event on its own file entry",
+  "the result has no optimise table and loads; spacecraft, forces, detectors, constraints, commands and failures equal the input's parse",
+  "a solution with unchanged events gives a file whose parse equals the input's parse apart from optimise",
+  "refusals: no [optimise]; events of another length; a maneuver where the file has a burn",
+  "cargo xtask mutants: no missed mutant in the changed lines, or each caught by hand and reported",
+  "cargo xtask verify passes",
+]
