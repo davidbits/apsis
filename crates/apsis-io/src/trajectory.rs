@@ -357,7 +357,7 @@ fn open_ns(e: Option<Epoch>) -> Result<Option<i64>, TrajectoryError> {
     e.map(et_ns).transpose()
 }
 
-fn unit(kind: &ConstraintKind) -> &'static str {
+pub(crate) fn unit(kind: &ConstraintKind) -> &'static str {
     use {
         Element::{Eccentricity, SemiMajorAxis},
         subsystem::Quantity::{Data, Energy, Temperature},
