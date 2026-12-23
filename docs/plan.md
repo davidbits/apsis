@@ -935,7 +935,12 @@ extended-precision reference on the pinned DE440 kernel.
   the old rule and was rewritten by the test author. Tests reviewed three times (a row that could not
   fail, an assertion weaker than its comment, the `Range` clip untested). Sized 120 + 30, landed 231 + 74.
   Lesson: a defect list from a review is a symptom list; ask what rule is broken before sizing the fix.
-- Blocked: ADR 0054 T13, T14 (`Quantity::Margin`) wait for ADR 0052 T2 to T4.
+- Open (dispatched 2026-12-23): ADR 0052. T-0342 (test-author) + T-0343 (numerics-engineer, after the
+  tests are reviewed; validator after): least-delta-v SQP in `optimise.rs` (ADR 0052 T3; T2's targeting
+  is merged). T-0344 (implementer): `[optimise]` table into `Scenario.optimise` (first half of T4;
+  `rewrite` is a later task, then T5 the CLI). Decided in T-0344: `at_least`/`at_most` on RAAN, argument
+  of periapsis and true anomaly are refused; `equal` on them is stored in (-pi, pi].
+- Blocked: ADR 0054 T13, T14 (`Quantity::Margin`) wait for T-0343 and T-0344 (same files).
 - Lesson: "small" did not mean safe: the 60-line rule let a branch on carried state merge unreviewed.
   A branch that reads tallies, checkpoints or forks gets its review before the merge, whatever its size.
 - Next, in order:
