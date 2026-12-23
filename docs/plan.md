@@ -533,12 +533,23 @@ extended-precision reference on the pinned DE440 kernel.
 
 **State (2026-12-24).** No task is open: `tasks/` is empty and there is no worktree but `main`'s. ADR 0052
 T1 to T4 are merged. Batch check done at a42d5b1. Open (dispatched 2026-12-24), owned paths disjoint:
-T-0346 (merged 2026-12-24 on the gate: the batch review's one duplicate in `apsis-io/tests/scenario.rs`,
-test only), T-0347 (implementer:
-`apsis optimise`, ADR 0052 T5, with `scenarios/leo-rendezvous.toml`), T-0348 (architect: ADR 0056, nalgebra's
-SVD at the two sites left, and the empty-matrix panic of targeting). Each: reviewer, then merge; T-0348 is
-read and accepted by the lead. ADR 0054 T13, T14 wait for T-0348 (`scenario.rs` tests,
-`optimise.rs`).
+T-0346 (merged on the gate: the batch review's duplicate, test only); T-0347 (implementer, running:
+`apsis optimise`, ADR 0052 T5, with `scenarios/leo-rendezvous.toml`; then reviewer, merge); T-0348 (merged:
+ADR 0056 below); T-0349 (numerics-engineer: ADR 0056 T1, `optimise.rs` `step`) and T-0350
+(numerics-engineer: ADR 0056 T2, `control.rs` `pinv`), each then reviewer and numerics-validator. After
+both: the lead adds ADR 0056 T3 to `clippy.toml` (`disallowed-methods` for `svd` and `pseudo_inverse`) and
+marks ADRs 0052 and 0053 amended. ADR 0054 T13, T14 wait for T-0349 (`optimise.rs`).
+- **T-0348 (merged 2026-12-24): ADR 0056, no SVD from nalgebra**, read and accepted as written. Cause:
+  nalgebra's last 2 x 2 step cancels (open issues 1612, 1650; no release fixes it; 0.35.0 is the newest).
+  **The controller on `main` is the worse site**: nalgebra's 3 x 3 path squares the Gram matrix's
+  condition, and on valid random thruster couples the pseudo-inverse is up to 97 % wrong (275 of 219 447
+  over 1e-3; moments of 1e-4 beside 1 N m are enough); the 71 Gram matrices of `control_law.rs` are fine,
+  which is why no test saw it. Targeting's Jacobians: fine on the tests and plans (worst 2.6e-11), wrong
+  on random mixed-unit matrices (250 of 200 000 over 1e-9). Both sites move to `symmetric_eigen`;
+  targeting's bits move by rounding, no pinned number moves; nothing free and a missed condition ends
+  `Stalled` after 12 runs instead of a panic. Rule: one function per crate calls a library decomposition,
+  with a unit test asserting the solution on a rank-deficient and a badly scaled matrix. The prototype
+  under `<scratch>/apsis-T-0348/` must stay for the ADR's reproduction steps.
 - A worker from an earlier session cannot be resumed unless its agent still answers a message: its work is
   on its branch. Remove the old worktree, amend the contract on `main` with a "Fix round", rebase the
   branch, dispatch a fresh worker told to `git switch` the branch (done for T-0342 and T-0344).
@@ -898,7 +909,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at a42d5b1 (2026-12-24), whole gate ok, batch review of the fix rounds of T-0344 and T-0345: CHANGES, one test-only duplicate (T-0346); merges since: 1 (T-0346).** Reviewers and validators do not
+  **last batch check: at a42d5b1 (2026-12-24), whole gate ok, batch review of the fix rounds of T-0344 and T-0345: CHANGES, one test-only duplicate (T-0346); merges since: 2 (T-0346, T-0348).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
