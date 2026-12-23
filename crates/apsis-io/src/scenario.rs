@@ -2009,6 +2009,25 @@ fn changeable(e: &Event, start: Epoch, key: &str) -> Res<()> {
     check(positive(vector.norm()), key, "has a zero vector")
 }
 
+/// Where in `events` the j-th maneuver, or burn, of spacecraft `id` is.
+fn nth_event(events: &[Event], id: SpacecraftId, burn: bool, j: usize) -> Option<usize> {
+    let of = |e: &Event| {
+        let slot = match e {
+            Event::Maneuver(..) => !burn,
+            Event::Burn(..) => burn,
+            Event::Command(..) | Event::Failure(..) => false,
+        };
+        e.spacecraft() == id && slot
+    };
+    events.iter().enumerate().filter(|(_, e)| of(e)).nth(j).map(|(p, _)| p)
+}
+
+/// Where the event at `p` of `events` lands in the stable epoch sort.
+fn rank(events: &[Event], p: usize) -> usize {
+    let before = |&(q, e): &(usize, &Event)| (e.epoch(), q) < (events[p].epoch(), p);
+    events.iter().enumerate().filter(before).count()
+}
+
 /// The `[monte_carlo]` table as a campaign (ADR 0039); `events` is the schedule before its epoch sort.
 fn campaign(
     m: &MonteCarlo,
@@ -2016,10 +2035,6 @@ fn campaign(
     events: &[Event],
     start: Epoch,
 ) -> Res<Campaign> {
-    // Where the event at `p` of `events` lands in the stable epoch sort.
-    let rank = |p: usize| {
-        events.iter().enumerate().filter(move |&(q, e)| (e.epoch(), q) < (events[p].epoch(), p))
-    };
     let mut seen: Vec<(usize, Option<usize>, &str)> = vec![];
     let mut variations = vec![];
     for (i, v) in m.variations.iter().enumerate() {
@@ -2034,16 +2049,8 @@ fn campaign(
             _ => return Err(invalid(key("burn"), "excludes maneuver")),
         };
         let target = slot.map(|(name, burn, j)| {
-            let of = |&(_, e): &(usize, &Event)| {
-                let slot = match e {
-                    Event::Maneuver(..) => !burn,
-                    Event::Burn(..) => burn,
-                    Event::Command(..) | Event::Failure(..) => false,
-                };
-                e.spacecraft() == id && slot
-            };
-            let found = events.iter().enumerate().filter(of).nth(j);
-            found.map(|(p, _)| (p, name)).ok_or_else(|| invalid(key(name), "is out of range"))
+            let found = nth_event(events, id, burn, j);
+            found.map(|p| (p, name)).ok_or_else(|| invalid(key(name), "is out of range"))
         });
         let target = target.transpose()?;
         let (kind, unit, lacks) =
@@ -2057,7 +2064,7 @@ fn campaign(
         check(!seen.contains(&(n, at, &v.vary)), key("vary"), "is repeated on its target")?;
         seen.push((n, at, &v.vary));
         let x = sigma(v, unit, &key)?;
-        let g = at.map_or(0, |p| rank(p).count());
+        let g = at.map_or(0, |p| rank(events, p));
         variations.push(match kind {
             Kind::Scale(scale) => Variation::Scale(id, scale, x),
             Kind::Magnitude => Variation::Magnitude(g, x),
