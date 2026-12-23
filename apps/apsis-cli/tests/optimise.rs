@@ -1,11 +1,15 @@
 //! `apsis optimise` (ADR 0052): the shipped rendezvous through the binary, thread count, the formats, the
-//! refusals, a spent budget, and the help.
+//! refusals, a spent budget, the help and a relative kernel path.
 
-use apsis_io::{scenario, trajectory};
+use apsis_io::{dataset::sha256, scenario, trajectory};
 use std::{ffi::OsString, fs, path::Path, path::PathBuf, process::Command, process::Output};
 
 const RENDEZVOUS: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/leo-rendezvous.toml");
+const KERNEL: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/apsis-core/tests/data/minor_bodies_type13.bsp"
+);
 /// One impulse, three components free, for a semi-major axis of 7100 km at the least delta-v.
 const RAISE: &str = r#"schema = 2
 epoch_utc = "2025-06-01T12:00:00Z"
@@ -179,4 +183,37 @@ fn the_help_carries_the_three_limits() {
     ] {
         assert!(help.contains(needle), "{needle}: {help}");
     }
+}
+
+/// `rewrite` reads a relative kernel path from the current directory, `load` from the file's.
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn a_relative_kernel_path_is_solved_only_from_and_into_the_scenarios_directory() {
+    let d = dir("opt_kernel");
+    fs::copy(KERNEL, d.join("t13.bsp")).expect("copy kernel");
+    let sha = sha256(Path::new(KERNEL)).expect("hashes");
+    let ephemeris = format!(
+        "central_body = {{ naif_id = 399 }}\nephemeris = {{ kernels = [\"de440s\", \
+         {{ path = \"t13.bsp\", sha256 = \"{sha}\" }}], gm = \"gm_de440\", pck = \"pck00011\" }}"
+    );
+    let text =
+        RAISE.replace("central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }", &ephemeris);
+    let path = write(&d.join("s.toml"), &text);
+    let refused = |cwd: &Path, out: &str, needle: &str| {
+        let (code, _, stderr) = binary(cwd, &["optimise", &path, "--out", out]);
+        assert_eq!(code, Some(1));
+        assert!(stderr.contains(needle), "{stderr}");
+        assert!(stderr.contains("ephemeris.kernels[1].path"), "{stderr}");
+    };
+
+    let elsewhere = d.join("out");
+    refused(&elsewhere, "../solved.toml", "run from the scenario's directory");
+    assert!(!d.join("solved.toml").exists());
+
+    refused(&d, "out/solved.toml", "--out in the scenario's directory");
+    assert_eq!(fs::read_dir(&elsewhere).expect("dir").count(), 0);
+
+    let (code, _, stderr) = binary(&d, &["optimise", "s.toml", "--out", "solved.toml"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    scenario::load(&d.join("solved.toml")).expect("loads");
 }
