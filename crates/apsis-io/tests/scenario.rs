@@ -1002,7 +1002,7 @@ fn every_quantity_and_bound_loads_in_si_with_wrapped_angles_in_half_open_pi() {
         ("semi_major_axis_m\", equal = 7e6", element(SemiMajorAxis), Equal(7e6), 0.5),
         ("eccentricity\", at_most = 1e-4", element(Eccentricity), AtMost(1e-4), 0.5),
         ("inclination_deg\", at_most = 180.0", element(Inclination), AtMost(r(180.0)), r(0.5)),
-        ("raan_deg\", equal = 370.0", element(Raan), Equal(r(10.0)), r(0.5)),
+        ("raan_deg\", equal = 730.0", element(Raan), Equal(r(10.0)), r(0.5)),
         ("arg_periapsis_deg\", equal = -180.0", element(ArgPeriapsis), Equal(r(180.0)), r(0.5)),
         ("true_anomaly_deg\", equal = 270.0", element(TrueAnomaly), Equal(r(-90.0)), r(0.5)),
     ];
@@ -1079,6 +1079,10 @@ fn bad_optimise_tables_are_refused_naming_the_key() {
         "optimise.epoch_utc",
     );
     rejected(&good.replace("control", "bogus"), "toml", "bogus");
+    // A known control on the wrong event shares its key with an unknown one.
+    let misplaced = parse(&good.replace("\"epoch\"", "\"start\""), Format::Toml).err();
+    let why = misplaced.expect("refused").to_string();
+    assert!(why.ends_with("does not apply to its event"), "{why}");
     let no_mu = with_state(CARTESIAN)
         .replace(CENTRE, "central_body = { naif_id = 399 }")
         .replace("[\"point_mass\"]", "[]");
