@@ -188,10 +188,11 @@ pub fn optimise(
     let mut x = p.variables.iter().map(guess).collect::<Result<Vec<_>, _>>()?;
     let mut search = Search { p, mu, s, fork, threads, cancel, evaluations: 0 };
     let mut values = vec![];
-    let status = search.newton(&mut x, &mut values)?;
-    let edits = search.edits(&x)?;
-    let events: Vec<_> =
-        s.events().iter().enumerate().map(|(i, e)| *edits.get(&i).unwrap_or(e)).collect();
+    let mut status = search.newton(&mut x, &mut values)?;
+    if p.delta_v && status == Status::Converged {
+        status = search.sqp(&mut x, &mut values)?;
+    }
+    let events = search.events(&x)?;
     Ok(Solution {
         status,
         violated: violated(p, &values),
@@ -280,11 +281,33 @@ fn violated(p: &Problem, values: &[f64]) -> Vec<usize> {
     (0..values.len()).filter(|&i| miss[i].abs() > 1.0).collect()
 }
 
+/// The rows of `jac` whose miss in `r` is not 0, over their tolerances; the others 0.
+fn missed(p: &Problem, jac: &Mat, r: &Col) -> Mat {
+    DMatrix::from_fn(r.len(), jac.ncols(), |i, k| {
+        if r[i].abs() > 0.0 { jac[(i, k)] / p.conditions[i].tolerance } else { 0.0 }
+    })
+}
+
 /// -J+ r, the least-norm step that best cancels `r`; singular values under 1e-12 of the largest are dropped.
 fn step(j: DMatrix<f64>, r: &DVector<f64>) -> DVector<f64> {
     let svd = j.svd(true, true);
     let eps = 1e-12 * svd.singular_values.max();
     -svd.solve(r, eps).expect("U and V computed")
+}
+
+/// The BFGS update of `b` for a step `s` that changed the gradient by `dg` and the Jacobian, of multipliers `l`, by `dj`,
+/// damped to 0.2 of `b`'s curvature (Powell; Nocedal & Wright 2e, 18.2); a `b` still I is first scaled (Shanno-Phua).
+fn bfgs(mut b: Mat, s: &Col, dg: &Col, dj: &Mat, l: &Col) -> Mat {
+    let y = &(dg + dj.tr_mul(l));
+    let sy = s.dot(y);
+    if b.is_identity(0.0) && sy > 0.0 {
+        b *= y.norm_squared() / sy;
+    }
+    let bs = &b * s;
+    let sbs = s.dot(&bs);
+    let theta = if sy >= 0.2 * sbs { 1.0 } else { 0.8 * sbs / (sbs - sy) };
+    let r = theta * y + (1.0 - theta) * &bs;
+    b - &bs * bs.transpose() / sbs + &r * r.transpose() / s.dot(&r)
 }
 
 /// A run's errors as the search's; a value that is not finite is the error of its condition.
@@ -295,6 +318,9 @@ fn checked(r: Result<Vec<f64>, RunError>) -> Result<Vec<f64>, OptimiseError> {
     })?;
     v.iter().position(|v| !v.is_finite()).map_or(Ok(v), |i| Err(OptimiseError::NotFinite(i)))
 }
+
+type Mat = DMatrix<f64>;
+type Col = DVector<f64>;
 
 struct Search<'a> {
     p: &'a Problem,
@@ -345,6 +371,27 @@ impl<'a> Search<'a> {
             stage(&mut events, self.s, i, |e| Ok(with_vector(e, point)))?;
         }
         Ok(events)
+    }
+
+    fn events(&self, x: &[f64]) -> Result<Vec<Event>, BranchError> {
+        let edits = self.edits(x)?;
+        let nominal = self.s.events().iter().enumerate();
+        Ok(nominal.map(|(i, e)| *edits.get(&i).unwrap_or(e)).collect())
+    }
+
+    /// The total delta-v at `x`, m/s.
+    fn cost(&self, x: &[f64]) -> Result<f64, BranchError> {
+        Ok(delta_v(&self.events(x)?, &self.fork.plan.world))
+    }
+
+    /// The gradient of [`Self::cost`]: central differences of 1e-3 in each unit, free of a run and so of its noise.
+    fn gradient(&self, x: &[f64]) -> Result<Col, BranchError> {
+        let x = DVector::from_column_slice(x);
+        let slope = |j| {
+            let h = DMatrix::identity(x.len(), x.len()).column(j) * 1e-3;
+            Ok((self.cost((&x + &h).as_slice())? - self.cost((&x - &h).as_slice())?) / 2e-3)
+        };
+        (0..x.len()).map(slope).collect::<Result<Vec<_>, _>>().map(DVector::from_vec)
     }
 
     /// The fork with `x` applied, ending at the problem's epoch.
@@ -420,10 +467,7 @@ impl<'a> Search<'a> {
             if violated(p, values).is_empty() {
                 return Ok(Status::Converged);
             }
-            let held = |i: usize, k| {
-                if r[i].abs() > 0.0 { jac[(i, k)] / p.conditions[i].tolerance } else { 0.0 }
-            };
-            let mut j = DMatrix::from_fn(r.len(), x.len(), held);
+            let mut j = missed(p, &jac, &r);
             // A variable at an edge whose step leaves the box is held there; the others make up for it.
             let dx = loop {
                 let dx = step(j.clone(), &r);
@@ -454,6 +498,105 @@ impl<'a> Search<'a> {
                 return Ok(Status::Converged);
             }
         }
+    }
+
+    /// Phase 2 (ADR 0052): feasible reduced-gradient SQP on the delta-v, from an `x` that meets the conditions.
+    fn sqp(&mut self, x: &mut Vec<f64>, values: &mut Vec<f64>) -> Result<Status, OptimiseError> {
+        let mut b = DMatrix::identity(x.len(), x.len());
+        let Some(mut jac) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
+        let mut g = self.gradient(x)?;
+        loop {
+            let (d, l) = self.direction(&b, &g, &jac, x, values);
+            if d.amax() <= 1e-6 {
+                return Ok(Status::Converged);
+            }
+            let [y, v] = match self.lower(x, self.cost(x)?, &d, &jac) {
+                Ok(taken) => taken,
+                Err(status) => return Ok(status),
+            };
+            let s = DVector::from_fn(x.len(), |k, _| y[k] - x[k]);
+            (*x, *values) = (y, v);
+            let Some(jac1) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
+            let g1 = self.gradient(x)?;
+            b = bfgs(b, &s, &(&g1 - g), &(&jac1 - jac), &l);
+            (jac, g) = (jac1, g1);
+        }
+    }
+
+    /// The step d of [B A^T; A 0] [d; l] = [-g; c] and the conditions' multipliers. A holds the equalities (c = 0) and,
+    /// added singly, the row d passes furthest: an inequality's bound (c the way left to it) or an edge x is on (c = 0).
+    fn direction(&self, b: &Mat, g: &Col, jac: &Mat, x: &[f64], values: &[f64]) -> (Col, Col) {
+        let ((m, n), p) = (jac.shape(), self.p);
+        // Unit rows, the conditions' then the variables', keep the singular values near B's.
+        let norm = |i: usize| jac.row(i).norm().max(f64::MIN_POSITIVE);
+        let a = DMatrix::from_fn(m + n, n, |i, k| {
+            if i < m { jac[(i, k)] / norm(i) } else { f64::from(i - m == k) }
+        });
+        // `ad`, a row's A d, kept to what its bound or edge allows.
+        let allowed = |i: usize, ad: f64| match p.conditions.get(i).map(|c| c.bound) {
+            Some(Bound::Equal(_)) => 0.0,
+            Some(Bound::AtLeast(b)) => ad.max((b - values[i]).min(0.0) / norm(i)),
+            Some(Bound::AtMost(b)) => ad.min((b - values[i]).max(0.0) / norm(i)),
+            None if x[i - m] <= p.variables[i - m].min => ad.max(0.0),
+            None if x[i - m] >= p.variables[i - m].max => ad.min(0.0),
+            None => ad,
+        };
+        let equal = |i: &usize| matches!(p.conditions[*i].bound, Bound::Equal(_));
+        let mut held: BTreeMap<_, _> = (0..m).filter(equal).map(|i| (i, 0.0)).collect();
+        loop {
+            let mut kkt = b.clone().resize(n + m + n, n + m + n, 0.0);
+            let mut r = g.clone().resize_vertically(n + m + n, 0.0);
+            for (&i, &c) in &held {
+                kkt.view_mut((n + i, 0), (1, n)).copy_from(&a.row(i));
+                kkt.view_mut((0, n + i), (n, 1)).tr_copy_from(&a.row(i));
+                r[n + i] = -c;
+            }
+            let sol = step(kkt, &r);
+            let ad = &a * sol.rows(0, n);
+            let past = (0..m + n).filter(|i| !held.contains_key(i)).map(|i| {
+                let c = allowed(i, ad[i]);
+                (i, c, (ad[i] - c).abs())
+            });
+            let past = past.max_by(|p, q| p.2.total_cmp(&q.2)).filter(|p| p.2 > 0.0);
+            let Some((i, c, _)) = past else {
+                let d = |k, _| if held.contains_key(&(m + k)) { 0.0 } else { sol[k] };
+                return (DVector::from_fn(n, d), DVector::from_fn(m, |i, _| sol[n + i] / norm(i)));
+            };
+            held.insert(i, c);
+        }
+    }
+
+    /// The first plan along `d` from `x` that meets the conditions under `cost` m/s, and its values: the largest step
+    /// in the box up to 1, halved to 1e-6, restored by chord Newton steps on the variables off their edges.
+    fn lower(&mut self, x: &[f64], cost: f64, d: &Col, jac: &Mat) -> Result<[Vec<f64>; 2], Status> {
+        let p = self.p;
+        let edge = |k: usize| {
+            if d[k].is_sign_negative() { p.variables[k].min } else { p.variables[k].max }
+        };
+        // The step that takes a variable to its edge; infinite or NaN for one that d leaves alone.
+        let reach = |k: usize| (edge(k) - x[k]) / d[k];
+        let most = (0..x.len()).map(reach).fold(1.0, f64::min);
+        for a in (0..20).map(|k| most * 0.5_f64.powi(k)) {
+            let to = |k| if reach(k) <= a { edge(k) } else { x[k] + a * d[k] };
+            let mut y: Vec<_> = (0..x.len()).map(to).collect();
+            let off = |k: usize| y[k] > p.variables[k].min && y[k] < p.variables[k].max;
+            let free = Mat::from_fn(jac.nrows(), x.len(), |i, k| jac[(i, k)] * f64::from(off(k)));
+            for _ in 0..=10 {
+                let out = self.batch(std::slice::from_ref(&y)).ok_or_else(|| self.stopped())?;
+                let Some(v) = out.into_iter().next().and_then(|r| checked(r).ok()) else { break };
+                let r = scaled(p, &v);
+                if violated(p, &v).is_empty() {
+                    let inside = |(v, y): (&Variable, &f64)| (v.min..=v.max).contains(y);
+                    let cheaper = self.cost(&y).is_ok_and(|c| c < cost);
+                    if cheaper && p.variables.iter().zip(&y).all(inside) {
+                        return Ok([y, v]);
+                    }
+                    break;
+                }
+                y.iter_mut().zip(&step(missed(p, &free, &r), &r)).for_each(|(y, dy)| *y += dy);
+            }
+        }
+        Err(Status::Stalled)
     }
 }
 
@@ -606,6 +749,85 @@ mod tests {
         let f = search.batch(&[vec![y + 1e-3], vec![y - 1e-3]]).unwrap();
         let [a, b] = [&f[0], &f[1]].map(|r| r.as_ref().unwrap()[0]);
         assert_relative_eq!(forward, (a - b + TAU) / 2e-3, max_relative = 1e-5);
+    }
+
+    fn search<'a>(p: &'a Problem, s: &'a Schedule, fork: &'a Branch<'a>) -> Search<'a> {
+        static CANCEL: AtomicBool = AtomicBool::new(false);
+        let (threads, cancel) = (NonZeroUsize::MIN, &CANCEL);
+        Search { p, mu: None, s, fork, threads, cancel, evaluations: 0 }
+    }
+
+    // d|dv| is dv's unit vector, a burn's F / m1 (its last mass) per s; a difference of 10 times the step errs 1e-7.
+    #[test]
+    fn delta_v_gradient_matches_closed_forms_and_a_central_difference() {
+        use Control::{DeltaV, Duration};
+        let (s, fork) = fork(vec![maneuver(600.0, [10.0, 20.0, 5.0]), burn(700.0, 100.0, 60)]);
+        let p = problem(800.0, &[DeltaV(0, 0), DeltaV(0, 1), DeltaV(0, 2), Duration(1)], &[], 0);
+        let search = search(&p, &s, &fork);
+        let x = DVector::from_column_slice(&[10.0, 20.0, 5.0, 60.0]);
+        let (n, m1) = (525_f64.sqrt(), 60.0 - 600.0 / 980.665);
+        let g = search.gradient(x.as_slice()).unwrap();
+        for (j, want) in [10.0 / n, 20.0 / n, 5.0 / n, 10.0 / m1].into_iter().enumerate() {
+            let h = DMatrix::identity(4, 4).column(j) * 1e-2;
+            let [a, b] = [&x + &h, &x - &h].map(|y| search.cost(y.as_slice()).unwrap());
+            assert_relative_eq!(g[j], want, max_relative = 1e-5);
+            assert_relative_eq!(g[j], (a - b) / 2e-2, max_relative = 1e-5);
+        }
+    }
+
+    // B = I: d is the pull less its part along the rows held. A pull along 80 deg passes row 1 (0 deg, at its bound) and
+    // further row 2 (70 deg, norm 2, 0.02 off), held alone at the least. An edge holds only an outward pull.
+    #[test]
+    fn a_step_holds_the_row_it_passes_furthest_and_an_edge_only_outward() {
+        let (s, fork) = fork(vec![]);
+        let both = [Control::DeltaV(0, 0), Control::DeltaV(0, 1)];
+        let p = problem(1.0, &both, &[0, 1].map(|k| (k, Bound::AtMost(3.0))), 0);
+        let (search, b) = (search(&p, &s, &fork), DMatrix::identity(2, 2));
+        let unit = |deg: f64| Col::from_vec(vec![deg.to_radians().cos(), deg.to_radians().sin()]);
+        let jac = DMatrix::from_columns(&[unit(0.0), 2.0 * unit(70.0)]).transpose();
+        let (d, l) = search.direction(&b, &-unit(80.0), &jac, &[0.0; 2], &[3.0, 2.98]);
+        let (sin, cos) = 10_f64.to_radians().sin_cos();
+        assert_relative_eq!(d, sin * unit(160.0) + 0.01 * unit(70.0), epsilon = 1e-14);
+        assert_relative_eq!(l.as_slice(), &[0.0, (cos - 0.01) / 2.0][..], epsilon = 1e-14);
+        for (g, d) in [(-1.0, [1.0, 0.0]), (1.0, [0.0, -1.0])] {
+            let g = Col::from_element(2, g);
+            let step = search.direction(&b, &g, &jac, &[-1e4, 1e4], &[-9.0; 2]).0;
+            assert_relative_eq!(step.as_slice(), &d[..], epsilon = 1e-14);
+        }
+    }
+
+    // v_x after impulses a (beside 300 m/s along y) and b at the epoch is v + a + b. A step of a to twice its edge,
+    // 100, stops there and b alone makes up for it, or, if b passes its min, half is split. No step beats itself.
+    #[test]
+    fn a_step_is_restored_off_its_edge_and_taken_in_the_box_if_cheaper() {
+        let (s, fork) = fork(vec![maneuver(600.0, [0.0, 300.0, 0.0]), maneuver(600.0, [0.0; 3])]);
+        let both = [Control::DeltaV(0, 0), Control::DeltaV(1, 0)];
+        let mut p = problem(600.0, &both, &[(3, Bound::Equal(0.0))], 100);
+        let v = search(&p, &s, &fork).batch(&[vec![0.0; 2]]).unwrap().remove(0).unwrap()[0];
+        (p.variables[0].min, p.variables[0].max) = (-100.0, 100.0);
+        for (b, min, a) in [(500.0, -1e4, 100.0), (-500.0, -1e4, -100.0), (500.0, 420.0, 25.0)] {
+            (p.conditions[0].bound, p.variables[1].min) = (Bound::Equal(v + b), min);
+            let (d, jac) = (Col::from_vec(vec![0.4 * b, 0.0]), DMatrix::from_element(1, 2, 1.0));
+            let lower = |cost| search(&p, &s, &fork).lower(&[0.0, b], cost, &d, &jac);
+            let [y, _] = lower(800.0).unwrap();
+            assert_relative_eq!(&y[..], &[a, b - a][..], epsilon = 1e-9);
+            assert_eq!(lower(search(&p, &s, &fork).cost(&y).unwrap()), Err(Status::Stalled));
+        }
+    }
+
+    // dj adds (1, 1) to y. I is first scaled by y y / y s = 5 / 2, unless y s = 0. B s = y, or damped s B s = 0.2 of old.
+    #[test]
+    fn bfgs_meets_the_secant_condition_or_a_damped_curvature() {
+        for (b, y, want) in [
+            ([1.0, 1.0], [2.0, 1.0], [2.0, 1.0, 1.0, 3.0]),
+            ([1.0, 1.0], [0.0, 1.0], [0.2, 0.8, 0.8, 4.2]),
+            ([2.0, 1.0], [-1.0, 0.0], [0.4, 0.0, 0.0, 1.0]),
+        ] {
+            let [b, s, y] = [b, [1.0, 0.0], y].map(|v| DVector::from_column_slice(&v));
+            let (dj, l) = (Mat::from_element(1, 2, 1.0), Col::from_element(1, 1.0));
+            let b = bfgs(Mat::from_diagonal(&b), &s, &y.add_scalar(-1.0), &dj, &l);
+            assert_relative_eq!(b, DMatrix::from_row_slice(2, 2, &want), epsilon = 1e-15);
+        }
     }
 
     // [1 2] dx = -5 at least norm: dx = -[1 2]^T 5 / (1 + 4).
