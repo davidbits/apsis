@@ -1,0 +1,43 @@
+title = "Add the apsis optimise command"
+agent = "implementer"
+owns = ["apps/apsis-cli/src/lib.rs", "apps/apsis-cli/src/main.rs", "apps/apsis-cli/tests/optimise.rs", "apps/apsis-cli/tests/data/optimise*", "scenarios/leo-rendezvous.toml"]
+max_lines = 420
+goal = """
+ADR 0052 task T5 (read the ADR whole, with its "Amendment 2026-12-23": the last two comment lines of its
+toml block are this command; the "Known and kept" limits are what its help must tell the user).
+
+    apsis optimise <scenario> --out <solved.toml|.json> [--threads <t>]
+
+Loads the scenario (`apsis_io::scenario::load`); refuses a file without `[optimise]`; forks at sample 0
+without covariance (as `predict` and `monte-carlo` build their branch: reuse that code, do not copy it);
+calls `apsis_sim::optimise::optimise` with the scenario's `Scenario.optimise`, mu, schedule and forces;
+writes `apsis_io::scenario::rewrite(text, format, &solution)` to `--out` (the format of `--out`'s extension
+must be the input's: refuse another); reloads the written file and checks its schedule equals
+`solution.events` to the bit before reporting success. `--threads` defaults as `monte-carlo`'s does.
+Prints, in the style of the other commands' stdout: the status, the delta-v in m/s, the evaluations, and
+one line per violated condition (index, value, bound, tolerance). Exit code 0 only for `Converged`; 1
+otherwise, and then the file is still written when a schedule exists (say so on stderr), so that a
+`Stalled` or `Budget` plan can be inspected. `cancel` is a flag nobody sets unless the CLI already has a
+signal handler to wire it to.
+The command's `--help` says, in two or three plain lines: the result is a local optimum from the plan as
+written, not a global one; a limit the run refuses (for example an event moved past the epoch) stops the
+search at it, so put such limits in the variable's `min`/`max`; `Stalled` and `Budget` are not solutions.
+New shipped scenario `scenarios/leo-rendezvous.toml`: the ADR's LEO case (chaser and target on
+`leo-gravity`'s physics, two maneuvers, a relative-position condition), with `[optimise]`; it must also
+run under plain `apsis run` (the shipped-scenario test runs every file).
+Known from T-0345, to pin with a test and report, not to work round in `apsis-io`: `rewrite` calls
+`parse`, so a relative `ephemeris.kernels[i].path` resolves from the current directory while `load`
+resolves it from the file's. If the command cannot be made correct for such a file from another
+directory without changing `apsis-io`, refuse that case with a message naming the key and report it.
+Tests first, in `apps/apsis-cli/tests/optimise.rs`, in the style of `tests/monte_carlo.rs`.
+"""
+accept = [
+  "leo-rendezvous converges through the binary: exit 0, status Converged printed, and `apsis run` of the written file ends with the conditions met within their tolerances (read from its output files)",
+  "1 and 8 threads, and a second run: byte-identical --out file and stdout",
+  "TOML in gives TOML out, JSON in gives JSON out; mismatched --out extension refused; a scenario without [optimise] refused; each with its message asserted",
+  "a problem that ends Budget (max_evaluations small) exits 1, prints the status and the violated conditions, and still writes a loadable file",
+  "the --help text carries the three limits above (asserted by substring)",
+  "the relative kernel path case is pinned by a test, whichever way it is resolved",
+  "cargo xtask mutants: no missed mutant in the changed lines, or each caught by hand and reported",
+  "cargo xtask verify passes",
+]

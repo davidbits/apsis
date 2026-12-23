@@ -1,0 +1,14 @@
+title = "Use the refusal helper in the rewrite tests"
+agent = "mechanic"
+owns = ["crates/apsis-io/tests/scenario.rs"]
+max_lines = 20
+goal = """
+Batch review finding (2026-12-24). In `crates/apsis-io/tests/scenario.rs`, the `refused` closure near line
+1212 repeats the body of the `refusal` helper near line 1238 (run `rewrite`, require `Invalid`, take the
+key). Delete the closure and write each of its calls as `assert_eq!(refusal(text, Format::Toml, events),
+want)` (the arguments the closure passed). No other change; the same cases are asserted.
+"""
+accept = [
+  "the closure is gone, every case it asserted is still asserted through `refusal`",
+  "cargo xtask verify passes",
+]

@@ -532,8 +532,12 @@ extended-precision reference on the pinned DE440 kernel.
 ## In progress
 
 **State (2026-12-24).** No task is open: `tasks/` is empty and there is no worktree but `main`'s. ADR 0052
-T1 to T4 are merged; T5 (the CLI) is next. A batch check is due (5 merges since d77c35a): run it before
-any dispatch.
+T1 to T4 are merged. Batch check done at a42d5b1. Open (dispatched 2026-12-24), owned paths disjoint:
+T-0346 (mechanic: the batch review's one duplicate in `apsis-io/tests/scenario.rs`), T-0347 (implementer:
+`apsis optimise`, ADR 0052 T5, with `scenarios/leo-rendezvous.toml`), T-0348 (architect: ADR 0056, nalgebra's
+SVD at the two sites left, and the empty-matrix panic of targeting). Each: reviewer, then merge; T-0348 is
+read and accepted by the lead. ADR 0054 T13, T14 wait for T-0346 and T-0348 (`scenario.rs` tests,
+`optimise.rs`).
 - A worker from an earlier session cannot be resumed unless its agent still answers a message: its work is
   on its branch. Remove the old worktree, amend the contract on `main` with a "Fix round", rebase the
   branch, dispatch a fresh worker told to `git switch` the branch (done for T-0342 and T-0344).
@@ -893,7 +897,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at d77c35a (2026-12-23), whole gate ok, batch review CHANGES on T-0337 only (T-0339 to T-0341); merges since: 5 (T-0341, T-0340, T-0344, T-0345, T-0343): DUE.** Reviewers and validators do not
+  **last batch check: at a42d5b1 (2026-12-24), whole gate ok, batch review of the fix rounds of T-0344 and T-0345: CHANGES, one test-only duplicate (T-0346); merges since: 0.** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as

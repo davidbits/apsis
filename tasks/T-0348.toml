@@ -1,0 +1,43 @@
+title = "ADR 0056: nalgebra's SVD after the wrong factors found in T-0343"
+agent = "architect"
+owns = ["docs/adr/0056-singular-value-decomposition.md"]
+max_lines = 0
+goal = """
+The validation of T-0343 measured nalgebra =0.35.0's SVD returning wrong factors for well-conditioned
+matrices: U S V^T missed the matrix by over 1e-9 relative in 2958 of 93 979 KKT solves of the SQP, by up to
+19 % (a 5 x 5 is pinned as the unit test `a_kkt_matrix_the_svd_gets_wrong_is_solved` in
+`crates/apsis-sim/src/optimise.rs`; ADR 0052 "Amendment 2026-12-23" item 6; the validator's inputs are under
+`<scratch>/apsis-T-0343-val/work/`, i.e. /home/davidyoung/claude-scratch/apsis-T-0343-val/work/). The SQP
+now solves by `symmetric_eigen`. Two library sites on `main` still use the SVD:
+- `crates/apsis-sim/src/optimise.rs` `step` (`j.svd(true, true)`, `svd.solve`, cutoff 1e-12): targeting's
+  minimum-norm Newton step and the SQP's restoration. Never wrong in the validator's runs: a sample.
+- `crates/apsis-core/src/control.rs` `pinv` (`pseudo_inverse`), on a Gram matrix, called in `command` and
+  `pulses` (ADR 0053).
+Write `docs/adr/0056-singular-value-decomposition.md` (one page, the ADRs' terse style, the `library-first`
+template) deciding what each site does. Measure, with a throwaway prototype outside the repo (under
+/home/davidyoung/claude-scratch/apsis-T-0348/), no more than these three things:
+1. What makes the SVD wrong: the smallest reproducer from the pinned 5 x 5; whether it is nalgebra issue
+   1313 or another; whether a newer nalgebra release fixes it (and whether that release is usable here:
+   `hifitime`, `anise`, `differential-equations` and `approx` pin against nalgebra versions, ADRs 0002 to
+   0005).
+2. The factor residual |U S V^T - A| / |A| over the matrix classes the two sites really see: Jacobians of
+   targeting problems (m x n, m <= n, columns of mixed units: use the reference tests' problems and the
+   validator's plan files) and the controller's Gram matrices (3 x 3 from wheel and thruster axes: the
+   cases of `crates/apsis-core/tests/control_law.rs` and random valid configurations). Counts and the
+   worst case for each.
+3. For each candidate remedy at each site (a newer nalgebra; `symmetric_eigen` of A A^T or of the Gram
+   matrix; a QR or LU based minimum-norm solve; keeping the SVD behind a residual check that falls back),
+   whether targeting's results stay bit-identical on the reference tests and what it costs in the
+   existing benchmarks' terms.
+Decide: per site, the remedy; whether targeting's bits may move (if they do, say which pinned numbers and
+tests move); a rule for any future decomposition taken from a library (a residual check in a test, or in
+the code). Also decide the fix for a defect found on the way: targeting with no variables and a missed
+condition panics in nalgebra's SVD of an empty matrix (the SQP's nothing-free case is already handled).
+End with the tasks (owned files, sizes counted in cases, order). Change no file but the ADR.
+"""
+accept = [
+  "the three measurements, each with its numbers and how to reproduce them",
+  "a decision per site, the bit-identity consequence stated, and the rule for future decompositions",
+  "the empty-matrix panic decided",
+  "tasks listed with owned paths that can become contracts as written",
+]
