@@ -1,7 +1,7 @@
 title = "Rewrite a scenario file with an optimiser's solved schedule"
 agent = "implementer"
 owns = ["crates/apsis-io/src/scenario.rs", "crates/apsis-io/tests/scenario.rs", "crates/apsis-io/tests/data/rewrite*"]
-max_lines = 320
+max_lines = 440
 goal = """
 ADR 0052 task T4, second half (read the ADR's `rewrite` signature and the last two comment lines of its
 toml block). In `crates/apsis-io/src/scenario.rs`:
