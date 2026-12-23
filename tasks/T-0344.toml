@@ -1,7 +1,7 @@
 title = "Read an [optimise] table from a scenario file"
 agent = "implementer"
 owns = ["crates/apsis-io/src/scenario.rs", "crates/apsis-io/tests/scenario.rs", "crates/apsis-io/tests/data/optimise*"]
-max_lines = 320
+max_lines = 520
 goal = """
 ADR 0052 task T4, first half (read the ADR's toml block and its "Refused" comment in full): the scenario
 loader in `crates/apsis-io/src/scenario.rs` reads the optional `[optimise]` table into
@@ -31,6 +31,20 @@ order); `equal` on them takes any finite value and is stored in (-pi, pi]; `incl
 three bounds in [0, 180]. `objective = "none"` with an inequality is refused (ADR: targeting is `Equal`
 only).
 Tests first, in `tests/scenario.rs`, following its style for the other tables.
+
+Fix round (2026-12-23). The branch `task/T-0344` already holds the work (3 commits): `git switch
+task/T-0344`, do not start again. The reviewer's findings, all to fix, nothing else to change:
+1. `pointing_a` or `pointing_b` on a maneuver whose written `delta_v_m_s` is the zero vector is refused
+   at `optimise.variables[i].control` (no direction: `edits` gives NaN); reuse the check `[monte_carlo]`'s
+   `changeable` has, and add a row to `optimise_refused.txt`.
+2. The event-index test reads the loaded schedule: for each case assert that
+   `s.plan.schedule.events()[i]` is the named spacecraft's j-th maneuver or burn (spacecraft, kind, epoch),
+   not only a hand-written index.
+3. An accepting case: `inclination_deg equal = 0` on one spacecraft and `raan_deg equal` on another
+   (deleting `c.spacecraft == s` near `scenario.rs:2231` must fail a test).
+4. `campaign` uses the new `named` helper for its name lookup and takes `n` from the returned id (drops
+   the `u32::try_from` line).
+5. Run `cargo xtask mutants` to its end (the last run was interrupted).
 """
 accept = [
   "the ADR's example table loads to the expected Problem, field for field, from TOML and from JSON",
