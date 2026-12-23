@@ -4,7 +4,8 @@
 //! margin (ADR 0054, "Amendment: the tally", items 3 to 6). A call's pieces tile its step; E(t) is the call's
 //! segment epoch plus t s, floored to the nanosecond. The sign of a piece is the call's `negative` for its
 //! first, flipped at each cut, and never read from `value`; a piece with `from == to` is skipped. The first
-//! epoch is E(`from`) of the tally's first piece: a run open there has no start.
+//! epoch is E(`from`) of the tally's first piece, or the fork a fresh tally counts from, where its run cuts the
+//! call across it: a run open there has no start.
 //! - [`Fold::Level`]: negative pieces in a row are one run, its worst the least `value`.
 //! - [`Fold::Longest`]: a run longer than L violates from its start + L, worst L minus its length.
 //! - [`Fold::Daily`]: a whole 86 400 s window with met time under L violates, worst that time minus L.
@@ -184,8 +185,8 @@ const DAY: Duration = Duration::from_seconds(86_400.0);
 /// The state of one constraint between calls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tally {
-    /// The first epoch, once a piece is folded.
-    first: Option<Epoch>,
+    /// The first epoch: the fork, else known once a piece is folded.
+    pub(crate) first: Option<Epoch>,
     /// The open run's start, and its least `value` with its epoch.
     open: Option<(Epoch, Option<(f64, Epoch)>)>,
     least: Option<(f64, Epoch)>,
@@ -194,6 +195,11 @@ pub struct Tally {
 }
 
 impl Tally {
+    /// An empty tally that counts from the fork `first`, or without one from its first piece.
+    pub(crate) fn since(first: Option<Epoch>) -> Self {
+        Self { first, ..Self::default() }
+    }
+
     /// Folds one call's pieces and returns the violations they end.
     pub fn fold(
         &mut self,
@@ -206,16 +212,18 @@ impl Tally {
         let e = |t| epoch + Duration::from_seconds(t);
         let mut out = Vec::new();
         for (i, q) in p.iter().filter(|q| q.from < q.to).enumerate() {
-            let (from, to) = (e(q.from), e(q.to));
-            let first = *self.first.get_or_insert(from);
+            let first = *self.first.get_or_insert(e(q.from));
+            // Seconds do not hold every nanosecond: a call cut at the first epoch begins there, not a few ns off.
+            let cut = (first - epoch).to_seconds();
+            let [from, to, at] = [q.from, q.to, q.at].map(|t| if t <= cut { first } else { e(t) });
             let met = negative == (i % 2 == 1);
             if met {
                 out.extend(self.finish(f, c, from, Some(from)));
             } else {
-                lower(&mut self.open.get_or_insert((from, None)).1, q.value, e(q.at));
+                lower(&mut self.open.get_or_insert((from, None)).1, q.value, at);
             }
             if f == Fold::Level {
-                lower(&mut self.least, q.value, e(q.at));
+                lower(&mut self.least, q.value, at);
             }
             if let Fold::Daily(l, s) = f {
                 let mut start = s + (from - s).floor(DAY);

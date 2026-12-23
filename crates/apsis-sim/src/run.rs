@@ -179,13 +179,19 @@ pub struct Run<'a> {
     tallies: Vec<Tally>,
     violations: Vec<Violation>,
     sampled: bool,
-    /// Calls ending by this epoch are in the tallies: the last delivery before a resume that kept them.
+    /// The last delivery before a resume: calls ending by it are in the tallies or before their first epoch.
     folded: Option<Epoch>,
 }
 
 /// Sample `k`'s epoch.
 fn sample_epoch(plan: &Plan, start: Epoch, k: u64) -> Epoch {
     start + plan.output * i64::try_from(k).unwrap_or(i64::MAX)
+}
+
+/// The span [a, b], s past `epoch`, from the tallies' `first` epoch on; `None` if it ends by then.
+fn clip([a, b]: [f64; 2], epoch: Epoch, first: Option<Epoch>) -> Option<[f64; 2]> {
+    let a = first.map_or(a, |f| a.max((f - epoch).to_seconds()));
+    (a < b).then_some([a, b])
 }
 
 type Res<T> = Result<T, PropagationError>;
@@ -240,6 +246,8 @@ struct Track<'a> {
     propagator: Propagator<'a>,
     at: SpacecraftCheckpoint,
     constraints: &'a [Constraint],
+    /// The tallies' first epoch, the same for all: calls begin no earlier. `None` before any piece of a whole run.
+    first: Option<Epoch>,
     /// Calls not yet folded, its own and its ranges', in time order per constraint.
     calls: Vec<Call>,
     /// `None` without subsystems.
@@ -580,7 +588,8 @@ impl Track<'_> {
     fn margins(&mut self, craft: &SpacecraftConfig) -> Result<(), PropagationError> {
         let (own, id) = (self.constraints.iter().enumerate(), self.id);
         for (c, k) in own.filter(|(_, k)| k.spacecraft == id && k.range().is_none()) {
-            let (seg, Some(span)) = (self.at.segment, self.span()) else { break };
+            let (seg, first) = (self.at.segment, self.first);
+            let Some(span) = self.span().and_then(|s| clip(s, seg.epoch, first)) else { break };
             let call = match (&k.limit, self.environment) {
                 (&Limit::Band(Level::Subsystem(q), min, max), Some(e)) => {
                     // Not in `operate`, which most runs pay for: only `bounds` needs the order.
@@ -767,6 +776,7 @@ fn track<'a>(
         propagator,
         at,
         constraints: &[],
+        first: None,
         calls: vec![],
         environment,
         subs,
@@ -988,7 +998,8 @@ impl<'a> Run<'a> {
         &self.changes
     }
 
-    /// Watches these constraints from here on (ADR 0054); refused after a [`Run::next_sample`] call.
+    /// Watches these constraints from here on (ADR 0054), a resumed run without tallies from its last sample;
+    /// refused after a [`Run::next_sample`] call.
     pub fn constrain(&mut self, c: &'a [Constraint]) -> Result<(), RunError> {
         let crafts = &self.plan.world.state().spacecraft;
         let tallied = self.tallies.is_empty() || self.tallies.len() == c.len();
@@ -997,10 +1008,11 @@ impl<'a> Run<'a> {
             return Err(RunError::InvalidPlan);
         }
         if self.tallies.is_empty() {
-            (self.tallies, self.folded) = (vec![Tally::default(); c.len()], None);
+            self.tallies = vec![Tally::since(self.delivered); c.len()];
         }
         self.constraints = c;
-        self.tracks.iter_mut().for_each(|t| t.constraints = c);
+        let first = self.tallies.first().and_then(|t| t.first);
+        self.tracks.iter_mut().for_each(|t| (t.constraints, t.first) = (c, first));
         Ok(())
     }
 
@@ -1110,7 +1122,7 @@ impl<'a> Run<'a> {
             });
             let Some((i, _)) = due.min_by(|a, b| a.1.total_cmp(&b.1)) else { return Ok(()) };
             self.tracks[i].step_before(&self.plan, epoch, &self.world.config()[i])?;
-            let id = self.tracks[i].id;
+            let (id, first) = (self.tracks[i].id, self.tracks[i].first);
             for (k, pair) in self.pairs.iter().enumerate().filter(|p| p.1.pair.contains(&id)) {
                 self.paired.extend(search(&mut self.tracks, pair)?.into_iter().map(|e| (k, e)));
             }
@@ -1121,6 +1133,7 @@ impl<'a> Run<'a> {
                 let Some((seg, span, mut states)) = overlap(&mut self.tracks, ids)? else {
                     continue;
                 };
+                let Some(span) = clip(span, seg.epoch, first) else { continue };
                 let g = move |u| states(u).map(|[x, y]| k.margin(&seg, u, &x, Some(&y)));
                 let call = Call::new(k, c, seg.epoch, span, g)?;
                 self.tracks[ids[0].0 as usize].calls.push(call);
@@ -1531,6 +1544,32 @@ mod tests {
         run.constrain(&constraints).expect("a battery");
         while run.next_sample().expect("propagates").is_some() {}
         assert_eq!(run.least(), [Some((2e5, run.start))]);
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_fork_resumed_inside_its_first_step_still_counts_from_the_fork() {
+        // From perigee and for less than a period, the altitude over a floor is least at the fork, and lower before it.
+        // One step holds the fork and its next sample: nothing is folded there.
+        let (f, e) = around();
+        let limit = Limit::Band(Level::Altitude(6.378e6), 0.0, f64::INFINITY);
+        let constraints = [Constraint { spacecraft: SpacecraftId(0), limit }];
+        let plan = plan(BARE, None);
+        let start =
+            |at| Run::with_subsystems(plan.clone(), &f, &[], &[], &e, at).expect("valid plan");
+        let mut run = start(None);
+        (0..8).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
+        let mut branch = run.fork().expect("after a sample");
+        branch.constrain(&constraints);
+        let mut forked = branch.start().expect("a floor");
+        forked.next_sample().expect("propagates");
+        assert_eq!(forked.least(), [None]);
+        let mut resumed = start(Some(forked.checkpoint()));
+        resumed.constrain(&constraints).expect("a floor");
+        while resumed.next_sample().expect("propagates").is_some() {}
+        let margin = run.world.state().spacecraft[0].orbit.position.norm() - 6.378e6;
+        assert_eq!(resumed.least(), [run.delivered.map(|fork| (margin, fork))]);
+        assert_eq!(clip([0.0, 60.0], run.start, Some(run.start + Unit::Second * 60)), None);
     }
 
     #[test]
