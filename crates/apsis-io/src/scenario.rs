@@ -2037,15 +2037,20 @@ fn kind_of(
     })
 }
 
-/// An event a variation may change: after the start epoch, with a vector to scale or turn.
-fn changeable(e: &Event, start: Epoch, key: &str) -> Res<()> {
+/// An event with a vector to scale or turn.
+fn directed(e: &Event, key: &str) -> Res<()> {
     let vector = match e {
         Event::Maneuver(_, m) => m.delta_v,
         Event::Burn(_, b) => b.thrust.force,
         Event::Command(..) | Event::Failure(..) => Vector3::zeros(),
     };
-    check(e.epoch() != start, key, "is at the start epoch")?;
     check(positive(vector.norm()), key, "has a zero vector")
+}
+
+/// An event a variation may change: after the start epoch, and [`directed`].
+fn changeable(e: &Event, start: Epoch, key: &str) -> Res<()> {
+    check(e.epoch() != start, key, "is at the start epoch")?;
+    directed(e, key)
 }
 
 /// Where in `events` the j-th maneuver, or burn, of spacecraft `id` is.
@@ -2106,6 +2111,9 @@ fn variable(
         }
         _ => return Err(invalid(key("control"), "is unknown")),
     };
+    if matches!(control, Control::Pointing(..)) {
+        directed(&events[p], &key("control"))?;
+    }
     let stray = v.axis.is_some() && !matches!(control, Control::DeltaV(..));
     check(!stray, key("axis"), "needs control delta_v")?;
     check(v.min < v.max, key("min"), "must be below max")?;

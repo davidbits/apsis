@@ -16,6 +16,7 @@ maneuver = 0|burn = 0|variables[0].burn
 "epoch"|"duration"|variables[0].control
 maneuver = 0|burn = 0|12:34:20Z|13:00:00Z|variables[0].control
 maneuver = 0|burn = 0|12:34:20Z|13:00:00Z|"epoch"|"delta_v", axis = 0|variables[0].control
+"epoch"|"pointing_a"|delta_v_m_s = [0.0, 10.0, 0.0]|delta_v_m_s = [0.0, 0.0, 0.0]|variables[0].control
 "epoch"|"delta_v"|variables[0].axis
 "epoch"|"delta_v", axis = 3|variables[0].axis
 "epoch"|"epoch", axis = 0|variables[0].axis
