@@ -213,3 +213,104 @@ fn a_run_without_constraints_records_only_state_and_propellant() {
     want.push(end.propellant_mass);
     assert_eq!(bits(&got), bits(&want), "{got:?} against {want:?}");
 }
+
+/// The altitude, m, `t` s from `start()` and after the braking by `dv`, by Kepler's equation (Newton; e < 0.3).
+fn altitude_at(dv: f64, t: f64) -> f64 {
+    let ra = A * (1.0 + E);
+    let a = 1.0 / (2.0 / ra - (va() - dv).powi(2) / MOON);
+    let (e, mean) = (ra / a - 1.0, 2.0 * PI * (t - period(A)) / period(a) - PI);
+    let step = |x: f64, _| x - (x - e * x.sin() - mean) / (1.0 - e * x.cos());
+    a * (1.0 - e * (0..20).fold(mean, step).cos()) - R_MOON
+}
+
+/// The nominal run to `end` s under `cs`, sampled every 60 s up to the first sample at or after `t` s.
+fn watched(end: f64, t: f64, cs: &[Constraint]) -> Run<'_> {
+    let mut run = live(end, 0, &[]);
+    run.constrain(cs).expect("valid");
+    while run.origin().fork.is_none_or(|f| (f - start()).to_seconds() < t) {
+        _ = run.next_sample().expect("propagates");
+    }
+    run
+}
+
+/// The braking factor, the fork (s) and the record of a draw on a fork of `nominal`, which is not given
+/// constraints again.
+fn drawn(nominal: &Run<'_>) -> (f64, f64, Vec<f64>) {
+    let c = Campaign { seed: 2026, variations: vec![Variation::Magnitude(0, 0.1)] };
+    let (plan, mut b) = (lunar(1.0), nominal.fork().expect("after a sample"));
+    let inputs = c.apply(0, &plan.schedule, &plan.world, &mut b).expect("accepted");
+    let fork = (nominal.origin().fork.expect("sampled") - start()).to_seconds();
+    (inputs[0], fork, record(b.start().expect("valid branch"), &[]).expect("propagates"))
+}
+
+#[test]
+fn a_draw_counts_margin_and_start_from_its_fork() {
+    // The nominal is under 1000 km from about 0.2 to 0.8 periods, down to 263 km. Forked at 0.9, the branch ends at
+    // 1.3, still falling: its least is at the end, above 263 km. 1e-5 m and 1e-6 s (ADR 0054).
+    let (alt, end) = (1000e3, 1.3 * period(A));
+    let cs = [floor(alt)];
+    let (factor, fork, got) = drawn(&watched(end, 0.9 * period(A), &cs));
+    let margin = altitude_at(DV * factor, end) - alt;
+    let after = kepler(DV * factor, alt).1 - fork;
+    assert_eq!(got.len(), 9, "{got:?}");
+    assert!((got[7] - margin).abs() < 1e-5, "margin {} m, from the fork {margin} m", got[7]);
+    assert!((got[8] - after).abs() < 1e-6, "start {} s, from the fork {after} s", got[8]);
+}
+
+#[test]
+fn a_draw_forked_inside_a_violation_starts_at_zero() {
+    // At mid-violation, and at the first sample under a 300 km floor, where the step the fork retakes begins above it.
+    let (end, t) = (1.3 * period(A), period(A));
+    for (alt, at) in [(1000e3, 0.45 * t), (300e3, kepler(0.0, 300e3).1 - t)] {
+        let cs = [floor(alt)];
+        let (_, fork, got) = drawn(&watched(end, at, &cs));
+        let start = got[8];
+        assert!(start == 0.0, "{alt} m, forked at {fork} s inside the violation: start {start} s");
+    }
+}
+
+#[test]
+fn a_resumed_run_without_constraints_has_no_margins_and_keeps_the_tallies() {
+    let end = 1.3 * period(A);
+    let cs = [floor(1000e3), floor(0.0)];
+    let cp = watched(end, 0.9 * period(A), &cs).checkpoint();
+    let detectors = vec![vec![Detector { id: 1, function: Box::new(Y) }]];
+    let resume = || Run::resume(lunar(end), &FORCES, &detectors, &[], cp.clone()).expect("valid");
+    assert!(resume().least().is_empty(), "least {:?} without constraints", resume().least());
+    assert_eq!(resume().checkpoint(), cp);
+    let got = record(resume(), &[(SC, 1)]).expect("propagates");
+    let last = resume().finish().expect("propagates").state().spacecraft[0];
+    let mut want = last.orbit.to_vector().as_slice().to_vec();
+    want.push(last.propellant_mass);
+    let same = got.len() == 8 && bits(&got[..7]) == bits(&want);
+    assert!(same, "{got:?} against {want:?} and an event");
+}
+
+#[test]
+fn a_resumed_run_given_its_constraints_again_has_the_unbroken_runs_least() {
+    let end = 1.6 * period(A);
+    let cs = [floor(1000e3), floor(0.0)];
+    let cp = watched(end, 0.9 * period(A), &cs).checkpoint();
+    let mut resumed = Run::resume(lunar(end), &FORCES, &[], &[], cp).expect("valid");
+    resumed.constrain(&cs).expect("valid");
+    let drain = |mut run: Run<'_>| {
+        while run.next_sample().expect("propagates").is_some() {}
+        run.least().into_iter().map(|l| l.map(|(m, at)| (m.to_bits(), at))).collect::<Vec<_>>()
+    };
+    let (got, want) = (drain(resumed), drain(watched(end, 0.0, &cs)));
+    assert!(want.len() == 2 && got == want, "{got:?} against {want:?}");
+}
+
+#[test]
+fn a_resumed_run_takes_the_margin_from_the_whole_run_and_the_start_from_the_resume() {
+    // The violation ended at 0.8 periods and the next begins at 1.2: none is reported after the resume, while the
+    // margin is still the unbraked perilune's, 1e-5 m (ADR 0054). A documented limit of `record`.
+    let (alt, end) = (1000e3, 1.1 * period(A));
+    let cs = [floor(alt)];
+    let cp = watched(end, 0.9 * period(A), &cs).checkpoint();
+    let resumed = Run::resume(lunar(end), &FORCES, &[], &[], cp).expect("valid");
+    let got = constrained(resumed, &cs);
+    let margin = kepler(0.0, alt).0 - alt;
+    assert!(margin < 0.0 && (got[7] - margin).abs() < 1e-5, "{got:?} against {margin}");
+    assert!(got[8].is_nan(), "{got:?}");
+}
