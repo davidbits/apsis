@@ -1569,7 +1569,12 @@ mod tests {
         while resumed.next_sample().expect("propagates").is_some() {}
         let margin = run.world.state().spacecraft[0].orbit.position.norm() - 6.378e6;
         assert_eq!(resumed.least(), [run.delivered.map(|fork| (margin, fork))]);
-        assert_eq!(clip([0.0, 60.0], run.start, Some(run.start + Unit::Second * 60)), None);
+    }
+
+    #[test]
+    fn a_span_ending_at_the_first_epoch_is_dropped() {
+        let epoch = Epoch::from_et_seconds(0.0);
+        assert_eq!(clip([0.0, 60.0], epoch, Some(epoch + Unit::Second * 60)), None);
     }
 
     #[test]
