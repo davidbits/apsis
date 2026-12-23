@@ -553,12 +553,10 @@ impl<'a> Search<'a> {
             }
             let sol = step(kkt, &r);
             let ad = &a * sol.rows(0, n);
-            let past = (0..m + n).filter(|i| !held.contains_key(i)).map(|i| {
-                let c = allowed(i, ad[i]);
-                (i, c, (ad[i] - c).abs())
-            });
-            let past = past.max_by(|p, q| p.2.total_cmp(&q.2)).filter(|p| p.2 > 0.0);
-            let Some((i, c, _)) = past else {
+            let free = (0..m + n).filter(|i| !held.contains_key(i));
+            let past = free.map(|i| (i, allowed(i, ad[i]))).map(|(i, c)| (i, c, (ad[i] - c).abs()));
+            let worst = past.max_by(|p, q| p.2.total_cmp(&q.2)).filter(|p| p.2 > 0.0);
+            let Some((i, c, _)) = worst else {
                 let d = |k, _| if held.contains_key(&(m + k)) { 0.0 } else { sol[k] };
                 return (DVector::from_fn(n, d), DVector::from_fn(m, |i, _| sol[n + i] / norm(i)));
             };
@@ -586,9 +584,9 @@ impl<'a> Search<'a> {
                 let Some(v) = out.into_iter().next().and_then(|r| checked(r).ok()) else { break };
                 let r = scaled(p, &v);
                 if violated(p, &v).is_empty() {
-                    let inside = |(v, y): (&Variable, &f64)| (v.min..=v.max).contains(y);
-                    let cheaper = self.cost(&y).is_ok_and(|c| c < cost);
-                    if cheaper && p.variables.iter().zip(&y).all(inside) {
+                    let inside =
+                        p.variables.iter().zip(&y).all(|(v, y)| (v.min..=v.max).contains(y));
+                    if inside && self.cost(&y).is_ok_and(|c| c < cost) {
                         return Ok([y, v]);
                     }
                     break;
@@ -693,16 +691,7 @@ mod tests {
         let controls = [&controls[..], &[Control::Pointing(0, 0)]].concat();
         let p =
             problem(20_000.0, &controls, &[0, 1, 2, 3, 4, 5].map(|k| (k, Bound::Equal(0.0))), 100);
-        let (threads, cancel) = (NonZeroUsize::MIN, AtomicBool::new(false));
-        let mut search = Search {
-            p: &p,
-            mu: None,
-            s: &s,
-            fork: &fork,
-            threads,
-            cancel: &cancel,
-            evaluations: 0,
-        };
+        let mut search = search(&p, &s, &fork);
         let (x, h) = ([10.0, 20.0, 5.0, 0.0], [1e-2, 1e-2, 1e-2, 1e-3]);
         let forward = search.jacobian(&x, &mut vec![]).unwrap().unwrap();
         let xs: Vec<_> = (0..8)
@@ -732,16 +721,7 @@ mod tests {
         let mut p = problem(600.0, &[Control::DeltaV(0, 0)], &[(0, Bound::Equal(0.0))], 100);
         let anomaly = Quantity::Element(Element::TrueAnomaly);
         (p.conditions[0].quantity, p.conditions[0].tolerance) = (anomaly, 1e-8);
-        let cancel = AtomicBool::new(false);
-        let mut search = Search {
-            p: &p,
-            mu: Some(3.986004418e14),
-            s: &s,
-            fork: &fork,
-            threads: NonZeroUsize::MIN,
-            cancel: &cancel,
-            evaluations: 0,
-        };
+        let mut search = Search { mu: Some(3.986004418e14), ..search(&p, &s, &fork) };
         let (mut x, mut values) = (vec![-0.3], vec![]);
         assert_eq!(search.newton(&mut x, &mut values), Ok(Status::Converged));
         let y = x[0] - 5e-4;
