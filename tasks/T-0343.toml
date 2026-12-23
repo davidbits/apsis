@@ -15,6 +15,13 @@ box and lower in delta-v. Stop as the ADR says (`Converged` also needs max|d| <=
 the same bits. Signatures stay as in the stub `tasks/T-0343.stub/`. Targeting (`delta_v == false`) must
 keep its results bit for bit. The tests are T-0342's rows in `crates/apsis-sim/tests/optimise.rs`: do not
 change them or the reference data; report a row you believe wrong.
+
+From the test author's Python prototype of this SQP, to judge and report on, not to work round: on the
+plane change (row 1) it stalls at max|d| about 8e-6 (the gain is below f64 resolution), so the ADR's
+`Converged` rule (max|d| <= 1e-6) may be unreachable there and row 1 asserts no status; on row 7 it
+stalled 0.24 m/s above the closed form at a refused wall (the row allows 5 m/s). Report the status and
+max|d| your solver ends with on rows 1 and 7 and the delta-v excess on row 7, so the lead can amend the
+ADR's stop rule or tighten row 7.
 """
 accept = [
   "every test of crates/apsis-sim/tests/optimise.rs passes, unchanged",
