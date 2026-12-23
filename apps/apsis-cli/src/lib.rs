@@ -576,6 +576,23 @@ fn fork_at_start(s: &Scenario) -> anyhow::Result<(Plan, Branch<'_>)> {
     Ok((plan, fork))
 }
 
+/// Writes `text` to the new file `partial` and loads it, so that its relative paths resolve as beside it; an
+/// existing file is refused untouched, and the new one is removed on failure.
+fn staged(partial: &Path, text: &str) -> anyhow::Result<Scenario> {
+    let name = || partial.display().to_string();
+    let mut file = File::create_new(partial).with_context(name)?;
+    let written = file.write_all(text.as_bytes()).with_context(name);
+    let loaded = written.and_then(|()| {
+        scenario::load(partial).context(
+            "the file does not load beside --out; with a relative kernel path, keep --out in the scenario's directory",
+        )
+    });
+    if loaded.is_err() {
+        fs::remove_file(partial)?;
+    }
+    loaded
+}
+
 /// Writes the scenario with its `[optimise]` table solved (ADR 0052) to `out`, only if it loads as solved;
 /// fails after writing when the search did not converge.
 fn solve(
@@ -598,6 +615,10 @@ fn solve(
     scenario::parse(&text, format).context(
         "a relative kernel path is read from the current directory to rewrite the file: run from the scenario's directory",
     )?;
+    // Beside `out`, so that relative paths resolve as they will there.
+    let partial = out.with_extension(format!("partial.{extension}"));
+    staged(&partial, &text)?;
+    fs::remove_file(&partial)?;
     let (plan, fork) = fork_at_start(&s)?;
     let cancel = AtomicBool::new(false);
     let solution = optimise(p, s.mu, &plan.schedule, &fork, workers(threads), &cancel)?;
@@ -610,23 +631,19 @@ fn solve(
         writeln!(stdout, "violated {i} value {value} bound {bound:?} tolerance {tolerance}")?;
     }
     let new = scenario::rewrite(&text, format, &solution)?;
-    // Beside `out`, so that relative paths resolve as they will there.
-    let partial = out.with_extension(format!("partial.{extension}"));
-    fs::write(&partial, new).with_context(|| partial.display().to_string())?;
-    let reloaded = scenario::load(&partial).context(
-        "the written file does not load; with a relative kernel path, keep --out in the scenario's directory",
-    );
-    let written = reloaded.and_then(|r| {
-        // As text, which tells -0 from 0: equal to the bit.
-        let want = Schedule::new(solution.events.clone());
-        let same = format!("{:?}", r.plan.schedule) == format!("{want:?}");
-        ensure!(same, "the written file's schedule is not the solved one");
+    let reloaded = staged(&partial, &new)?;
+    // As text, which tells -0 from 0: equal to the bit.
+    let want = Schedule::new(solution.events.clone());
+    let same = format!("{:?}", reloaded.plan.schedule) == format!("{want:?}");
+    let renamed = if same {
         fs::rename(&partial, out).with_context(|| out.display().to_string())
-    });
-    if written.is_err() {
+    } else {
+        Err(anyhow::anyhow!("the written file's schedule is not the solved one"))
+    };
+    if renamed.is_err() {
         fs::remove_file(&partial)?;
     }
-    written?;
+    renamed?;
     writeln!(stdout, "wrote {}", out.display())?;
     ensure!(
         solution.status == Status::Converged,

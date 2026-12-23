@@ -159,6 +159,25 @@ fn each_refusal_creates_no_file() {
 }
 
 #[test]
+fn a_file_at_the_temporary_path_is_refused_and_left_as_it_is() {
+    let d = dir("opt_partial");
+    // A user's own file there, and the input itself there.
+    for (input, other) in [("s.toml", Some("plan.partial.toml")), ("plan.partial.toml", None)] {
+        let path = write(&d.join(input), RAISE);
+        let taken = d.join(other.unwrap_or(input));
+        let before = other.map_or(RAISE, |_| "mine");
+        write(&taken, before);
+        let (code, stdout, stderr) =
+            binary(&d, &["optimise", &path, "--out", d.join("plan.toml").to_str().expect("utf-8")]);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+        assert!(stderr.contains("plan.partial.toml: "), "{stderr}");
+        assert_eq!(fs::read_to_string(&taken).expect("kept"), before);
+        assert!(!d.join("plan.toml").exists());
+        fs::remove_file(taken).expect("remove");
+    }
+}
+
+#[test]
 fn a_spent_budget_exits_1_prints_the_violation_and_still_writes_the_plan() {
     let d = dir("opt_budget");
     let text = RAISE.replace("[optimise]", "[optimise]\nmax_evaluations = 4");
@@ -200,8 +219,9 @@ fn a_relative_kernel_path_is_solved_only_from_and_into_the_scenarios_directory()
         RAISE.replace("central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }", &ephemeris);
     let path = write(&d.join("s.toml"), &text);
     let refused = |cwd: &Path, out: &str, needle: &str| {
-        let (code, _, stderr) = binary(cwd, &["optimise", &path, "--out", out]);
-        assert_eq!(code, Some(1));
+        let (code, stdout, stderr) = binary(cwd, &["optimise", &path, "--out", out]);
+        // The status and evaluations are printed once the search has run.
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
         assert!(stderr.contains(needle), "{stderr}");
         assert!(stderr.contains("ephemeris.kernels[1].path"), "{stderr}");
     };
