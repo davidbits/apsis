@@ -63,6 +63,30 @@ plane change (mu 398600.4418 km^3/s^2, 6778 to 42164 km, 28.5 deg): split 0 its 
 (types, evaluation, Jacobian, Newton), `src/lib.rs`, `src/campaign.rs` (`stage`, u1, u2), 180, T1; T3 SQP, 150, T2; T4
 `apsis-io` `src/scenario.rs`, `tests/scenario.rs`, 200, T2; T5 `apsis-cli` `src/lib.rs`, `tests/optimise.rs`, 150, T3-4.
 
+## Amendment 2026-12-23: the active set, edges and the stop of the SQP
+From the validation of T-0343 (1300 convex one-impulse plans against the exact optimum by enumeration of active
+sets, 240 two-impulse and burn plans against a search with these rules): 12 and 13 plans ended above the optimum
+by up to 88 m/s, two of them `Converged`. Targeting (phase 1) is not changed by any item below and keeps its bits.
+1. **Held rows.** A held row is an inequality at its bound or a box edge. One the step would cross from inside
+   is held with the remaining distance as its right-hand side; of several, the one passed furthest is added
+   first. (The worker's reading of "added singly", confirmed: in index order a vertex that is not a minimum
+   could be reported.)
+2. **Release.** After each solve of the KKT system, the held inequality or box row whose multiplier has the wrong
+   sign (the step would gain by leaving the bound inward), the most wrong first, is dropped and the system
+   solved again; equalities are never dropped. A dropped row returns in the same iteration only by item 1, and
+   is then not dropped again in that iteration (no cycle). `Converged` needs every held row's multiplier
+   rightly signed.
+3. **Edges.** In the SQP a variable within 1e-9 (max - min) of an edge is on that edge, and an inequality
+   within its tolerance of its bound is at its bound. (An SVD step leaves a held variable 1e-15 inside; the
+   exact comparison then cut the next step to 1e-14 and the search stalled 3 to 88 m/s high.) x is not moved to
+   the edge: only the test changes.
+4. **Stop.** `Converged`: all within tolerance, item 2, and either max|d| <= 1e-6 or the predicted gain
+   -g . d no larger than 4 ulp of the delta-v (the plane change ends at max|d| 5.7e-6, a further step gaining
+   1e-14 m/s against a spacing of 9e-13). `Stalled` otherwise when no step is taken.
+5. **No variables.** With `delta_v` and no variable the SQP is skipped: the targeting result is returned.
+Known and kept: |dv| has a kink at 0, and a plan with an impulse under 0.05 m/s may end `Stalled` (54 of the 240
+plans; their distance from the optimum is not measured). A local optimum only, as before.
+
 ## Why
 BRIEF 3, 12, 16; rule 2. Prototype `<scratch>/apsis-T-0268/proto/`, release, 8 threads, tolerances 1 mm, 1e-6 m/s.
 **Plane change**, two-body, 6678.137 km at 28.5 deg to equatorial 42164.17 km, 6 RTN controls, 5 equalities, analytic
