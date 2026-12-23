@@ -126,3 +126,17 @@ resting on its bound starts or ends nothing, and a least margin of exactly 0 is 
 and `pieces` is unchanged. A root search that lands on g == 0 at an ordinary crossing therefore dates the start
 at the first negative g: later by at most 7.4 us where the violation is deeper than 1e-6 of its unit, 108 us
 where it is about 1e-10 deep. The 60 s sampling limit stands: two sign changes inside one 60 s part merge.
+
+**Notes after T-0340 (2026-12-23, chosen).** A tally that starts empty at a fork counts from the fork. This
+replaces, for such a tally only, item 7's "retaking the one across it whole": the retaken step's pieces are cut at
+the fork epoch (the tally's first epoch, kept in its existing field: no new checkpoint field, `VERSION` unchanged),
+the least is searched again over the kept part, and a violation in force at the fork is open (`start` `None`). It
+holds for `Branch::constrain` and for `Run::constrain` on any fork or resume, for every kind of constraint. A
+carried tally's first epoch is the plan's start: nothing is cut, and resumes and branches still agree with the
+unbroken run bit for bit (27 111 resumes and as many forks, no difference). `Campaign::apply` empties the tallies,
+so a draw counts from its fork; `Run::least` gives one entry per constraint given by the last `constrain`; a fork at
+the plan's end reports no violation and no least. Before, 10 019 of 27 111 forks reported something from before the
+fork. A campaign's start column on a resumed run that keeps its tallies covers only violations reported after the
+resume, while its margin covers the whole run. Against a run restarted from the fork state, least margins agree to
+the two trajectories' own difference (2.7e-4 m where they differ by 6.2e-4 m); subsystem edges differ by up to 7 ms
+and 2.7 J there, from the restarted integration, not the cut.

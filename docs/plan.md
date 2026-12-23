@@ -882,7 +882,7 @@ extended-precision reference on the pinned DE440 kernel.
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at d77c35a (2026-12-23), whole gate ok, batch review CHANGES on T-0337 only (T-0339 to T-0341); merges since: 1 (T-0341).** Reviewers and validators do not
+  **last batch check: at d77c35a (2026-12-23), whole gate ok, batch review CHANGES on T-0337 only (T-0339 to T-0341); merges since: 2 (T-0341, T-0340).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
@@ -926,15 +926,15 @@ extended-precision reference on the pinned DE440 kernel.
 - T-0341 (merged 2026-12-23, reviewer APPROVE): the CLI's `monte_carlo` constrains the nominal branch and
   the campaign CSV has `<name>.margin_<unit>` and `<name>.violated_s` per constraint; 20 draws equal
   `apsis run` bit for bit; no constraints, same bytes. `unit` in `trajectory.rs` is `pub(crate)`.
-- Open: T-0339 (tests, done, reviewed, one fix round) + T-0340 (numerics-engineer, dispatched; validator
-  after). The review of the tests showed more than the batch review: a tally that starts empty at a fork
-  took its least margin and violation start from the retaken step before the fork (-707 100 m where
-  -698 388 m is right; start -50.99 s). **Decided**: a fresh tally counts from its fork: the piece is cut
-  there and its least searched over the kept part; a violation in force at the fork is open. Holds for
-  `Branch::constrain` and `Run::constrain` on any fork or resume, not only a draw. Carried tallies and
-  runs from the start stay bit-identical. No new checkpoint field (the worker stops if one is needed).
-  Also: `Campaign::apply` clears tallies; `Run::least` gives one entry per constraint given. When it
-  lands: note the rule in ADR 0054.
+- T-0339 + T-0340 (merged 2026-12-23, VALID): **a fresh tally counts from its fork** (ADR 0054, "Notes
+  after T-0340"). The batch review's three defects grew into a rule: a tally emptied at a fork took its
+  least margin and violation start from the retaken step before it (10 019 of 27 111 forks on `main`).
+  Now the piece is cut at the fork, for every constraint kind; `Campaign::apply` empties tallies;
+  `Run::least` gives one entry per constraint given. Carried tallies and runs from the start are
+  bit-identical (990 plans, 27 111 resumes and forks). The fork part of `resume_at_every_sample` encoded
+  the old rule and was rewritten by the test author. Tests reviewed three times (a row that could not
+  fail, an assertion weaker than its comment, the `Range` clip untested). Sized 120 + 30, landed 231 + 74.
+  Lesson: a defect list from a review is a symptom list; ask what rule is broken before sizing the fix.
 - Blocked: ADR 0054 T13, T14 (`Quantity::Margin`) wait for ADR 0052 T2 to T4.
 - Lesson: "small" did not mean safe: the 60-line rule let a branch on carried state merge unreviewed.
   A branch that reads tallies, checkpoints or forks gets its review before the merge, whatever its size.
