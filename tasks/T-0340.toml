@@ -1,0 +1,22 @@
+title = "Start a campaign draw with empty constraint tallies"
+agent = "implementer"
+tests = "T-0339"
+owns = ["crates/apsis-sim/src/campaign.rs", "crates/apsis-sim/src/run.rs"]
+max_lines = 30
+goal = """
+Three fixes from a review of T-0337, tests in T-0339's rows of `crates/apsis-sim/tests/violated.rs` (do
+not change them; report a test you believe wrong). Signatures stay as in the stub `tasks/T-0340.stub/`.
+1. `Campaign::apply` (`campaign.rs`) clears the constraint tallies the branch's checkpoint carries
+   (`t.at.constraints` in the review's reading), so every draw starts with empty tallies and counts from
+   its fork (ADR 0054).
+2. `Run::least` (`run.rs`) yields one entry per constraint given by the last `constrain` call, not one
+   per carried tally. `checkpoint()` still carries the tallies.
+3. `record`'s doc says that on a resumed run the margin covers the whole run while the start covers only
+   violations reported after the resume.
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/violated.rs passes, unchanged",
+  "every existing apsis-sim test passes unchanged",
+  "cargo xtask mutants: no missed mutant in the changed lines",
+  "cargo xtask verify passes",
+]

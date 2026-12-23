@@ -882,7 +882,7 @@ extended-precision reference on the pinned DE440 kernel.
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: none yet; merges since: 4** (T-0330, T-0333, T-0334, T-0335). Reviewers and validators do not
+  **last batch check: at d77c35a (2026-12-23), whole gate ok, batch review CHANGES on T-0337 only (T-0339 to T-0341); merges since: 0.** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
@@ -917,6 +917,19 @@ extended-precision reference on the pinned DE440 kernel.
   Reviewer CHANGES once (untested tie-break, the piece search, a sort paid by runs without a constraint,
   drivers not described). Sized 140, landed 158. The contract's premise that `suns` is in time order was
   wrong: check such claims with a scout before writing them.
+- T-0338 (merged 2026-12-23): a session's `Prediction` and its proto message carry `violations` and
+  `least` (ADR 0054 T15). When the run fails (`stop` not empty) `least` is empty and violations still
+  open are not listed (chosen, documented). Reviewer CHANGES once. Sized 170, landed under 195.
+- T-0336 + T-0337 (merged 2026-12-23): `campaign::record` appends per constraint the least margin and the
+  first violation's start (ADR 0054 T11, T12). Tests sized 150, landed 215. T-0337 merged on the gate
+  (small); the batch review then found three defects on forked and resumed runs: open below.
+- Open (contracts committed): T-0339 (test-author) + T-0340 (implementer): a draw clears the tallies it
+  forked with; `Run::least` gives one entry per constraint given; a resumed run's starts cover only
+  what it reports (documented, pinned). T-0341 (implementer): `monte_carlo` in the CLI constrains the
+  nominal branch; campaign CSV columns `<name>.margin_<unit>`, `<name>.violated_s`.
+- Blocked: ADR 0054 T13, T14 (`Quantity::Margin`) wait for ADR 0052 T2 to T4.
+- Lesson: "small" did not mean safe: the 60-line rule let a branch on carried state merge unreviewed.
+  A branch that reads tallies, checkpoints or forks gets its review before the merge, whatever its size.
 - Next, in order:
   1. Small, from T-0335: `pieces` in `crates/apsis-core/src/propagator.rs` filters every 60 s part of the
      step once per piece (read, not measured: substeps times crossings); the counting test's

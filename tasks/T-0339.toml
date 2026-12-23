@@ -1,0 +1,34 @@
+title = "Test a campaign's constraint columns on forked and resumed runs"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/violated.rs"]
+max_lines = 120
+goal = """
+ADR 0054 (Decision): a campaign draw counts from its fork: margins over (fork, epoch], "first violation
+start (s after t0; 0 open, NaN none)". `apsis_sim::campaign::record` (T-0337) appends per constraint the
+least margin and the first violation's start. A review found three cases wrong or unpinned; T-0340 fixes
+them. Add tests to `crates/apsis-sim/tests/violated.rs` (read it and reuse its helpers: `floor`, `live`,
+`period`, the lunar two-body case) for the behaviour below. The API is the stub under
+`tasks/T-0340.stub/` (signatures unchanged).
+
+1. A draw starts with empty tallies. `Campaign::apply` on a branch forked from a constrained nominal run
+   must not carry the tallies `Run::fork` copied. Case: `floor(1000e3)`, nominal constrained, fork at
+   about 0.9 of the period, after the first perilune violation has ended and before the next begins;
+   apply a draw, record: the margin is that of (fork, end] alone and the start counts from the fork.
+   Compare against a fresh run started from the fork state with the same constraints (bitwise where
+   the two runs take the same steps, otherwise to the closed form by Kepler as the file's other tests).
+   Also a fork inside a violation: the start is 0.0 (open at the fork), never negative.
+2. `Run::least()` has one entry per constraint given to `Run::constrain` by the last call: a run resumed
+   from a checkpoint that holds tallies, and not given `constrain`, has an empty `least()` and `record`
+   returns exactly the state and propellant values (7 per spacecraft) plus event columns. The
+   checkpoint still carries the tallies: resumed and given the constraints again, `least()` equals the
+   unbroken run's, bit for bit.
+3. A plain resumed run given its constraints again: the margin covers the whole run, the start covers
+   only violations reported after the resume. Resume after a violation has ended: negative margin, NaN
+   start. This is the documented limit, not a defect.
+"""
+accept = [
+  "rows 1 (both cases) fail on main and name the wrong value in their message; row 3 passes on main",
+  "row 2's first half fails on main; its second half passes on main",
+  "no existing test of the file is changed or removed",
+  "cargo xtask verify passes against the stub",
+]
