@@ -533,9 +533,15 @@ extended-precision reference on the pinned DE440 kernel.
 
 **Handoff (2026-12-23): the lead session was paused at the user's request so a fresh session takes over.**
 State when paused, to check against `git worktree list` and `ls tasks`:
-- T-0342 (test-author, branch `task/T-0342`, worktree `.claude/worktrees/agent-a6563c9af3ea385d7`): running
-  when the pause was asked; let it finish. Next for it: `reviewer`, then dispatch T-0343 (contract and stub
-  committed), then `reviewer` and `numerics-validator`, then `cargo xtask merge T-0343`.
+- T-0342 (test-author, branch `task/T-0342`, worktree `.claude/worktrees/agent-a6563c9af3ea385d7`): **DONE,
+  not yet reviewed** (1 commit; verify passes against the stub). On `main` `delta_v: true` only targets, so
+  8 of its 10 new tests fail, as meant. Next: `reviewer`, then dispatch T-0343 (contract and stub
+  committed), then `reviewer` and `numerics-validator`, then `cargo xtask merge T-0343`. Two points from
+  its report for the reviewer and for T-0343: a Python prototype of the ADR's SQP stalls on the plane
+  change at max|d| about 8e-6 (the gain is below f64 resolution), so row 1 asserts no status and
+  `Converged` is pinned on one-impulse cases only: ADR 0052's stop rule (max|d| <= 1e-6) may need a
+  note; row 7 only asks for delta-v within 5 m/s of the closed form (the prototype stalled 0.24 m/s
+  above it at a refused wall): judge whether that bound is too loose.
 - T-0344 (implementer, branch `task/T-0344`, worktree `.claude/worktrees/agent-a97e3f37840821d6a`): running
   when the pause was asked. Next: `reviewer`, then `cargo xtask merge T-0344`.
 - If a worker's agent cannot be resumed by a new session, its committed work is on its branch: read
