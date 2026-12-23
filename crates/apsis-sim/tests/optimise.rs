@@ -757,3 +757,68 @@ fn least_delta_v_with_nothing_free_returns_the_targeting_result() {
     let targeted = go(&c);
     assert_eq!(go(&least(c)), targeted);
 }
+
+/// `Converged` at `dv`: the conditions' 1e-7 m/s are worth under the 1e-6 m/s asked.
+fn assert_optimum(c: &Case, dv: f64) {
+    let s = go(c);
+    assert_eq!((s.status, s.violated.len()), (Status::Converged, 0), "{:?}", s.x);
+    assert_abs_diff_eq!(s.delta_v, dv, epsilon = 1e-6);
+}
+
+// The optima below are by hand, and exact enumeration of the active sets agrees. Here 10 m/s along +z raises vz by
+// the 10 asked and leaves vy, so nothing shorter does. A KKT step that climbs must not end the search above it.
+#[test]
+fn three_variables_reach_the_shortest_impulse_along_z() {
+    let c = node_velocity(
+        [170.0, 10.0, -150.0],
+        &[(0, -5e3, 5e3), (1, -50.0, 5e3), (2, -5e3, 5e3)],
+        &[(4, Bound::AtLeast(d("node_vy") - 10.0)), (5, Bound::AtLeast(d("node_vz") + 10.0))],
+    );
+    assert_optimum(&c, 10.0);
+}
+
+// The transverse part must be -90 or less, and (-90, 0) meets both conditions.
+#[test]
+fn two_variables_reach_the_optimum_on_the_transverse_edge() {
+    let c = node_velocity(
+        [0.0, -100.0, -30.0],
+        &[(1, -5e3, -90.0), (2, -70.0, 5e3)],
+        &[(5, Bound::AtMost(d("node_vz") - 20.0)), (4, Bound::AtMost(d("node_vy") - 20.0))],
+    );
+    assert_optimum(&c, 90.0);
+}
+
+// The normal part must be 170 or more, and (0, 0, 170) meets both conditions. On the way three rows are held on two
+// free variables, which no step satisfies.
+#[test]
+fn inconsistent_held_rows_do_not_end_the_search() {
+    let c = node_velocity(
+        [130.0, 10.0, 180.0],
+        &[(0, -5e3, 5e3), (1, -90.0, 5e3), (2, 170.0, 5e3)],
+        &[(4, Bound::AtMost(d("node_vy") + 120.0)), (5, Bound::AtLeast(d("node_vz") - 140.0))],
+    );
+    assert_optimum(&c, 170.0);
+}
+
+// As `an_edge_missed_by_rounding_is_still_an_edge`, with no min on the transverse part.
+#[test]
+fn an_edge_of_a_box_with_an_infinite_side_is_still_an_edge() {
+    let c = node_velocity(
+        [30.0, 19.999_999_999_999_996, 102.930_204_124_964_29],
+        &[(0, -5e3, 5e3), (1, f64::NEG_INFINITY, 20.0), (2, -5e3, 5e3)],
+        &[(5, Bound::Equal(d("node_vz") + 100.0))],
+    );
+    assert_optimum(&c, d("edge20_dv"));
+}
+
+// The normal part must be 180 or more, and (0, 180) meets the condition. |dv| has no curvature along itself, so B
+// turns singular along the gradient.
+#[test]
+fn a_hessian_singular_along_the_delta_v_does_not_end_the_search() {
+    let c = node_velocity(
+        [0.0, 110.0, 200.0],
+        &[(1, -20.0, 5e3), (2, 180.0, 5e3)],
+        &[(4, Bound::AtMost(d("node_vy") + 130.0))],
+    );
+    assert_optimum(&c, 180.0);
+}
