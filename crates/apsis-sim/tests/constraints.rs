@@ -309,11 +309,47 @@ fn tail(c: &[Call]) -> Vec<(Vec<Violation>, Least)> {
     c.iter().map(|c| (c.violations.clone(), c.least.clone())).collect()
 }
 
+/// `busy`'s margin of `constraint` in `w`, m.
+fn margin(w: &WorldState, constraint: usize) -> f64 {
+    let [a, b] = [0, 1].map(|i| w.spacecraft[i].orbit.position);
+    let bands = [(a.norm() - 6.378e6, 450e3, 560e3), ((a - b).norm(), 0.0, 25e6)];
+    let (value, min, max) = bands[constraint];
+    (value - min).min(max - value)
+}
+
+/// Checks a fork's violations against the calls `after` its `sample`; returns how many were open at the fork.
+fn forked_after(sample: &WorldState, after: &[Call], forked: &[Violation]) -> usize {
+    let point = sample.spacecraft[0].orbit.epoch;
+    let mut whole = violations(after);
+    whole.retain(|w| w.end.is_none_or(|e| e > point));
+    assert_eq!(forked.len(), whole.len(), "fork at {point}");
+    let mut opened = 0;
+    for (g, w) in forked.iter().zip(&whole) {
+        let why = format!("fork at {point}: {g:?} against {w:?}");
+        if w.start.is_some_and(|s| s >= point) {
+            assert_eq!(g, w, "{why}");
+            continue;
+        }
+        assert_eq!((g.constraint, g.start, g.end), (w.constraint, None, w.end), "{why}");
+        opened += 1;
+        if w.at > point {
+            let off = (g.at - w.at).to_seconds().abs();
+            assert!((g.worst - w.worst).abs() < 1e-5 && off < 1e-2, "{why}");
+        } else {
+            // What is left is no worse than the whole, and at least as bad as the margin at the fork.
+            let here = margin(sample, g.constraint);
+            assert!(g.at >= point && g.worst >= w.worst && g.worst <= here + 1e-5, "{why}");
+        }
+    }
+    opened
+}
+
 #[test]
 fn resume_at_every_sample() {
     // From the checkpoint after call j the calls j + 1 on equal the whole run's, violations and least. A fork there,
-    // started with `constrain`, counts from the fork: each violation of the whole run still to come ends where it
-    // did, starts as it did unless it began before the retaken step, then `None` with the worst of what is left.
+    // started with `constrain`, counts from the fork, the sample's epoch: it reports the whole run's violations to come
+    // that end after it. One starting after the fork is kept bit for bit; one in force at it is open (`None`) and ends
+    // as before, its worst the least over what is left: 1e-5 m and 1e-2 s (ADR 0054). At the plan's end: nothing.
     let (p, cs) = busy();
     let f = forces(2, MU);
     let full = calls(begin(&p, &f, &cs, &[], None));
@@ -325,29 +361,16 @@ fn resume_at_every_sample() {
         let mut branch =
             begin(&p, &f, &[], &[], Some(c.cp.clone())).fork().expect("after a sample");
         branch.constrain(&cs);
-        let (forked, whole) =
-            (violations(&calls(branch.start().expect("starts"))), violations(&full[j + 1..]));
-        assert_eq!(forked.len(), whole.len(), "fork after call {j}");
-        // Constraint 0 starts at its track's step start. The range starts in the two steps' overlap, unknown to the API:
-        // `None` is required older than 2000 s (steps are at most 1363 s), a start is kept after both step starts.
-        let step = |t: &apsis_sim::run::SpacecraftCheckpoint| {
-            t.segment.epoch + Duration::from_seconds(t.step_start.t)
-        };
-        let steps = [step(&c.cp.spacecraft[0]), step(&c.cp.spacecraft[1])];
-        let (ns, old) = (Duration::from_nanoseconds(1.0), Duration::from_seconds(2000.0));
-        let point = c.sample.as_ref().expect("sample").spacecraft[0].orbit.epoch;
-        for (g, w) in forked.iter().zip(&whole) {
-            assert_eq!((g.constraint, g.end), (w.constraint, w.end), "fork after call {j}");
-            let (none, some) = match (w.constraint, w.start) {
-                (_, None) => (true, false),
-                (0, Some(s)) => (s < steps[0] - ns, s > steps[0] + ns),
-                (_, Some(s)) => (s < point - old, s > steps[0].max(steps[1]) + ns),
-            };
-            let why = format!("fork after call {j}: {g:?} against {w:?}");
-            assert!((!none || g.start.is_none()) && (!some || g == w), "{why}");
-            opened_before += usize::from(none && w.start.is_some());
-            assert!(g.start.is_some() || g.worst >= w.worst, "{why}");
+        let out = calls(branch.start().expect("starts"));
+        let forked = violations(&out);
+        if j + 2 == full.len() {
+            let least = &out.last().expect("calls").least;
+            let nothing = forked.is_empty() && least.iter().all(Option::is_none);
+            assert!(nothing, "a fork at the plan's end: {forked:?}, least {least:?}");
+            continue;
         }
+        let sample = c.sample.as_ref().expect("sample");
+        opened_before += forked_after(sample, &full[j + 1..], &forked);
     }
     assert!(opened_before > 0, "some fork must be inside a violation");
 }

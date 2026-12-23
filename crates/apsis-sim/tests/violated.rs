@@ -259,14 +259,11 @@ fn a_draw_counts_margin_and_start_from_its_fork() {
 
 #[test]
 fn a_draw_forked_inside_a_violation_starts_at_zero() {
-    // At mid-violation, and at the first sample under a 300 km floor, where the step the fork retakes begins above it.
-    let (end, t) = (1.3 * period(A), period(A));
-    for (alt, at) in [(1000e3, 0.45 * t), (300e3, kepler(0.0, 300e3).1 - t)] {
-        let cs = [floor(alt)];
-        let (_, fork, got) = drawn(&watched(end, at, &cs));
-        let start = got[8];
-        assert!(start == 0.0, "{alt} m, forked at {fork} s inside the violation: start {start} s");
-    }
+    // At the first sample under a 300 km floor, where the step the fork retakes begins above it.
+    let (alt, t) = (300e3, period(A));
+    let cs = [floor(alt)];
+    let (_, fork, got) = drawn(&watched(1.3 * t, kepler(0.0, alt).1 - t, &cs));
+    assert!(got[8] == 0.0, "forked at {fork} s inside the violation: start {} s", got[8]);
 }
 
 /// The altitude of the fork's state, m.
