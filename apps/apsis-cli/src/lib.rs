@@ -557,7 +557,8 @@ fn monte_carlo(
     let (first, env) = (plan.clone(), &s.environment);
     let mut nominal = Run::with_subsystems(first, &s.forces, &s.detectors, &s.pairs, env, None)?;
     nominal.next_sample()?;
-    let fork = nominal.fork().context("no sample to fork at")?;
+    let mut fork = nominal.fork().context("no sample to fork at")?;
+    fork.constrain(&s.constraints);
     let (events, inputs) = (event_columns(&s), vec![OnceLock::new(); n.get()]);
     let branch = |k: usize| {
         let mut b = fork.clone();

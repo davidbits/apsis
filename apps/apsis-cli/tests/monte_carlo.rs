@@ -6,6 +6,7 @@ use apsis_io::scenario::{self, Scenario};
 use apsis_sim::campaign::{Outcome, record, summarize};
 use apsis_sim::run::Run;
 use apsis_sim::world::SpacecraftId;
+use hifitime::Duration;
 use std::{ffi::OsString, fs, path::Path, path::PathBuf, process::Command};
 
 const N: usize = 200;
@@ -190,4 +191,88 @@ fn a_summary_path_that_cannot_be_written_removes_the_branches_file() {
     let err = apsis(&words).expect_err("summary unwritable");
     assert!(err.contains("c.summary.csv"), "{err}");
     assert!(!out.exists());
+}
+
+/// `HEAD` on the ephemeris, which gives the Earth's radius, with an altitude floor on `s` that some draws of
+/// its state break.
+fn floored() -> String {
+    let bodies = "central_body = { naif_id = 399 }\n\
+        ephemeris = { kernels = [\"de440s\"], gm = \"gm_de440\", pck = \"pck00011\" }";
+    let floor = "constraints = [{ altitude = { name = \"floor\", spacecraft = \"s\", at_least_m = 474.5e3 } }]";
+    let head = HEAD.replace("central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }", bodies);
+    head.replacen("[[spacecraft]]", &format!("{floor}\n[[spacecraft]]"), 1)
+}
+
+/// `apsis run` on the plan of draw `k`, the floored state plus `offsets` without the covariance: the floor's
+/// least margin, and the first violation's start in s after `t0_ns`, NaN if none.
+fn run_draw(d: &Path, k: usize, offsets: &[f64], t0_ns: i128) -> [f64; 2] {
+    let at = |i: usize, x: f64| x + offsets[i];
+    let state = format!(
+        "position_m = [{:?}, {:?}, {:?}], velocity_m_s = [{:?}, {:?}, {:?}]",
+        at(0, 7.0e6),
+        at(1, 0.0),
+        at(2, 0.0),
+        at(3, 0.0),
+        at(4, 7.5e3),
+        at(5, 0.0),
+    );
+    let nominal = "position_m = [7.0e6, 0.0, 0.0], velocity_m_s = [0.0, 7.5e3, 0.0]";
+    let plan = floored().replace(nominal, &state);
+    let plan: Vec<_> = plan.lines().filter(|l| !l.starts_with("covariance")).collect();
+    let (file, csv) = (d.join(format!("{k}.toml")), d.join(format!("{k}.csv")));
+    fs::write(&file, plan.join("\n")).expect("write draw");
+    let run = ["run", file.to_str().expect("utf-8"), "--out", csv.to_str().expect("utf-8")];
+    let result = apsis(&run);
+    let data = |extension: &str| -> Vec<Vec<String>> {
+        let text = fs::read_to_string(csv.with_extension(extension)).expect("run file");
+        text.lines().skip(2).map(|l| l.split(',').map(String::from).collect()).collect()
+    };
+    let least = data("margins.csv")[0][3].parse().expect("least");
+    // The violations file is in the order of delivery: the first row is the first violation.
+    let start = data("violations.csv").first().map(|v| match v[2].parse::<i128>() {
+        Ok(ns) => Duration::from_total_nanoseconds(ns - t0_ns).to_seconds(),
+        Err(_) => 0.0,
+    });
+    assert_eq!(result.is_err(), start.is_some(), "draw {k}: {result:?}");
+    [least, start.unwrap_or(f64::NAN)]
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn margins_and_violation_starts_equal_those_of_apsis_run_on_each_draws_plan() {
+    const RUNS: usize = 20;
+    let d = dir("mc_constraints");
+    let path = d.join("s.toml");
+    let table =
+        "[monte_carlo]\nseed = 2026\nvariations = [{ spacecraft = \"s\", vary = \"state\" }]\n";
+    fs::write(&path, floored() + table).expect("write scenario");
+    let path = path.to_str().expect("utf-8");
+    let files = ["out/c.csv", "out/c.summary.csv"].map(|f| d.join(f));
+    let out = files[0].to_str().expect("utf-8");
+    let words = ["monte-carlo", path, "--runs", &RUNS.to_string(), "--out", out];
+    let written = || {
+        apsis(&words).expect("campaign runs");
+        files.each_ref().map(|f| fs::read_to_string(f).expect("file"))
+    };
+    let [branches, summary] = written();
+    assert_eq!(written(), [branches.clone(), summary.clone()]);
+
+    let t0 = branches.lines().find_map(|l| l.strip_prefix("# t0_et_ns ")).expect("t0");
+    let t0: i128 = t0.parse().expect("ns");
+    let mut lines = branches.lines().filter(|l| !l.starts_with('#'));
+    let head: Vec<_> = lines.next().expect("header").split(',').collect();
+    assert_eq!(head[head.len() - 2..], ["floor.margin_m", "floor.violated_s"]);
+    let got = rows(&files[0]);
+    let mut broken = 0;
+    for (k, row) in got.iter().enumerate() {
+        let [least, start] = run_draw(&d, k, &row[..6], t0);
+        broken += usize::from(!start.is_nan());
+        assert_eq!(bits(&row[row.len() - 2..]), bits(&[least, start]), "draw {k}");
+    }
+    assert!(0 < broken && broken < RUNS, "{broken} of {RUNS} draws break the floor");
+    let line = summary.lines().find(|l| l.starts_with("floor.violated_s,")).expect("column");
+    let names = summary.lines().find(|l| l.starts_with("column,")).expect("header");
+    let i = names.split(',').position(|n| n == "fraction").expect("fraction");
+    let fraction: f64 = line.split(',').nth(i).expect("cell").parse().expect("number");
+    assert_eq!(fraction, broken as f64 / RUNS as f64);
 }
