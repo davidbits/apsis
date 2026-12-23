@@ -531,13 +531,30 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-**Resumed (2026-12-23, user: "continue with plan").** State, to check against `git worktree list` and `ls tasks`:
-- T-0342 + T-0343 (least delta-v SQP): tests reviewed (one fix round: the release case), model DONE by its
-  worker (24 of 24 tests; rows 1 and 7 end `Stalled`). Next: simplifier, reviewer, numerics-validator, then
-  `cargo xtask merge T-0343`; then the lead's decisions listed under "Open" below.
+**Handoff (2026-12-23, second pause at the user's request).** State when paused, to check against
+`git worktree list` and `ls tasks`. Nothing is mid-merge; `main` is clean.
+- T-0342 (tests, branch `task/T-0342`, worktree `.claude/worktrees/agent-ac8d55c0997fbdb82`): **DONE**, 3
+  commits, reviewed once, two fix rounds in (the release case; then the validator's cases 3 to 7, the
+  plane change asserting `Converged`, row 7 at 0.5 m/s, nothing free). Never merged alone.
+- T-0343 (model, branch `task/T-0343`, worktree `.claude/worktrees/agent-abf8ba154ad6b1043`): **fix round
+  running when paused**. Validator INVALID on the first version (a held row never released: false
+  `Converged`; an edge missed by rounding: `Stalled` far high), reviewer CHANGES (3 items). The rules are
+  ADR 0052 "Amendment 2026-12-23"; the contract's "Fix round" lists the work. Next: when its worker has
+  reported DONE (or, in a fresh session, when the branch holds the fix on top of `task/T-0342` with a clean
+  tree and a passing verify), `numerics-validator` again, asked also to trace the 12 of 4000 random plans
+  that still ended `Stalled` above the optimum with its scratch fixes; then `cargo xtask merge T-0343`.
+  The validator's cases: `/home/davidyoung/claude-scratch/apsis-T-0343-val/cases.md`.
+- T-0345 (implementer, branch `task/T-0345`, worktree `.claude/worktrees/agent-a467af2e0431353cd`):
+  `scenario::rewrite` (ADR 0052 T4, second half). **Review fix round running when paused** (4 items: the
+  output re-parsed and compared with the solution, a duration with no f64 seconds, a panic on a positional
+  maneuver, `[monte_carlo]` in the test file); its mutation run and verify were still going. Lead decision:
+  a solved epoch inside a leap second is refused by `rewrite` (no text `parse_utc` takes). Next: on DONE,
+  `pgrep -fa xtask`, then `cargo xtask merge T-0345` (a fix round, no second review). For T5 (the CLI):
+  `rewrite` calls `parse`, so a relative kernel path resolves from the current directory, not the file's.
 - A worker from an earlier session cannot be resumed: its work is on its branch. Remove the old worktree,
   amend the contract on `main` with a "Fix round", rebase the branch, dispatch a fresh worker told to
   `git switch` the branch (done for T-0342 and T-0344).
+- Batch check: last at d77c35a, 3 merges since (T-0341, T-0340, T-0344).
 - Waiting on the user: an `origin` remote exists (the lead did not add it; nothing was pushed, the rule
   is local only); station passes under 60 s (ADR 0054's sampling limit) need a decision; whether
   validators are batched like reviews (kept per model so far).
