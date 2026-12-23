@@ -1010,10 +1010,11 @@ impl<'a> Run<'a> {
         &self.violations
     }
 
-    /// Each constraint's least margin and its epoch, as of the last [`Run::next_sample`] call.
+    /// The least margin and its epoch of each constraint given to [`Run::constrain`], as of the last
+    /// [`Run::next_sample`] call.
     #[must_use]
     pub fn least(&self) -> Vec<Option<(f64, Epoch)>> {
-        self.tallies.iter().map(Tally::least).collect()
+        self.constraints.iter().zip(&self.tallies).map(|(_, t)| t.least()).collect()
     }
 
     /// Folds by constraint each call ending by `point`, but retaken ones the tallies hold; `past`: closes them.

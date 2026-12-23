@@ -112,8 +112,8 @@ pub(crate) fn stage(
 
 impl Campaign {
     /// Draws branch `k`'s inputs, all of them and in order, then applies them to `b`, forked at `at` from
-    /// the run of the nominal schedule `s`: `displace`, `configure`, `cancel` and `schedule`. Returns the
-    /// inputs, one column per drawn value. A refusal leaves `b` unchanged.
+    /// the run of the nominal schedule `s`: `displace`, `configure`, `cancel` and `schedule`, and empties its
+    /// constraint tallies. Returns the inputs, one column per drawn value. A refusal leaves `b` unchanged.
     ///
     /// # Panics
     /// Never for a `Covariance`, which is positive definite by construction.
@@ -170,6 +170,7 @@ impl Campaign {
             }
         }
         let mut t = Branch { plan: b.plan.clone(), at: b.at.clone(), ..*b };
+        t.at.constraints.clear();
         for (id, by) in moves {
             t.displace(id, &by)?;
         }
@@ -189,7 +190,9 @@ impl Campaign {
 /// for each of `events` (a spacecraft and a detector id) the first such event in s after the epoch the
 /// run starts at (the plan's start, or the fork epoch of a resumed run), NaN if none; then, per constraint
 /// given to [`Run::constrain`] and in its order, the least margin in the constraint's unit (NaN if none was
-/// judged) and the first violation's start in s after that epoch (0.0 if open at the start, NaN if none).
+/// judged) and the first violation's start in s after that epoch (0.0 if open at the start, NaN if none). On a
+/// resumed run that keeps its tallies the margin covers the whole run, the start only violations reported after
+/// the resume.
 pub fn record(mut run: Run<'_>, events: &[(SpacecraftId, u32)]) -> Result<Vec<f64>, RunError> {
     // A run has a spacecraft, so a fresh one's world is at the plan's start.
     let from = run.origin().fork.or(run.world().state().spacecraft.first().map(|s| s.orbit.epoch));
