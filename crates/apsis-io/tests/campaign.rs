@@ -1,10 +1,12 @@
 //! `write_csv` (ADR 0039, 0010): whole expected text, bit-exact numbers, errors and repeatability.
-use apsis_core::{event::Shadow, force::Segment, propagator::EventFunction};
+use apsis_core::{event::Shadow, force::Segment, propagator::EventFunction, subsystem};
 use apsis_io::campaign::{event_columns, write_csv};
-use apsis_io::scenario::{DetectorKind, DetectorTerm, Format, Scenario, parse};
+use apsis_io::scenario::{ConstraintKind, ConstraintTerm, DetectorKind, DetectorTerm};
+use apsis_io::scenario::{Format, Scenario, parse};
 use apsis_io::trajectory::TrajectoryError;
 use apsis_sim::campaign::{Outcome, Summary, summarize};
-use apsis_sim::{random::GENERATOR, run::Detector, snapshot::digest, world::SpacecraftId};
+use apsis_sim::world::SpacecraftId;
+use apsis_sim::{constraint::Level, random::GENERATOR, run::Detector, snapshot::digest};
 use nalgebra::Vector6;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
@@ -88,6 +90,31 @@ fn the_branches_file_equals_the_hand_written_text() {
     let want = format!("{}branch,{INPUTS},{OUTPUTS}\n{}", record(&s), rows.concat());
     assert_eq!(written(&s, &o, &summarize(&o, 2)).0, want);
     assert_eq!(event_columns(&s), [(SpacecraftId(0), 0), (SpacecraftId(1), 0)]);
+}
+
+#[test]
+fn each_constraint_adds_its_margin_in_the_margins_files_unit_and_its_violation_start() {
+    let mut s = scenario();
+    let terms = [
+        ("floor", ConstraintKind::Band(Level::Altitude(6.4e6), 3e5, f64::INFINITY)),
+        ("dod", ConstraintKind::Band(Level::Subsystem(subsystem::Quantity::Energy), 1.0, 2.0)),
+        ("silence", ConstraintKind::LongestGap(vec![], 600.0)),
+    ];
+    s.physics.constraints = terms
+        .map(|(name, kind)| ConstraintTerm { name: name.into(), spacecraft: SpacecraftId(1), kind })
+        .into();
+    let mut o = outcomes();
+    for b in &mut o {
+        b.outputs.extend([1.5, f64::NAN, 2.5, 0.0, -3.5, 4.0]);
+    }
+    let (branches, summary) = written(&s, &o, &summarize(&o, 2));
+    let names = "floor.margin_m,floor.violated_s,dod.margin_J,dod.violated_s,silence.margin_s,silence.violated_s";
+    let mut rows = branches.lines().filter(|l| !l.starts_with('#'));
+    assert_eq!(rows.next(), Some(&*format!("branch,{INPUTS},{OUTPUTS},{names}")));
+    assert!(rows.all(|l| l.ends_with(",1.5,NaN,2.5,0.0,-3.5,4.0")));
+    let columns = summary.lines().filter(|l| !l.starts_with('#')).skip(1);
+    let got: Vec<_> = columns.filter_map(|l| l.split(',').next()).collect();
+    assert_eq!(got.join(","), format!("{OUTPUTS},{names}"));
 }
 
 #[test]

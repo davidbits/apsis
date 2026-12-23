@@ -1,7 +1,8 @@
 //! A Monte Carlo campaign as two CSV files, the branches and their summary (ADR 0039, 0010), both opening with
 //! the same `#` lines; numbers are written in the shortest form that parses back to the same bits.
 
-use crate::{scenario::Scenario, trajectory::TrajectoryError};
+use crate::scenario::Scenario;
+use crate::trajectory::{TrajectoryError, write_constraints_csv};
 use apsis_sim::campaign::{Campaign, Outcome, QUANTILES, Scale, Summary, Variation};
 use apsis_sim::{random::GENERATOR, schedule::Event, snapshot, world::SpacecraftId};
 use sha2::{Digest, Sha256};
@@ -31,7 +32,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The names of the inputs the campaign draws, in column order, and of the outputs of its branches.
-fn columns(s: &Scenario, c: &Campaign) -> (Vec<String>, Vec<String>) {
+fn columns(s: &Scenario, c: &Campaign) -> Result<(Vec<String>, Vec<String>), TrajectoryError> {
     let (config, events) = (s.plan.world.config(), s.plan.schedule.events());
     let name = |id: SpacecraftId| config[id.0 as usize].name.clone();
     // The i-th maneuver or burn of its spacecraft, from its global index.
@@ -59,7 +60,18 @@ fn columns(s: &Scenario, c: &Campaign) -> (Vec<String>, Vec<String>) {
     let firsts = event_columns(s)
         .into_iter()
         .map(|(id, d)| format!("{}.{}.first_s", name(id), s.physics.detectors[d as usize].name));
-    (inputs.collect(), ends.chain(firsts).collect())
+    // The margins file of the constraints, for its `constraint` and `unit` columns.
+    let (terms, mut margins) = (&s.physics.constraints, vec![]);
+    let names: Vec<_> = config.iter().map(|k| k.name.clone()).collect();
+    write_constraints_csv(io::sink(), &mut margins, &names, terms, &[], &vec![None; terms.len()])?;
+    let mut margins = csv::ReaderBuilder::new().comment(Some(b'#')).from_reader(&*margins);
+    let mut outputs: Vec<_> = ends.chain(firsts).collect();
+    for row in margins.records() {
+        let row = row?;
+        outputs
+            .extend([format!("{}.margin_{}", &row[0], &row[2]), format!("{}.violated_s", &row[0])]);
+    }
+    Ok((inputs.collect(), outputs))
 }
 
 fn record(s: &Scenario, c: &Campaign, n: usize) -> Result<String, io::Error> {
@@ -103,7 +115,7 @@ pub fn write_csv(
     o: &[Outcome],
     m: &Summary,
 ) -> Result<(), TrajectoryError> {
-    let (record, (inputs, outputs)) = (record(s, c, o.len())?, columns(s, c));
+    let (record, (inputs, outputs)) = (record(s, c, o.len())?, columns(s, c)?);
     let num = |x: f64| format!("{x:?}");
     let mut rows = vec![
         ["branch".to_owned()].into_iter().chain(inputs.iter().chain(&outputs).cloned()).collect(),
