@@ -84,7 +84,24 @@ by up to 88 m/s, two of them `Converged`. Targeting (phase 1) is not changed by 
    -g . d no larger than 4 ulp of the delta-v (the plane change ends at max|d| 5.7e-6, a further step gaining
    1e-14 m/s against a spacing of 9e-13). `Stalled` otherwise when no step is taken.
 5. **No variables.** With `delta_v` and no variable the SQP is skipped: the targeting result is returned.
-Known and kept: |dv| has a kink at 0, and a plan with an impulse under 0.05 m/s may end `Stalled` (54 of the 240
+Second validation (commit a662e54; 5540 plans): items 1 to 5 cure the first defects; five plans still ended
+`Converged` up to 112 m/s above the optimum, from two further causes. Items 6 to 9 answer them.
+6. **The KKT solve.** Through `symmetric_eigen` of the (symmetric) KKT matrix: minimum norm, eigenvalues below
+   the relative cutoff dropped. Not nalgebra's SVD: in 0.35.0 its factors missed the matrix by over 1e-9
+   relative in 2958 of 93 979 KKT solves, by up to 19 % (a 5 x 5, well conditioned: d[0] -813.54 for +145.03),
+   and the step then pointed uphill. Phase 1's and the restoration's SVDs were never wrong in those runs and
+   are not changed here (targeting keeps its bits); they are a follow-up to measure on `main`.
+7. **A negative gain is not spent.** Item 4's gain rule is 0 <= -g . d <= 4 ulp. A step whose predicted gain is
+   below -4 ulp (inconsistent held rows give a compromise that climbs) never gives `Converged`.
+8. **Edges of an infinite side.** Item 3's tolerance is 1e-9 (max - min) in a finite box, else
+   1e-9 max(1, |edge|) on the finite side. Also: a row passed by under 1e-12 of the KKT solution's norm is
+   not passed; a zero Jacobian row is scaled by 1.
+9. **Release order** stays "most wrong first": observable (50 of 574 000 random cases; right in 40 of them,
+   least wrong first in 12), a heuristic and not a guarantee.
+Known and kept: more rows held than the variables can satisfy gives an infeasible d and `Stalled` a little above
+the optimum (3 of 4000 plans, 4e-4 to 9e-2 m/s). A wall the run refuses (a trial that fails) gives the search
+no gradient: it ends `Stalled` at the wall (0.24 m/s high in the tests' case); put such a wall in the variable's
+box, where the search converges on it. The edge tolerance can end a plan 1e-5 m/s high. |dv| has a kink at 0, and a plan with an impulse under 0.05 m/s may end `Stalled` (54 of the 240
 plans; their distance from the optimum is not measured). A local optimum only, as before.
 
 ## Why
