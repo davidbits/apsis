@@ -230,10 +230,15 @@ fn least(m: &Matrix3<f64>) -> Option<f64> {
     m.iter().all(|x| x.is_finite()).then(|| m.symmetric_eigenvalues().min())
 }
 
-/// Zero if not finite, where nalgebra's SVD would not end; x is a Gram matrix, so epsilon >= 0.
+/// X^+ of a Gram matrix by its own eigenvalues (ADR 0056), those up to 1e-9 of the trace dropped; zero if not
+/// finite, as in [`least`].
 fn pinv(x: Matrix3<f64>) -> Matrix3<f64> {
-    let finite = x.iter().all(|v| v.is_finite());
-    finite.then(|| x.pseudo_inverse(1e-9 * x.trace()).ok()).flatten().unwrap_or_else(Matrix3::zeros)
+    if !x.iter().all(|v| v.is_finite()) {
+        return Matrix3::zeros();
+    }
+    let (e, cutoff) = (x.symmetric_eigen(), 1e-9 * x.trace());
+    let inverse = e.eigenvalues.map(|l| if l > cutoff { 1.0 / l } else { 0.0 });
+    e.eigenvectors * Matrix3::from_diagonal(&inverse) * e.eigenvectors.transpose()
 }
 
 fn quat(m: Matrix3<f64>) -> UnitQuaternion<f64> {
@@ -477,5 +482,41 @@ impl Controller {
         let torque = wheels.map(|(w, (_, u))| w.axis * *u).sum();
         let lit = k.couples.iter().zip(&c.on).filter(|(_, on)| **on > dt).map(|(j, _)| moment(j));
         Drive { start: from, until, momentum, torque, couples: lit.sum(), spin: self.spin }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_relative_eq;
+
+    // a.b = 0, both unit: X = a a^T + 1e-8 b b^T has the inverse a a^T + 1e8 b b^T on their plane, 0 across it. A
+    // backward stable solver errs by eps * 1e8 = 2e-8 relative; X^T X, whose 1e-16 is lost beside 1, by all of it.
+    #[test]
+    fn a_badly_scaled_rank_2_gram_matrix_is_inverted_on_its_plane() {
+        let (a, b) = (Vector3::new(1.0, 2.0, 2.0) / 3.0, Vector3::new(2.0, 1.0, -2.0) / 3.0);
+        let sum = |l: f64| a * a.transpose() + l * b * b.transpose();
+        let inverse = pinv(sum(1e-8));
+        assert_relative_eq!(inverse, sum(1e8), max_relative = 1e-6);
+        // The entries above do not see a a^T, 1e-8 of them.
+        assert_relative_eq!(inverse * a, a, max_relative = 1e-6);
+    }
+
+    // Zero is the Gram matrix of no live actuator: its eigenvalues equal the cutoff.
+    #[test]
+    fn a_matrix_that_is_zero_or_not_finite_gives_zero() {
+        let mut x = Matrix3::identity();
+        x[(2, 0)] = f64::NAN;
+        assert_eq!([Matrix3::zeros(), x].map(pinv), [Matrix3::zeros(); 2]);
+    }
+
+    // The trace is 2, twice the greatest eigenvalue: the cutoff is 2e-9. An eigenvalue is good to a few
+    // eps, 1e-7 of l.
+    #[test]
+    fn an_eigenvalue_is_dropped_up_to_1e_9_of_the_trace() {
+        for (l, inverse) in [(1.9e-9, 0.0), (2.1e-9, 1.0 / 2.1e-9)] {
+            let x = Matrix3::from_diagonal(&Vector3::new(1.0, l, 1.0));
+            assert_relative_eq!(pinv(x)[(1, 1)], inverse, max_relative = 1e-6);
+        }
     }
 }

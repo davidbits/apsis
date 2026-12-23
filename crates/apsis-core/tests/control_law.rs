@@ -16,8 +16,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-// The ADR's bound: a few dozen f64 operations near 1 and a 3x3 SVD, about 4500 ulp at 1. Pulses are cut to whole
-// nanoseconds; where the exact value is a whole one, rounding in the allocation may drop one: TICK, 1 ns + TOL.
+// The ADR's bound: a few dozen f64 operations near 1 and a 3x3 eigen solver, about 4500 ulp at 1. Pulses are cut to
+// whole nanoseconds; where the exact value is a whole one, rounding in the allocation may drop one: TICK, 1 ns + TOL.
 const TOL: f64 = 1e-12;
 const TICK: f64 = 1.1e-9;
 const EARTH: FrameId = FrameId::EARTH_J2000;
@@ -782,4 +782,28 @@ fn degenerate_orbit() {
     Rows::default().row(TOL, "Rtn", &rtn.0.torque[..3], &[0.0; 3]);
     let inertial = eu(&go(Target::Inertial(UnitQuaternion::identity())), 3);
     Rows::default().row(TOL, "Inertial", &inertial, &[0.2, 2.0 * 0.1f64.sin() + 0.1, 0.4, -0.02]);
+}
+
+// a = (1, 2, 2) / 3, b = (2, 1, -2) / 3, c = (2, -2, 1) / 3 are orthonormal, a = c x b, b = a x c, c = b x a, so the
+// thrusters give d = 2 r x F = a, 1e-4 b, 2e-4 c N m. D D^T = a a^T + 1e-8 b b^T + 4e-8 c c^T, its inverse has the
+// reciprocals, so f_j = d_j . tau / |d_j|^2 and tau = 0.5 d_0 + 0.4 d_1 + 0.3 d_2 gives f = (0.5, 0.4, 0.3), T 1 s. No
+// wheels: J' = diag(100, 200, 300), tau = -J' w. A rounding E of X = D D^T moves f by D^T X^-1 E X^-1 tau, at most 1e4
+// |E| |0.5 a + 4e3 b + 1.5e3 c| = 4.3e7 |E|: 1e-7 for |E| = 10 eps, in the sum and the solver. (nalgebra's 3x3 SVD,
+// which squares X: f_1 0.397, f_2 0.239.)
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn couples_of_unequal_moments() {
+    let [a, b, c] =
+        [[1.0, 2.0, 2.0], [2.0, 1.0, -2.0], [2.0, -2.0, 1.0]].map(|v| Vector3::from(v) / 3.0);
+    let couple = |position, force| Couple { position, force, isp: 200.0, min_on: 0.0 };
+    let control = Control {
+        law: Law::Damper { gain: 1.0 },
+        wheels: vec![],
+        couples: vec![couple(c, b / 2.0), couple(a, c * 0.5e-4), couple(b, a * 1e-4)],
+        ..base()
+    };
+    let tau = 0.5 * a + 0.4e-4 * b + 0.6e-4 * c;
+    let w = -tau.component_div(&Vector3::new(100.0, 200.0, 300.0));
+    let on = run(&[], &control, In { w, ..input() }).0.on;
+    Rows::default().row(1e-7, "", &on[..3], &[0.5, 0.4, 0.3]);
 }
