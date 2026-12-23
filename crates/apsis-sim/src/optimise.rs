@@ -295,15 +295,37 @@ fn step(j: DMatrix<f64>, r: &DVector<f64>) -> DVector<f64> {
     -svd.solve(r, eps).expect("U and V computed")
 }
 
-/// Whether `x` is on the least and the greatest edge of `v`, to 1e-9 of a finite box: an SVD step ends 1e-15 inside.
-fn on_edge(v: &Variable, x: f64) -> [bool; 2] {
-    let near = Some(1e-9 * (v.max - v.min)).filter(|t| t.is_finite()).unwrap_or(0.0);
-    [v.min, v.max].map(|edge| (x - edge).abs() <= near)
+/// The least-norm s of K s = -r, K symmetric, without its eigenvalues under 1e-12 of the greatest, and whether it holds
+/// to 1e-6 of r. Not by [`step`]: nalgebra 0.35.0's SVD gets some of these matrices wrong (ADR 0052).
+fn solve(k: Mat, r: &Col) -> (Col, bool) {
+    let (e, r) = (k.clone().symmetric_eigen(), -r);
+    let least = 1e-12 * e.eigenvalues.amax();
+    let part = |q: f64, l: f64| if l.abs() > least { q / l } else { 0.0 };
+    let of = |r: &Col| &e.eigenvectors * e.eigenvectors.tr_mul(r).zip_map(&e.eigenvalues, part);
+    let s = of(&r);
+    // Refined once: a B of 250 beside unit rows else leaves 3e-11 of a step that is 0, and it climbs.
+    let s = &s + of(&(&r - &k * &s));
+    let solved = (k * &s - &r).norm() <= 1e-6 * r.norm();
+    (s, solved)
 }
 
-/// Whether a step `d` down the gradient `g` is spent: 1e-6 or less, or worth at most 4 ulp of the delta-v `cost`.
+/// `b` kept from singular, as |dv| has no curvature along itself: 1e-6 of its greatest diagonal entry more on each.
+fn floored(b: &Mat) -> Mat {
+    b + Mat::from_diagonal_element(b.nrows(), b.ncols(), 1e-6 * b.diagonal().max())
+}
+
+/// Whether `x` is on the least and the greatest edge of `v`, to 1e-9 of the box, or of the edge (at least 1) if the box
+/// has only one: an SVD step ends 1e-15 inside.
+fn on_edge(v: &Variable, x: f64) -> [bool; 2] {
+    let span = Some(v.max - v.min).filter(|s| s.is_finite());
+    let near = |edge: f64| 1e-9 * span.unwrap_or(edge.abs().max(1.0));
+    [v.min, v.max].map(|edge| edge.is_finite() && (x - edge).abs() <= near(edge))
+}
+
+/// Whether a step `d` down `g` is spent: it climbs by 4 ulp of the delta-v `cost` at most, and is 1e-6 or gains no more.
 fn spent(d: &Col, g: &Col, cost: f64) -> bool {
-    d.amax() <= 1e-6 || -g.dot(d) <= 4.0 * (cost.next_up() - cost)
+    let (gain, least) = (-g.dot(d), 4.0 * (cost.next_up() - cost));
+    gain >= -least && (gain <= least || d.amax() <= 1e-6)
 }
 
 /// The BFGS update of `b` for a step `s` that changed the gradient by `dg` and the Jacobian, of multipliers `l`, by `dj`,
@@ -386,8 +408,7 @@ impl<'a> Search<'a> {
 
     fn events(&self, x: &[f64]) -> Result<Vec<Event>, BranchError> {
         let edits = self.edits(x)?;
-        let nominal = self.s.events().iter().enumerate();
-        Ok(nominal.map(|(i, e)| *edits.get(&i).unwrap_or(e)).collect())
+        Ok(self.s.events().iter().enumerate().map(|(i, e)| *edits.get(&i).unwrap_or(e)).collect())
     }
 
     /// The total delta-v at `x`, m/s.
@@ -517,9 +538,9 @@ impl<'a> Search<'a> {
         let Some(mut jac) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
         let mut g = self.gradient(x)?;
         loop {
-            let (d, l, signed) = self.direction(&b, &g, &jac, x, values);
+            let (d, l, least) = self.direction(&floored(&b), &g, &jac, x, values);
             let cost = self.cost(x)?;
-            if signed && spent(&d, &g, cost) {
+            if least && spent(&d, &g, cost) {
                 return Ok(Status::Converged);
             }
             let [y, v] = match self.lower(x, cost, &d, &jac) {
@@ -535,9 +556,10 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// The step d of [B A^T; A 0] [d; l] = [-g; c], the conditions' multipliers, and whether every held row's has the
-    /// right sign. A holds the equalities (c = 0) and, added singly, the row d passes furthest: an inequality's bound
-    /// (c the way left to it) or an edge x is on (c = 0). A held row that d would gain by leaving is released, once.
+    /// The step d of [B A^T; A 0] [d; l] = [-g; c], the conditions' multipliers, and whether it can be a least: the system
+    /// holds and every held row's multiplier has the right sign. A holds the equalities (c = 0) and, added singly, the
+    /// row d passes furthest: an inequality's bound (c the way left to it) or an edge x is on (c = 0). A held row that d
+    /// would gain by leaving is released, the most wrong first, once.
     fn direction(&self, b: &Mat, g: &Col, jac: &Mat, x: &[f64], v: &[f64]) -> (Col, Col, bool) {
         let ((m, n), p) = (jac.shape(), self.p);
         // Unit rows, the conditions' then the variables', keep the singular values near B's; a zero row stays zero.
@@ -570,7 +592,7 @@ impl<'a> Search<'a> {
                 kkt.view_mut((0, n + i), (n, 1)).tr_copy_from(&a.row(i));
                 r[n + i] = -c;
             }
-            let sol = step(kkt, &r);
+            let (sol, solved) = solve(kkt, &r);
             let mut wrong: Vec<_> = held.iter().map(|(&i, h)| (i, sol[n + i], h.1)).collect();
             wrong.retain(|(_, l, side)| l.partial_cmp(&0.0) == *side);
             let worst = wrong.iter().filter(|w| !released.contains(&w.0));
@@ -586,7 +608,8 @@ impl<'a> Search<'a> {
             let past = past.filter(|p| p.2 > 1e-12 * sol.norm());
             let Some((i, c, _)) = past.max_by(|p, q| p.2.total_cmp(&q.2)) else {
                 let d = DVector::from_fn(n, |k, _| allowed(m + k, sol[k]));
-                return (d, DVector::from_fn(m, |i, _| sol[n + i] / norm(i)), wrong.is_empty());
+                let l = DVector::from_fn(m, |i, _| sol[n + i] / norm(i));
+                return (d, l, solved && wrong.is_empty());
             };
             held.insert(i, (c, 0.0.partial_cmp(&ad[i])));
         }
@@ -595,24 +618,22 @@ impl<'a> Search<'a> {
     /// The first plan along `d` from `x` that meets the conditions under `cost` m/s, and its values: the largest step
     /// in the box up to 1, halved to 1e-6, restored by chord Newton steps on the variables off their edges.
     fn lower(&mut self, x: &[f64], cost: f64, d: &Col, jac: &Mat) -> Result<[Vec<f64>; 2], Status> {
-        let p = self.p;
-        let edge = |k: usize| {
-            if d[k].is_sign_negative() { p.variables[k].min } else { p.variables[k].max }
-        };
+        let (p, vars) = (self.p, &self.p.variables);
+        let edge = |k: usize| if d[k].is_sign_negative() { vars[k].min } else { vars[k].max };
         // The step that takes a variable to its edge; infinite or NaN for one that d leaves alone.
         let reach = |k: usize| (edge(k) - x[k]) / d[k];
         let most = (0..x.len()).map(reach).fold(1.0, f64::min);
         for a in (0..20).map(|k| most * 0.5_f64.powi(k)) {
             let to = |k| if reach(k) <= a { edge(k) } else { x[k] + a * d[k] };
             let mut y: Vec<_> = (0..x.len()).map(to).collect();
-            let off = |k: usize| on_edge(&p.variables[k], y[k]) == [false; 2];
+            let off = |k: usize| on_edge(&vars[k], y[k]) == [false; 2];
             let free = Mat::from_fn(jac.nrows(), x.len(), |i, k| jac[(i, k)] * f64::from(off(k)));
             for _ in 0..=10 {
                 let out = self.batch(std::slice::from_ref(&y)).ok_or_else(|| self.stopped())?;
                 let Some(v) = out.into_iter().next().and_then(|r| checked(r).ok()) else { break };
                 let r = scaled(p, &v);
                 if violated(p, &v).is_empty() {
-                    let fit = p.variables.iter().zip(&y).all(|(v, y)| (v.min..=v.max).contains(y));
+                    let fit = vars.iter().zip(&y).all(|(v, y)| (v.min..=v.max).contains(y));
                     if fit && self.cost(&y).is_ok_and(|c| c < cost) {
                         return Ok([y, v]);
                     }
@@ -782,11 +803,11 @@ mod tests {
         }
     }
 
-    /// [`Search::direction`] of two impulse parts under `bounds`, to 1e-3, on the rows `jac` of values `v`: d, then l.
+    /// [`Search::direction`] of impulse parts under `bounds`, to 1e-3, on the rows `jac` of values `v`: d, then l.
     fn direct(bounds: &[(usize, Bound)], [b, g, jac, x, v]: [&[f64]; 5]) -> (Vec<f64>, bool) {
-        let (s, fork) = fork(vec![]);
-        let p = problem(1.0, &[0, 1].map(|a| Control::DeltaV(0, a)), bounds, 0);
-        let (b, jac) = (Mat::from_row_slice(2, 2, b), Mat::from_row_slice(v.len(), 2, jac));
+        let ((s, fork), m, n) = (fork(vec![]), v.len(), x.len());
+        let p = problem(1.0, &vec![Control::DeltaV(0, 0); n], bounds, 0);
+        let (b, jac) = (Mat::from_row_slice(n, n, b), Mat::from_row_slice(m, n, jac));
         let got = search(&p, &s, &fork).direction(&b, &Col::from_column_slice(g), &jac, x, v);
         ([got.0.as_slice(), got.1.as_slice()].concat(), got.2)
     }
@@ -803,9 +824,8 @@ mod tests {
             ([-1.0; 2], [-1e4, 1e4], [-9.0; 2], [1.0, 0.0, 0.0, 0.0]),
             ([1.0; 2], [-1e4, 1e4], [-9.0; 2], [0.0, -1.0, 0.0, 0.0]),
         ] {
-            let jac = [1.0, 0.0, 2.0 * a, 2.0 * b];
-            let got =
-                direct(&[(0, Bound::AtMost(3.0)); 2], [&[1.0, 0.0, 0.0, 1.0], &g, &jac, &x, &v]);
+            let at = [&[1.0, 0.0, 0.0, 1.0][..], &g, &[1.0, 0.0, 2.0 * a, 2.0 * b], &x, &v];
+            let got = direct(&[(0, Bound::AtMost(3.0)); 2], at);
             assert_relative_eq!(got.0[..], want[..], epsilon = 1e-14);
         }
     }
@@ -819,16 +839,74 @@ mod tests {
         let (most, least) = ((0, Bound::AtMost(3.0)), (0, Bound::AtLeast(3.0)));
         for (sign, bound, x, v) in [(1.0, most, 0.0, 3.0), (-1.0, least, -1e4, 9.0)] {
             let got = direct(&[bound; 2], [&b, &[-sign, -2.0 * sign], &jac, &[x, 0.0], &[v, 3.0]]);
-            assert_relative_eq!(
-                got.0[..],
-                [-0.2, 0.15, 0.0, 1.75].map(|w| w * sign),
-                epsilon = 1e-14
-            );
+            let want = [-0.2, 0.15, 0.0, 1.75].map(|w| w * sign);
+            assert_relative_eq!(got.0[..], want[..], epsilon = 1e-14);
             assert!(got.1);
         }
         let (b, jac) = ([11.0, -4.0, -4.0, 3.0], [-2.0, 1.0, -4.0, -3.0, 1.0, -1.0]);
         let got = direct(&[most; 3], [&b, &[2.0, 5.0], &jac, &[0.0; 2], &[3.0, -2.0, 3.0]]);
         assert!(got.0[0].abs() > 0.1 && !got.1);
+    }
+
+    // Case 14 of the ADR 0052 validation, exact in rationals. Released least wrong first, d stays 0 and l = [0, 4.5].
+    #[test]
+    fn the_most_wrong_multiplier_is_released_first() {
+        let b = [15.0, 8.0, -7.0, 8.0, 13.0, 4.0, -7.0, 4.0, 15.0];
+        let (g, jac) = ([-3.0, 9.0, 8.0], [-1.0, 3.0, 0.0, 3.0, -2.0, -2.0]);
+        let bounds = [(0, Bound::AtLeast(0.0)), (0, Bound::AtMost(0.0))];
+        let got = direct(&bounds, [&b, &g, &jac, &[-1e4, 1e4, -1e4], &[1.0, 0.0]]);
+        assert_relative_eq!(got.0[..], [0.0, -0.05, 0.05, 0.0, 4.275], epsilon = 1e-11);
+        assert!(got.1);
+    }
+
+    // Two variables on three rows, held together with rightly signed multipliers: they contradict, so no minimum.
+    #[test]
+    fn held_rows_that_contradict_are_no_minimum() {
+        let (b, jac) = ([9.0, -4.0, -4.0, 3.0], [-3.0, 2.0, 1.0, 0.0, -2.0, 3.0]);
+        let v = [3.0, 2.0, 3.0 - 13_f64.sqrt()];
+        let got = direct(&[(0, Bound::AtMost(3.0)); 3], [&b, &[-3.0, -5.0], &jac, &[0.0; 2], &v]);
+        assert!(got.0[2..].iter().all(|&l| l > 0.0) && !got.1, "{got:?}");
+    }
+
+    // Case 13 of the ADR 0052 validation, condition 153, by LU at 50 digits. The SVD gives -813.5 for 145.0.
+    #[test]
+    fn a_kkt_matrix_the_svd_gets_wrong_is_solved() {
+        let [c, p, q] = [0.00043494429892031546, 0.8788171127259792, 0.4771587601417097];
+        #[rustfmt::skip]
+        let k = [
+            0.006535874488978532, -0.00015298928262108568, 1.217315306232652e-5, 0.0, 0.0,
+            -0.00015298928262108568, 0.00408444970447327, c, p, q,
+            1.217315306232652e-5, c, 0.005238862422210754, -q, p,
+            0.0, p, -q, 0.0, 0.0,
+            0.0, q, p, 0.0, 0.0,
+        ];
+        let r = [-0.95419151649878, 0.29205841100577, -0.064964870460926, 44.967607916551, 0.0];
+        let s = solve(Mat::from_row_slice(5, 5, &k), &Col::from_column_slice(&r)).0;
+        let want = [145.0279447178, -39.518303355, 21.45668804, -0.088239102124, -0.084346347301];
+        assert_relative_eq!(s.as_slice(), &want[..], max_relative = 1e-10);
+    }
+
+    // An eigenvalue of 1e-12 of the greatest is dropped, and its part of r missed: 1e-6 of r may be. Last, an edge under a
+    // stiff B holds a step at 0: unrefined, that is 5e-13 and the multiplier errs 1.6e-8.
+    #[test]
+    fn a_solve_drops_no_more_than_1e_6_of_the_right_side_and_is_refined() {
+        for (k, r, want, holds) in [
+            ([1.0, 0.0, 0.0, 1e-12], [1e3, 1e-4], [-1e3, 0.0], true),
+            ([1e6, 0.0, 0.0, 1e-7], [1e6, 1e1], [-1.0, 0.0], false),
+            ([1e6, 0.0, 0.0, -1e-5], [1e6, 1e1], [-1.0, 1e6], true),
+            ([3e4, 1.0, 1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], true),
+        ] {
+            let [r, want] = [r, want].map(|v| Col::from_column_slice(&v));
+            let (s, solved) = solve(Mat::from_row_slice(2, 2, &k), &r);
+            assert_relative_eq!(s, want, epsilon = 1e-15, max_relative = 1e-15);
+            assert_eq!(solved, holds);
+        }
+    }
+
+    #[test]
+    fn a_curvature_is_floored_at_1e_6_of_the_greatest() {
+        let b = floored(&Mat::from_row_slice(2, 2, &[2e6, 3.0, 3.0, 0.0]));
+        assert_eq!(b, Mat::from_row_slice(2, 2, &[2e6 + 2.0, 3.0, 3.0, 2.0]));
     }
 
     // B = I and one row. A zero one holds nothing, one of 1e14 does not drown B. 1 tolerance from the bound is at it, 2 are
@@ -848,21 +926,23 @@ mod tests {
         }
     }
 
-    // 1e-9 of a box of 2e9 is 2; a box without end has its exact edge only.
+    // 1e-9 of a box of 2e9 is 2. A box with one edge has 1e-9 of that, at least 1e-9; its other side has no edge.
     #[test]
     fn an_edge_reaches_1e_9_of_the_box() {
         let on = |min, max, x| on_edge(&Variable { control: Control::Epoch(0), min, max }, x);
         let near = [-1e9 + 1.9, -1e9 + 2.1, 1e9 - 1.9, 1e9 - 2.1].map(|x| on(-1e9, 1e9, x));
         assert_eq!(near, [[true, false], [false; 2], [false, true], [false; 2]]);
-        assert_eq!([0.0, 1.0].map(|x| on(0.0, f64::INFINITY, x)), [[true, false], [false; 2]]);
+        let near = [20.0 - 1e-8, 20.0 - 3e-8, 0.0].map(|x| on(f64::NEG_INFINITY, 20.0, x));
+        assert_eq!(near, [[false, true], [false; 2], [false; 2]]);
+        assert_eq!([9e-10, 2e-9].map(|x| on(0.0, f64::INFINITY, x)), [[true, false], [false; 2]]);
     }
 
-    // At 5e15 an ulp is 1: a gain of 4 is spent, of 5 not, unless the step is 1e-6 or less.
+    // At 5e15 an ulp is 1: a gain of 4 is spent, of 5 not, unless the step is 1e-6 or less; a climb of 5 never.
     #[test]
-    fn a_step_is_spent_at_1e_6_or_a_gain_of_4_ulp() {
+    fn a_step_is_spent_at_1e_6_or_a_gain_of_4_ulp_but_not_uphill() {
         let of = |(d, g): (_, f64)| spent(&Col::from_vec(vec![d]), &Col::from_vec(vec![-g]), 5e15);
-        let steps = [(1.0, 4.0), (1.0, 5.0), (1e-6, 1e9), (1.1e-6, 1e9)];
-        assert_eq!(steps.map(of), [true, false, true, false]);
+        let steps = [(1.0, 4.0), (1.0, 5.0), (1e-6, 1e9), (2e-6, 1e9), (1.0, -4.0), (1e-6, -5e7)];
+        assert_eq!(steps.map(of), [true, false, true, false, true, false]);
     }
 
     // v_x after impulses a (beside 300 m/s along y) and b at the epoch is v + a + b. A step of a to twice its edge,
