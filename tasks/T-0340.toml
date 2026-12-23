@@ -6,7 +6,7 @@ owns = [
   "crates/apsis-sim/src/run.rs",
   "crates/apsis-sim/src/constraint.rs",
 ]
-max_lines = 70
+max_lines = 80
 goal = """
 Fixes from a review of T-0337, tests in T-0339's rows of `crates/apsis-sim/tests/violated.rs` (do not
 change them; report a test you believe wrong). Signatures stay as in the stub `tasks/T-0340.stub/`.
