@@ -2,7 +2,7 @@ title = "Start a campaign draw with empty constraint tallies"
 agent = "implementer"
 tests = "T-0339"
 owns = ["crates/apsis-sim/src/campaign.rs", "crates/apsis-sim/src/run.rs"]
-max_lines = 30
+max_lines = 40
 goal = """
 Three fixes from a review of T-0337, tests in T-0339's rows of `crates/apsis-sim/tests/violated.rs` (do
 not change them; report a test you believe wrong). Signatures stay as in the stub `tasks/T-0340.stub/`.
@@ -11,6 +11,12 @@ not change them; report a test you believe wrong). Signatures stay as in the stu
    its fork (ADR 0054).
 2. `Run::least` (`run.rs`) yields one entry per constraint given by the last `constrain` call, not one
    per carried tally. `checkpoint()` still carries the tallies.
+   Clearing is not enough (found by T-0339): a draw forked just after a crossing retakes the step that
+   began before the fork, and its violation then starts before the fork (-50.99 s measured). Decided: a
+   violation that began at or before the epoch `record` counts from is open there, so `record` reports
+   0.0 for it, never a negative start. Check also whether a draw's least margin can be a value of g from
+   before the fork inside that retaken step (ADR 0054: margins over (fork, epoch]); if it can, do not
+   fix it here: stop and report it with one measured case.
 3. `record`'s doc says that on a resumed run the margin covers the whole run while the start covers only
    violations reported after the resume.
 """
