@@ -288,15 +288,18 @@ fn missed(p: &Problem, jac: &Mat, r: &Col) -> Mat {
     })
 }
 
-/// -J+ r, the least-norm step that best cancels `r`; singular values under 1e-12 of the largest are dropped.
-fn step(j: DMatrix<f64>, r: &DVector<f64>) -> DVector<f64> {
-    let svd = j.svd(true, true);
-    let eps = 1e-12 * svd.singular_values.max();
-    -svd.solve(r, eps).expect("U and V computed")
+/// -J+ r, the least-norm step that best cancels `r`, by [`solve`] on [0 J; J^T 0], whose eigenvalues are plus and minus
+/// J's singular values and whose pseudo-inverse is [0 J+^T; J+ 0].
+fn step(j: &Mat, r: &Col) -> Col {
+    let (m, n) = j.shape();
+    let mut k = Mat::zeros(m + n, m + n);
+    k.view_mut((0, m), (m, n)).copy_from(j);
+    k.view_mut((m, 0), (n, m)).tr_copy_from(j);
+    solve(k, &r.clone().resize_vertically(m + n, 0.0)).0.rows(m, n).into_owned()
 }
 
 /// The least-norm s of K s = -r, K symmetric, without its eigenvalues under 1e-12 of the greatest, and whether it holds
-/// to 1e-6 of r. Not by [`step`]: nalgebra 0.35.0's SVD gets some of these matrices wrong (ADR 0052).
+/// to 1e-6 of r. By eigenvalues, as nalgebra 0.35.0's SVD gets some of these matrices wrong (ADR 0056).
 fn solve(k: Mat, r: &Col) -> (Col, bool) {
     let (e, r) = (k.clone().symmetric_eigen(), -r);
     let least = 1e-12 * e.eigenvalues.amax();
@@ -315,7 +318,7 @@ fn floored(b: &Mat) -> Mat {
 }
 
 /// Whether `x` is on the least and the greatest edge of `v`, to 1e-9 of the box, or of the edge (at least 1) if the box
-/// has only one: an SVD step ends 1e-15 inside.
+/// has only one: rounding ends a step 1e-15 inside.
 fn on_edge(v: &Variable, x: f64) -> [bool; 2] {
     let span = Some(v.max - v.min).filter(|s| s.is_finite());
     let near = |edge: f64| 1e-9 * span.unwrap_or(edge.abs().max(1.0));
@@ -502,7 +505,7 @@ impl<'a> Search<'a> {
             let mut j = missed(p, &jac, &r);
             // A variable at an edge whose step leaves the box is held there; the others make up for it.
             let dx = loop {
-                let dx = step(j.clone(), &r);
+                let dx = step(&j, &r);
                 let out = |&k: &usize| {
                     let v = &p.variables[k];
                     j.column(k).amax() > 0.0
@@ -639,7 +642,7 @@ impl<'a> Search<'a> {
                     }
                     break;
                 }
-                y.iter_mut().zip(&step(missed(p, &free, &r), &r)).for_each(|(y, dy)| *y += dy);
+                y.iter_mut().zip(&step(&missed(p, &free, &r), &r)).for_each(|(y, dy)| *y += dy);
             }
         }
         Err(Status::Stalled)
@@ -982,15 +985,24 @@ mod tests {
     // [1 2] dx = -5 at least norm: dx = -[1 2]^T 5 / (1 + 4).
     #[test]
     fn least_norm_step_of_a_1_by_2_system() {
-        let dx = step(DMatrix::from_row_slice(1, 2, &[1.0, 2.0]), &DVector::from_element(1, 5.0));
+        let dx = step(&DMatrix::from_row_slice(1, 2, &[1.0, 2.0]), &DVector::from_element(1, 5.0));
         assert_relative_eq!(dx, DVector::from_column_slice(&[-1.0, -2.0]), max_relative = 1e-15);
+    }
+
+    // Rank 2, null vector (-11, 1, -8): (4, 4, -5) is orthogonal to it and J (4, 4, -5) = -r, exactly, so 1e-14
+    // is rounding. nalgebra 0.35.0's SVD gives (3.77, 3.86, -4.69) (ADR 0056).
+    #[test]
+    fn least_norm_step_of_a_rank_2_matrix_the_svd_gets_wrong() {
+        let j = DMatrix::from_row_slice(3, 3, &[-4.0, -4.0, 5.0, -4.0, 4.0, 6.0, 2.0, 6.0, -2.0]);
+        let dx = step(&j, &DVector::from_column_slice(&[57.0, 30.0, -42.0]));
+        assert_relative_eq!(dx, DVector::from_column_slice(&[4.0, 4.0, -5.0]), epsilon = 1e-14);
     }
 
     // diag(1e6, 1e-7): 1e-7 is under 1e-12 of 1e6, so its row is dropped, not inverted to a step of 1e7.
     #[test]
     fn a_singular_value_under_1e_12_of_the_largest_is_dropped() {
         let j = DMatrix::from_diagonal(&DVector::from_column_slice(&[1e6, 1e-7]));
-        let dx = step(j, &DVector::from_column_slice(&[1e6, 1.0]));
+        let dx = step(&j, &DVector::from_column_slice(&[1e6, 1.0]));
         assert_relative_eq!(dx, DVector::from_column_slice(&[-1.0, 0.0]), max_relative = 1e-15);
     }
 
@@ -1110,6 +1122,17 @@ mod tests {
             optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false)),
             Err(OptimiseError::Branch(BranchError::Outside))
         );
+    }
+
+    // With nothing free the step is empty: 12 runs are the guess and 11 trials, each the plan as written.
+    #[test]
+    fn a_missed_condition_with_no_variable_stalls_or_ends_at_the_budget() {
+        let (s, fork) = fork(vec![]);
+        for (most, want) in [(100, (Status::Stalled, 12)), (1, (Status::Budget, 1))] {
+            let p = problem(600.0, &[], &[(0, Bound::Equal(0.0))], most);
+            let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
+            assert_eq!(sol.map(|s| (s.status, s.evaluations)), Ok(want));
+        }
     }
 
     // A miss of 0.5 against a tolerance of 0.5 is met, exactly in f64; 0.75 is not.
