@@ -16,11 +16,11 @@ use apsis_io::catalogue;
 use apsis_io::scenario::{self, Scenario};
 use apsis_io::{campaign::event_columns, campaign::write_csv, trajectory};
 use apsis_net::catalogue::{CELESTRAK, Group, Query};
-use apsis_sim::branch::predict;
+use apsis_sim::branch::{Branch, predict};
 use apsis_sim::campaign::{CampaignError, Outcome, record, summarize};
 use apsis_sim::clock::ClockMode;
 use apsis_sim::constraint::Violation;
-use apsis_sim::run::{Run, RunError, StateEvent};
+use apsis_sim::run::{Plan, Run, RunError, StateEvent};
 use apsis_sim::snapshot;
 use apsis_sim::subsystem::Change;
 use apsis_sim::world::{SpacecraftState as State, World, WorldState};
@@ -538,6 +538,24 @@ fn run(
     Ok(())
 }
 
+fn workers(threads: Option<NonZeroUsize>) -> NonZeroUsize {
+    threads.or_else(|| available_parallelism().ok()).unwrap_or(NonZeroUsize::MIN)
+}
+
+/// The plan without covariances, as a branch must not integrate the transition matrix (ADR 0039), and the
+/// fork of its run at sample 0.
+fn fork_at_start(s: &Scenario) -> anyhow::Result<(Plan, Branch<'_>)> {
+    let mut plan = s.plan.clone();
+    let bare = plan.world.state().spacecraft.iter().map(|k| State { covariance: None, ..*k });
+    plan.world =
+        World::new(plan.world.config().clone(), WorldState { spacecraft: bare.collect() })?;
+    let (first, env) = (plan.clone(), &s.environment);
+    let mut nominal = Run::with_subsystems(first, &s.forces, &s.detectors, &s.pairs, env, None)?;
+    nominal.next_sample()?;
+    let fork = nominal.fork().context("no sample to fork at")?;
+    Ok((plan, fork))
+}
+
 /// Runs the scenario's campaign of `n` branches (ADR 0039); no file is written unless every branch succeeds.
 fn monte_carlo(
     path: &Path,
@@ -548,16 +566,8 @@ fn monte_carlo(
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
     let c = s.campaign.as_ref().context("the scenario has no [monte_carlo] table")?;
-    // A branch must not integrate the transition matrix (ADR 0039).
-    let mut plan = s.plan.clone();
-    let bare = plan.world.state().spacecraft.iter().map(|k| State { covariance: None, ..*k });
-    plan.world =
-        World::new(plan.world.config().clone(), WorldState { spacecraft: bare.collect() })?;
+    let (plan, mut fork) = fork_at_start(&s)?;
     let spacecraft = plan.world.config().len();
-    let (first, env) = (plan.clone(), &s.environment);
-    let mut nominal = Run::with_subsystems(first, &s.forces, &s.detectors, &s.pairs, env, None)?;
-    nominal.next_sample()?;
-    let mut fork = nominal.fork().context("no sample to fork at")?;
     fork.constrain(&s.constraints);
     let (events, inputs) = (event_columns(&s), vec![OnceLock::new(); n.get()]);
     let branch = |k: usize| {
@@ -570,8 +580,7 @@ fn monte_carlo(
         let outputs = record(r, &events)?;
         Ok(Outcome { inputs: inputs[k].get().expect("applied first").clone(), outputs })
     };
-    let threads = threads.or_else(|| available_parallelism().ok()).unwrap_or(NonZeroUsize::MIN);
-    let results = predict(threads, n.get(), &AtomicBool::new(false), branch, drain);
+    let results = predict(workers(threads), n.get(), &AtomicBool::new(false), branch, drain);
     let outcomes = results.into_iter().zip(0..).map(|(r, k)| match r {
         Err(RunError::Branch(e)) => Err(CampaignError::Branch(k, e)),
         Err(e) => Err(CampaignError::Run(k, e)),
