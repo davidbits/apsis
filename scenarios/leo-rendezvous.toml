@@ -1,0 +1,45 @@
+# LEO rendezvous (ADR 0052) on the physics of `leo-gravity`: the target is 20 km higher and 10 deg ahead. `apsis
+# optimise` solves the chaser's two impulses, written here as zero, so that it has the target's state at 12:34:20.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"
+duration_s = 2100.0
+output_step_s = 60.0
+frame_orientation = 1
+central_body = { naif_id = 399 }
+forces = ["point_mass", { gravity_field = { degree = 20 } }, { third_body = 10 }, { third_body = 301 }]
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+
+[[spacecraft]]
+name = "chaser"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.01, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+maneuvers = [{ epoch_utc = "2025-06-01T12:01:00Z", axes = "rtn", delta_v_m_s = [0.0, 0.0, 0.0] },
+  { epoch_utc = "2025-06-01T12:34:20Z", axes = "rtn", delta_v_m_s = [0.0, 0.0, 0.0] }]
+
+[[spacecraft]]
+name = "target"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.keplerian = { semi_major_axis_m = 6898000.0, eccentricity = 0.001, inclination_deg = 51.7,
+  raan_deg = 30.1, arg_periapsis_deg = 0.0, true_anomaly_deg = 10.0 }
+
+[optimise]
+epoch_utc = "2025-06-01T12:34:20Z"   # conditions are read after the impulse at this epoch
+objective = "delta_v"
+variables = [
+  { spacecraft = "chaser", maneuver = 0, control = "delta_v", axis = 0, min = -2e3, max = 2e3 },
+  { spacecraft = "chaser", maneuver = 0, control = "delta_v", axis = 1, min = -2e3, max = 2e3 },
+  { spacecraft = "chaser", maneuver = 0, control = "delta_v", axis = 2, min = -2e3, max = 2e3 },
+  { spacecraft = "chaser", maneuver = 1, control = "delta_v", axis = 0, min = -2e3, max = 2e3 },
+  { spacecraft = "chaser", maneuver = 1, control = "delta_v", axis = 1, min = -2e3, max = 2e3 },
+  { spacecraft = "chaser", maneuver = 1, control = "delta_v", axis = 2, min = -2e3, max = 2e3 }]
+conditions = [
+  { spacecraft = "chaser", relative_to = "target", quantity = "x_m", equal = 0.0, tolerance = 1e-3 },
+  { spacecraft = "chaser", relative_to = "target", quantity = "y_m", equal = 0.0, tolerance = 1e-3 },
+  { spacecraft = "chaser", relative_to = "target", quantity = "z_m", equal = 0.0, tolerance = 1e-3 },
+  { spacecraft = "chaser", relative_to = "target", quantity = "vx_m_s", equal = 0.0, tolerance = 1e-6 },
+  { spacecraft = "chaser", relative_to = "target", quantity = "vy_m_s", equal = 0.0, tolerance = 1e-6 },
+  { spacecraft = "chaser", relative_to = "target", quantity = "vz_m_s", equal = 0.0, tolerance = 1e-6 }]

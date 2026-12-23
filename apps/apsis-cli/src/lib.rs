@@ -1,4 +1,4 @@
-//! The `apsis` command line (ADR 0012, 0022, 0024, 0039): `validate`, `run` with snapshots and resume, `predict`, `monte-carlo` and `replay`.
+//! The `apsis` command line (ADR 0012, 0022, 0024, 0039, 0052): `validate`, `run` with snapshots and resume, `predict`, `monte-carlo`, `optimise` and `replay`.
 //!
 //! ```
 //! let mut out = vec![];
@@ -13,14 +13,16 @@ use anyhow::{Context, bail, ensure};
 use apsis_core::subsystem::{Mode, SubsystemState};
 use apsis_core::{catalogue::Sgp4, frame::FrameId, state::CartesianState, time};
 use apsis_io::catalogue;
-use apsis_io::scenario::{self, Scenario};
+use apsis_io::scenario::{self, Format, Scenario};
 use apsis_io::{campaign::event_columns, campaign::write_csv, trajectory};
 use apsis_net::catalogue::{CELESTRAK, Group, Query};
 use apsis_sim::branch::{Branch, predict};
 use apsis_sim::campaign::{CampaignError, Outcome, record, summarize};
 use apsis_sim::clock::ClockMode;
 use apsis_sim::constraint::Violation;
+use apsis_sim::optimise::{Status, optimise};
 use apsis_sim::run::{Plan, Run, RunError, StateEvent};
+use apsis_sim::schedule::Schedule;
 use apsis_sim::snapshot;
 use apsis_sim::subsystem::Change;
 use apsis_sim::world::{SpacecraftState as State, World, WorldState};
@@ -88,6 +90,21 @@ enum Command {
         runs: NonZeroUsize,
         /// Output file, `.csv`.
         #[arg(long, value_parser = csv_path)]
+        out: PathBuf,
+        /// Worker threads; default the available parallelism.
+        #[arg(long)]
+        threads: Option<NonZeroUsize>,
+    },
+    /// Solve the scenario's `[optimise]` table and write the plan it gives to `--out`.
+    ///
+    /// The result is a local optimum from the plan as written, not a global one.
+    /// A limit the run refuses (an event moved past the epoch, say) stops the search at it: put such limits in the variable's `min`/`max`.
+    /// `Stalled` and `Budget` are not solutions.
+    #[command(verbatim_doc_comment)]
+    Optimise {
+        scenario: PathBuf,
+        /// Output scenario, in the input's format: `.toml` or `.json`.
+        #[arg(long)]
         out: PathBuf,
         /// Worker threads; default the available parallelism.
         #[arg(long)]
@@ -216,6 +233,9 @@ pub fn execute(
         }
         Command::MonteCarlo { scenario, runs, out, threads } => {
             monte_carlo(&scenario, runs, threads, &out, stdout)?;
+        }
+        Command::Optimise { scenario, out, threads } => {
+            solve(&scenario, &out, threads, stdout)?;
         }
         Command::Replay { scenario, record: Some(record), from, .. } => {
             replay(&scenario, &record, from.as_deref(), stdout)?;
@@ -554,6 +574,67 @@ fn fork_at_start(s: &Scenario) -> anyhow::Result<(Plan, Branch<'_>)> {
     nominal.next_sample()?;
     let fork = nominal.fork().context("no sample to fork at")?;
     Ok((plan, fork))
+}
+
+/// Writes the scenario with its `[optimise]` table solved (ADR 0052) to `out`, only if it loads as solved;
+/// fails after writing when the search did not converge.
+fn solve(
+    path: &Path,
+    out: &Path,
+    threads: Option<NonZeroUsize>,
+    stdout: &mut impl Write,
+) -> anyhow::Result<()> {
+    let s = scenario::load(path)?;
+    let p = s.optimise.as_ref().context("the scenario has no [optimise] table")?;
+    // `load` took the scenario, so its extension is one of the two.
+    let (extension, format) = match path.extension() {
+        Some(e) if e == "json" => ("json", Format::Json),
+        _ => ("toml", Format::Toml),
+    };
+    let same = out.extension() == path.extension();
+    ensure!(same, "--out must have the scenario's extension .{extension}");
+    let text = fs::read_to_string(path).with_context(|| path.display().to_string())?;
+    // As `rewrite` will read it, before the search is paid for.
+    scenario::parse(&text, format).context(
+        "a relative kernel path is read from the current directory to rewrite the file: run from the scenario's directory",
+    )?;
+    let (plan, fork) = fork_at_start(&s)?;
+    let cancel = AtomicBool::new(false);
+    let solution = optimise(p, s.mu, &plan.schedule, &fork, workers(threads), &cancel)?;
+    writeln!(stdout, "status {:?}", solution.status)?;
+    writeln!(stdout, "delta_v_m_s {}", solution.delta_v)?;
+    writeln!(stdout, "evaluations {}", solution.evaluations)?;
+    for &i in &solution.violated {
+        let (value, c) = (solution.values[i], &p.conditions[i]);
+        let (bound, tolerance) = (c.bound, c.tolerance);
+        writeln!(stdout, "violated {i} value {value} bound {bound:?} tolerance {tolerance}")?;
+    }
+    let new = scenario::rewrite(&text, format, &solution)?;
+    // Beside `out`, so that relative paths resolve as they will there.
+    let partial = out.with_extension(format!("partial.{extension}"));
+    fs::write(&partial, new).with_context(|| partial.display().to_string())?;
+    let reloaded = scenario::load(&partial).context(
+        "the written file does not load; with a relative kernel path, keep --out in the scenario's directory",
+    );
+    let written = reloaded.and_then(|r| {
+        // As text, which tells -0 from 0: equal to the bit.
+        let want = Schedule::new(solution.events.clone());
+        let same = format!("{:?}", r.plan.schedule) == format!("{want:?}");
+        ensure!(same, "the written file's schedule is not the solved one");
+        fs::rename(&partial, out).with_context(|| out.display().to_string())
+    });
+    if written.is_err() {
+        fs::remove_file(&partial)?;
+    }
+    written?;
+    writeln!(stdout, "wrote {}", out.display())?;
+    ensure!(
+        solution.status == Status::Converged,
+        "{:?}: {} holds the last plan, not a solution",
+        solution.status,
+        out.display()
+    );
+    Ok(())
 }
 
 /// Runs the scenario's campaign of `n` branches (ADR 0039); no file is written unless every branch succeeds.

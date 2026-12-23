@@ -1,0 +1,182 @@
+//! `apsis optimise` (ADR 0052): the shipped rendezvous through the binary, thread count, the formats, the
+//! refusals, a spent budget, and the help.
+
+use apsis_io::{scenario, trajectory};
+use std::{ffi::OsString, fs, path::Path, path::PathBuf, process::Command, process::Output};
+
+const RENDEZVOUS: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/leo-rendezvous.toml");
+/// One impulse, three components free, for a semi-major axis of 7100 km at the least delta-v.
+const RAISE: &str = r#"schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"
+duration_s = 1800.0
+output_step_s = 600.0
+frame_orientation = 1
+forces = ["point_mass"]
+central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1000 }
+
+[[spacecraft]]
+name = "s"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.cartesian = { position_m = [7.0e6, 0.0, 0.0], velocity_m_s = [0.0, 7.5e3, 0.0] }
+maneuvers = [{ epoch_utc = "2025-06-01T12:10:00Z", axes = "rtn", delta_v_m_s = [0.0, 10.0, 0.0] }]
+
+[optimise]
+epoch_utc = "2025-06-01T12:20:00Z"
+objective = "delta_v"
+variables = [
+  { spacecraft = "s", maneuver = 0, control = "delta_v", axis = 0, min = -1e3, max = 1e3 },
+  { spacecraft = "s", maneuver = 0, control = "delta_v", axis = 1, min = -1e3, max = 1e3 },
+  { spacecraft = "s", maneuver = 0, control = "delta_v", axis = 2, min = -1e3, max = 1e3 }]
+conditions = [{ spacecraft = "s", quantity = "semi_major_axis_m", equal = 7.1e6, tolerance = 1e-3 }]
+"#;
+const RAISE_JSON: &str = r#"{"schema": 2, "epoch_utc": "2025-06-01T12:00:00Z", "duration_s": 1800.0,
+"output_step_s": 600.0, "frame_orientation": 1, "forces": ["point_mass"],
+"central_body": {"naif_id": 399, "mu_m3_s2": 3.986004418e14},
+"integrator": {"dop853": {"rtol": 1e-12, "atol": 1e-12, "max_steps": 1000}},
+"spacecraft": [{"name": "s", "dry_mass_kg": 500.0, "propellant_mass_kg": 0.0,
+  "initial_state": {"cartesian": {"position_m": [7.0e6, 0.0, 0.0], "velocity_m_s": [0.0, 7.5e3, 0.0]}},
+  "maneuvers": [{"epoch_utc": "2025-06-01T12:10:00Z", "axes": "rtn", "delta_v_m_s": [0.0, 10.0, 0.0]}]}],
+"optimise": {"epoch_utc": "2025-06-01T12:20:00Z", "objective": "delta_v",
+  "variables": [{"spacecraft": "s", "maneuver": 0, "control": "delta_v", "axis": 1, "min": -1e3, "max": 1e3}],
+  "conditions": [{"spacecraft": "s", "quantity": "semi_major_axis_m", "equal": 7.1e6, "tolerance": 1e-3}]}}"#;
+
+/// A fresh directory under the workspace `target/`, one per test.
+fn dir(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(path.join("out")).expect("create test directory");
+    path
+}
+
+fn write(path: &Path, text: &str) -> String {
+    fs::write(path, text).expect("write scenario");
+    path.to_string_lossy().into_owned()
+}
+
+/// Runs `apsis` with `words`; its stdout, or the error text.
+fn apsis(words: &[&str]) -> Result<String, String> {
+    let mut stdout = vec![];
+    let args = ["apsis"].iter().chain(words).map(OsString::from);
+    apsis_cli::execute(args, &mut stdout).map_err(|e| format!("{e:#}"))?;
+    Ok(String::from_utf8(stdout).expect("utf-8"))
+}
+
+/// The binary with `words`, run in `cwd`: its exit code, stdout and stderr.
+fn binary(cwd: &Path, words: &[&str]) -> (Option<i32>, String, String) {
+    let Output { status, stdout, stderr } = Command::new(env!("CARGO_BIN_EXE_apsis"))
+        .current_dir(cwd)
+        .args(words)
+        .output()
+        .expect("spawn");
+    let text = |b| String::from_utf8(b).expect("utf-8");
+    (status.code(), text(stdout), text(stderr))
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn the_shipped_rendezvous_converges_and_its_file_run_ends_on_the_target() {
+    let d = dir("opt_rendezvous");
+    let (code, stdout, stderr) =
+        binary(&d, &["optimise", RENDEZVOUS, "--out", "solved.toml", "--threads", "8"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.starts_with("status Converged\n"), "{stdout}");
+    assert!(!stdout.contains("violated"), "{stdout}");
+    // ADR 0052's prototype of this case: 990.320441 m/s.
+    let dv = stdout.lines().find_map(|l| l.strip_prefix("delta_v_m_s ")).expect("delta-v line");
+    let dv: f64 = dv.parse().expect("number");
+    assert!((dv - 990.320_441).abs() < 1e-3, "{dv}");
+
+    let (code, _, stderr) = binary(&d, &["run", "solved.toml", "--out", "t.csv"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let [chaser, target] = ["t.chaser.csv", "t.target.csv"].map(|f| {
+        let file = fs::File::open(d.join(f)).expect("track");
+        trajectory::read_csv(file).expect("reads").pop().expect("samples").orbit
+    });
+    assert_eq!(chaser.epoch, target.epoch);
+    // The conditions' tolerances: 40 s after matched states, nothing has had time to drift.
+    let miss = chaser.to_vector() - target.to_vector();
+    assert!(miss.iter().take(3).all(|x| x.abs() <= 1e-3), "{miss}");
+    assert!(miss.iter().skip(3).all(|x| x.abs() <= 1e-6), "{miss}");
+}
+
+#[test]
+fn one_thread_eight_threads_and_a_repeat_give_equal_files_and_stdout() {
+    let d = dir("opt_threads");
+    let path = write(&d.join("s.toml"), RAISE);
+    let out = d.join("out/solved.toml");
+    let out_text = out.to_str().expect("utf-8");
+    let seen = ["1", "8", "8"].map(|threads| {
+        let words = ["optimise", &path, "--out", out_text, "--threads", threads];
+        (apsis(&words).expect("converges"), fs::read(&out).expect("written"))
+    });
+    assert!(seen[0] == seen[1] && seen[1] == seen[2]);
+    assert!(seen[0].0.ends_with(&format!("wrote {out_text}\n")), "{}", seen[0].0);
+}
+
+#[test]
+fn the_written_file_has_the_format_of_the_input_without_the_table() {
+    let d = dir("opt_formats");
+    for (name, text) in [("toml", RAISE), ("json", RAISE_JSON)] {
+        let path = write(&d.join(format!("s.{name}")), text);
+        let out = d.join(format!("out/solved.{name}"));
+        let stdout = apsis(&["optimise", &path, "--out", out.to_str().expect("utf-8")]);
+        assert!(stdout.expect("converges").starts_with("status Converged\n"));
+        let written = fs::read_to_string(&out).expect("written");
+        assert_eq!(written.starts_with('{'), name == "json", "{written}");
+        let s = scenario::load(&out).expect("loads");
+        assert_eq!(s.optimise, None);
+        assert_ne!(s.plan.schedule, scenario::load(Path::new(&path)).expect("loads").plan.schedule);
+    }
+    assert_eq!(fs::read_dir(d.join("out")).expect("dir").count(), 2, "no file is left over");
+}
+
+#[test]
+fn each_refusal_creates_no_file() {
+    let d = dir("opt_refused");
+    let toml = write(&d.join("s.toml"), RAISE);
+    let json = write(&d.join("s.json"), RAISE_JSON);
+    let plain = write(&d.join("plain.toml"), RAISE.split_once("\n[optimise]").expect("table").0);
+    let cases = [
+        (&toml, "solved.json", "--out must have the scenario's extension .toml"),
+        (&json, "solved.toml", "--out must have the scenario's extension .json"),
+        (&toml, "solved", "--out must have the scenario's extension .toml"),
+        (&plain, "solved.toml", "the scenario has no [optimise] table"),
+    ];
+    for (path, out, needle) in cases {
+        let out = d.join("out").join(out);
+        let err = apsis(&["optimise", path, "--out", out.to_str().expect("utf-8")]);
+        let err = err.expect_err("refused");
+        assert!(err.contains(needle), "{out:?}: {err}");
+    }
+    assert_eq!(fs::read_dir(d.join("out")).expect("dir").count(), 0);
+}
+
+#[test]
+fn a_spent_budget_exits_1_prints_the_violation_and_still_writes_the_plan() {
+    let d = dir("opt_budget");
+    let text = RAISE.replace("[optimise]", "[optimise]\nmax_evaluations = 4");
+    let path = write(&d.join("s.toml"), &text);
+    let (code, stdout, stderr) = binary(&d, &["optimise", &path, "--out", "solved.toml"]);
+    assert_eq!(code, Some(1));
+    assert!(stdout.starts_with("status Budget\ndelta_v_m_s 10\nevaluations 4\n"), "{stdout}");
+    let line = stdout.lines().find(|l| l.starts_with("violated ")).expect("violation");
+    assert!(line.starts_with("violated 0 value "), "{line}");
+    assert!(line.ends_with(" bound Equal(7100000.0) tolerance 0.001"), "{line}");
+    assert!(stderr.contains("solved.toml holds the last plan, not a solution"), "{stderr}");
+    scenario::load(&d.join("solved.toml")).expect("loads");
+}
+
+#[test]
+fn the_help_carries_the_three_limits() {
+    let help = apsis(&["optimise", "--help"]).expect_err("clap returns the help as an error");
+    for needle in [
+        "local optimum from the plan as written, not a global one",
+        "put such limits in the variable's `min`/`max`",
+        "`Stalled` and `Budget` are not solutions",
+    ] {
+        assert!(help.contains(needle), "{needle}: {help}");
+    }
+}
