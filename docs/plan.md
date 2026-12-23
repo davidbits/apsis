@@ -531,6 +531,21 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+**Handoff (2026-12-23): the lead session was paused at the user's request so a fresh session takes over.**
+State when paused, to check against `git worktree list` and `ls tasks`:
+- T-0342 (test-author, branch `task/T-0342`, worktree `.claude/worktrees/agent-a6563c9af3ea385d7`): running
+  when the pause was asked; let it finish. Next for it: `reviewer`, then dispatch T-0343 (contract and stub
+  committed), then `reviewer` and `numerics-validator`, then `cargo xtask merge T-0343`.
+- T-0344 (implementer, branch `task/T-0344`, worktree `.claude/worktrees/agent-a97e3f37840821d6a`): running
+  when the pause was asked. Next: `reviewer`, then `cargo xtask merge T-0344`.
+- If a worker's agent cannot be resumed by a new session, its committed work is on its branch: read
+  `git log main..task/<id>`, and re-dispatch the contract only if the branch is empty.
+- Batch check: last at d77c35a, 2 merges since (the entry below keeps the count).
+- Waiting on the user: an `origin` remote exists (the lead did not add it; nothing was pushed, the rule
+  is local only); station passes under 60 s (ADR 0054's sampling limit) need a decision; whether
+  validators are batched like reviews (kept per model so far).
+The entries below are in merge order; "Next, in order" near the end of this section is current.
+
 - T-0271 + T-0272 (merged): `apsis_core::ascent`: `Engine::firings`, `Firing::consumed`, `Aero::coefficients`,
   `air` (US Standard Atmosphere 1976 to 86 km) and the plain types of ADR 0051; `standard-atmosphere` =0.1.0.
   Validator VALID; every table value recomputed independently. The table's tolerance is one printed digit plus
