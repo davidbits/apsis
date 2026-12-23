@@ -531,23 +531,12 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
-**Resumed (2026-12-23, user: "resume") after the second pause.** State, to check against
-`git worktree list` and `ls tasks`. Nothing is mid-merge; `main` is clean.
-- T-0342 (tests, branch `task/T-0342`, worktree `.claude/worktrees/agent-ac8d55c0997fbdb82`): **DONE**, 3
-  commits, reviewed once, two fix rounds in (the release case; then the validator's cases 3 to 7, the
-  plane change asserting `Converged`, row 7 at 0.5 m/s, nothing free). Never merged alone.
-- T-0343 (model, branch `task/T-0343`, worktree `.claude/worktrees/agent-abf8ba154ad6b1043`): **fix round
-  running** (its worker was cut off by the session's end and resumed from its uncommitted edits). Validator INVALID on the first version (a held row never released: false
-  `Converged`; an edge missed by rounding: `Stalled` far high), reviewer CHANGES (3 items). The rules are
-  ADR 0052 "Amendment 2026-12-23"; the contract's "Fix round" lists the work. Next: when its worker has
-  reported DONE (or, in a fresh session, when the branch holds the fix on top of `task/T-0342` with a clean
-  tree and a passing verify), `numerics-validator` again, asked also to trace the 12 of 4000 random plans
-  that still ended `Stalled` above the optimum with its scratch fixes; then `cargo xtask merge T-0343`.
-  The validator's cases: `/home/davidyoung/claude-scratch/apsis-T-0343-val/cases.md`.
-- A worker from an earlier session cannot be resumed: its work is on its branch. Remove the old worktree,
-  amend the contract on `main` with a "Fix round", rebase the branch, dispatch a fresh worker told to
-  `git switch` the branch (done for T-0342 and T-0344).
-- Batch check: last at d77c35a, 4 merges since (T-0341, T-0340, T-0344, T-0345): due after T-0343.
+**State (2026-12-24).** No task is open: `tasks/` is empty and there is no worktree but `main`'s. ADR 0052
+T1 to T4 are merged; T5 (the CLI) is next. A batch check is due (5 merges since d77c35a): run it before
+any dispatch.
+- A worker from an earlier session cannot be resumed unless its agent still answers a message: its work is
+  on its branch. Remove the old worktree, amend the contract on `main` with a "Fix round", rebase the
+  branch, dispatch a fresh worker told to `git switch` the branch (done for T-0342 and T-0344).
 - Waiting on the user: an `origin` remote exists (the lead did not add it; nothing was pushed, the rule
   is local only); station passes under 60 s (ADR 0054's sampling limit) need a decision; whether
   validators are batched like reviews (kept per model so far).
@@ -904,7 +893,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at d77c35a (2026-12-23), whole gate ok, batch review CHANGES on T-0337 only (T-0339 to T-0341); merges since: 4 (T-0341, T-0340, T-0344, T-0345).** Reviewers and validators do not
+  **last batch check: at d77c35a (2026-12-23), whole gate ok, batch review CHANGES on T-0337 only (T-0339 to T-0341); merges since: 5 (T-0341, T-0340, T-0344, T-0345, T-0343): DUE.** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
@@ -975,15 +964,36 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   array, a solved burn overlapping a later one. Reviewer CHANGES once (4 items), fix round merged on the
   gate. Mutants: none missed. Sized 320, landed 308 Rust lines. **For T5 (the CLI):** `rewrite` calls
   `parse`, so a relative `ephemeris.kernels[i].path` resolves from the current directory, not the file's.
-- Open: T-0342 + T-0343 (ADR 0052 T3, least-delta-v SQP in `optimise.rs`), model in its fix round. The
-  worker's findings for the lead to decide after validation: (1) row 1 ends `Stalled` at max|d| 5.7e-6,
-  1.6e-10 m/s under the closed form (a further step gains 1e-14 m/s against an f64 spacing of 9e-13):
-  ADR 0052's `Converged` rule needs a stop on predicted gain; (2) row 7 ends `Stalled` 0.237 m/s above
-  the closed form at a refused wall: tighten the row from 5 to 0.5 m/s; (3) two readings of the ADR to
-  confirm in it: a crossed inequality is held with the remaining distance as right-hand side, and the row
-  passed furthest is added first; (4) held rows are never dropped, so a false `Converged` at a vertex of
-  three or more active bounds is not excluded.
-- Blocked: ADR 0054 T13, T14 (`Quantity::Margin`) wait for T-0343 (same file); T-0344 is in.
+- T-0342 + T-0343 (merged 2026-12-24, VALID on the third pass): **least delta-v** (ADR 0052 T3), the
+  feasible reduced-gradient SQP in `apsis_sim::optimise` after targeting. The ADR's one paragraph was not
+  enough: its "Amendment 2026-12-23" has eleven items, each pinned by a named test. Validation one found a
+  held row never released (a false `Converged` at 1680.44 against 1669.22 m/s) and an edge missed by
+  rounding (`Stalled` 88 m/s high); validation two found **nalgebra 0.35.0's SVD returning wrong factors**
+  for well-conditioned KKT matrices (2958 of 93 979 solves, up to 19 %; a 5 x 5 pinned as a unit test) and
+  inconsistent held rows passing as spent; the validator then found B singular along |dv|. Now: the KKT
+  system through `symmetric_eigen` refined once, B floored at 1e-6 of its largest diagonal, a negative gain
+  never spent, the solve's residual checked, edges within 1e-9 of the box. Third validation: of 26 300
+  convex plans none `Converged` more than 1e-5 m/s above the exact optimum; 17 `Stalled`, 3 `Budget` above
+  it; 173 of 240 nonlinear plans `Converged`, each passing an independent first-order check; targeting
+  bit-identical to before on 21 540 plans. 34 reference rows; 225 mutants, none missed. Limits (in the
+  ADR): a wall the run refuses ends `Stalled` at it (put it in the box); an impulse that should vanish may
+  stay at 1e-3 m/s; over-held rows `Stalled` up to 0.63 m/s high in about 6 of 4000 plans; the floor mixes
+  units (one plan with pointing and start free went to `Budget`). Sized 280 + 230, landed 374 + 400.
+  Lessons: a solver's test rows from closed forms passed a method that was wrong on 1 % of random plans:
+  for an optimiser, the validator's exact optimum by enumeration over thousands of plans is the test, so
+  give the test author that harness as required cases from the start. A decomposition from a library is
+  checked by its residual before it is trusted.
+- **Follow-ups from T-0343, to open:**
+  1. nalgebra's SVD on `main` (scout): `optimise.rs` `step` (targeting's Newton step and the SQP's
+     restoration; never wrong in the validator's runs, a sample) and `apsis-core/src/control.rs` `pinv`
+     (a Gram matrix in `command` and `pulses`). A validator measures factor residuals on both matrix
+     classes; then either `symmetric_eigen` (the Gram matrix is symmetric) or a residual check. Changing
+     `step` moves targeting's bits: decide with the numbers. Check nalgebra issue 1313 and newer releases.
+  2. Targeting with no variables and a missed condition panics in nalgebra's SVD (on `main` before T-0343;
+     the SQP's nothing-free case is handled).
+  3. The floor of B in physical units (item 10's `Budget` plan), if a user meets it.
+- Unblocked: ADR 0052 T5 (`apsis optimise`, `apps/apsis-cli`; `rewrite` resolves a relative kernel path
+  from the current directory); ADR 0054 T13, T14 (`Quantity::Margin`, in `optimise.rs` and `scenario.rs`).
 - Lesson: "small" did not mean safe: the 60-line rule let a branch on carried state merge unreviewed.
   A branch that reads tallies, checkpoints or forks gets its review before the merge, whatever its size.
 - Next, in order:
@@ -991,7 +1001,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
      step once per piece (read, not measured: substeps times crossings); the counting test's
      many-crossings row takes about 5 s, try a smaller case; the benchmark drivers for the subsystem rows
      are described in `docs/benchmarks.md` but not in the repo.
-  Then ADR 0052 T2 to T4 (unblocks ADR 0054 T13, T14), ADR 0051 task 5, ADR 0053 T4, ADR 0055 milestone. Sizes: count
+  Then the batch check, ADR 0052 T5, the SVD follow-up, ADR 0054 T13 and T14, ADR 0051 task 5, ADR 0053 T4, ADR 0055 milestone. Sizes: count
   cases; tests for a model landed at 1.7 to 2.7 times my figure three times running: budget rows for the
   defects review will find.
 - Tooling done: the mutation run's time limit is 6 times the baseline (was 3: false timeouts with one test
