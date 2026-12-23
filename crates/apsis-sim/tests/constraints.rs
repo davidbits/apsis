@@ -336,9 +336,14 @@ fn forked_after(sample: &WorldState, after: &[Call], forked: &[Violation]) -> us
             let off = (g.at - w.at).to_seconds().abs();
             assert!((g.worst - w.worst).abs() < 1e-5 && off < 1e-2, "{why}");
         } else {
-            // What is left is no worse than the whole, and at least as bad as the margin at the fork.
-            let here = margin(sample, g.constraint);
-            assert!(g.at >= point && g.worst >= w.worst && g.worst <= here + 1e-5, "{why}");
+            // What is left is no worse than the whole, and at least as bad as every sample of it.
+            let least = after
+                .iter()
+                .filter_map(|c| c.sample.as_ref())
+                .filter(|s| g.end.is_none_or(|e| s.spacecraft[0].orbit.epoch <= e))
+                .map(|s| margin(s, g.constraint))
+                .fold(margin(sample, g.constraint), f64::min);
+            assert!(g.at >= point && g.worst >= w.worst && g.worst <= least + 1e-5, "{why}");
         }
     }
     opened
@@ -349,7 +354,8 @@ fn resume_at_every_sample() {
     // From the checkpoint after call j the calls j + 1 on equal the whole run's, violations and least. A fork there,
     // started with `constrain`, counts from the fork, the sample's epoch: it reports the whole run's violations to come
     // that end after it. One starting after the fork is kept bit for bit; one in force at it is open (`None`) and ends
-    // as before, its worst the least over what is left: 1e-5 m and 1e-2 s (ADR 0054). At the plan's end: nothing.
+    // as before. Its worst is the whole run's (1e-5 m, 1e-2 s, ADR 0054) if that is after the fork, else no lower than
+    // it and no higher than any margin sampled from the fork to its end. At the plan's end: nothing.
     let (p, cs) = busy();
     let f = forces(2, MU);
     let full = calls(begin(&p, &f, &cs, &[], None));

@@ -61,15 +61,20 @@ fn floor(alt: f64) -> Constraint {
     band(Level::Altitude(R_MOON), alt, f64::INFINITY)
 }
 
+/// The semi-major axis, m, and eccentricity after braking by `dv` at apolune, by vis-viva.
+fn braked(dv: f64) -> (f64, f64) {
+    let ra = A * (1.0 + E);
+    let a = 1.0 / (2.0 / ra - (va() - dv).powi(2) / MOON);
+    (a, ra / a - 1.0)
+}
+
 /// After braking by `dv` at apolune, by vis-viva and Kepler's equation: the perilune altitude, m, and the
 /// time from `start()` at which the altitude falls to `alt`, s.
 fn kepler(dv: f64, alt: f64) -> (f64, f64) {
-    let ra = A * (1.0 + E);
-    let a = 1.0 / (2.0 / ra - (va() - dv).powi(2) / MOON);
-    let e = ra / a - 1.0;
+    let (a, e) = braked(dv);
     let big_e = ((1.0 - (R_MOON + alt) / a) / e).acos();
     let after = (PI - big_e + e * big_e.sin()) * period(a) / (2.0 * PI);
-    (2.0 * a - ra - R_MOON, period(A) + after)
+    (2.0 * a - A * (1.0 + E) - R_MOON, period(A) + after)
 }
 
 /// The lunar run to `end` s after `samples` samples.
@@ -216,9 +221,8 @@ fn a_run_without_constraints_records_only_state_and_propellant() {
 
 /// The altitude, m, `t` s from `start()` and after the braking by `dv`, by Kepler's equation (Newton; e < 0.3).
 fn altitude_at(dv: f64, t: f64) -> f64 {
-    let ra = A * (1.0 + E);
-    let a = 1.0 / (2.0 / ra - (va() - dv).powi(2) / MOON);
-    let (e, mean) = (ra / a - 1.0, 2.0 * PI * (t - period(A)) / period(a) - PI);
+    let (a, e) = braked(dv);
+    let mean = 2.0 * PI * (t - period(A)) / period(a) - PI;
     let step = |x: f64, _| x - (x - e * x.sin() - mean) / (1.0 - e * x.cos());
     a * (1.0 - e * (0..20).fold(mean, step).cos()) - R_MOON
 }
@@ -329,7 +333,8 @@ fn a_resumed_run_without_constraints_has_no_margins_and_keeps_the_tallies() {
 
 #[test]
 fn a_resumed_run_given_its_constraints_again_has_the_unbroken_runs_least() {
-    let end = 1.6 * period(A);
+    // At 1.3 periods the altitude is still over the first perilune's: both leasts are from before the checkpoint.
+    let end = 1.3 * period(A);
     let cs = [floor(1000e3), floor(0.0)];
     let cp = watched(end, 0.9 * period(A), &cs).checkpoint();
     let mut resumed = Run::resume(lunar(end), &FORCES, &[], &[], cp).expect("valid");
