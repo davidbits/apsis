@@ -2459,33 +2459,48 @@ fn utc_text(at: Epoch, key: String) -> Res<String> {
 }
 
 /// The `duration_s` that `Duration::from_seconds`, which truncates, reads back as `d`.
-fn seconds_of(d: Duration) -> f64 {
+fn seconds_of(d: Duration, key: String) -> Res<f64> {
     let mut s = d.to_seconds();
     while Duration::from_seconds(s) < d {
         s = s.next_up();
     }
-    s
+    // Refused: from 2^23 s adjacent values of `s` are over 1 ns apart.
+    check(Duration::from_seconds(s) == d, key, "has no duration_s to the nanosecond")?;
+    Ok(s)
 }
 
 /// Sets the values of each event on entry `j` of its list in spacecraft `n` of the file's `spacecraft`.
-fn put<V>(spacecraft: &mut V, entries: &[(usize, usize, Event)]) -> Res<()>
+/// `is_table` tells an entry with named keys from the positional form, which serde also reads.
+fn put<V>(
+    spacecraft: &mut V,
+    entries: &[(usize, usize, Event)],
+    is_table: fn(&V) -> bool,
+) -> Res<()>
 where
     V: From<f64> + From<String> + From<Vec<V>>,
     V: IndexMut<usize, Output = V> + for<'a> IndexMut<&'a str, Output = V>,
 {
     let vector = |v: Vector3<f64>| V::from(v.iter().map(|&x| V::from(x)).collect::<Vec<_>>());
+    let named = |v: &V, key: &str| check(is_table(v), key, "must have named keys to be rewritten");
     for &(n, j, event) in entries {
-        let key = |list: &str, k: &str| format!("spacecraft[{n}].{list}[{j}].{k}");
+        let list = match event {
+            Event::Maneuver(..) => "maneuvers",
+            Event::Burn(..) => "burns",
+            Event::Command(..) | Event::Failure(..) => continue,
+        };
+        named(&spacecraft[n], &format!("spacecraft[{n}]"))?;
+        let at = format!("spacecraft[{n}].{list}[{j}]");
+        let entry = &mut spacecraft[n][list][j];
+        named(entry, &at)?;
+        let key = |k: &str| format!("{at}.{k}");
         match event {
             Event::Maneuver(_, m) => {
-                let entry = &mut spacecraft[n]["maneuvers"][j];
-                entry["epoch_utc"] = utc_text(m.epoch, key("maneuvers", "epoch_utc"))?.into();
+                entry["epoch_utc"] = utc_text(m.epoch, key("epoch_utc"))?.into();
                 entry["delta_v_m_s"] = vector(m.delta_v);
             }
             Event::Burn(_, b) => {
-                let entry = &mut spacecraft[n]["burns"][j];
-                entry["start_utc"] = utc_text(b.start, key("burns", "start_utc"))?.into();
-                entry["duration_s"] = seconds_of(b.duration).into();
+                entry["start_utc"] = utc_text(b.start, key("start_utc"))?.into();
+                entry["duration_s"] = seconds_of(b.duration, key("duration_s"))?.into();
                 entry["thrust_n"] = vector(b.thrust.force);
             }
             Event::Command(..) | Event::Failure(..) => {}
@@ -2526,20 +2541,25 @@ pub fn rewrite(text: &str, format: Format, solution: &Solution) -> Result<String
             );
         }
     }
-    Ok(match format {
+    let new = match format {
         Format::Toml => {
             let mut file: toml::Table = de(text, format)?;
             file.remove("optimise");
-            put(&mut file["spacecraft"], &entries)?;
+            put(&mut file["spacecraft"], &entries, toml::Value::is_table)?;
             file.to_string()
         }
         Format::Json => {
             let mut file: serde_json::Map<String, serde_json::Value> = de(text, format)?;
             file.remove("optimise");
-            put(&mut file["spacecraft"], &entries)?;
+            put(&mut file["spacecraft"], &entries, serde_json::Value::is_object)?;
             format!("{:#}", serde_json::Value::Object(file))
         }
-    })
+    };
+    // Refused by `parse`, or reloading in another order: a solved burn over a later one, a tie in epoch.
+    let reloaded = parse(&new, format)?.plan.schedule;
+    let same = reloaded == Schedule::new(solution.events.clone());
+    check(same, "optimise", "the solved schedule does not reload as it is")?;
+    Ok(new)
 }
 
 #[cfg(test)]

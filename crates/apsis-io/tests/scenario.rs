@@ -1172,8 +1172,9 @@ fn equipped() -> String {
                 subsystems = { modes = [{ name = \"idle\" }] }\n";
     let text = GEO_TOML.replacen("name = ", &format!("{acts}name = "), 1);
     let variable = of("geo-a", "maneuver = 0, control = \"epoch\", min = -1.0, max = 1.0");
+    let drawn = variation("geo-a/magnitude/maneuver=0/sigma=0.01");
     format!(
-        "{text}\n[[detectors]]\neclipse = {{ name = \"dark\", body = 399, shadow = \"umbra\" }}\n\
+        "{text}\n[monte_carlo]\nseed = 7\nvariations = [{drawn}]\n[[detectors]]\neclipse = {{ name = \"dark\", body = 399, shadow = \"umbra\" }}\n\
          [[constraints]]\nrange = {{ name = \"apart\", spacecraft = \"geo-a\", to = \"geo-b\", at_least_m = 1.0 }}\n\
          [optimise]\nepoch_utc = \"2025-06-04T00:00:00Z\"\nobjective = \"none\"\nvariables = [{variable}]\n\
          conditions = []\n"
@@ -1184,7 +1185,7 @@ fn equipped() -> String {
 fn a_rewritten_file_keeps_everything_but_optimise_and_the_solved_values() {
     for (text, format) in formats(&equipped()) {
         let was = parse(&text, format).expect("parses");
-        assert!(was.optimise.is_some());
+        assert!(was.optimise.is_some() && was.campaign.is_some());
         let mut events = was.plan.schedule.events().to_vec();
         for changed in [false, true] {
             if changed {
@@ -1231,4 +1232,55 @@ fn rewrite_refuses_a_file_without_optimise_and_events_that_are_not_the_files() {
     refused(OPTIMISE, leap, "spacecraft[1].maneuvers[0].epoch_utc");
     let got = rewrite("schema = 1", Format::Toml, &solution(vec![]));
     assert!(matches!(got, Err(ScenarioError::Version { found: 1 })), "{got:?}");
+}
+
+/// The `Invalid` key at which `rewrite` of `text` with `events` is refused.
+fn refusal(text: &str, format: Format, events: Vec<Event>) -> String {
+    let got = rewrite(text, format, &solution(events));
+    let Err(ScenarioError::Invalid { key, .. }) = got else { panic!("{got:?}") };
+    key
+}
+
+#[test]
+fn a_solved_schedule_that_does_not_reload_as_it_is_is_refused() {
+    let later = "burns = [{ start_utc = \"2025-06-01T14:30:00Z\", duration_s = 600.0, axes = \"rtn\", \
+                 thrust_n = [0.0, 0.0, 10.0], isp_s = 300.0 }, ";
+    let text = OPTIMISE.replacen("burns = [", later, 1);
+    let nominal = ok(&text).plan.schedule.events().to_vec();
+    let edited = |change: fn(&mut FiniteBurn)| {
+        let mut events = nominal.clone();
+        let Event::Burn(_, b) = &mut events[2] else { panic!("the 13:00 burn") };
+        change(b);
+        refusal(&text, Format::Toml, events)
+    };
+    // Into the burn at 14:30, which is the file's first.
+    assert_eq!(edited(|b| b.duration = seconds(6000.0)), "spacecraft[0].burns[1]");
+    // To the epoch of the 15:00 maneuver, which reloads ahead of the burn.
+    assert_eq!(edited(|b| b.start = epoch("2025-06-01T15:00:00Z")), "optimise");
+    // 2^23 s and 1 ns: no f64 of seconds truncates to it.
+    let long = |b: &mut FiniteBurn| {
+        b.duration = Duration::from_total_nanoseconds(8_388_608_000_000_001);
+    };
+    assert_eq!(edited(long), "spacecraft[0].burns[1].duration_s");
+}
+
+#[test]
+fn an_entry_written_as_an_array_is_refused() {
+    let events = ok(OPTIMISE).plan.schedule.events().to_vec();
+    let named =
+        "{ epoch_utc = \"2025-06-01T12:10:00Z\", axes = \"rtn\", delta_v_m_s = [0.0, 10.0, 0.0] }";
+    let array =
+        OPTIMISE.replacen(named, "[\"2025-06-01T12:10:00Z\", \"rtn\", [0.0, 10.0, 0.0]]", 1);
+    for (text, format) in formats(&array) {
+        let got = refusal(&text, format, events.clone());
+        assert_eq!(got, "spacecraft[0].maneuvers[0]");
+    }
+    // Every key of a spacecraft, in the order `parse` reads an array.
+    let keys = "name profile dry_mass_kg propellant_mass_kg initial_state maneuvers burns drag_coefficient \
+                drag_area_m2 radiation_coefficient radiation_area_m2 covariance process_noise_m2_s3 \
+                inertia_kg_m2 propellant_inertia_m2 attitude subsystems commands failures";
+    let mut file: serde_json::Value = toml::from_str(OPTIMISE).expect("toml");
+    let chaser = &mut file["spacecraft"][0];
+    *chaser = keys.split_whitespace().map(|k| chaser[k].clone()).collect::<Vec<_>>().into();
+    assert_eq!(refusal(&file.to_string(), Format::Json, events), "spacecraft[0]");
 }
