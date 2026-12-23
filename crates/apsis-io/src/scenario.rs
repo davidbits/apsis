@@ -27,7 +27,7 @@ use apsis_core::subsystem::{
 use apsis_core::time::{TimeError, format_utc, parse_utc};
 use apsis_sim::campaign::{Campaign, Scale, Variation};
 use apsis_sim::constraint::{Constraint, Level, Limit};
-use apsis_sim::optimise::{self, Condition, Control, Element, Problem, Variable};
+use apsis_sim::optimise::{self, Condition, Control, Element, Problem, Solution, Variable};
 use apsis_sim::run::{Detector, PairDetector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
@@ -35,7 +35,8 @@ use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Matrix6, Quaternion, UnitQuaternion, Vector3, Vector4};
 use serde::{Deserialize, Serialize, de::DeserializeOwned, de::IgnoredAny};
 use std::f64::consts::{PI, TAU};
-use std::ops::Range;
+use std::mem::discriminant;
+use std::ops::{IndexMut, Range};
 use std::{fs, io, io::BufReader, path::Path, path::PathBuf, sync::Arc};
 
 /// The only schema version this build reads.
@@ -2447,6 +2448,98 @@ pub fn load(path: &Path) -> Result<Scenario, ScenarioError> {
     };
     let io = |source| ScenarioError::Io { path: path.to_owned(), source };
     parse_in(&fs::read_to_string(path).map_err(io)?, format, path.parent().unwrap_or(Path::new("")))
+}
+
+/// The UTC text `parse` reads back as `at`, to the nanosecond.
+fn utc_text(at: Epoch, key: String) -> Res<String> {
+    let text = format_utc(at);
+    // Refused: an inserted leap second, and a nanosecond of ET that no UTC label converts to.
+    check(parse_utc(&text) == Ok(at), key, "has no UTC text to the nanosecond")?;
+    Ok(text)
+}
+
+/// The `duration_s` that `Duration::from_seconds`, which truncates, reads back as `d`.
+fn seconds_of(d: Duration) -> f64 {
+    let mut s = d.to_seconds();
+    while Duration::from_seconds(s) < d {
+        s = s.next_up();
+    }
+    s
+}
+
+/// Sets the values of each event on entry `j` of its list in spacecraft `n` of the file's `spacecraft`.
+fn put<V>(spacecraft: &mut V, entries: &[(usize, usize, Event)]) -> Res<()>
+where
+    V: From<f64> + From<String> + From<Vec<V>>,
+    V: IndexMut<usize, Output = V> + for<'a> IndexMut<&'a str, Output = V>,
+{
+    let vector = |v: Vector3<f64>| V::from(v.iter().map(|&x| V::from(x)).collect::<Vec<_>>());
+    for &(n, j, event) in entries {
+        let key = |list: &str, k: &str| format!("spacecraft[{n}].{list}[{j}].{k}");
+        match event {
+            Event::Maneuver(_, m) => {
+                let entry = &mut spacecraft[n]["maneuvers"][j];
+                entry["epoch_utc"] = utc_text(m.epoch, key("maneuvers", "epoch_utc"))?.into();
+                entry["delta_v_m_s"] = vector(m.delta_v);
+            }
+            Event::Burn(_, b) => {
+                let entry = &mut spacecraft[n]["burns"][j];
+                entry["start_utc"] = utc_text(b.start, key("burns", "start_utc"))?.into();
+                entry["duration_s"] = seconds_of(b.duration).into();
+                entry["thrust_n"] = vector(b.thrust.force);
+            }
+            Event::Command(..) | Event::Failure(..) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The scenario `text` with its `[optimise]` table removed and `solution.events` written to the maneuvers
+/// and burns they came from, in the same format: [`parse`] of it gives that schedule to the bit. Comments
+/// are lost. Only `solution.events` is read, in the order of the plan's [`Schedule::events`]; commands and
+/// failures stay as in the file.
+pub fn rewrite(text: &str, format: Format, solution: &Solution) -> Result<String, ScenarioError> {
+    let parsed = parse(text, format)?;
+    check(parsed.optimise.is_some(), "optimise", "is needed to rewrite")?;
+    let nominal = parsed.plan.schedule.events();
+    let same = |(a, b): (&Event, &Event)| {
+        discriminant(a) == discriminant(b) && a.spacecraft() == b.spacecraft()
+    };
+    let ours =
+        solution.events.len() == nominal.len() && solution.events.iter().zip(nominal).all(same);
+    check(ours, "optimise", "the solution's events are not the file's")?;
+    let (f, start) = read(text, format)?;
+    let run = (start, start + Duration::from_seconds(f.duration_s));
+    // The schedule before its epoch sort, as `parse` builds it, with commands and failures last.
+    let mut unsorted = vec![];
+    for (n, s) in f.spacecraft.iter().enumerate() {
+        unsorted.extend(events(s, n, run)?);
+    }
+    let acts = |e: &&Event| matches!(e, Event::Command(..) | Event::Failure(..));
+    unsorted.extend(nominal.iter().filter(acts));
+    let mut entries = vec![];
+    for (n, id) in (0..f.spacecraft.len()).zip((0..).map(SpacecraftId)) {
+        for burn in [false, true] {
+            let places = (0..).map_while(|j| nth_event(&unsorted, id, burn, j));
+            entries.extend(
+                places.enumerate().map(|(j, p)| (n, j, solution.events[rank(&unsorted, p)])),
+            );
+        }
+    }
+    Ok(match format {
+        Format::Toml => {
+            let mut file: toml::Table = de(text, format)?;
+            file.remove("optimise");
+            put(&mut file["spacecraft"], &entries)?;
+            file.to_string()
+        }
+        Format::Json => {
+            let mut file: serde_json::Map<String, serde_json::Value> = de(text, format)?;
+            file.remove("optimise");
+            put(&mut file["spacecraft"], &entries)?;
+            format!("{:#}", serde_json::Value::Object(file))
+        }
+    })
 }
 
 #[cfg(test)]

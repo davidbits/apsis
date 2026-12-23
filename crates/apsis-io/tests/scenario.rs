@@ -10,9 +10,13 @@ use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState, time::parse_utc};
 use apsis_io::dataset::{DatasetError, locate, manifest};
-use apsis_io::scenario::{ForceTerm, Format, Physics, Scenario, ScenarioError, load, parse};
+use apsis_io::scenario::{
+    ForceTerm, Format, Physics, Scenario, ScenarioError, load, parse, rewrite,
+};
 use apsis_sim::campaign::{Campaign, Scale, Variation};
-use apsis_sim::optimise::{Bound, Condition, Control, Element, Problem, Quantity, Variable};
+use apsis_sim::optimise::{
+    Bound, Condition, Control, Element, Problem, Quantity, Solution, Status, Variable,
+};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::digest;
@@ -1092,4 +1096,139 @@ fn bad_optimise_tables_are_refused_naming_the_key() {
         CONDITION.replace("chaser", "leo").replace("x_m", "eccentricity").replace("0.0", "0.1"),
     );
     rejected_key(&format!("{no_mu}\n{table}"), "optimise.conditions[0].quantity");
+}
+
+// ADR 0052: `rewrite`.
+
+/// The text in TOML and as its JSON twin.
+fn formats(toml: &str) -> [(String, Format); 2] {
+    let json = serde_json::to_string(&toml::from_str::<toml::Value>(toml).expect("toml"));
+    [(toml.to_owned(), Format::Toml), (json.expect("json"), Format::Json)]
+}
+
+fn solution(events: Vec<Event>) -> Solution {
+    let (status, x, values, violated) = (Status::Converged, vec![], vec![], vec![]);
+    Solution { status, x, values, violated, delta_v: 0.0, evaluations: 0, events }
+}
+
+/// Event `i` of `events` moved by `ns`, every other value of it changed to need all of an f64's digits.
+fn moved(events: &mut [Event], i: usize, ns: i128) {
+    let by = Duration::from_total_nanoseconds(ns);
+    let changed = |v: Vector3<f64>| v.map(|x| x / 3.0 + 0.1 + 0.2);
+    match &mut events[i] {
+        Event::Maneuver(_, m) => (m.epoch, m.delta_v) = (m.epoch + by, changed(m.delta_v)),
+        Event::Burn(_, b) => {
+            b.start += by;
+            // 1 ns short of a whole second: `to_seconds` of it truncates back to less.
+            b.duration += by - Duration::from_total_nanoseconds(1);
+            b.thrust.force = changed(b.thrust.force);
+        }
+        Event::Command(..) | Event::Failure(..) => panic!("not written"),
+    }
+}
+
+/// `rewrite` of `text` with `events`, loaded again; its schedule is `events`.
+fn rewritten(text: &str, format: Format, events: &[Event]) -> (String, Scenario) {
+    let new = rewrite(text, format, &solution(events.to_vec())).expect("writes");
+    let s = parse(&new, format).expect("loads");
+    assert_eq!(s.plan.schedule, Schedule::new(events.to_vec()), "{new}");
+    (new, s)
+}
+
+#[test]
+fn a_rewritten_file_gives_the_solved_schedule_to_the_bit() {
+    for (text, format) in formats(OPTIMISE) {
+        let mut events = parse(&text, format).expect("parses").plan.schedule.events().to_vec();
+        for (i, ns) in [1_234_567_891, 60_000_000_000, -7, 333_333_333, 2].into_iter().enumerate() {
+            moved(&mut events, i, ns);
+        }
+        rewritten(&text, format, &events);
+    }
+}
+
+#[test]
+fn a_reordered_event_is_written_to_its_own_entry() {
+    for (text, format) in formats(OPTIMISE) {
+        let mut events = parse(&text, format).expect("parses").plan.schedule.events().to_vec();
+        // The chaser's first maneuver, 12:10, to 16:00, after its second.
+        moved(&mut events, 1, 13_800_000_000_000);
+        let (new, _) = rewritten(&text, format, &events);
+        let file: serde_json::Value = match format {
+            Format::Toml => toml::from_str(&new).expect("toml"),
+            Format::Json => serde_json::from_str(&new).expect("json"),
+        };
+        // Entry 0 holds nominal event 1, entry 1 nominal event 4.
+        for (j, i) in [(0, 1), (1, 4)] {
+            let got = file["spacecraft"][0]["maneuvers"][j]["epoch_utc"].as_str().expect("text");
+            assert_eq!(epoch(got), events[i].epoch(), "{new}");
+        }
+    }
+}
+
+/// `geo-pair` with a detector, a constraint, a command and a failure before its events, and `[optimise]`.
+fn equipped() -> String {
+    let acts = "commands = [{ epoch_utc = \"2025-06-01T13:00:00Z\", mode = \"idle\" }]\n\
+                failures = [{ epoch_utc = \"2025-06-01T14:00:00Z\", off = \"thruster\" }]\n\
+                subsystems = { modes = [{ name = \"idle\" }] }\n";
+    let text = GEO_TOML.replacen("name = ", &format!("{acts}name = "), 1);
+    let variable = of("geo-a", "maneuver = 0, control = \"epoch\", min = -1.0, max = 1.0");
+    format!(
+        "{text}\n[[detectors]]\neclipse = {{ name = \"dark\", body = 399, shadow = \"umbra\" }}\n\
+         [[constraints]]\nrange = {{ name = \"apart\", spacecraft = \"geo-a\", to = \"geo-b\", at_least_m = 1.0 }}\n\
+         [optimise]\nepoch_utc = \"2025-06-04T00:00:00Z\"\nobjective = \"none\"\nvariables = [{variable}]\n\
+         conditions = []\n"
+    )
+}
+
+#[test]
+fn a_rewritten_file_keeps_everything_but_optimise_and_the_solved_values() {
+    for (text, format) in formats(&equipped()) {
+        let was = parse(&text, format).expect("parses");
+        assert!(was.optimise.is_some());
+        let mut events = was.plan.schedule.events().to_vec();
+        for changed in [false, true] {
+            if changed {
+                for i in 0..events.len() {
+                    if matches!(events[i], Event::Maneuver(..) | Event::Burn(..)) {
+                        moved(&mut events, i, 1_000_000_007);
+                    }
+                }
+            }
+            let (_, s) = rewritten(&text, format, &events);
+            assert_eq!(s.optimise, None);
+            let (new, old) = (&s.plan.world, &was.plan.world);
+            assert_eq!((new.config(), new.state()), (old.config(), old.state()));
+            assert_eq!((s.plan.end, s.plan.output, s.mu), (was.plan.end, was.plan.output, was.mu));
+            assert_eq!(s.campaign, was.campaign);
+            assert_eq!(s.physics, was.physics);
+        }
+    }
+}
+
+#[test]
+fn rewrite_refuses_a_file_without_optimise_and_events_that_are_not_the_files() {
+    let events = ok(OPTIMISE).plan.schedule.events().to_vec();
+    let refused = |text: &str, events: Vec<Event>, want: &str| {
+        let got = rewrite(text, Format::Toml, &solution(events));
+        let Err(ScenarioError::Invalid { key, .. }) = got else { panic!("{got:?}") };
+        assert_eq!(key, want);
+    };
+    let bare = OPTIMISE.split_once("\n[optimise]").expect("table").0;
+    refused(bare, events.clone(), "optimise");
+    refused(OPTIMISE, events[..4].to_vec(), "optimise");
+    let mut kinds = events.clone();
+    // The chaser's burn, replaced by its maneuver.
+    kinds[2] = kinds[1];
+    refused(OPTIMISE, kinds, "optimise");
+    let mut owners = events.clone();
+    // The target's maneuver, replaced by the chaser's.
+    owners[0] = owners[1];
+    refused(OPTIMISE, owners, "optimise");
+    let mut leap = events;
+    let Event::Maneuver(_, m) = &mut leap[0] else { panic!("maneuver") };
+    // The inserted second 2016-12-31T23:59:60, which `parse_utc` refuses.
+    m.epoch = epoch("2016-12-31T23:59:59Z") + seconds(1.0);
+    refused(OPTIMISE, leap, "spacecraft[1].maneuvers[0].epoch_utc");
+    let got = rewrite("schema = 1", Format::Toml, &solution(vec![]));
+    assert!(matches!(got, Err(ScenarioError::Version { found: 1 })), "{got:?}");
 }
