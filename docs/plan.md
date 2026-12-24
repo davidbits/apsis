@@ -33,7 +33,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Last batch check: whole gate ok at the T-0405 merge (15b14b97; 2026-12-25, 1734 tests, none skipped). The
   one before failed at 59bcdc82 on the viewer's crowded-frame test (17.99 ms against 16.67 ms under load);
   T-0405 took the frame to 3.5 to 6.7 ms (marks near the cursor compared by index, event names searched once
-  each). Merges since: 2 (T-0409 with T-0408; T-0401).
+  each). Merges since: 3 (T-0409 with T-0408; T-0401; T-0407).
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -126,12 +126,16 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   restore case is closed (0 of 49 600 aimed, 0 of 128 000 random). Accepted exception to "no bit moves": in
   10 of 6400 aimed runs the uninterrupted run's last q and w move (up to 1.0e-8) onto what a restore
   already gave; no pinned value moved.
+- **S1 is merged** (T-0407, reviewed): a session publishes a prediction as its parts so far (first part in
+  12 ms where the whole took 1.1 s, a day of `leo-campaign`), and `Session::scenario`. Limits: the viewer's
+  `past` can have a gap if the plan changes again before the older prediction reaches the new start; until
+  S4 a slow gRPC client can miss a finished prediction once a newer plan's first part replaces it. Next of
+  the amendment: S2 (implementer; `twin.rs`, `branch.rs`, after T-0412 has left `branch.rs`), then S3t, S3.
 - Open: **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
-  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0407** (S1: predictions in parts,
-  first part in 12 ms where the whole took 1.1 s; in a fix round of one review finding, then merge: it
-  unblocks V8, the viewer's step 5); **T-0410** (test-author, R1) under **T-0411** (numerics-engineer, R2:
+  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0413** (builder, V8: the viewer's step 5, a live twin with predictions as they grow, the margin
+  board and alerts; pictures); **T-0410** (test-author, R1) under **T-0411** (numerics-engineer, R2:
   `Outcome`, `Run::outcomes`; then `reviewer`); **T-0412** (implementer: the callers still on `Epoch`'s
   order in `optimise.rs`, `branch.rs`, `scenario.rs`; it reports `run.rs` about 512, which T-0411's worker
   or the next task on `run.rs` fixes; then `reviewer`).
