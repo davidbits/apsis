@@ -31,7 +31,9 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   Watch each on the first task and fix the tooling before the second.
 - Last batch check: whole gate ok at 2fef7b8 (after T-0378). Merged since without a whole-workspace gate:
   T-0376, T-0379, T-0380, T-0381 and the lead's tooling. **A batch check is due before the next milestone.**
-- No task is open. `tasks/` is empty.
+- **Open: T-0383** (surface, the interface's step 1 whole, dispatched 2026-12-24 20:07 as the first task
+  through the new loop). The agent types are read when a session starts: `builder` exists only from the
+  next session on, so T-0383 went to a general-purpose agent on opus told to read `.claude/agents/builder.md`.
 
 ## Next
 
