@@ -150,15 +150,14 @@ fn predict<'a>(
                 violations.extend_from_slice(run.violations());
                 changes.extend_from_slice(run.changes());
             }
+            events.extend_from_slice(run.events());
             violations.extend_from_slice(run.violations());
             changes.extend_from_slice(run.changes());
             least = run.least();
-            // The drained run is at the plan's end; with no sample, the last one was the fork's.
-            let sampled =
-                samples.last().map(|w| w.spacecraft[0].orbit.epoch).or(provenance.origin.fork);
-            let end = run.finish()?;
-            let off = Some(end.state().spacecraft[0].orbit.epoch) != sampled;
-            last = off.then(|| end.state().clone());
+            // The drained run is at the plan's end.
+            let end = run.world().state();
+            let sampled = samples.last().map(|w| w.spacecraft[0].orbit.epoch);
+            last = (Some(end.spacecraft[0].orbit.epoch) != sampled).then(|| end.clone());
             Ok(())
         })();
         if !matches!(stop, Err(RunError::Cancelled)) {
@@ -247,7 +246,7 @@ mod tests {
         // Broken from the start: |r| - 0 is over 0 m.
         let p = constrained(&s, &[wild], band(Level::Altitude(1.0), 0.0));
         assert!(p.stop.is_err() && !p.samples.is_empty(), "{:?}", p.stop);
-        assert!(p.violations.is_empty() && p.least.is_empty());
+        assert!(p.violations.is_empty() && p.least.is_empty() && p.last.is_none());
     }
 
     #[test]

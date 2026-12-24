@@ -3,6 +3,7 @@
 use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
 use apsis_core::filter::{Measurement, Observation};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
+use apsis_core::{force::Segment, propagator::EventFunction};
 use apsis_io::{scenario::*, session::*};
 use apsis_net::session::{CAPACITY, Prediction, spawn};
 use apsis_sim::constraint::{Constraint, Level, Limit};
@@ -10,7 +11,7 @@ use apsis_sim::optimise::Element;
 use apsis_sim::snapshot::SnapshotError;
 use apsis_sim::{branch::*, run::*, schedule::Event, snapshot::digest, twin::*, world::*};
 use hifitime::Unit;
-use nalgebra::Matrix6;
+use nalgebra::{Matrix6, Vector6};
 use std::{fs::File, sync::Arc};
 
 fn scenario() -> Scenario {
@@ -221,6 +222,38 @@ fn a_prediction_carries_the_end_only_when_it_is_not_a_sample() {
     }
 }
 
+/// The equator crossings.
+struct Node;
+
+impl EventFunction for Node {
+    fn value(&self, _: &Segment, _: f64, y: &Vector6<f64>) -> f64 {
+        y[2]
+    }
+}
+
+#[test]
+fn a_prediction_carries_the_events_after_its_last_sample() {
+    // Samples at 10 h and 20 h of 24: the later events are found by the call that ends the run.
+    let watched = || {
+        let mut s = scenario();
+        s.plan.output = 10 * Unit::Hour;
+        s.detectors = vec![vec![Detector { id: 0, function: Box::new(Node) }]];
+        s
+    };
+    let published = run_on(watched(), "events", &[]).prediction.expect("published");
+    let s = watched();
+    let last = s.plan.world.state().spacecraft[0].orbit.epoch + 20 * Unit::Hour;
+    let mut plain = Run::new(s.plan, &s.forces, &s.detectors, &s.pairs).expect("valid");
+    plain.next_sample().expect("runs");
+    let mut events = vec![];
+    while plain.next_sample().expect("runs").is_some() {
+        events.extend_from_slice(plain.events());
+    }
+    events.extend_from_slice(plain.events());
+    assert!(events.iter().any(|e| e.state.epoch > last));
+    assert_eq!(published.events, events);
+}
+
 #[test]
 fn a_full_channel_loses_nothing() {
     let all: Vec<_> = (100..).take(CAPACITY + 200).map(maneuver).collect();
@@ -249,7 +282,7 @@ fn a_session_record_keeps_its_bytes() {
         0xa1, 0x7a,
     ];
     let bytes = std::fs::read(run("pinned", &inputs()).path).expect("reads");
-    // The digest of this record before `Prediction` carried changes and an end.
+    // A failure means the bytes of the record or the plan's encoding changed.
     assert_eq!(digest(&scenario().plan, &bytes).expect("serialises"), RECORD);
 }
 
