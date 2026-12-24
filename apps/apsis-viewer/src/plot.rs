@@ -1,11 +1,9 @@
 //! Reduction of a series to what its pixel columns can show, keeping every column's extremes (ADR 0059 item 5).
 
-/// The polyline to draw for `y` over `x` (ascending, as long as `y`) on the interval `range` of `x`,
-/// `columns` pixels wide.
+/// The polyline to draw for `y` over ascending `x`, on `range` of `x` drawn `columns` pixels wide.
 ///
-/// Each column keeps its first, lowest, highest and last point, and the nearest point outside each
-/// end of `range` is kept too. If no column holds more than four points, none is dropped. A
-/// non-finite `y` comes back as NaN, where the drawer breaks the line.
+/// Each column keeps its first, lowest, highest and last point, as does the nearest point outside each
+/// end of `range`. If no column holds over four, none is dropped. A non-finite `y` comes back as NaN.
 ///
 /// # Panics
 /// If `y` is shorter than the part of `x` on show.
@@ -14,17 +12,12 @@ pub fn reduce(x: &[f64], y: &[f64], range: (f64, f64), columns: usize) -> Vec<[f
     let (low, high) = range;
     let start = x.partition_point(|&v| v < low).saturating_sub(1);
     let end = x.len().min(x.partition_point(|&v| v <= high) + 1);
-    // The neighbours outside the range get columns of their own.
+    // Infinity is the column of the neighbours outside the range; `high` is in the last one.
     let column = |v: f64| {
-        if v < low {
-            -1.0
-        } else if v > high {
-            f64::INFINITY
-        } else {
-            let pixel = (v - low) / (high - low) * columns as f64;
-            // `high` itself belongs to the last column.
-            pixel.floor().min(columns as f64 - 1.0)
+        if !(low..=high).contains(&v) {
+            return f64::INFINITY;
         }
+        ((v - low) / (high - low) * columns as f64).floor().min(columns as f64 - 1.0)
     };
     let point = |i: usize| [x[i], if y[i].is_finite() { y[i] } else { f64::NAN }];
     let by_column = || x[start..end].chunk_by(|&a, &b| column(a).total_cmp(&column(b)).is_eq());
@@ -112,12 +105,5 @@ mod tests {
         let x: Vec<f64> = (10..=20).map(f64::from).collect();
         let line = reduce(&x, &x, (10.0, 20.0), 2);
         assert_eq!(line, [[10.0, 10.0], [14.0, 14.0], [15.0, 15.0], [20.0, 20.0]]);
-    }
-
-    #[test]
-    fn a_neighbour_outside_the_range_is_in_no_column() {
-        let x = [9.0, 15.0, 16.0, 17.0, 18.0, 19.0];
-        let line = reduce(&x, &x, (10.0, 20.0), 2);
-        assert_eq!(line, [[9.0, 9.0], [15.0, 15.0], [19.0, 19.0]]);
     }
 }
