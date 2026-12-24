@@ -218,7 +218,11 @@ dependencies = [
 name = "apsis-viewer"
 version = "0.1.0"
 dependencies = [
+ "approx",
+ "apsis-core",
+ "apsis-sim",
  "hifitime",
+ "nalgebra",
 ]
 
 [[package]]

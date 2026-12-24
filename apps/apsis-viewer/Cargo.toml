@@ -13,4 +13,10 @@ name = "apsis-viewer"
 path = "src/main.rs"
 
 [dependencies]
+apsis-core = { path = "../../crates/apsis-core" }
+apsis-sim = { path = "../../crates/apsis-sim" }
 hifitime.workspace = true
+nalgebra.workspace = true
+
+[dev-dependencies]
+approx.workspace = true
