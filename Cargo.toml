@@ -68,3 +68,8 @@ unreadable_literal = "allow"
 # overflow checks stay on.
 [profile.dev]
 opt-level = 2
+# File and line in backtraces, no variables: a cold build costs 37 % less CPU (docs/research/dev-cpu.md).
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
