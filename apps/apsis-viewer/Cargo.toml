@@ -11,16 +11,18 @@ workspace = true
 [[bin]]
 name = "apsis-viewer"
 path = "src/main.rs"
+required-features = ["gui"]
 
 [features]
 # The interface: every UI and 3D dependency and `src/gui/` (ADR 0058 item 3).
-gui = []
+gui = ["dep:eframe"]
 
 [dependencies]
 apsis-core = { path = "../../crates/apsis-core" }
 apsis-io = { path = "../../crates/apsis-io" }
 apsis-net = { path = "../../crates/apsis-net" }
 apsis-sim = { path = "../../crates/apsis-sim" }
+eframe = { workspace = true, optional = true }
 hifitime.workspace = true
 nalgebra.workspace = true
 tokio.workspace = true

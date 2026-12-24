@@ -1,7 +1,12 @@
-//! The `apsis-viewer` binary: it has no interface until ADR 0058 is decided.
+//! The `apsis-viewer` binary: the native viewer's window.
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    eprintln!("apsis-viewer: no interface yet (ADR 0058)");
-    ExitCode::from(2)
+    match apsis_viewer::gui::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("apsis-viewer: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
