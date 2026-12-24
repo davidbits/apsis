@@ -2,6 +2,7 @@
 
 use crate::branch::{Branch, BranchError, predict};
 use crate::campaign::{shifted, stage, tangents, with_vector};
+use crate::constraint::{Constraint, Limit};
 use crate::run::{Run, RunError};
 use crate::schedule::{Event, Schedule};
 use crate::world::{SpacecraftId, World, WorldState};
@@ -69,6 +70,9 @@ pub enum Quantity {
     Element(Element),
     /// Distance to the other spacecraft, m.
     Range(SpacecraftId),
+    /// The least margin over (fork, [`Problem::epoch`]] of the band at this place in the fork's constraints,
+    /// in the band's unit, negative if violated (ADR 0054, "Amendment: the margin as a quantity").
+    Margin(usize),
 }
 
 /// What a quantity must be, in its unit.
@@ -154,6 +158,9 @@ pub enum OptimiseError {
     /// The value of the condition of this index is not finite, as an element's is without `mu`.
     #[error("condition {0}: the value is not finite")]
     NotFinite(usize),
+    /// The condition of this index names a place that holds no band of its spacecraft.
+    #[error("condition {0}: no band of its spacecraft there")]
+    NoMargin(usize),
 }
 
 /// Solves `p` by changing the events of `s`, the nominal schedule of the run `fork` was forked from, with
@@ -186,7 +193,19 @@ pub fn optimise(
         .ok_or(BranchError::NoSuchEvent)
     };
     let mut x = p.variables.iter().map(guess).collect::<Result<Vec<_>, _>>()?;
-    let mut search = Search { p, mu, s, fork, threads, cancel, evaluations: 0 };
+    let band = |(i, c): (usize, &Condition)| {
+        let Quantity::Margin(k) = c.quantity else { return None };
+        Some(match fork.constraints.get(k) {
+            Some(&Constraint { spacecraft, limit: Limit::Band(level, min, max) })
+                if spacecraft == c.spacecraft =>
+            {
+                Ok(Constraint { spacecraft, limit: Limit::Band(level, min, max) })
+            }
+            _ => Err(OptimiseError::NoMargin(i)),
+        })
+    };
+    let bands = p.conditions.iter().enumerate().filter_map(band).collect::<Result<Vec<_>, _>>()?;
+    let mut search = Search { p, mu, s, fork, bands: &bands, threads, cancel, evaluations: 0 };
     let mut values = vec![];
     let mut status = search.newton(&mut x, &mut values)?;
     if p.delta_v && !x.is_empty() && status == Status::Converged {
@@ -231,8 +250,14 @@ fn delta_v(events: &[Event], w: &World) -> f64 {
     Schedule::new(events.to_vec()).events().iter().map(dv).sum()
 }
 
-/// What `c` reads of `w`; NaN for a spacecraft or component that does not exist, or an element without `mu`.
-fn value(c: &Condition, w: &WorldState, mu: Option<f64>) -> f64 {
+/// What `c` reads of `w`, or takes from `least`, the least margins of the [`Quantity::Margin`] conditions in order; NaN
+/// for a spacecraft or component that does not exist, an element without `mu` or a margin that is NaN throughout.
+fn value(
+    c: &Condition,
+    w: &WorldState,
+    mu: Option<f64>,
+    least: &mut impl Iterator<Item = Option<(f64, Epoch)>>,
+) -> f64 {
     let orbit = |id: SpacecraftId| w.spacecraft.get(id.0 as usize).map(|s| s.orbit);
     let less = |id| orbit(c.spacecraft).zip(orbit(id)).map(|(a, b)| a.to_vector() - b.to_vector());
     match c.quantity {
@@ -250,6 +275,7 @@ fn value(c: &Condition, w: &WorldState, mu: Option<f64>) -> f64 {
                 Element::TrueAnomaly => k.true_anomaly,
             }
         }),
+        Quantity::Margin(_) => least.next().flatten().map(|l| l.0),
     }
     .unwrap_or(f64::NAN)
 }
@@ -363,6 +389,8 @@ struct Search<'a> {
     mu: Option<f64>,
     s: &'a Schedule,
     fork: &'a Branch<'a>,
+    /// The bands the [`Quantity::Margin`] conditions name, in the conditions' order: all an evaluation watches.
+    bands: &'a [Constraint],
     threads: NonZeroUsize,
     cancel: &'a AtomicBool,
     evaluations: u64,
@@ -432,6 +460,7 @@ impl<'a> Search<'a> {
     /// The fork with `x` applied, ending at the problem's epoch.
     fn branch(&self, x: &[f64]) -> Result<Branch<'a>, BranchError> {
         let mut b = self.fork.clone();
+        b.constrain(self.bands);
         let late: Vec<_> =
             b.plan.schedule.events().iter().filter(|e| e.epoch() > self.p.epoch).copied().collect();
         for e in &late {
@@ -452,9 +481,10 @@ impl<'a> Search<'a> {
             return None;
         }
         self.evaluations += n;
-        let read = |_, run: Run<'a>| {
-            let w = run.finish()?;
-            Ok(self.p.conditions.iter().map(|c| value(c, w.state(), self.mu)).collect())
+        let read = |_, mut run: Run<'a>| {
+            while run.next_sample()?.is_some() {}
+            let (w, mut least) = (run.world().state(), run.least().into_iter());
+            Ok(self.p.conditions.iter().map(|c| value(c, w, self.mu, &mut least)).collect())
         };
         let out = predict(self.threads, xs.len(), self.cancel, |k| self.branch(&xs[k]), read);
         (!self.cancel.load(Relaxed)).then_some(out)
@@ -652,6 +682,7 @@ impl<'a> Search<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::constraint::Level;
     use crate::run::Plan;
     use crate::world::{SpacecraftConfig, SpacecraftState};
     use approx::assert_relative_eq;
@@ -785,7 +816,7 @@ mod tests {
     fn search<'a>(p: &'a Problem, s: &'a Schedule, fork: &'a Branch<'a>) -> Search<'a> {
         static CANCEL: AtomicBool = AtomicBool::new(false);
         let (threads, cancel) = (NonZeroUsize::MIN, &CANCEL);
-        Search { p, mu: None, s, fork, threads, cancel, evaluations: 0 }
+        Search { p, mu: None, s, fork, bands: &[], threads, cancel, evaluations: 0 }
     }
 
     // d|dv| is dv's unit vector, a burn's F / m1 (its last mass) per s; a difference of 10 times the step errs 1e-7.
@@ -1143,6 +1174,43 @@ mod tests {
             c.tolerance = 0.5;
         }
         assert_eq!(violated(&p, &[1.5, 1.75, 0.5, 0.25]), [1, 3]);
+    }
+
+    fn constraint(limit: Limit) -> Constraint {
+        Constraint { spacecraft: SpacecraftId(0), limit }
+    }
+
+    // Under the circular speed at 7000 km: perigee 2a - 7000 km (vis-viva), half of the 5828 s period on, to ADR 0054's
+    // 1e-5 m; i is 0.5 rad throughout. Each condition reads its own place, past the gap and beside a non-margin.
+    #[test]
+    fn margins_named_out_of_order_are_each_read_by_their_own_condition() {
+        let floor = constraint(Limit::Band(Level::Altitude(6e6), 9e5, f64::INFINITY));
+        let gap = constraint(Limit::LongestGap(vec![], 60.0));
+        let mu = 3.986004418e14;
+        let tilt = constraint(Limit::Band(Level::Element(Element::Inclination, mu), 0.2, 3.0));
+        let cs = [floor, gap, tilt];
+        let (s, mut fork) = fork(vec![]);
+        fork.constrain(&cs);
+        let mut p = problem(6000.0, &[], &[(0, Bound::AtLeast(0.0)); 3], 1);
+        let read =
+            [Quantity::Margin(2), Quantity::Element(Element::SemiMajorAxis), Quantity::Margin(0)];
+        p.conditions.iter_mut().zip(read).for_each(|(c, q)| c.quantity = q);
+        let sol = optimise(&p, Some(mu), &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
+        let a = 1.0 / (2.0 / 7e6 - 7546.0_f64.powi(2) / mu);
+        let want = [0.5 - 0.2, a, 2.0 * a - 7e6 - 6.9e6];
+        assert_relative_eq!(sol.unwrap().values[..], want[..], epsilon = 1e-5, max_relative = 0.0);
+    }
+
+    // A run refuses a gap of no station, so the search succeeds only if it leaves the fork's constraints out.
+    #[test]
+    fn a_problem_without_a_margin_constrains_nothing() {
+        let gap = [constraint(Limit::LongestGap(vec![], 60.0))];
+        let (s, mut fork) = fork(vec![]);
+        fork.constrain(&gap);
+        assert!(fork.clone().start().is_err());
+        let p = problem(600.0, &[], &[(0, Bound::AtLeast(0.0))], 1);
+        let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
+        assert_eq!(sol.map(|s| s.status), Ok(Status::Converged));
     }
 
     // The guess is the plan as written, a 60 s burn; 2 runs are its value and its Jacobian, and no trial.
