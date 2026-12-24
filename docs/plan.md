@@ -681,8 +681,10 @@ the validator's variant; 27,353 plans without a margin bit-identical to before; 
 item 8). T-0366 merged (T14b: `quantity = "margin"`, `constraint = "<name>"` in `[optimise]`, five refusals;
 reviewed, approved; `rewrite` drops `[optimise]` as ADR 0052 has it and keeps `constraints`). T-0365 merged
 (`blue_marble` and `moon_color` pinned in `datasets.toml`, hashes as ADR 0058). Open on the engine: T-0369
-(T14c: `apsis optimise` over a margin, `scenarios/lunar-margin.toml`; touches the fork: reviewed before
-merge). Then E1 on `scenario.rs`, E4 and C1
+(T14c, **merged**: `apsis optimise` over a margin, `scenarios/lunar-margin.toml` at 6.349342 m/s, reviewed,
+approved; ADR 0054's amendment is complete: engine, file, CLI). Open (2026-12-24), owned paths disjoint:
+T-0370 (`view.rs`, ADR 0058 T2), T-0371 (`source.rs`, ADR 0057 V3; owns the viewer's `Cargo.toml`), T-0372
+(E1: `Scenario::ephemeris`). Then V5 `command.rs`, E2 then E3 in `apsis-net` `session.rs`, and after E1 on `scenario.rs`, E4 and C1
 on the CLI's `lib.rs` (ADR 0057), ADR 0053 T4, ADR 0051 task 5.
 - T-0347 (merged 2026-12-24): **`apsis optimise <scenario> --out <file> [--threads <t>]`** (ADR 0052 T5) and
   `scenarios/leo-rendezvous.toml` (the ADR's LEO case: 990.320441 m/s). Exit 0 only for `Converged`; a
@@ -1084,7 +1086,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at 1da3cc0 (2026-12-24), whole gate ok; batch review of T-0364 and T-0365, merged on the gate alone: APPROVE, no finding; merges since: 1 (T-0367, a document).** Reviewers and validators do not
+  **last batch check: at 1da3cc0 (2026-12-24), whole gate ok; batch review of T-0364 and T-0365, merged on the gate alone: APPROVE, no finding; merges since: 2 (T-0367, a document; T-0369).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as

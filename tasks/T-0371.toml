@@ -1,0 +1,35 @@
+title = "Viewer source: a live session's plan and prediction"
+agent = "implementer"
+owns = ["apps/apsis-viewer/src/source.rs", "apps/apsis-viewer/tests/source.rs", "apps/apsis-viewer/Cargo.toml", "Cargo.lock"]
+max_lines = 230
+goal = """
+ADR 0057 items 1, 2 and 4 (mode i), task V3. Read ADR 0057 whole, `crates/apsis-net/src/session.rs`
+(`spawn`, `Session`, `Prediction`, `Reply`, `CAPACITY`) and how `apps/apsis-cli` starts a session for
+`apsis serve`. In `apps/apsis-viewer/src/source.rs` (keep its `//!` line), plain structs with no UI
+type, exactly the API of ADR 0057 item 1's code block: `Scene`, `Shown`, `Live` with `open`, `poll`,
+`submit`, `close`. Decided there and binding: the viewer needs no `tokio` runtime, only its `sync`
+types; `poll` runs once a frame, clones each `watch` value and drops the `Ref` at once (held, it
+blocks the twin); `submit` is `try_send` and never blocks; `stale` compares
+`provenance.origin.plan` with `snapshot::digest(&plan.0, &())` (the published digest covers the
+physics too and never matches); when an accepted estimate restarts the plan at a later epoch, the
+samples before it are kept in `past`. **`Shown` also keeps the plan its prediction was computed from**
+(add `pub predicted: Option<Arc<(Plan, [u8; 32])>>`, set when a prediction is taken whose origin
+matches the plan then shown): ADR 0057 item 2 gives `interpolate::world_at` that plan, never a newer
+one. `Scene::ephemeris` is `None` for now (engine request E1 is a separate task: do not load one).
+Add to `apps/apsis-viewer/Cargo.toml` what you use, by path or `workspace = true` as
+`apps/apsis-cli/Cargo.toml` does (`apsis-io`, `apsis-net`, `tokio` with no extra feature beyond what
+the workspace gives), and commit the regenerated `Cargo.lock`.
+Tests in `apps/apsis-viewer/tests/source.rs`, headless, on a shipped scenario (`scenarios/leo-24h.toml`
+or a shorter one built in the test), one behaviour each, seven: it opens and shows the plan; the first
+prediction arrives (poll until it does, with a bound, no sleep-based timing in assertions); after an
+accepted input the old prediction is `stale` and then the new one is current, `predicted` matching it;
+`past` is kept across a restart, or the test says in a comment why a scenario cannot provoke one and
+checks `past` is empty; a prediction whose `stop` is an error is shown with it; an accepted input's
+reply is the new digest; a refused one's is its `RunError` and the plan is unchanged. `close` joins the
+twin in every test. Follow the `docs`, `simplify` and `testing` skills.
+"""
+accept = [
+  "the seven tests pass under cargo xtask check -p apsis-viewer",
+  "cargo xtask mutants: no missed mutant in source.rs, or each one explained",
+  "cargo xtask verify passes",
+]
