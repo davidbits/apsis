@@ -219,6 +219,12 @@ impl Flight<'_> {
         self.sample();
         now(&self.p).1
     }
+
+    /// The wheels' momenta, N m s, at the attitude's time.
+    fn momentum(&self) -> Vector3<f64> {
+        let dt = now(&self.p).0 - self.at(self.hold.next - 1);
+        Vector3::from_fn(|i, _| self.hold.state.momentum[i] + self.hold.command.torque[i] * dt)
+    }
 }
 
 fn flight<'a>(
@@ -362,6 +368,66 @@ fn torqued_gyrostat_is_the_closed_form() {
     }
 }
 
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn small_angle_settles() {
+    let (forces, n) = (orbit(), Vector3::new(1.0, 1.0, 1.0).normalize());
+    let target = Target::Inertial(UnitQuaternion::identity());
+    let c = controller(full(), Control { wheels: wheels(), ..control(1000, target) });
+    let s = segment(SUN, full(), None);
+    let at = start(UnitQuaternion::from_scaled_axis(n * 1e-4), Vector3::zeros());
+    let p = restore(&forces, &s, dop(1e-12), 410.0, &at);
+    let mut f = flight(&c, &s, 1000, p, hold([0.0; 3]));
+    let (mut worst, mut settled) = (0.0_f64, [0; 2]);
+    let rows = reference("small");
+    assert_eq!(rows.len(), 401);
+    for (k, r) in rows.iter().enumerate() {
+        let angle = f.sample_at(r[1]).orientation.scaled_axis() / 1e-4;
+        worst = worst.max((angle - n * r[2]).norm());
+        for (last, size) in settled.iter_mut().zip([angle.norm(), r[2].abs()]) {
+            if size > 0.02 {
+                *last = k;
+            }
+        }
+    }
+    // D: the terms the linear recurrence leaves out are of order theta_0^2 = 1e-8.
+    assert!(worst <= 1e-8, "{worst:e} theta_0");
+    assert_eq!(settled, [117; 2], "last sample over 2 %: flown, reference");
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn wheels_conserve_momentum() {
+    let forces = orbit();
+    let q1 = UnitQuaternion::from_scaled_axis(Vector3::new(0.6, -0.8, 1.2));
+    let slew = Epoch::from_et_seconds(T0 + 300.0);
+    let q = [UnitQuaternion::identity(), q1];
+    let target = Target::Slew(q, slew, Duration::from_seconds(1800.0));
+    let mut c = Control { wheels: wheels(), ..control(500, target) };
+    c.sensors = Sensors { attitude: 1e-5, rate: 1e-6, ..c.sensors };
+    let c = controller(full(), c);
+    let j = full() - Matrix3::identity() * 0.05;
+    let initial = Vector3::new(3.0, -2.0, 4.0);
+    // D: eps / 2 in each of 7200 holds; in TT, ADR 0043's 3.4e-10 of what is exchanged.
+    for (frame, bound) in [(SUN, 1e-12), (FrameId::EARTH_J2000, 1e-9)] {
+        let s = segment(frame, full(), None);
+        let at = start(UnitQuaternion::identity(), Vector3::zeros());
+        let p = restore(&forces, &s, dop(1e-12), 3600.0, &at);
+        let mut f = flight(&c, &s, 500, p, hold(initial.into()));
+        f.noisy = true;
+        let (mut t, mut worst) = (0.0, 0.0_f64);
+        while t < 3600.0 {
+            t = f.piece();
+            let truth = now(&f.p).1;
+            let total = truth.orientation * (j * truth.rate + f.momentum());
+            worst = worst.max((total - initial).norm() / initial.norm());
+        }
+        assert!(worst <= bound, "{frame:?}: {worst:e}");
+        let turned = now(&f.p).1.orientation.angle_to(&q1);
+        assert!(turned < 0.01, "{frame:?}: {turned} rad from the slew's end");
+    }
+}
+
 /// `drive` with no load and no wheels.
 fn idle(from: f64, until: f64) -> Drive {
     let zero = Vector3::zeros();
@@ -491,6 +557,68 @@ fn zero_drive_is_step() {
             let [t, o] = driven.drive(idle(now(&driven).0, 1e9)).expect("piece");
             assert_eq!(t.to_bits(), o.to_bits());
             assert_eq!(driven.checkpoint(), stepped.checkpoint(), "joint {}", thrust.is_some());
+        }
+    }
+}
+
+/// Flies to `end`; the end's checkpoint and hold, and each checkpoint seen with the hold in force there.
+fn fly(f: &mut Flight, end: f64) -> ((Checkpoint, Hold), Vec<(Checkpoint, Hold)>) {
+    let mut level = f.hold;
+    let mut saves = vec![(f.p.checkpoint(), level)];
+    let mut t = now(&f.p).0;
+    while t < end {
+        t = f.piece();
+        if f.level {
+            level = f.hold;
+        }
+        let at = f.p.checkpoint();
+        // Behind, the checkpoint is the step's start again: the same input to a restore.
+        if saves.last().is_some_and(|s| s.0 != at) {
+            saves.push((at, level));
+        }
+    }
+    ((f.p.checkpoint(), f.hold), saves)
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn restore_between_samples() {
+    let forces = earth();
+    let q = UnitQuaternion::from_scaled_axis(Vector3::new(0.3, -0.2, 0.4));
+    let at = start(q, Vector3::repeat(1e-3));
+    let rk4 = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 100_000 };
+    let (dop, joint) = (dop(1e-12), both([1.0, 2.0, 30.0], 300.0)[1]);
+    let dump = Some(Dump { above: 0.02, below: 0.005, gain: 0.05 });
+    for (case, period, couples_dumping, thrust, integrator) in [
+        ("wheels", 1000, false, None, dop),
+        ("couples dumping", 1000, true, None, dop),
+        ("couples dumping, T 0.3 s", 300, true, None, dop),
+        ("joint", 1000, true, joint, dop),
+        ("RK4", 1000, true, None, rk4),
+        ("joint RK4", 1000, true, joint, rk4),
+    ] {
+        let mut c = control(period, Target::Rtn(UnitQuaternion::identity()));
+        c.sensors = Sensors { attitude: 1e-5, rate: 1e-6, ..c.sensors };
+        c.wheels = wheels();
+        if couples_dumping {
+            (c.couples, c.dump) = (couples(), dump);
+        }
+        let c = controller(full(), c);
+        let s = segment(FrameId::EARTH_J2000, full(), thrust);
+        let fly_from = |at, hold| {
+            let p = restore(&forces, &s, integrator, 600.0, &at);
+            let mut f = flight(&c, &s, period, p, hold);
+            f.noisy = true;
+            fly(&mut f, 600.0)
+        };
+        let (end, saves) = fly_from(at, hold([0.5, 0.2, -0.3]));
+        assert_eq!(end.1.state.propellant < 1.0, couples_dumping, "{case}: couples fired");
+        let off_grid = |t: f64| (t * 1e3 / period as f64).fract() != 0.0;
+        // A split segment's RK4 10 s steps end on samples; every other case has a checkpoint inside a hold.
+        let between = saves.iter().any(|s| off_grid(s.0.t));
+        assert_eq!(between, integrator == dop || thrust.is_some(), "{case}: inside a hold");
+        for (from, held) in saves.into_iter().filter(|s| s.0.t < 600.0) {
+            assert_eq!(fly_from(from, held).0, end, "{case}: restored at {}", from.t);
         }
     }
 }
