@@ -2,7 +2,7 @@ title = "Read a constraint's margin in the optimiser"
 agent = "numerics-engineer"
 tests = "T-0352"
 owns = ["crates/apsis-sim/src/optimise.rs"]
-max_lines = 210
+max_lines = 220
 goal = """
 ADR 0054 task T14. Read ADR 0054's "Amendment: the margin as a quantity", items 1 to 4, in full: they fix
 the method. In `crates/apsis-sim/src/optimise.rs`, as the stub `tasks/T-0353.stub/` declares it:
@@ -43,6 +43,15 @@ rebase onto `task/T-0352`. To do, nothing else:
    margin (0.3 rad clear): its `Stalled` rows need a binding one, or they pass for the wrong reason once
    item 1 is in. Add each side of the 1e-9.
 4. Mutants on the change, then verify.
+
+Fix round 3 (2026-12-24), after the third validation (INVALID on the norm alone; every other set is as
+expected). Item 2 of fix round 2 is withdrawn: the lead decided wrongly, the reviewer was right. Read
+ADR 0054 item 8 as it now stands on main. When told, rebase onto `task/T-0352` (two new rows). To do:
+both tests of the check take the norm of the whole margin row, edge columns included: judged if
+`|l_i| |row_i| > 1e-9`, `Stalled` if `|difference over the retaken columns| > 1e-2 |row_i|`. Only the
+difference is taken over the retaken columns. The validator's copy, which passes the branch's tests with
+only `apart`'s argument list changed, is `/home/davidyoung/claude-scratch/apsis-T-0343-val/src7g`.
+Adjust the unit tests that pinned the other norm; mutants on the change, then verify.
 """
 accept = [
   "every test of crates/apsis-sim/tests/margin.rs passes, unchanged",

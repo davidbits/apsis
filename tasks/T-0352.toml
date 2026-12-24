@@ -1,7 +1,7 @@
 title = "Test a constraint's margin as an optimiser quantity"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/margin.rs", "crates/apsis-sim/tests/data/margin*"]
-max_lines = 400
+max_lines = 450
 goal = """
 ADR 0054 task T13. Read ADR 0054's "Amendment: the margin as a quantity" in full (items 1 to 7: it is the
 specification), the ADR's "Amendment: the tally" and "Notes after T-0340" for what a least margin is, and
@@ -42,6 +42,17 @@ perilune (3T/4), all three axes free in [-100, 100] m/s, epoch 2T; conditions: s
 `AtLeast(2.6e6)` to 1e-2 m, and `Margin(0)` `AtLeast(0)` to 1e-3 m on a 200 km altitude floor (62.6 km
 clear at the optimum). `Converged` within 1e-6 m/s of the vis-viva optimum, 21.84970454624562 m/s by the
 validator: derive it in `margin_reference.py`.
+
+Fix round 4 (2026-12-24), after the third validation (ADR 0054 item 8 now takes the whole row's norm in
+both tests of the derivative check). Add two rows, nothing else changed; the validator's constructions
+are `norm.py` and `norm2.py` in `/home/davidyoung/claude-scratch/apsis-T-0343-val/work/`:
+1. A false minimum on an edge is not `Converged`: a 2500 km lunar circle inclined 20 deg, an inertial
+   impulse at the node with x free starting at 0 and z starting on its `min` (-957.93 m/s there), the
+   band "inclination at or above its present value" as a `Margin`. The optimum in the box is 900.160 m/s
+   (derive it in `margin_reference.py`); the result must not be `Converged` unless within 1e-6 m/s of it.
+2. A true optimum on the box max, held by the floor, is `Converged`: one of the validator's `norm2.py`
+   plans, the variable's `max` set at the optimum, within 1e-6 m/s of the reference.
+On the model at c68d260 row 1 should fail (`Converged` at 957.930) and row 2 should fail (`Stalled`).
 """
 accept = [
   "the rows above, one behaviour each, named for it",

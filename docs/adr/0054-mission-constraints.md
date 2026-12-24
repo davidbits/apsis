@@ -185,15 +185,22 @@ and 2.7 J there, from the restarted integration, not the cut.
    norm the search ends `Stalled`. Those runs count as evaluations; if the budget cannot hold them: `Budget`.
    Only a least-delta-v search is checked (`delta_v: true`): targeting's `Converged` claims no minimum. No run
    of the check leaves the box: a column whose opposite step would pass `min` or `max` is not retaken, its
-   one-sided difference being the derivative the search can use there; it is left out of the comparison and
-   of the norm (a large edge column must not hide a mix in the others). n runs at most. A retaken run that
+   one-sided difference being the derivative the search can use there; it is left out of the difference
+   only: both tests take the norm of the whole row, edge columns included (third validation, below). n runs at most. A retaken run that
    fails ends `Stalled`: an error would discard a plan that meets its conditions, ignoring it would claim a
    minimum nobody checked.
    **Only rows that hold the minimum are judged** (second validation): a margin row i is compared only if
-   |l_i| |row_i| > 1e-9, l the KKT multipliers at the last step. A slack band's row is near zero, or the coast
+   |l_i| |row_i| > 1e-9, l the KKT multipliers at the last step, and it ends `Stalled` if |difference over the
+   retaken columns| > 1e-2 |row_i|, |row_i| the whole row's norm in both. A slack band's row is near zero, or the coast
    before the burn ties with the orbit after it, and says nothing about the minimum: judged, it turned 448 of
    596 true optima under a slack floor or inclination band into `Stalled`. With the rule all 448 return, the
    622 good plans stay, the 21 false ones and the 20 close encounters stay `Stalled`.
+   **The whole row's norm** (third validation; the reviewer had asked for it and the lead had first decided
+   against): with the norm over the retaken columns only, a row whose one large column is on a box edge was
+   not judged (60 built plans `Converged` 3.3 to 275 m/s above the minimum in the box, the first at 957.930
+   against 900.160 m/s), and a true optimum on the box max held by the floor ended `Stalled` (60 of 60, and
+   still with the max up to 5e-4 m/s above the optimum). With the whole row in both tests the first 60 are
+   `Stalled`, the second 60 `Converged`, and every other set keeps its status.
    Known and kept: with every variable on a box edge no column is retaken and a tie passes unchecked (60
    plans built to start on such a corner all `Converged`, the first at 415.2 against 37.7 m/s; none of the
    random edge plans met it). Of 66 close encounters left `Converged`, ten are 1e-6 to 4.3e-5 m/s above a
