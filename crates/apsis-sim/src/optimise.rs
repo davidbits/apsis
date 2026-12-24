@@ -119,7 +119,7 @@ pub struct Problem {
 pub enum Status {
     /// Every condition holds, and the delta-v is at a minimum if asked.
     Converged,
-    /// No step improved the plan.
+    /// No step improved the plan, or a margin's slopes to either side differ, as at a tie: no minimum is shown.
     Stalled,
     /// [`Problem::max_evaluations`] reached.
     Budget,
@@ -357,6 +357,14 @@ fn spent(d: &Col, g: &Col, cost: f64) -> bool {
     gain >= -least && (gain <= least || d.amax() <= 1e-6)
 }
 
+/// Whether a margin's row of `other`, by the opposite steps, is off that of `jac` by more than 1e-2 of its norm: 1.2 or
+/// more where a tie passed for a minimum, at most 7.5e-3 at a smooth one (ADR 0054, the margin's item 8).
+fn apart(p: &Problem, jac: &Mat, other: &Mat) -> bool {
+    let margin = |i: &usize| matches!(p.conditions[*i].quantity, Quantity::Margin(_));
+    let off = |i| (other.row(i) - jac.row(i)).norm() > 1e-2 * jac.row(i).norm();
+    (0..jac.nrows()).filter(margin).any(off)
+}
+
 /// The BFGS update of `b` for a step `s` that changed the gradient by `dg` and the Jacobian, of multipliers `l`, by `dj`,
 /// damped to 0.2 of `b`'s curvature (Powell; Nocedal & Wright 2e, 18.2); a `b` still I is first scaled (Shanno-Phua).
 fn bfgs(mut b: Mat, s: &Col, dg: &Col, dj: &Mat, l: &Col) -> Mat {
@@ -498,11 +506,13 @@ impl<'a> Search<'a> {
     }
 
     /// The forward-difference Jacobian at `x`, with the `values` there, as n + 1 branches; h is 1e-3 m/s, 1e-4 or
-    /// 0.1 s, and -h where x + h would pass the max and x - h not the min (ADR 0052).
+    /// 0.1 s, and -h where x + h would pass the max and x - h not the min (ADR 0052); `side` -1 takes each step the
+    /// opposite way, out of the box or not.
     fn jacobian(
         &mut self,
         x: &[f64],
         values: &mut Vec<f64>,
+        side: f64,
     ) -> Result<Option<DMatrix<f64>>, OptimiseError> {
         let h = |j: usize| {
             let v = &self.p.variables[j];
@@ -511,7 +521,7 @@ impl<'a> Search<'a> {
                 Control::Pointing(..) => 1e-4,
                 _ => 0.1,
             };
-            if x[j] + h > v.max && x[j] - h >= v.min { -h } else { h }
+            side * if x[j] + h > v.max && x[j] - h >= v.min { -h } else { h }
         };
         let xs: Vec<_> = (0..=x.len())
             .map(|k| (0..x.len()).map(|j| x[j] + if j + 1 == k { h(j) } else { 0.0 }).collect())
@@ -530,7 +540,7 @@ impl<'a> Search<'a> {
     fn newton(&mut self, x: &mut Vec<f64>, values: &mut Vec<f64>) -> Result<Status, OptimiseError> {
         let p = self.p;
         loop {
-            let Some(jac) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
+            let Some(jac) = self.jacobian(x, values, 1.0)? else { return Ok(self.stopped()) };
             let r = scaled(p, values);
             if violated(p, values).is_empty() {
                 return Ok(Status::Converged);
@@ -571,13 +581,22 @@ impl<'a> Search<'a> {
     /// Phase 2 (ADR 0052): feasible reduced-gradient SQP on the delta-v, from an `x` that meets the conditions.
     fn sqp(&mut self, x: &mut Vec<f64>, values: &mut Vec<f64>) -> Result<Status, OptimiseError> {
         let mut b = DMatrix::identity(x.len(), x.len());
-        let Some(mut jac) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
+        let Some(mut jac) = self.jacobian(x, values, 1.0)? else { return Ok(self.stopped()) };
         let mut g = self.gradient(x)?;
         loop {
             let (d, l, least) = self.direction(&floored(&b), &g, &jac, x, values);
             let cost = self.cost(x)?;
             if least && spent(&d, &g, cost) {
-                return Ok(Status::Converged);
+                if self.bands.is_empty() {
+                    return Ok(Status::Converged);
+                }
+                // A row that mixes two tied minima by column can make a step look spent. An opposite step that cannot
+                // run, as out of the box, shows no minimum either.
+                return Ok(match self.jacobian(x, values, -1.0) {
+                    Ok(None) => self.stopped(),
+                    Ok(Some(other)) if !apart(self.p, &jac, &other) => Status::Converged,
+                    _ => Status::Stalled,
+                });
             }
             let [y, v] = match self.lower(x, cost, &d, &jac) {
                 Ok(taken) => taken,
@@ -585,7 +604,7 @@ impl<'a> Search<'a> {
             };
             let s = DVector::from_fn(x.len(), |k, _| y[k] - x[k]);
             (*x, *values) = (y, v);
-            let Some(jac1) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
+            let Some(jac1) = self.jacobian(x, values, 1.0)? else { return Ok(self.stopped()) };
             let g1 = self.gradient(x)?;
             b = bfgs(b, &s, &(&g1 - g), &(&jac1 - jac), &l);
             (jac, g) = (jac1, g1);
@@ -778,7 +797,7 @@ mod tests {
             problem(20_000.0, &controls, &[0, 1, 2, 3, 4, 5].map(|k| (k, Bound::Equal(0.0))), 100);
         let mut search = search(&p, &s, &fork);
         let (x, h) = ([10.0, 20.0, 5.0, 0.0], [1e-2, 1e-2, 1e-2, 1e-3]);
-        let forward = search.jacobian(&x, &mut vec![]).unwrap().unwrap();
+        let forward = search.jacobian(&x, &mut vec![], 1.0).unwrap().unwrap();
         let xs: Vec<_> = (0..8)
             .map(|k| {
                 let mut y = x.to_vec();
@@ -810,7 +829,7 @@ mod tests {
         let (mut x, mut values) = (vec![-0.3], vec![]);
         assert_eq!(search.newton(&mut x, &mut values), Ok(Status::Converged));
         let y = x[0] - 5e-4;
-        let forward = search.jacobian(&[y], &mut values).unwrap().unwrap()[(0, 0)];
+        let forward = search.jacobian(&[y], &mut values, 1.0).unwrap().unwrap()[(0, 0)];
         let f = search.batch(&[vec![y + 1e-3], vec![y - 1e-3]]).unwrap();
         let [a, b] = [&f[0], &f[1]].map(|r| r.as_ref().unwrap()[0]);
         assert_relative_eq!(forward, (a - b + TAU) / 2e-3, max_relative = 1e-5);
@@ -1214,6 +1233,42 @@ mod tests {
         let p = problem(600.0, &[], &[(0, Bound::AtLeast(0.0))], 1);
         let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
         assert_eq!(sol.map(|s| s.status), Ok(Status::Converged));
+    }
+
+    // Rows of norm 500: off by 5 is 1e-2 of it. A state's row may differ, and a margin nothing moves is 0 both ways.
+    #[test]
+    fn a_margins_row_is_apart_past_1e_2_of_its_norm() {
+        let mut p = problem(1.0, &[], &[(0, Bound::Equal(0.0)); 3], 0);
+        (p.conditions[1].quantity, p.conditions[2].quantity) =
+            (Quantity::Margin(0), Quantity::Margin(1));
+        let jac = |a, b| Mat::from_row_slice(3, 2, &[a, 0.0, 300.0, b, 0.0, 0.0]);
+        let off = [(1.0, 405.0), (9.0, 400.0), (1.0, 406.0), (1.0, 394.0)];
+        let got = off.map(|(a, b)| apart(&p, &jac(1.0, 400.0), &jac(a, b)));
+        assert_eq!(got, [false, false, true, true]);
+    }
+
+    // An impulse of 0 is the least at once: 2 runs for the targeting's Jacobian, 2 for the descent's and, for a
+    // margin, 2 for the opposite one. Targeting alone claims no minimum. An epoch at the end of the branch cannot be
+    // stepped the opposite way, later.
+    #[test]
+    fn a_minimum_over_a_margin_is_checked_within_the_budget_by_the_opposite_step() {
+        let (s, mut fork) = fork(vec![maneuver(600.0, [0.0; 3])]);
+        let floor = [constraint(Limit::Band(Level::Altitude(6e6), 0.0, f64::INFINITY))];
+        fork.constrain(&floor);
+        let (dv, epoch) = (Control::DeltaV(0, 0), Control::Epoch(0));
+        let (x, margin) = (Quantity::State(0), Quantity::Margin(0));
+        for (control, quantity, delta_v, most, want) in [
+            (dv, x, true, 9, (Status::Converged, 4)),
+            (dv, margin, true, 6, (Status::Converged, 6)),
+            (dv, margin, true, 5, (Status::Budget, 4)),
+            (dv, margin, false, 9, (Status::Converged, 2)),
+            (epoch, margin, true, 9, (Status::Stalled, 6)),
+        ] {
+            let mut p = problem(600.0, &[control], &[(0, Bound::AtLeast(0.0))], most);
+            (p.conditions[0].quantity, p.delta_v, p.variables[0].max) = (quantity, delta_v, 0.0);
+            let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
+            assert_eq!(sol.map(|s| (s.status, s.evaluations)), Ok(want), "{quantity:?} {most}");
+        }
     }
 
     // Pulling a sample of a cancelled run is an error, finishing it is not.
