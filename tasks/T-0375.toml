@@ -1,7 +1,7 @@
 title = "Questions to a session: a fork beside the plan"
 agent = "implementer"
 owns = ["crates/apsis-net/src/session.rs", "crates/apsis-net/tests/session.rs", "crates/apsis-net/tests/service.rs"]
-max_lines = 265
+max_lines = 310
 goal = """
 ADR 0057 item 6, engine request E3 (its code block and the paragraph under the table), for BRIEF 11's
 forks and ADR 0059 item 4's drafts: "what happens if this maneuver is ten minutes later" computed
@@ -35,6 +35,19 @@ the one `Session` literal (line 180: the new field, nothing else there); `max_li
 fix into your commit so it passes the gate on its own. The private `End` guard stands (the thread must
 end when the session does, whoever still holds `questions`): document it in one line. The missed
 mutant (`||` to `&&` in `answer`) goes in your report as explained; the reviewer judges it.
+
+Fix round (2026-12-24), review findings; isolation, the `End` guard, determinism and the simplifier's
+commit `3223f3e` (the lead's simplifier pass, not a stranger's) were all found sound.
+1. `session.rs:226`: abandoning a superseded fork is required and no test covers it: `||` to `&&`, or
+   deleting the whole `cancel.store` line, passes every test. Add a unit test in `session.rs` that calls
+   `answer` directly, with no predictor, twin thread or timing: a scenario with a detector whose `value`
+   takes a `Mutex<Option<(Sender<Question>, Question)>>` once and sends that newer question from inside
+   the older question's fork; queue the older question, drop the test's own sender, call
+   `answer(&s, &asked, &AtomicBool::new(false))`; assert the older receiver is closed and the newer
+   holds `Ok`.
+2. Run `cargo xtask mutants` again on the branch as it now reads (`answer` was rewritten after the last
+   run): no missed mutant.
+One gate run at a time in the worktree: check `pgrep -fa cargo` before each. Then verify.
 """
 accept = [
   "the six tests pass; every existing test of apsis-net and its dependents passes unchanged",
