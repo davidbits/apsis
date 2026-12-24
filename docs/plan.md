@@ -643,8 +643,9 @@ little engineering team").**
   So the lead chooses the stack on measurements, judges the look from screenshots kept at each build
   step, and takes ADR 0059's four recommended choices (A) as decided until v1. Spikes open: T-0367 (A:
   Bevy + `bevy_egui`) and T-0368 (C: eframe + `wgpu`, and + `re_renderer`), each to
-  `docs/research/spike-<k>.md`, offscreen where they can (a visible window only for pointer focus and
-  detached panels, short). Then the lead decides ADR 0058 item 1 and the `deny.toml` lines, does T1
+  `docs/research/spike-<k>.md`, offscreen where they can. **Windows: the user (on Hyprland) allows them in a hidden workspace
+  only**: `hyprctl dispatch exec "[workspace special:apsis silent] <command>"`, never shown, never
+  focused, closed after; this holds for every later task that runs the viewer. Then the lead decides ADR 0058 item 1 and the `deny.toml` lines, does T1
   (`xtask`, `deny.toml`), and opens T5.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,

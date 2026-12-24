@@ -27,10 +27,14 @@ runs beside you; heavy commands in `systemd-run --user --scope --quiet --slice=b
    written here), and the three you judge hardest in it.
 6. Screenshots of the scene as PNG files kept in the scratch directory, their paths listed: the lead
    judges the finish from them.
-The user is at this desktop and has not asked to see windows: render offscreen (a texture or a hidden
-window) wherever the measurement allows; open a visible window only for items 3 and 4, for as short as
-they need, driven by synthetic input if the stack allows it, and close it. If the Wayland session
-cannot be reached from your shell, say so and report what could not be measured: do not work around it.
+The user is at this desktop, on Hyprland, and allows windows only in a hidden workspace: start every
+process that opens a window with `hyprctl dispatch exec "[workspace special:apsis silent] <command>"`
+(a special workspace that stays hidden and takes no focus), check with `hyprctl clients -j` that the
+window is there and nowhere else, never show that workspace (`togglespecialworkspace`) or move focus,
+and close what you opened when done. Render offscreen where a measurement needs no window. Synthetic
+input, if the stack offers it, for item 3; do not move the user's pointer or type into their session.
+If `hyprctl` cannot be reached from your shell, say so and report what could not be measured: do not
+work around it.
 Do not recommend a stack: report numbers and what you had to write. Change no file but the report.
 """
 accept = [
