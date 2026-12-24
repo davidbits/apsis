@@ -1,0 +1,29 @@
+# Lunar perilune raise over a constraint's margin (ADR 0054): the orbit (a 2500 km, e 0.2, from mean anomaly 90 deg,
+# period T = 11216.77 s) has its perilune 262.6 km up, under the 300 km floor. `apsis optimise` solves the transverse
+# impulse at apolune, T/4, written here as zero: 6.349342470805 m/s at the floor, by vis-viva; the reserve of two
+# tolerances adds 3.4e-7 m/s.
+schema = 2
+epoch_utc = "2025-06-01T12:00:00Z"
+duration_s = 16800.0   # 1.5 T
+output_step_s = 300.0
+frame_orientation = 1
+central_body = { naif_id = 301 }
+forces = ["point_mass"]
+ephemeris = { kernels = ["de440s"], gm = "gm_de440", pck = "pck00011" }
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1_000_000 }
+constraints = [{ altitude = { name = "floor", spacecraft = "lunar", at_least_m = 300_000.0 } }]
+
+[[spacecraft]]
+name = "lunar"
+dry_mass_kg = 800.0
+propellant_mass_kg = 200.0
+initial_state.keplerian = { semi_major_axis_m = 2500000.0, eccentricity = 0.2, inclination_deg = 0.0,
+  raan_deg = 0.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 112.33938011607283 }
+maneuvers = [{ epoch_utc = "2025-06-01T12:46:44.192323Z", axes = "rtn", delta_v_m_s = [0.0, 0.0, 0.0] }]
+
+[optimise]
+epoch_utc = "2025-06-01T15:06:56.769294Z"   # one period: the margin is the least since the start
+objective = "delta_v"
+variables = [{ spacecraft = "lunar", maneuver = 0, control = "delta_v", axis = 1, min = -1e2, max = 1e2 }]
+# The margin is in m above the floor. A solution may miss by the tolerance, so it asks two of them.
+conditions = [{ spacecraft = "lunar", quantity = "margin", constraint = "floor", at_least = 2e-3, tolerance = 1e-3 }]

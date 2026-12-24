@@ -100,6 +100,9 @@ enum Command {
     /// The result is a local optimum from the plan as written, not a global one.
     /// A limit the run refuses (an event moved past the epoch, say) stops the search at it: put such limits in the variable's `min`/`max`.
     /// `Stalled` and `Budget` are not solutions.
+    /// A least margin at a tie (two passes, a band's two sides, a segment edge) may end `Stalled` or `Budget`.
+    /// A margin no variable moves ends `Stalled`. Give a margin an `at_least` of 2 tolerances or more, or `run` may exit 3.
+    /// Do not sample finely when optimising over a margin: a 1 s output step costs 25 times that of 1 h.
     #[command(verbatim_doc_comment)]
     Optimise {
         scenario: PathBuf,
@@ -563,7 +566,7 @@ fn workers(threads: Option<NonZeroUsize>) -> NonZeroUsize {
 }
 
 /// The plan without covariances, as a branch must not integrate the transition matrix (ADR 0039), and the
-/// fork of its run at sample 0.
+/// fork of its run at sample 0, under the scenario's constraints.
 fn fork_at_start(s: &Scenario) -> anyhow::Result<(Plan, Branch<'_>)> {
     let mut plan = s.plan.clone();
     let bare = plan.world.state().spacecraft.iter().map(|k| State { covariance: None, ..*k });
@@ -572,7 +575,8 @@ fn fork_at_start(s: &Scenario) -> anyhow::Result<(Plan, Branch<'_>)> {
     let (first, env) = (plan.clone(), &s.environment);
     let mut nominal = Run::with_subsystems(first, &s.forces, &s.detectors, &s.pairs, env, None)?;
     nominal.next_sample()?;
-    let fork = nominal.fork().context("no sample to fork at")?;
+    let mut fork = nominal.fork().context("no sample to fork at")?;
+    fork.constrain(&s.constraints);
     Ok((plan, fork))
 }
 
@@ -664,9 +668,8 @@ fn monte_carlo(
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
     let c = s.campaign.as_ref().context("the scenario has no [monte_carlo] table")?;
-    let (plan, mut fork) = fork_at_start(&s)?;
+    let (plan, fork) = fork_at_start(&s)?;
     let spacecraft = plan.world.config().len();
-    fork.constrain(&s.constraints);
     let (events, inputs) = (event_columns(&s), vec![OnceLock::new(); n.get()]);
     let branch = |k: usize| {
         let mut b = fork.clone();

@@ -1,11 +1,12 @@
 //! `apsis optimise` (ADR 0052): the shipped rendezvous through the binary, thread count, the formats, the
-//! refusals, a spent budget, the help and a relative kernel path.
+//! refusals, a spent budget, a constraint's margin, the help and a relative kernel path.
 
 use apsis_io::{dataset::sha256, scenario, trajectory};
 use std::{ffi::OsString, fs, path::Path, path::PathBuf, process::Command, process::Output};
 
 const RENDEZVOUS: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/leo-rendezvous.toml");
+const MARGIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/lunar-margin.toml");
 const KERNEL: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../crates/apsis-core/tests/data/minor_bodies_type13.bsp"
@@ -106,6 +107,33 @@ fn the_shipped_rendezvous_converges_and_its_file_run_ends_on_the_target() {
     assert!(miss.iter().skip(3).all(|x| x.abs() <= 1e-6), "{miss}");
 }
 
+/// Solves the shipped lunar margin case into `dir`'s `solved.toml`; its stdout.
+fn lift_perilune(dir: &Path) -> String {
+    let (code, stdout, stderr) = binary(dir, &["optimise", MARGIN, "--out", "solved.toml"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    stdout
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn the_shipped_margin_case_converges_on_the_vis_viva_delta_v() {
+    let stdout = lift_perilune(&dir("opt_margin"));
+    // ADR 0054, margin amendment, item 6: by vis-viva, at the floor.
+    let dv = stdout.lines().find_map(|l| l.strip_prefix("delta_v_m_s ")).expect("delta-v line");
+    let dv: f64 = dv.parse().expect("number");
+    assert!((dv - 6.349_342_470_805).abs() < 1e-6, "{dv}");
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn the_solved_margin_case_runs_without_violating_the_floor() {
+    let d = dir("opt_margin_run");
+    lift_perilune(&d);
+    let (code, stdout, stderr) = binary(&d, &["run", "solved.toml", "--out", "t.csv"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.ends_with("\n0 violations\n"), "{stdout}");
+}
+
 #[test]
 fn one_thread_eight_threads_and_a_repeat_give_equal_files_and_stdout() {
     let d = dir("opt_threads");
@@ -200,6 +228,14 @@ fn the_help_carries_the_three_limits() {
         "put such limits in the variable's `min`/`max`",
         "`Stalled` and `Budget` are not solutions",
     ] {
+        assert!(help.contains(needle), "{needle}: {help}");
+    }
+}
+
+#[test]
+fn the_help_names_ties_and_the_sampling_cost() {
+    let help = apsis(&["optimise", "--help"]).expect_err("clap returns the help as an error");
+    for needle in ["a tie (two passes, a band's two sides, a segment edge)", "costs 25 times"] {
         assert!(help.contains(needle), "{needle}: {help}");
     }
 }
