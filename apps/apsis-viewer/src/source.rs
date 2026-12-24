@@ -7,8 +7,8 @@ use apsis_net::session::{self, Prediction, Reply, Session};
 use apsis_sim::branch::{Origin, Provenance};
 use apsis_sim::run::{Plan, RunError};
 use apsis_sim::{
-    snapshot::SnapshotError, snapshot::digest, twin::Input, world::SpacecraftState,
-    world::WorldState,
+    schedule::Event as Scheduled, snapshot::SnapshotError, snapshot::digest, twin::Input,
+    world::SpacecraftState, world::WorldState,
 };
 use hifitime::{Epoch, Unit};
 use std::{fs::File, io, path::Path, sync::Arc};
@@ -43,25 +43,57 @@ fn same(a: Epoch, b: Epoch) -> bool {
     (a - b).abs() <= 1 * Unit::Microsecond
 }
 
-/// Each spacecraft's rows, with its levels; every track reaches the plan's end.
+/// Why the rows `track` of spacecraft `i` are not a run of `plan`; `rows` is how many its other tracks have.
+fn unlike(plan: &Plan, i: usize, track: &[SpacecraftState], rows: Option<usize>) -> Option<String> {
+    let start = &plan.world.state().spacecraft[i];
+    let [first, .., last] = track else {
+        return Some(format!("a run has at least two states, and this file holds {}", track.len()));
+    };
+    // The first row has the impulses at the start in it, unless they were skipped (ADR 0050).
+    let own = plan.schedule.events().iter().filter(|e| e.spacecraft().0 as usize == i);
+    let impulses = own.filter_map(|e| match e {
+        Scheduled::Maneuver(_, m) if m.epoch == start.orbit.epoch => Some(m.delta_v.norm()),
+        _ => None,
+    });
+    // The files keep every digit, so only an impulse's own rounding is allowed for.
+    let impulse = impulses.sum::<f64>() * (1.0 + 1e-9);
+    let differs = [
+        ("epoch", !same(first.orbit.epoch, start.orbit.epoch)),
+        ("position", first.orbit.position != start.orbit.position),
+        ("velocity", (first.orbit.velocity - start.orbit.velocity).norm() > impulse),
+        ("propellant", (first.propellant_mass - start.propellant_mass).abs() > 0.0),
+    ];
+    if let Some((what, _)) = differs.into_iter().find(|d| d.1) {
+        return Some(format!(
+            "not a run of this scenario: the {what} of its first row is not the scenario's at the start; was \
+             the scenario edited after the run?"
+        ));
+    }
+    let cut = !same(last.orbit.epoch, plan.end) || rows.is_some_and(|rows| rows != track.len());
+    cut.then(|| CUT.to_owned())
+}
+
+const CUT: &str = "cut: it ends before the scenario's plan does";
+
+/// Each spacecraft's rows, with its levels; every track goes from the plan's start to its end.
 fn tracks(s: &Scenario, out: &Output) -> Result<Vec<Vec<SpacecraftState>>, RecordError> {
-    let whole = |path: &Path, is_whole: bool| {
-        let cut = "cut: it ends before the scenario's plan does";
-        let short = || io::Error::new(io::ErrorKind::UnexpectedEof, cut).into();
-        is_whole
-            .then_some(())
-            .ok_or_else(|| RecordError::File { path: path.into(), source: short() })
+    let refuse = |path: &Path, why: String| {
+        let source = io::Error::new(io::ErrorKind::InvalidData, why).into();
+        RecordError::File { path: path.into(), source }
     };
     let mut tracks = Vec::<Vec<_>>::new();
-    for c in s.plan.world.config().iter() {
+    for (i, c) in s.plan.world.config().iter().enumerate() {
         let path = record::track_path(out, &c.name);
         let mut track = record::read_track(out, &path)?;
-        let ended = track.last().is_some_and(|row| same(row.orbit.epoch, s.plan.end));
-        whole(&path, ended && tracks.first().is_none_or(|first| first.len() == track.len()))?;
+        if let Some(why) = unlike(&s.plan, i, &track, tracks.first().map(Vec::len)) {
+            return Err(refuse(&path, why));
+        }
         if c.subsystems.is_some() {
             let path = record::subsystems_path(out, &c.name);
             let levels = record::read_subsystems(&path)?;
-            whole(&path, levels.len() == track.len())?;
+            if levels.len() != track.len() {
+                return Err(refuse(&path, CUT.to_owned()));
+            }
             track.iter_mut().zip(levels).for_each(|(state, z)| state.subsystems = Some(z));
         }
         tracks.push(track);
@@ -69,7 +101,8 @@ fn tracks(s: &Scenario, out: &Output) -> Result<Vec<Vec<SpacecraftState>>, Recor
     Ok(tracks)
 }
 
-/// Reads what `apsis run --out` wrote for `scenario`; a run that does not reach the plan's end is refused. The
+/// Reads what `apsis run --out` wrote for `scenario`; files that are not those of a
+/// whole run of it are refused. The
 /// samples start after the plan's start, and an end off the output grid is `last`, as a session has them. The
 /// files hold no covariance.
 ///

@@ -535,6 +535,20 @@ fn what_cannot_be_shown_ends_with_its_cause() {
     }
     let track = out.with_file_name("leo.leo.csv");
     let text = std::fs::read_to_string(&track).expect("written");
+    let first = text.match_indices('\n').nth(2).expect("rows").0;
+    std::fs::write(&track, &text[..=first]).expect("writes");
+    let message = refused(&out, &shown);
+    let cause = "leo.leo.csv: a run has at least two states, and this file holds 1";
+    assert!(message.contains(cause), "{message}");
+    std::fs::write(&track, &text).expect("writes");
+    let edited = out.with_file_name("edited.toml");
+    let scenario = std::fs::read_to_string(LEO).expect("reads");
+    let later = scenario.replace("propellant_mass_kg = 0.0", "propellant_mass_kg = 1.0");
+    assert_ne!(later, scenario);
+    std::fs::write(&edited, later).expect("writes");
+    let message = refused(&out, &[edited.to_str().expect("text"), "--out", run]);
+    let cause = "leo.leo.csv: not a run of this scenario: the propellant of its first row is not";
+    assert!(message.contains(cause), "{message}");
     let half = text[..text.len() / 2].rfind('\n').expect("rows");
     std::fs::write(&track, &text[..=half]).expect("writes");
     let message = refused(&out, &shown);

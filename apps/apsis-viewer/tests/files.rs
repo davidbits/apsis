@@ -2,7 +2,8 @@
 
 use apsis_io::record::{self, Output, Product, RecordError, write_tracks};
 use apsis_io::scenario::{Format, Scenario, parse};
-use apsis_sim::{branch::Origin, run::Run, snapshot::digest, world::WorldState};
+use apsis_sim::world::{World, WorldState};
+use apsis_sim::{branch::Origin, run::Run, snapshot::digest};
 use apsis_viewer::source::{Live, files};
 use std::{fs, fs::File, path::Path, path::PathBuf};
 
@@ -69,6 +70,18 @@ fn refused(s: Scenario, out: &Output) -> PathBuf {
         Err(RecordError::File { path, .. }) => path,
         other => panic!("{:?}", other.map(|_| ())),
     }
+}
+
+/// Why `files` refuses `s`'s run, with the cause of each error in it.
+fn why(s: Scenario, out: &Output) -> String {
+    let error = files(s, out).err().expect("refused");
+    let mut causes = vec![error.to_string()];
+    let mut next = std::error::Error::source(&error);
+    while let Some(cause) = next {
+        causes.push(cause.to_string());
+        next = cause.source();
+    }
+    causes.join(": ")
 }
 
 fn drop_last_row(path: &Path) {
@@ -146,6 +159,62 @@ fn a_track_that_stops_before_the_plans_end_is_the_one_named() {
     for cut in [&leo, &chaser] {
         drop_last_row(cut);
         assert_eq!(refused(scenario(), &out), leo);
+    }
+}
+
+#[test]
+fn a_scenario_edited_after_its_run_is_refused_by_what_differs_at_the_start() {
+    let (out, _) = written(&scenario(), "files_edited", false);
+    let edited = |edit: &dyn Fn(&mut apsis_sim::world::SpacecraftState)| {
+        let mut s = scenario();
+        let mut state = s.plan.world.state().clone();
+        edit(&mut state.spacecraft[1]);
+        s.plan.world = World::new(s.plan.world.config().clone(), state).expect("consistent");
+        why(s, &out)
+    };
+    for (what, text) in [
+        ("position", edited(&|s| s.orbit.position.x += 1e-6)),
+        ("velocity", edited(&|s| s.orbit.velocity.z += 1e-9)),
+        ("propellant", edited(&|s| s.propellant_mass += 1e-9)),
+    ] {
+        let cause = format!("the {what} of its first row is not the scenario's at the start");
+        assert!(text.contains("run.chaser.csv: ") && text.contains(&cause), "{text}");
+    }
+    let text = include_str!("../../../scenarios/leo-constraints.toml");
+    let later = text.replace("2025-06-01T12:00:00Z", "2025-06-01T12:00:01Z");
+    let text = why(parse(&later, Format::Toml).expect("valid"), &out);
+    assert!(
+        text.contains("run.leo.csv: ") && text.contains("the epoch of its first row"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_impulse_at_the_start_is_no_difference() {
+    let burnt = || {
+        let text = include_str!("../../../scenarios/leo-constraints.toml");
+        let text = text.replace("2025-06-01T13:00:00Z", "2025-06-01T12:00:00Z");
+        parse(&text, Format::Toml).expect("valid")
+    };
+    let (out, p) = written(&burnt(), "files_burnt", false);
+    let start = burnt().plan.world.state().spacecraft[1].orbit.velocity;
+    assert!((p.tracks[1][0].orbit.velocity - start).norm() > 1.9);
+    assert!(files(burnt(), &out).is_ok());
+}
+
+#[test]
+fn a_track_of_fewer_than_two_rows_is_refused_with_its_count() {
+    let (out, _) = written(&scenario(), "files_rows", false);
+    let path = record::track_path(&out, "leo");
+    let text = fs::read_to_string(&path).expect("written");
+    for rows in [1, 0] {
+        // Two lines are the header.
+        let kept: Vec<_> = text.lines().take(2 + rows).collect();
+        fs::write(&path, kept.join("\n") + "\n").expect("writes");
+        let text = why(scenario(), &out);
+        let cause =
+            format!("run.leo.csv: a run has at least two states, and this file holds {rows}");
+        assert!(text.contains(&cause), "{text}");
     }
 }
 
