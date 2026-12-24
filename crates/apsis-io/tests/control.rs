@@ -9,12 +9,18 @@ use apsis_core::control::{
     Axis, Control, ControlState, Couple, Direction, Dump, Law, Sensors, Target, Wheel,
 };
 use apsis_core::frame::Geodetic;
+use apsis_core::subsystem::Failure;
 use apsis_core::time::parse_utc;
-use apsis_io::scenario::{Format, Scenario, parse};
+use apsis_io::scenario::{Format, Scenario, parse, rewrite};
+use apsis_sim::optimise::{Solution, Status};
+use apsis_sim::run::{Plan, Run};
+use apsis_sim::schedule::Event;
+use apsis_sim::world::{SpacecraftId, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use std::f64::consts::PI;
 
+const ID: SpacecraftId = SpacecraftId(0);
 const HEAD: &str = r#"schema = 2
 epoch_utc = "2025-03-20T00:00:00Z"
 duration_s = 600.0
@@ -271,4 +277,163 @@ fn the_rcs_propellant_and_dump_thresholds_are_read() {
     assert_eq!(control(&s).dump, Some(Dump { above: 0.8, below: 0.2, gain: 0.01 }));
     assert_eq!(start_state(&s).propellant.to_bits(), 5.0_f64.to_bits());
     assert_eq!(control(&ok(&wheeled())).dump, None);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn couples_alone_load_without_wheels() {
+    let (head, _) = WHEELED.split_once("wheels = [").expect("wheels");
+    let couples = THRUSTERS.split_once("dump = ").expect("dump").0;
+    let s = ok(&format!("{HEAD}{CRAFT}{head}rcs_propellant_kg = 1.0\n{couples}"));
+    assert_eq!((control(&s).wheels.len(), control(&s).couples.len()), (0, 6));
+}
+
+/// `text` with `failures` on its craft.
+fn failing(text: &str, failures: &str) -> String {
+    let line = format!("failures = [{failures}]\n[spacecraft.control]");
+    edited(text, &[("[spacecraft.control]", &line)])
+}
+
+// "Amendment: the loop", item 3: a craft with a control and no subsystems accepts these two failures.
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn wheel_and_couple_failures_load_to_events_by_index() {
+    let failures = "{ epoch_utc = \"2025-03-20T00:05:00Z\", couple = 5 }, \
+                    { epoch_utc = \"2025-03-20T00:01:00Z\", wheel = 2 }";
+    let want = [
+        Event::Failure(ID, at("2025-03-20T00:01:00Z"), Failure::Wheel(2)),
+        Event::Failure(ID, at("2025-03-20T00:05:00Z"), Failure::Couple(5)),
+    ];
+    assert_eq!(ok(&failing(&full(), failures)).plan.schedule.events(), want);
+}
+
+/// Each output sample's world, and the hold in force at the last, as bytes.
+fn track(s: &Scenario, plan: Plan) -> (Vec<Vec<u8>>, Vec<u8>, u64, ControlState) {
+    let run = Run::with_subsystems(plan, &s.forces, &[], &[], &s.environment, None);
+    let mut run = run.expect("valid plan");
+    let mut samples = vec![];
+    while let Some(world) = run.next_sample().expect("propagates") {
+        samples.push(postcard::to_allocvec(world).expect("serialises"));
+    }
+    let held = run.held(ID).expect("a hold");
+    let bytes = postcard::to_allocvec(held).expect("serialises");
+    (samples, bytes, held.next, held.state)
+}
+
+/// [`WHEELED`] written in code.
+fn wheeled_in_code() -> Control {
+    let axes = [Vector3::x(), Vector3::y(), Vector3::z()];
+    // The speed limits, 6000, 5000 and 3000 rpm, do not bind in 600 s: their rounding changes no bit.
+    let limits = [(0.05, 0.2, 200.0), (0.04, 0.3, 500.0 / 3.0), (0.03, 0.4, 100.0)];
+    let wheels = axes.into_iter().zip(limits).map(|(axis, (inertia, torque, turns))| {
+        let speed = turns * PI;
+        Wheel { axis, inertia, torque, speed }
+    });
+    Control {
+        period: Duration::from_seconds(0.5),
+        law: Law::Regulator { bandwidth: 0.05, damping: 0.7 },
+        target: Target::Rtn(UnitQuaternion::identity()),
+        sensors: Sensors {
+            attitude: 0.001_f64.to_radians(),
+            rate: 1e-4_f64.to_radians(),
+            bias: Vector3::new(0.01, -0.02, 0.03).map(f64::to_radians),
+            seed: 7,
+            stream: 0,
+        },
+        wheels: wheels.collect(),
+        couples: vec![],
+        dump: None,
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_controlled_file_runs_to_the_bits_of_the_plan_built_in_code() {
+    let file = ok(&wheeled());
+    // The same craft without the block, with the control put on it here.
+    let mut plan = ok(&format!("{HEAD}{CRAFT}")).plan;
+    let mut config = plan.world.config().to_vec();
+    let mut spacecraft = plan.world.state().spacecraft.clone();
+    config[0].control = Some(wheeled_in_code());
+    spacecraft[0].control =
+        Some(ControlState { momentum: [0.0; 6], propellant: 0.0, dumping: false });
+    plan.world = World::new(config.into(), WorldState { spacecraft }).expect("a world");
+    let (samples, held, next, state) = track(&file, file.plan.clone());
+    let (want_samples, want_held, ..) = track(&file, plan);
+    // 600 s of 0.5 s holds, with the wheels turned: the loop ran.
+    assert!(next >= 1200 && state.momentum.iter().any(|&h| h != 0.0), "{next} {state:?}");
+    assert_eq!(samples.len(), 11);
+    assert_eq!(samples, want_samples);
+    assert_eq!(held, want_held);
+}
+
+/// The text in TOML and as its JSON twin.
+fn formats(toml: &str) -> [(String, Format); 2] {
+    let json = serde_json::to_string(&toml::from_str::<toml::Value>(toml).expect("toml"));
+    [(toml.to_owned(), Format::Toml), (json.expect("json"), Format::Json)]
+}
+
+fn assert_same_plan(a: &Scenario, b: &Scenario) {
+    let (a, b) = (&a.plan, &b.plan);
+    assert_eq!((a.world.config(), a.world.state()), (b.world.config(), b.world.state()));
+    assert_eq!((a.end, a.output, &a.schedule), (b.end, b.output, &b.schedule));
+}
+
+/// [`full`] toward each kind of direction, with a failure.
+fn aligned() -> String {
+    let align = "target = { align = [[[1.0, 0.0, 0.0], { station = \"turin\" }], \
+                 [[0.0, 0.0, 1.0], { rtn = [0.0, 0.0, 1.0] }]] }";
+    let failure = "{ epoch_utc = \"2025-03-20T00:01:00Z\", wheel = 1 }";
+    failing(&edited(&full(), &[(RTN, align)]), failure)
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_controlled_scenario_in_json_gives_the_toml_plan() {
+    let slew = "target = { slew = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.6, 0.0, 0.8], \
+                \"2025-03-20T00:01:00Z\", 90.0] }";
+    for text in [aligned(), pointed(), edited(&wheeled(), &[(RTN, slew)])] {
+        let [toml, json] = formats(&text).map(|(t, f)| parse(&t, f).expect("parses"));
+        assert!(toml.plan.world.config()[0].control.is_some());
+        assert_same_plan(&toml, &json);
+    }
+}
+
+/// `text` with a maneuver and an `[optimise]` table over its epoch: what `rewrite` needs.
+fn optimisable(text: &str) -> String {
+    let maneuver = "maneuvers = [{ epoch_utc = \"2025-03-20T00:02:00Z\", axes = \"rtn\", \
+                    delta_v_m_s = [0.0, 1.0, 0.0] }]\n[spacecraft.control]";
+    format!(
+        "{}[optimise]\nepoch_utc = \"2025-03-20T00:05:00Z\"\nobjective = \"none\"\nconditions = []\n\
+         variables = [{{ spacecraft = \"leo\", maneuver = 0, control = \"epoch\", min = -1.0, max = 1.0 }}]\n",
+        edited(text, &[("[spacecraft.control]", maneuver)])
+    )
+}
+
+/// `rewrite` of `text` with its own events.
+fn rewritten(text: &str, format: Format) -> String {
+    let events = parse(text, format).expect("parses").plan.schedule.events().to_vec();
+    let (status, x, values, violated) = (Status::Converged, vec![], vec![], vec![]);
+    let solution = Solution { status, x, values, violated, delta_v: 0.0, evaluations: 0, events };
+    rewrite(text, format, &solution).expect("writes")
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn rewrite_keeps_every_control_key_and_the_plan() {
+    for (text, format) in formats(&optimisable(&aligned())) {
+        let new = rewritten(&text, format);
+        let keys = |t: &str| -> serde_json::Value {
+            let file: serde_json::Value = match format {
+                Format::Toml => toml::from_str(t).expect("toml"),
+                Format::Json => serde_json::from_str(t).expect("json"),
+            };
+            let craft = &file["spacecraft"][0];
+            serde_json::json!([craft["control"], craft["failures"]])
+        };
+        assert!(keys(&text)[0].is_object());
+        assert_eq!(keys(&new), keys(&text), "{new}");
+        let load = |t: &str| parse(t, format).expect("loads");
+        assert_same_plan(&load(&new), &load(&text));
+    }
 }
