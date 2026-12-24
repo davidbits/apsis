@@ -146,6 +146,7 @@ fn follows(plan: &Plan, tolerance: impl Fn(usize, u32) -> [f64; 2]) {
         assert_eq!(drawn.len(), world.spacecraft.len());
         for (i, (got, want)) in drawn.iter().zip(&world.spacecraft).enumerate() {
             near(got, want, tolerance(i, t / 60), &format!("craft {i} at {t} s"));
+            // Rounding of a linear blend of two equal 200 kg: a few ulp, under 4 eps = 9e-16 relative.
             assert_relative_eq!(got.propellant, want.propellant_mass, max_relative = 1e-14);
         }
     }
@@ -178,9 +179,12 @@ fn an_impulse_on_a_sample_is_taken_out_of_the_interval_before_it_only() {
 
 #[test]
 fn an_impulse_in_the_first_interval_starts_from_the_plans_world() {
-    // Body axes, on a spinning craft: the delta-v turns with the attitude at the burn.
-    let burn = impulse(0, 23.5, Axes::Body, [3.0, 10.0, -4.0]);
-    follows_burns(true, vec![burn], 0, 11.2);
+    // Body axes, on a spinning craft: the delta-v turns with the attitude at the burn. At the plan start the
+    // plan's world is not yet burnt, unlike a later interval's first sample.
+    for t in [0.0, 23.5] {
+        let burn = impulse(0, t, Axes::Body, [3.0, 10.0, -4.0]);
+        follows_burns(true, vec![burn], 0, 11.2);
+    }
 }
 
 #[test]
@@ -207,7 +211,9 @@ fn a_finite_burn_is_within_the_bound_of_its_thrust_jumps() {
         let n2 = MU / LEO.powi(3);
         let powered = (10..=15).contains(&k);
         let mut tolerance = smooth(snap() + if powered { 3.0 * n2 * acceleration } else { 0.0 });
-        // A propellant kink inside an interval is off by at most flow h / 4 when linear.
+        // The engine's burnt mass is flow dt, with dt and the stop to the nanosecond: 1.4e-10 kg at this flow,
+        // and rounding of 200 kg is 3e-14 kg; 1e-9 kg covers both. A propellant kink inside an interval adds at
+        // most flow h / 4 when linear.
         let mut kink = 1e-9;
         if k == 10 || k == 15 {
             tolerance[0] += 0.01616 * acceleration * H * H;
@@ -230,6 +236,9 @@ fn at_is_clamped_to_the_plan_start_and_the_last_sample() {
         let got = world_at(&plan, &samples, at(t));
         near(&got[0], &want.spacecraft[0], ROUNDING, &format!("at {t} s"));
     }
+    // Five samples of a plan that ends at 600 s: the last sample, not the plan's end, is the limit.
+    let got = world_at(&plan, &samples[..5], at(700.0));
+    near(&got[0], &truth[300].spacecraft[0], ROUNDING, "past five samples");
 }
 
 #[test]
@@ -297,7 +306,8 @@ fn a_single_sample_is_the_plans_world() {
         let got = world_at(&plan, &[], at(t));
         assert_eq!(got.len(), 1);
         near(&got[0], &want, ROUNDING, &format!("at {t} s"));
-        assert_relative_eq!(got[0].propellant, PROP);
+        // No blend between two samples: the world's 200 kg to rounding, a few ulp, under 4 eps = 9e-16.
+        assert_relative_eq!(got[0].propellant, PROP, max_relative = 1e-14);
     }
     // The world's covariance comes through too.
     let p0 = Covariance::new(&Matrix6::identity()).expect("valid");
