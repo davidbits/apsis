@@ -594,6 +594,19 @@ little engineering team").**
   **Spikes it names**: A (Bevy + `bevy_egui`; T-0355 is measuring this stack), C (eframe + `wgpu` or
   `re_renderer`), E (GPUI, only if the finish of A or C is judged too low). To open after ADR 0058 is
   read: spike C on the same scene and measurements as A.
+- **T-0359 (merged 2026-12-24): `apps/apsis-viewer` exists**: the crate, `lib.rs` with four empty modules
+  (`command`, `cursor`, `interpolate`, `source`), a `main` that says there is no interface yet; no
+  dependency. Lesson: a contract that adds a workspace member or a dependency owns `Cargo.lock`.
+- **T-0357 (merged 2026-12-24): `docs/research/ui-components.md`**, the components survey, read by the lead
+  (nothing compiled; figures are the authors'). Bevy is the only host with a 3D scene to buy; under egui
+  one renderer (`re_renderer`); under GPUI and iced the scene is written here. Written here under every
+  host: planets (ellipsoid level of detail, night lights, rings, eclipse shadows), the mission timeline,
+  plot decimation, the instrument theme, label declutter. Bevy's third-party crates lag (`big_space` only
+  0.14.0-rc.0 for 0.20; `bevy_polyline`, `transform-gizmo-bevy` at 0.19; `bevy_egui` holds egui at 0.36).
+  Licence traps: Bevy `screenrecording` links x264 (GPL), OFL-1.1 fonts, Hipparcos and Gaia CC BY-NC.
+  Assets with sizes and licences in its section 4; imagery needs an optional group in ADR 0007's manifest
+  (`verify` fetches everything pinned), and maps wider than 8192 px must be tiled. **For the user with
+  ADR 0058**: whether HYG and NASA's star map clear ESA's non-commercial term; Yale BSC has no licence line.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
@@ -1010,7 +1023,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at bffa46e (2026-12-24), whole gate ok (10 steps); nothing in the range skipped review (T-0347 was reviewed, its fix round as listed; T-0351, T-0354, T-0356, T-0358 are documents read by the lead); merges since: 0.** Reviewers and validators do not
+  **last batch check: at bffa46e (2026-12-24), whole gate ok (10 steps); nothing in the range skipped review (T-0347 was reviewed, its fix round as listed; T-0351, T-0354, T-0356, T-0358 are documents read by the lead); merges since: 2 (T-0359, T-0357).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
