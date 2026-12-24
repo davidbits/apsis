@@ -70,8 +70,9 @@ pub enum Method {
 }
 
 impl Method {
-    /// The step after one cut to a drive's end, `before` proposed ahead of the cut and `after` by the cut step: the
-    /// configured one if fixed, as `restore` sets it, else the longer, so a short piece does not shorten the next.
+    /// The step after one cut to a drive's end or an edge, `before` proposed ahead of the cut and `after` by the cut
+    /// step: the configured one if fixed, as `restore` sets it, else the longer, so a short piece does not shorten
+    /// the next.
     fn kept(self, before: f64, after: f64) -> f64 {
         match self {
             Self::Rk4 { step } => step,
@@ -973,11 +974,12 @@ impl<'a> Propagator<'a> {
     }
 
     /// Steps the attitude across the last step from where it is to the end of `drive` or of the step, whichever is
-    /// first, its last sub-step cut onto that; the next step starts with the larger of the step proposed before
-    /// the cut and after it, or in a drive with [`Method::kept`]'s.
+    /// first, its last sub-step cut onto that; the next step starts with [`Method::kept`]'s in a drive or where a
+    /// force has edges, else with the larger of the step proposed before the cut and after it.
     #[expect(clippy::float_cmp, reason = "an accepted step moves t")]
     fn turn(&mut self, drive: Option<Drive>) -> Res<()> {
         let (behind, end, config) = (self.behind, self.at.t, self.config);
+        let cut = drive.is_some() || self.edged;
         let mut x = behind.map_or(*self.start, |t| Checkpoint { t, ..*self.at });
         let to = drive.map_or(end, |d| d.until.min(end));
         if behind.is_none() {
@@ -1006,10 +1008,8 @@ impl<'a> Propagator<'a> {
                     subs.push(from);
                     x.t = t;
                     if last {
-                        let h = match drive {
-                            Some(_) => config.kept(h, h1),
-                            None => h1.abs().max(h.abs()).copysign(h),
-                        };
+                        let kept = if cut { config.kept(h, h1) } else { h1.abs().max(h.abs()) };
+                        let h = kept.copysign(h);
                         at.attitude = x.attitude.map(|a| RawAttitude { h, ..a });
                         return Ok(());
                     }
