@@ -666,16 +666,13 @@ little engineering team").**
   Lua configuration: the hidden-workspace rule is `hl.dsp.exec_cmd(cmd, { workspace = "special:apsis
   silent" })` (the spikes' `window.sh`), and it covers a process's first window only. Scratch: T-0368's
   directory holds 44 GB of build trees: clear them once the stack is decided, keep sources and pictures.
-- **PAUSED by the user (2026-12-24).** Nothing is running; the three open workers were stopped and can be
-  resumed by SendMessage in the same session, or re-dispatched on their branches in a new one:
-  T-0370 (`view.rs`): reported DONE before the stop (2 commits, 9 tests, 120 mutants none missed, verify
-  ok; 230 of 230 lines): next is the reviewer, then merge.
-  T-0371 (`source.rs`): stopped mid-work: `verify` refused 275 added Rust lines against 230; it was about
-  to cut duplication. Check its worktree for uncommitted edits before resuming; raise `max_lines` only if
-  the cut costs a behaviour.
-  T-0372 (E1, `Scenario::ephemeris`): reported DONE (1 commit, verify ok), under 40 lines: merges on the
-  gate alone (`cargo xtask merge T-0372`) once no process is live in its worktree; read in the next batch.
-  Waiting on the user: guidance on the two spike screenshots, then the lead decides ADR 0058 item 1.
+- **Resumed 2026-12-24 after the pause** (the machine was restarted in between). T-0372 merged (E1:
+  `Scenario::ephemeris`, on the gate alone: for the next batch review). T-0370 merged (`view.rs`: `to_render`,
+  `Eye::project` and `ray`, `clip` with reversed infinite depth, picking, `scaled`, `rebuild`; 9 tests within
+  0.01 px of `f64`, 120 mutants none missed; reviewed, one comment fixed). Open: T-0371 (`source.rs`; limit
+  raised to 250; verify then reviewer). Then V5 `command.rs` (needs `Live` from T-0371), E2 then E3 in
+  `apsis-net` `session.rs`, E4 and C1 on the CLI's `lib.rs`. Waiting on the user: guidance on the two spike
+  screenshots, then the lead decides ADR 0058 item 1.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
@@ -1096,7 +1093,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at 1da3cc0 (2026-12-24), whole gate ok; batch review of T-0364 and T-0365, merged on the gate alone: APPROVE, no finding; merges since: 2 (T-0367, a document; T-0369).** Reviewers and validators do not
+  **last batch check: at 1da3cc0 (2026-12-24), whole gate ok; batch review of T-0364 and T-0365, merged on the gate alone: APPROVE, no finding; merges since: 4 (T-0367, a document; T-0369; T-0372; T-0370).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
