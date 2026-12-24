@@ -23,6 +23,9 @@ pub enum PictureError {
     /// The drawn pixels could not be read back.
     #[error("the frame could not be read back: {0}")]
     Read(#[from] wgpu::MapRangeError),
+    /// The body's colour map does not decode.
+    #[error("the body's colour map: {0}")]
+    Map(#[from] image::ImageError),
     /// PNG encoding failed.
     #[error("PNG encoding: {0}")]
     Encoding(#[from] png::EncodingError),
@@ -98,9 +101,11 @@ fn draw(
         mapped_at_creation: false,
     });
 
+    let mut renderer = Renderer::new(device, texture.format(), RendererOptions::default());
+    app.install(&mut renderer, (device, queue, texture.format()))?;
+
     let (ctx, mut output) = settle(app, size);
 
-    let mut renderer = Renderer::new(device, texture.format(), RendererOptions::default());
     for (id, deltas) in &output.textures_delta.set {
         deltas.iter().for_each(|delta| renderer.update_texture(device, queue, *id, delta));
     }

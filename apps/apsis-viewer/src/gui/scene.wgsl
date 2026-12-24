@@ -1,0 +1,94 @@
+struct View {
+    // From metres about the eye to clip coordinates.
+    clip: mat4x4f,
+    // The unit sphere to metres about the eye.
+    body: mat4x4f,
+    // 1 / radius^2 along the body's axes; w is 1 with a colour map.
+    shape: vec4f,
+    // Unit vector to the Sun; w is 0 when it is not known.
+    sun: vec4f,
+    // Width and height, px.
+    size: vec4f,
+};
+@group(0) @binding(0) var<uniform> view: View;
+
+@group(0) @binding(1) var color_map: texture_2d<f32>;
+@group(0) @binding(2) var color_sampler: sampler;
+
+struct BodyOut {
+    @builtin(position) clip: vec4f,
+    @location(0) normal: vec3f,
+    @location(1) uv: vec2f,
+};
+
+@vertex fn body_vertex(@location(0) p: vec3f, @location(1) uv: vec2f) -> BodyOut {
+    let normal = (view.body * vec4f(p * view.shape.xyz, 0.0)).xyz;
+    return BodyOut(view.clip * (view.body * vec4f(p, 1.0)), normal, uv);
+}
+
+@fragment fn body_fragment(in: BodyOut) -> @location(0) vec4f {
+    // Lines every 15 degrees, one pixel wide.
+    let grid = in.uv * vec2f(24.0, 12.0);
+    let width = fwidth(grid);
+    let off = abs(fract(grid - 0.5) - 0.5) / max(width, vec2f(1e-6));
+    let line = 1.0 - clamp(min(off.x, off.y), 0.0, 1.0);
+    let flat_color = mix(vec3f(0.10, 0.13, 0.17), vec3f(0.45, 0.50, 0.55), line);
+    let texel = textureSample(color_map, color_sampler, in.uv).rgb;
+    let color = select(flat_color, texel, view.shape.w > 0.0);
+    let day = max(dot(normalize(in.normal), view.sun.xyz), 0.0);
+    // The night side, oceans too, stays dimly visible against space.
+    let lit = color * 1.5 * day + 0.05 * (color + 0.12);
+    return vec4f(select(color, lit, view.sun.w > 0.0), 1.0);
+}
+
+// One for each piece: its anchor, m from the eye, and its colour, clear when it is not to be drawn.
+struct Piece { offset: vec4f, color: vec4f };
+@group(0) @binding(3) var<storage, read> pieces: array<Piece>;
+// `track::PIECE`: the last vertex of a piece starts no chord.
+const PIECE: u32 = 129u;
+const HALF_WIDTH: f32 = 0.9;
+
+struct LineOut {
+    @builtin(position) clip: vec4f,
+    @location(0) @interpolate(linear) across: f32,
+    @location(1) @interpolate(flat) color: vec4f,
+};
+
+@vertex fn line_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32, @location(0) a: vec3f, @location(1) b: vec3f) -> LineOut {
+    let piece = pieces[i / PIECE];
+    var ca = view.clip * vec4f(a + piece.offset.xyz, 1.0);
+    var cb = view.clip * vec4f(b + piece.offset.xyz, 1.0);
+    if i % PIECE == PIECE - 1u || piece.color.a == 0.0 || max(ca.w, cb.w) <= 0.1 {
+        return LineOut(vec4f(0.0, 0.0, 0.0, 1.0), 0.0, vec4f());
+    }
+    // Cut at the near plane.
+    let cut = (0.1 - ca.w) / (cb.w - ca.w);
+    let at_near = mix(ca, cb, cut);
+    if ca.w < 0.1 { ca = at_near; } else if cb.w < 0.1 { cb = at_near; }
+    let d = (cb.xy / cb.w - ca.xy / ca.w) * view.size.xy;
+    let along = select(vec2f(1.0, 0.0), d / length(d), length(d) > 1e-6);
+    let side = f32(v & 1u) * 2.0 - 1.0;
+    let reach = side * (HALF_WIDTH + 1.0);
+    let c = select(ca, cb, v == 2u || v >= 4u);
+    let shift = 2.0 * reach * vec2f(-along.y, along.x) / view.size.xy;
+    return LineOut(vec4f(c.xy + shift * c.w, c.zw), reach, piece.color);
+}
+
+@fragment fn line_fragment(in: LineOut) -> @location(0) vec4f {
+    return vec4f(in.color.rgb, in.color.a * clamp(HALF_WIDTH + 0.5 - abs(in.across), 0.0, 1.0));
+}
+
+// The finished viewport, pixel for pixel, into the interface's own pass.
+@group(0) @binding(0) var finished: texture_2d<f32>;
+@group(0) @binding(1) var finished_sampler: sampler;
+
+struct CopyOut { @builtin(position) clip: vec4f, @location(0) uv: vec2f };
+
+@vertex fn copy_vertex(@builtin(vertex_index) v: u32) -> CopyOut {
+    let uv = vec2f(f32(v & 1u), f32(v >> 1u)) * 2.0;
+    return CopyOut(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
+}
+
+@fragment fn copy_fragment(in: CopyOut) -> @location(0) vec4f {
+    return textureSample(finished, finished_sampler, in.uv);
+}

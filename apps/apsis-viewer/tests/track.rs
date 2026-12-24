@@ -1,0 +1,91 @@
+//! The lines drawn for a run, against the engine's own states in `f64`.
+
+mod common;
+
+use apsis_viewer::camera::{Camera, Focus};
+use apsis_viewer::track::{self, CHORD, PIECE};
+use apsis_viewer::view::{Eye, to_render};
+use common::recording;
+use hifitime::Unit;
+use nalgebra::{Matrix4, Vector3, Vector4};
+
+const SIZE: [f64; 2] = [1920.0, 1080.0];
+
+/// The pixel the renderer's `f32` path gives a point `relative` m from the eye.
+fn drawn(eye: &Eye, relative: &Vector3<f64>) -> [f64; 2] {
+    let [x, y, z] = to_render(relative);
+    let clip = Matrix4::from(eye.matrix()) * Vector4::new(x, y, z, 1.0);
+    let [x, y] = [clip.x / clip.w, clip.y / clip.w].map(f64::from);
+    [f64::midpoint(x, 1.0) * SIZE[0], (1.0 - y) / 2.0 * SIZE[1]]
+}
+
+fn apart(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// The point of the chord nearest to `p`, its ends rounded as the renderer has them; all m from the eye.
+fn on_chord(p: &Vector3<f64>, ends: &[Vector3<f64>]) -> Vector3<f64> {
+    let [a, b] = [0, 1].map(|i| Vector3::from(to_render(&ends[i])).cast::<f64>());
+    let chord = b - a;
+    a + chord * ((p - a).dot(&chord) / chord.norm_squared()).clamp(0.0, 1.0)
+}
+
+#[test]
+fn near_the_craft_the_line_is_the_curve_without_jitter() {
+    let run = recording("track_smooth");
+    let tracks = track::tracks(&run);
+    let direction = Vector3::new(0.3, -0.5, 0.8);
+    for seconds in [3000.0, 3007.3, 21_600.0, 70_123.4] {
+        let cursor = run.span().0 + seconds * Unit::Second;
+        let craft = run.at(cursor)[0].position;
+        for distance in [5.0, 300.0, 2e4, 4e5] {
+            let camera = Camera::towards(Focus::Craft(0), &direction, distance);
+            let eye = camera.eye(&craft, 6.4e6, SIZE);
+            let lines = track::lines(&run, &tracks, &eye, cursor);
+            let strips: Vec<_> = lines.near.iter().map(|s| &s.points).collect();
+            for point in strips.iter().flat_map(|s| s.iter()) {
+                let Some(exact) = eye.project(&(eye.position + point)) else { continue };
+                if exact[0].abs() < 1e4 && exact[1].abs() < 1e4 {
+                    let error = apart(drawn(&eye, point), exact);
+                    assert!(error < 0.01, "{seconds} s, {distance} m: {error} px");
+                }
+            }
+            // The curve itself, to either side of the craft, by the drawn chords.
+            let ahead = (-40..=40).map(|k| f64::from(k) * distance / 40.0 / 7600.0);
+            for dt in ahead {
+                let truth = run.at(cursor + dt * Unit::Second)[0].position;
+                let pixel = eye.project(&truth).expect("in front");
+                let relative = truth - eye.position;
+                let off = strips
+                    .iter()
+                    .flat_map(|s| s.windows(2))
+                    .filter_map(|w| eye.project(&(eye.position + on_chord(&relative, w))))
+                    .map(|drawn| apart(pixel, drawn))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(off < CHORD, "{seconds} s, {distance} m, {dt} s: {off} px");
+            }
+        }
+    }
+}
+
+#[test]
+fn far_away_only_the_cursors_piece_is_rebuilt_and_it_is_split_at_the_craft() {
+    let run = recording("track_split");
+    let tracks = track::tracks(&run);
+    let cursor = run.span().0 + 3000.0 * Unit::Second;
+    let camera = Camera::towards(Focus::Body, &Vector3::new(1.0, 1.0, 1.0), 2e8);
+    let eye = camera.eye(&Vector3::zeros(), 6.4e6, SIZE);
+    let lines = track::lines(&run, &tracks, &eye, cursor);
+    let missing: Vec<_> =
+        (0..lines.anchors[0].len()).filter(|k| lines.anchors[0][*k].is_none()).collect();
+    assert_eq!(missing, [lines.split]);
+    let [past, ahead] = &lines.near[..] else { panic!("two strips") };
+    let craft = run.at(cursor)[0].position - eye.position;
+    assert_eq!((past.past, past.points.last()), (true, Some(&craft)));
+    assert_eq!((ahead.past, ahead.points.first()), (false, Some(&craft)));
+    let vertices: Vec<_> = tracks[0].vertices().collect();
+    assert_eq!(vertices.len(), PIECE * lines.anchors[0].len());
+    let anchor = lines.anchors[0][0].expect("kept");
+    let first = eye.position + anchor + Vector3::from(vertices[0]).cast::<f64>();
+    assert!((first - run.at(run.span().0)[0].position).norm() < 1.0);
+}

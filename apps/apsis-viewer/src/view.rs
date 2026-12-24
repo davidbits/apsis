@@ -5,7 +5,7 @@
 
 #![expect(clippy::must_use_candidate, reason = "pure geometry")]
 
-use nalgebra::{UnitQuaternion, Vector3};
+use nalgebra::{Matrix4, UnitQuaternion, Vector3};
 
 /// Narrows `position - eye`, m, for the renderer: the crate's only `f64` to `f32` conversion of a position.
 #[expect(clippy::cast_possible_truncation, reason = "the renderer takes f32")]
@@ -27,7 +27,7 @@ pub struct Eye {
 
 impl Eye {
     /// Focal length, pixels.
-    fn focal(&self) -> f64 {
+    pub fn focal(&self) -> f64 {
         self.size[1] / 2.0 / (self.fov_y / 2.0).tan()
     }
 
@@ -36,6 +36,12 @@ impl Eye {
         let v = self.orientation.inverse_transform_vector(&(p - self.position));
         let scale = self.focal() / -v.z;
         (v.z < 0.0).then(|| [self.size[0] / 2.0 + scale * v.x, self.size[1] / 2.0 - scale * v.y])
+    }
+
+    /// Column-major matrix from metres about the eye, in the frame's axes, to clip coordinates (see [`clip`]).
+    pub fn matrix(&self) -> [[f32; 4]; 4] {
+        let turn = self.orientation.inverse().cast::<f32>().to_homogeneous();
+        (Matrix4::from(clip(self.fov_y, self.size[0] / self.size[1])) * turn).into()
     }
 
     /// Unit direction, in the frame, from the eye through `pixel`.
@@ -93,7 +99,7 @@ mod tests {
     use std::f64::consts::{FRAC_PI_4, PI};
 
     use approx::assert_relative_eq;
-    use nalgebra::{Matrix4, Vector4};
+    use nalgebra::Vector4;
 
     use super::*;
 
@@ -122,7 +128,6 @@ mod tests {
         let mut vector = move || Vector3::from_fn(|_, _| random());
         let half = (FRAC_PI_4 / 2.0).tan();
         let aspect = SIZE[0] / SIZE[1];
-        let projection = Matrix4::from(clip(FRAC_PI_4, aspect));
         for range in [10.0, AU] {
             for _ in 0..2000 {
                 let point = vector().normalize() * craft + vector() * 5.0;
@@ -131,9 +136,8 @@ mod tests {
                 let seen = Vector3::new(screen.x * half * aspect, screen.y * half, -1.0);
                 let position = point - orientation * seen.normalize() * range;
                 let eye = Eye { position, orientation, ..eye() };
-                let view = orientation.inverse().cast::<f32>().to_homogeneous();
                 let [x, y, z] = to_render(&(point - position));
-                let h = projection * view * Vector4::new(x, y, z, 1.0);
+                let h = Matrix4::from(eye.matrix()) * Vector4::new(x, y, z, 1.0);
                 let px = f32::midpoint(h.x / h.w, 1.0) * SIZE[0] as f32;
                 let py = (1.0 - h.y / h.w) / 2.0 * SIZE[1] as f32;
                 let [qx, qy] = eye.project(&point).expect("in front of the eye");

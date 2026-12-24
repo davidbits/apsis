@@ -46,7 +46,8 @@ fn same(a: Epoch, b: Epoch) -> bool {
 /// Each spacecraft's rows, with its levels; every track reaches the plan's end.
 fn tracks(s: &Scenario, out: &Output) -> Result<Vec<Vec<SpacecraftState>>, RecordError> {
     let whole = |path: &Path, is_whole: bool| {
-        let short = || io::Error::from(io::ErrorKind::UnexpectedEof).into();
+        let cut = "cut: it ends before the scenario's plan does";
+        let short = || io::Error::new(io::ErrorKind::UnexpectedEof, cut).into();
         is_whole
             .then_some(())
             .ok_or_else(|| RecordError::File { path: path.into(), source: short() })

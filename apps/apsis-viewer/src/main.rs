@@ -1,41 +1,110 @@
 //! The `apsis-viewer` binary: the native viewer's window, or one picture of it.
-use apsis_viewer::gui::{self, App, picture};
-use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let done = match args.as_slice() {
-        [] => gui::run().map_err(|error| error.to_string()),
-        [flag, file, rest @ ..]
-            if flag == "--picture"
-                && let Some(size) = size(rest) =>
-        {
-            write(file, size).map_err(|error| error.to_string())
-        }
-        _ => {
-            eprintln!("usage: apsis-viewer [--picture <file.png> [<width> <height>]]");
-            return ExitCode::from(2);
-        }
+use anyhow::{Context as _, Result, anyhow, ensure};
+use apsis_io::{record::Output, scenario};
+use apsis_viewer::camera::Focus;
+use apsis_viewer::gui::{self, Aim, App, picture};
+use apsis_viewer::recording::Recording;
+use clap::Parser;
+use hifitime::Unit;
+
+/// Shows a finished run: its trajectories around the central body, at any moment of it.
+#[derive(Parser)]
+#[command(name = "apsis-viewer")]
+struct Args {
+    /// The scenario of the run, .toml or .json; without one the window is empty.
+    #[arg(requires = "out")]
+    scenario: Option<PathBuf>,
+    /// What `apsis run <SCENARIO> --out` was given, .csv or .bin.
+    #[arg(long, requires = "scenario", value_parser = output)]
+    out: Option<Output>,
+    /// Start at this many seconds after the run's start.
+    #[arg(long, requires = "scenario", default_value_t = 0.0, allow_negative_numbers = true)]
+    at: f64,
+    /// Look at this spacecraft instead of the central body.
+    #[arg(long, requires = "scenario")]
+    focus: Option<String>,
+    /// From the eye to what it looks at, m.
+    #[arg(long, requires = "scenario", value_parser = positive)]
+    distance: Option<f64>,
+    /// Of the eye about the frame's z axis from x, degrees.
+    #[arg(long, requires = "scenario", allow_negative_numbers = true, value_parser = finite)]
+    yaw: Option<f64>,
+    /// Of the eye above the frame's xy plane, degrees.
+    #[arg(long, requires = "scenario", allow_negative_numbers = true, value_parser = finite)]
+    pitch: Option<f64>,
+    /// Write a picture of the window to this PNG file, and open none.
+    #[arg(long)]
+    picture: Option<PathBuf>,
+    /// The picture's width and height, pixels.
+    #[arg(long, requires = "picture", num_args = 2, default_values_t = [1920, 1080])]
+    size: Vec<u32>,
+}
+
+fn output(path: &str) -> Result<Output, String> {
+    let binary = match Path::new(path).extension().and_then(|e| e.to_str()) {
+        Some("csv") => false,
+        Some("bin") => true,
+        _ => return Err("the extension must be .csv or .bin, as `apsis run` writes".into()),
     };
-    match done {
+    Ok(Output { path: path.into(), binary })
+}
+
+fn finite(text: &str) -> Result<f64, String> {
+    text.parse().ok().filter(|x: &f64| x.is_finite()).ok_or("not a finite number".into())
+}
+
+fn positive(text: &str) -> Result<f64, String> {
+    finite(text).ok().filter(|x| *x > 0.0).ok_or("not a positive number".into())
+}
+
+fn main() -> ExitCode {
+    match show(Args::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("apsis-viewer: {error}");
+            eprintln!("apsis-viewer: {error:#}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn size(args: &[OsString]) -> Option<[u32; 2]> {
-    let pixels = |arg: &OsString| arg.to_str()?.parse().ok();
-    match args {
-        [] => Some([1920, 1080]),
-        [width, height] => Some([pixels(width)?, pixels(height)?]),
-        _ => None,
-    }
+fn show(args: Args) -> Result<()> {
+    let mut app = match (&args.scenario, &args.out) {
+        (Some(scenario), Some(out)) => open(&args, scenario, out)?,
+        _ => App::new(),
+    };
+    let Some(file) = args.picture else {
+        return gui::run(app).map_err(|error| anyhow!("the window: {error}"));
+    };
+    let png = picture::render(&mut app, [args.size[0], args.size[1]])?;
+    std::fs::write(&file, png).with_context(|| format!("cannot write {}", file.display()))
 }
 
-fn write(file: &OsString, size: [u32; 2]) -> Result<(), picture::PictureError> {
-    Ok(std::fs::write(file, picture::render(&mut App::new(), size)?)?)
+fn open(args: &Args, file: &Path, out: &Output) -> Result<App> {
+    let scenario = scenario::load(file)
+        .with_context(|| format!("cannot read the scenario {}", file.display()))?;
+    let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let run = Recording::read(name, scenario, out)
+        .with_context(|| format!("cannot show the run {}", out.path.display()))?;
+    let (start, end) = run.span();
+    let length = (end - start).to_seconds();
+    ensure!(
+        (0.0..=length).contains(&args.at),
+        "--at {} is outside the run, which is from 0 to {length} s",
+        args.at
+    );
+    let focus = args.focus.as_ref().map(|name| {
+        let id = run.names.iter().position(|n| n == name);
+        id.map(Focus::Craft)
+            .with_context(|| format!("--focus {name}: the run has only {}", run.names.join(", ")))
+    });
+    let aim = Aim {
+        focus: focus.transpose()?,
+        distance: args.distance,
+        yaw: args.yaw.map(f64::to_radians),
+        pitch: args.pitch.map(f64::to_radians),
+    };
+    Ok(App::open(run, start + args.at * Unit::Second, aim))
 }
