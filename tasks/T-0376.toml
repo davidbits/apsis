@@ -1,7 +1,7 @@
 title = "One reader and writer of a run's files, in apsis-io"
 agent = "implementer"
 owns = ["crates/apsis-io/src/record.rs", "crates/apsis-io/src/lib.rs", "crates/apsis-io/tests/record.rs", "apps/apsis-cli/src/lib.rs"]
-max_lines = 120
+max_lines = 300
 goal = """
 ADR 0057 item 6, engine request E4, for the viewer's second mode (a finished run's files, item 4 ii).
 Today `apps/apsis-cli/src/lib.rs` alone knows which files a run writes and how: the viewer, in the
@@ -16,6 +16,16 @@ If something to move depends on a type only the CLI has, leave that part in the 
 Tests in `crates/apsis-io/tests/record.rs`, one behaviour each, four: tracks written and read back
 equal what was written (CSV); the same for the binary form; a missing file is the error that names it;
 an unknown spacecraft name is refused. Follow the `docs`, `simplify` and `testing` skills.
+
+Decided after your BLOCKED report (2026-12-24):
+- `max_lines` is 300 (the move counts as added lines; my estimate ignored that).
+- Errors: no `anyhow` in `apsis-io` (a library; no new dependency). `record.rs` gets a `thiserror`
+  error in the crate's style, holding the path and the source, whose `Display` chain gives the CLI the
+  same text it prints today through `{e:#}`; the CLI's existing tests on messages pass unchanged. That
+  is the one permitted departure from an unchanged move.
+- `load_record` stays in the CLI: resuming a run from a sample count is the CLI's. If it reads the
+  files through a function of its own, that reading part moves and `load_record` calls it; if it cannot
+  be split without changing behaviour, leave it whole in the CLI and say so.
 """
 accept = [
   "the four tests pass; every existing test of apps/apsis-cli and apsis-io passes unchanged",
