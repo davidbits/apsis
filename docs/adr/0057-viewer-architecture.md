@@ -59,8 +59,8 @@ the plan, and that one interval is drawn off by up to dv h/8. `world_at` is give
 a newer one (V3: while `stale`, the plan kept with the prediction). Measured by T-0362's validation (400
 random plans against 1 s runs; e to 0.7; 30, 60, 120 s output): coasting and inertial or body impulses within 0.98 of
 the derived bound, attitude within 4.8e-9 rad; a skipped maneuver taken out cost 75.001 m and 5 m/s, hence the rule.
-Kept, as the turned RTN axes are approximate: a single RTN impulse on an eccentric orbit up to 0.15 m over a 2.8 m
-bound; an RTN impulse after another in the same interval up to 2.0 m over (the axes ignore the first). **Ahead**: at the last sample the cursor stops and the panel says why (end of plan, or `stop`);
+Kept, as the turned RTN axes are approximate: a single RTN impulse on an eccentric orbit up to 0.52 m over a 3.06 m
+bound (second validation, 600 more plans; within 0.976 of the bound once 1/2 |theta''| tb^2 dv h/8 is added); an RTN impulse after another in the same interval up to 2.0 m over (the axes ignore the first). **Ahead**: at the last sample the cursor stops and the panel says why (end of plan, or `stop`);
 nothing is extrapolated. While a new plan is predicted the old one stays, marked stale. **Seek and rewind** are a binary
 search over samples: nothing is propagated and no snapshot read. On a recorded run (ADR 0022) the span is the file's. In
 a live session an accepted estimate restarts the plan at its epoch: the viewer keeps the older samples as `past`, drawn
