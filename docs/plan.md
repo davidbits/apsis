@@ -31,7 +31,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0389 merge (59587a1d and its close commit; 2026-12-24, 1596 tests,
-  none skipped). Merges since: 0.
+  none skipped). Merges since: 1 (T-0391).
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
@@ -53,12 +53,18 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   the timeline's window); a zoomed lane with events only outside the window is blank with no hint; a marker
   can hide a craft's arrowhead. Engine request from it: the run's files do not record whether a scheduled
   maneuver or burn was applied nor when a burn really ended; the viewer infers both from the plan.
-- Open: **T-0387** (L2, `control_loop.rs`, 13 tests, reviewed, rebased on `main`) under **T-0388** (L3,
-  `drive` and `heading`, numerics-engineer, running; `merge T-0388` lands both; then `numerics-validator` and
-  `reviewer`); **T-0391** (L4, implementer: the controller's types, owns the viewer too, so **no builder
-  task until it merges**).
-- **Batch review of `2fef7b8..main` (at the T-0389 merge): CHANGES, three findings, all in the viewer**; they go
-  out after T-0391:
+- L4 is merged (T-0391): `Held`, the `control` fields, `WorldError::Control`, `Failure::Wheel` and `Couple`,
+  snapshot `VERSION` 21 (the plan's digests were repinned with it). Until L7 `controlled()` in `run.rs`
+  refuses a controlled craft; a resumed `Held` without a control is not refused yet (L7). The wire and the
+  scenario writer needed no arm for the new failures.
+- Open: **T-0387** under **T-0388** (L2 and L3, `drive` and `heading`, numerics-engineer, running; `merge
+  T-0388` lands both; then `numerics-validator` and `reviewer`); **T-0393** (L6, test-author, running) under
+  **T-0394** (L7, the loop in the run; stub committed; dispatch after T-0388 merges and T-0393 is reviewed,
+  with its test branch rebased on `main` first: `start.sh` stacks on the test branch as it is); **T-0392**
+  (builder: interface step 3, with the batch review's three findings).
+- Queued, when their files are free: L12 (failures on the wire, `apsis-net`); the run's files recording each
+  scheduled event's outcome and the plan's digest (finding 2 below; `apsis-io`, and `run.rs` after T-0394).
+- **Batch review of `2fef7b8..main` (at the T-0389 merge): CHANGES, three findings, all in the viewer**; items 1 and 3 and the label of item 2 are in T-0392:
   1. `source.rs:59-85`: a track's first row is never compared with the scenario's start (an edited scenario
      shows as `RECORDED`), and a track of one row panics in `track.rs:170` (`clamp(1, 0)`). Refuse both, with
      tests in `tests/files.rs`. Into step 3's contract, first item.
