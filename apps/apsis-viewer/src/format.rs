@@ -10,10 +10,11 @@ pub fn utc(epoch: Epoch) -> String {
     time::format_utc(epoch + 500 * Unit::Microsecond)[..23].replace('T', " ")
 }
 
-/// An epoch typed in the form of [`utc`], its fraction optional.
+/// An epoch typed in the form of [`utc`], its fraction and its seconds optional.
 #[must_use]
 pub fn parse_utc(text: &str) -> Option<Epoch> {
-    time::parse_utc(&format!("{}Z", text.trim().replace(' ', "T"))).ok()
+    let text = text.trim().replace(' ', "T");
+    ["Z", ":00Z"].iter().find_map(|end| time::parse_utc(&format!("{text}{end}")).ok())
 }
 
 /// Seconds as days, hours, minutes and seconds to the millisecond, `0d 00:50:00.000`.
@@ -110,6 +111,7 @@ mod tests {
         assert_eq!(utc(at + 600 * Unit::Microsecond), "2025-06-01 12:50:00.001");
         assert_eq!(parse_utc(" 2025-06-01 12:50:00.000"), Some(at));
         assert_eq!(parse_utc("2025-06-01 12:50:00"), Some(at));
+        assert_eq!(parse_utc("2025-06-01 12:50"), Some(at));
         assert_eq!(parse_utc("noon"), None);
     }
 

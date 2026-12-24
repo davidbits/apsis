@@ -1,4 +1,4 @@
-//! The viewer's window: the status strip, the timeline and the space viewport (ADR 0059, step 1).
+//! The viewer's window: the status strip, the timeline and the space viewport (ADR 0059, steps 1 and 2).
 use std::time::Duration;
 
 use eframe::{egui, egui_wgpu, wgpu};
@@ -9,9 +9,16 @@ use nalgebra::Vector3;
 use crate::camera::{Camera, FOV, Focus};
 use crate::cursor::Playback;
 use crate::format;
+use crate::labels::Labels;
+use crate::palette::Names;
 use crate::recording::Recording;
+use crate::timeline::{Row, Window};
 use crate::track::{self, Track};
+use keys::Command;
+use palette::{Palette, Target};
 
+mod keys;
+mod palette;
 pub mod picture;
 mod render;
 mod space;
@@ -29,49 +36,19 @@ const CRAFT: [Color32; 6] = [
     Color32::from_rgb(70, 225, 190),
 ];
 
+/// The plate behind a caution, and what a warning is drawn in.
+const CAUTION: Color32 = Color32::from_rgb(255, 190, 60);
+const WARNING: Color32 = Color32::from_rgb(255, 120, 105);
+
 /// The colour of spacecraft `id`; past six they repeat, and the labels tell them apart.
 fn craft_color(id: usize) -> Color32 {
     CRAFT[id % CRAFT.len()]
 }
 
-/// What a key or a button asks for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Command {
-    PlayPause,
-    Reverse,
-    /// The asked rate times this.
-    Faster(f64),
-    /// The asked rate divided by this.
-    Slower(f64),
-    /// To the sample before.
-    Back,
-    /// To the sample after.
-    Forward,
-    /// The camera goes on to the next object.
-    Follow,
-}
-
-impl Command {
-    /// The command of a key; one that toggles does not repeat while the key is held.
-    fn of(key: Key, shift: bool, repeat: bool) -> Option<Self> {
-        let factor = if shift { 2.0 } else { 10.0 };
-        match key {
-            Key::L => Some(Self::Faster(factor)),
-            Key::K => Some(Self::Slower(factor)),
-            Key::Comma => Some(Self::Back),
-            Key::Period => Some(Self::Forward),
-            Key::Space if !repeat => Some(Self::PlayPause),
-            Key::J if !repeat => Some(Self::Reverse),
-            Key::F if !repeat => Some(Self::Follow),
-            _ => None,
-        }
-    }
-}
-
-/// Where the camera is to start, each part from the default when absent.
-#[derive(Clone, Copy, Debug, Default)]
+/// How the interface is to start, each part from the default when absent.
+#[derive(Clone, Debug, Default)]
 pub struct Aim {
-    /// What it looks at.
+    /// What the camera looks at.
     pub focus: Option<Focus>,
     /// From the focus, m.
     pub distance: Option<f64>,
@@ -79,6 +56,10 @@ pub struct Aim {
     pub yaw: Option<f64>,
     /// Of the eye above the frame's xy plane, rad.
     pub pitch: Option<f64>,
+    /// The timeline's length about the cursor, s.
+    pub timeline: Option<f64>,
+    /// The palette is open on this text.
+    pub palette: Option<String>,
 }
 
 /// A run on show.
@@ -89,6 +70,16 @@ struct Show {
     extent: f64,
     playback: Playback,
     camera: Camera,
+    /// The events by lane, and what of them the timeline shows.
+    rows: Vec<Row>,
+    window: Window,
+    /// The first lane shown, and how far the lanes are scrolled, in lanes.
+    lane: usize,
+    scrolled: f32,
+    /// What the palette finds, and the palette while it is open.
+    found_by: Names,
+    palette: Option<Palette>,
+    labels: Labels<space::Name>,
     epoch: Field,
     rate: Field,
     /// Why the text typed last was refused.
@@ -115,7 +106,16 @@ impl App {
         let extent = tracks.iter().map(Track::extent).fold(0.0, f64::max);
         let mut playback = Playback::new(run.span());
         playback.seek(at);
+        let (start, end) = run.span();
+        let total = (end - start).to_seconds();
         let mut show = Show {
+            rows: Row::of(&run.events, start, total),
+            window: Window::new(total),
+            lane: 0,
+            scrolled: 0.0,
+            found_by: Names::new::<&str>([]),
+            palette: aim.palette.map(|text| Palette::new(text, false)),
+            labels: Labels::default(),
             camera: Camera::towards(Focus::Body, &Vector3::x(), 0.0),
             run,
             tracks,
@@ -125,6 +125,7 @@ impl App {
             rate: Field::default(),
             refused: None,
         };
+        show.found_by = show.names();
         show.look_at(aim.focus.unwrap_or(Focus::Body));
         let camera = &mut show.camera;
         if let Some(distance) = aim.distance {
@@ -135,6 +136,11 @@ impl App {
             aim.pitch.map_or(0.0, |pitch| pitch - camera.pitch),
         );
         show.camera.zoom(1.0, show.radius());
+        if let Some(length) = aim.timeline {
+            let at = show.seconds(show.playback.at);
+            show.window.zoom(length / total, at);
+            show.window.pan(at - show.window.from - show.window.length / 2.0);
+        }
         Self { show: Some(show) }
     }
 
@@ -181,34 +187,72 @@ fn space_frame(ui: &egui::Ui) -> egui::Frame {
 
 impl Show {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        for command in commands(ui.ctx()) {
+        let before = self.playback.at;
+        for command in keys::pressed(ui.ctx()) {
             self.obey(command);
         }
         self.playback.advance(Duration::from_secs_f32(ui.input(|i| i.stable_dt)));
         if self.playback.rate() != 0.0 {
             ui.ctx().request_repaint();
         }
-        egui::Panel::top("status").show(ui, |ui| ui.horizontal_wrapped(|ui| self.strip(ui)));
+        if self.playback.at != before {
+            self.window.reveal(self.seconds(self.playback.at));
+        }
+        egui::Panel::top("status").show(ui, |ui| ui.horizontal(|ui| self.strip(ui)));
         let asked = egui::Panel::bottom("timeline").show(ui, |ui| self.timeline(ui)).inner;
         egui::CentralPanel::default()
             .frame(space_frame(ui).inner_margin(0))
             .show(ui, |ui| self.space(ui));
-        if let Some(command) = asked {
-            self.obey(command);
+        if let Some(target) = self.palette(ui.ctx()).or(asked.map(Target::Command)) {
+            self.go(target);
             ui.ctx().request_repaint();
         }
     }
 
+    fn go(&mut self, target: Target) {
+        match target {
+            Target::Command(command) => self.obey(command),
+            Target::Focus(focus) => self.look_at(focus),
+            Target::Mark(k) => self.jump(self.run.events.marks[k].at),
+            Target::Epoch(at) => self.jump(at),
+            Target::Rate(rate) => self.playback.ask(rate),
+        }
+    }
+
+    /// Goes to `to` and stays there.
+    fn jump(&mut self, to: Epoch) {
+        self.playback.playing = false;
+        self.playback.seek(to);
+        self.window.reveal(self.seconds(self.playback.at));
+    }
+
     fn obey(&mut self, command: Command) {
         let playback = &mut self.playback;
+        let (at, (start, end)) = (playback.at, playback.span);
         match command {
             Command::PlayPause => playback.playing = !playback.playing,
             Command::Reverse => playback.ask(-playback.asked),
             Command::Faster(factor) => playback.ask(playback.asked * factor),
             Command::Slower(factor) => playback.ask(playback.asked / factor),
-            Command::Back | Command::Forward => {
-                playback.playing = false;
-                playback.seek(self.run.step(playback.at, command == Command::Back));
+            Command::EventBack => self.jump(self.run.events.step(at, true).unwrap_or(start)),
+            Command::EventOn => self.jump(self.run.events.step(at, false).unwrap_or(end)),
+            Command::SampleBack => self.jump(self.run.step(at, true)),
+            Command::SampleOn => self.jump(self.run.step(at, false)),
+            Command::RunStart => self.jump(start),
+            Command::RunEnd => self.jump(end),
+            Command::Zoom(factor) => {
+                let at = self.seconds(at);
+                self.window.reveal(at);
+                self.window.zoom(factor, at);
+            }
+            Command::Pan(share) => self.window.pan(share * self.window.length),
+            Command::Whole => self.window.zoom(f64::INFINITY, 0.0),
+            Command::GoTo => self.palette = Some(Palette::new(String::new(), true)),
+            Command::Palette => {
+                self.palette = match self.palette {
+                    Some(_) => None,
+                    None => Some(Palette::new(String::new(), false)),
+                }
             }
             Command::Follow => self.look_at(match self.camera.focus {
                 Focus::Body => Focus::Craft(0),
@@ -251,7 +295,11 @@ impl Show {
     }
 
     fn focus_name(&self) -> &str {
-        match self.camera.focus {
+        self.name_of(self.camera.focus)
+    }
+
+    fn name_of(&self, focus: Focus) -> &str {
+        match focus {
             Focus::Body => &self.run.body.name,
             Focus::Craft(id) => &self.run.names[id],
         }
@@ -262,6 +310,22 @@ impl Show {
         (at - self.playback.span.0).to_seconds()
     }
 
+    /// The epoch typed as `text`, or why there is no going there.
+    fn epoch_of(&self, text: &str) -> Result<Epoch, String> {
+        let (start, end) = self.playback.span;
+        // What is shown is rounded, so an end typed as shown may be past the end itself.
+        let slack = 1 * Unit::Millisecond;
+        match format::parse_utc(text) {
+            Some(to) if to >= start - slack && to <= end + slack => Ok(to),
+            Some(_) => Err(format!("{text} is outside the run")),
+            None => {
+                let shown = format::utc(self.playback.at);
+                Err(format!("'{text}' is not an epoch such as {shown}"))
+            }
+        }
+    }
+
+    /// One line: what does not fit is cut and shown whole under the pointer.
     fn strip(&mut self, ui: &mut egui::Ui) {
         ui.strong(&self.run.name);
         ui.separator();
@@ -269,18 +333,7 @@ impl Show {
         ui.separator();
         let at = self.playback.at;
         if let Some(text) = self.epoch.ui(ui, "UTC", format::utc(at), 200.0) {
-            let (start, end) = self.playback.span;
-            self.refused = match format::parse_utc(&text) {
-                // What is shown is rounded, so an end typed as shown may be past the end itself.
-                Some(to)
-                    if to >= start - 1 * Unit::Millisecond && to <= end + 1 * Unit::Millisecond =>
-                {
-                    self.playback.seek(to);
-                    None
-                }
-                Some(_) => Some(format!("{text} is outside the run")),
-                None => Some(format!("'{text}' is not an epoch such as {}", format::utc(at))),
-            };
+            self.refused = self.epoch_of(&text).map(|to| self.jump(to)).err();
         }
         ui.monospace(format!("T+{}", format::elapsed(self.seconds(at))));
         // A run's files hold states at the output's epochs only.
@@ -306,38 +359,18 @@ impl Show {
             (true, true, true) => "waiting: end of the run",
             (true, true, false) => "waiting: start of the run",
         });
-        ui.separator();
-        ui.label(self.run.body.notes(&self.run.body.at(playback.at)));
         if let Some(why) = &self.refused {
             ui.separator();
-            ui.label(RichText::new(why).color(Color32::BLACK).background_color(CAUTION));
+            let why = RichText::new(why).color(Color32::BLACK).background_color(CAUTION);
+            ui.add(egui::Label::new(why).truncate());
         }
+        ui.separator();
+        let events = &self.run.events;
+        let here = events.marks[events.at(at)].iter().map(|m| events.name(m.event, m.edge));
+        let notes = self.run.body.notes(&self.run.body.at(at));
+        let text = here.chain([notes]).collect::<Vec<_>>().join("  |  ");
+        ui.add(egui::Label::new(text).truncate());
     }
-}
-
-/// The plate behind a caution.
-const CAUTION: Color32 = Color32::from_rgb(255, 190, 60);
-
-/// The commands of the keys pressed since the last frame, none while text is typed. They are taken from the input, so
-/// that Space does not also press a button.
-fn commands(ctx: &egui::Context) -> Vec<Command> {
-    if ctx.text_edit_focused() {
-        return vec![];
-    }
-    let mut commands = vec![];
-    ctx.input_mut(|input| {
-        input.events.retain(|event| match event {
-            egui::Event::Key { key, pressed: true, repeat, modifiers, .. }
-                if !modifiers.command && !modifiers.ctrl && !modifiers.alt =>
-            {
-                let command = Command::of(*key, modifiers.shift, *repeat);
-                commands.extend(command);
-                command.is_none()
-            }
-            _ => true,
-        });
-    });
-    commands
 }
 
 /// A value that can be typed over.

@@ -82,10 +82,12 @@ fn between(plan: &Plan, i: usize, first: bool, [a, b]: [&SpacecraftState; 2], at
     let (r0, v0) = (a.orbit.position, a.orbit.velocity);
     let (mut r1, mut v1) = (b.orbit.position, b.orbit.velocity);
     let (mut added_r, mut added_v) = (Vector3::zeros(), Vector3::zeros());
-    for event in plan.schedule.events() {
+    let events = plan.schedule.events();
+    let from = events.partition_point(|e| e.epoch() < t0);
+    for event in events[from..].iter().take_while(|e| e.epoch() <= t1) {
         let Event::Maneuver(id, m) = event else { continue };
         // A sample is already burnt at its epoch, the plan's world is not.
-        let inside = (m.epoch > t0 || first && m.epoch == t0) && m.epoch <= t1;
+        let inside = m.epoch > t0 || first;
         if id.0 as usize != i || !inside || skipped(plan, i, a, m.epoch) {
             continue;
         }

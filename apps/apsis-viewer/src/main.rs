@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use apsis_io::{record::Output, scenario};
 use apsis_viewer::camera::Focus;
 use apsis_viewer::gui::{self, Aim, App, picture};
+use apsis_viewer::palette::Names;
 use apsis_viewer::recording::Recording;
 use clap::Parser;
 use hifitime::Unit;
@@ -23,6 +24,15 @@ struct Args {
     /// Start at this many seconds after the run's start.
     #[arg(long, requires = "scenario", default_value_t = 0.0, allow_negative_numbers = true)]
     at: f64,
+    /// Start at the first event from then on whose name holds these words, such as "eclipse begins".
+    #[arg(long, requires = "scenario")]
+    event: Option<String>,
+    /// Show this many seconds of the timeline, about the start.
+    #[arg(long, requires = "scenario", value_parser = positive)]
+    timeline: Option<f64>,
+    /// Open the palette on this text.
+    #[arg(long, requires = "scenario")]
+    palette: Option<String>,
     /// Look at this spacecraft instead of the central body.
     #[arg(long, requires = "scenario")]
     focus: Option<String>,
@@ -105,6 +115,17 @@ fn open(args: &Args, file: &Path, out: &Output) -> Result<App> {
         distance: args.distance,
         yaw: args.yaw.map(f64::to_radians),
         pitch: args.pitch.map(f64::to_radians),
+        timeline: args.timeline,
+        palette: args.palette.clone(),
     };
-    Ok(App::open(run, start + args.at * Unit::Second, aim))
+    let mut at = start + args.at * Unit::Second;
+    if let Some(text) = &args.event {
+        let marks = &run.events.marks;
+        let from = marks.partition_point(|m| m.at < at);
+        let found = Names::new(run.events.mark_names()).find(text, from);
+        let first = found.into_iter().min();
+        at =
+            marks[first.with_context(|| format!("--event {text}: no such event from then on"))?].at;
+    }
+    Ok(App::open(run, at, aim))
 }

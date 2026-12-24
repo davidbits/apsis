@@ -3,7 +3,8 @@
 mod common;
 
 use apsis_viewer::gui::{Aim, App};
-use common::{LEO, recording, run_files};
+use apsis_viewer::{format, recording::Recording};
+use common::{LEO, crowded, recorded, recording, run_files};
 use eframe::egui::{
     Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, Role,
     TouchPhase, vec2,
@@ -13,10 +14,15 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use hifitime::Unit;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 /// The interface on `leo-24h`, `at` seconds into it.
 fn window(name: &str, at: f64) -> Harness<'static, App> {
-    let run = recording(name);
+    showing(recording(name), at)
+}
+
+/// The interface on `run`, `at` seconds into it.
+fn showing(run: Recording, at: f64) -> Harness<'static, App> {
     let start = run.span().0;
     let app = App::open(run, start + at * Unit::Second, Aim::default());
     let mut window = Harness::builder()
@@ -223,6 +229,236 @@ fn keys_typed_into_a_field_are_no_commands() {
     assert_eq!(field(&window, "rate"), "1x");
 }
 
+/// Two spacecraft; a maneuver at 13:00, then one violation.
+const CONSTRAINTS: &str = include_str!("../../../scenarios/leo-constraints.toml");
+
+#[test]
+fn the_event_keys_land_on_events_and_stop_at_the_ends_of_the_run() {
+    let run = recorded(CONSTRAINTS, "gui_events");
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("gui_events/leo.violations.csv"),
+    );
+    let text = text.expect("written");
+    let row: Vec<_> = text.lines().nth(2).expect("one violation").split(',').collect();
+    let of_file = |ns: &str| {
+        let ns = ns.parse().expect("nanoseconds");
+        format::utc(hifitime::Epoch::from_et_duration(
+            hifitime::Duration::from_truncated_nanoseconds(ns),
+        ))
+    };
+    let (begin, end) = (of_file(row[2]), of_file(row[3]));
+    let mut window = showing(run, 0.0);
+    // The strip names an event only at its very epoch.
+    let maneuver = ("2025-06-01 13:00:00.000", "maneuver of chaser, 2.000 m/s RTN");
+    let stops = [
+        maneuver,
+        (&begin, "violation of chaser begins, keepout"),
+        (&end, "violation of chaser ends, keepout"),
+        ("2025-06-01 18:00:00.000", "sample 360"),
+        ("2025-06-01 18:00:00.000", "sample 360"),
+    ];
+    for (epoch, says) in stops {
+        press(&mut window, Modifiers::NONE, Key::CloseBracket);
+        assert_eq!(field(&window, "UTC"), epoch);
+        window.get_by_label_contains(says);
+    }
+    for (epoch, says) in [stops[2], stops[1], maneuver, ("2025-06-01 12:00:00.000", "sample 0")] {
+        press(&mut window, Modifiers::NONE, Key::OpenBracket);
+        assert_eq!(field(&window, "UTC"), epoch);
+        window.get_by_label_contains(says);
+    }
+}
+
+#[test]
+fn a_click_on_an_event_goes_to_its_very_epoch() {
+    let mut window = showing(recorded(CONSTRAINTS, "gui_click"), 0.0);
+    let bar = timeline(&window);
+    // The maneuver's lane is the first; an hour of six, two points off.
+    let at = bar.left_top() + vec2(bar.width() / 6.0 + 2.0, 9.0);
+    window.hover_at(at);
+    window.drag_at(at);
+    window.drop_at(at);
+    window.run_steps(2);
+    assert_eq!(field(&window, "UTC"), "2025-06-01 13:00:00.000");
+    window.get_by_label_contains("maneuver of chaser");
+}
+
+#[test]
+fn zoom_and_pan_of_the_timeline_keep_the_epoch() {
+    let mut window = window("gui_zoom", 3000.0);
+    let shows =
+        |window: &Harness<App>| window.get_by_label_contains("shows ").value().expect("text");
+    assert_eq!(shows(&window), "shows 1d 00:00:00.000, the whole run");
+    let bar = timeline(&window);
+    let wheel = |window: &mut Harness<App>, delta| {
+        window.hover_at(bar.center());
+        window.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta,
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        window.run_steps(30);
+    };
+    let kept = |window: &Harness<App>| {
+        assert_eq!(field(window, "UTC"), "2025-06-01 12:50:00.000");
+        window.get_by_label("sample 50");
+    };
+    wheel(&mut window, vec2(0.0, 300.0));
+    let nearer = shows(&window);
+    assert!(nearer.starts_with("shows 0d 07:"), "{nearer}");
+    kept(&window);
+    // Dragged with the middle button until the run's start is at the left.
+    button(&window, bar.center(), PointerButton::Middle, true);
+    window.hover_at(bar.center() + vec2(200.0, 0.0));
+    window.hover_at(bar.center() + vec2(3000.0, 0.0));
+    button(&window, bar.center(), PointerButton::Middle, false);
+    window.run_steps(2);
+    kept(&window);
+    window.hover_at(bar.left_center());
+    window.drag_at(bar.left_center());
+    window.drop_at(bar.left_center());
+    window.run_steps(2);
+    assert_eq!(field(&window, "UTC"), "2025-06-01 12:00:00.000");
+    type_over(&mut window, "UTC", "2025-06-01 12:49:30");
+    press(&mut window, Modifiers::NONE, Key::Period);
+    press(&mut window, Modifiers::NONE, Key::ArrowRight);
+    press(&mut window, Modifiers::NONE, Key::Minus);
+    kept(&window);
+    // Down to a second about the cursor.
+    (0..30).for_each(|_| press(&mut window, Modifiers::NONE, Key::Plus));
+    assert_eq!(shows(&window), "shows 0d 00:00:01.000");
+    kept(&window);
+    press(&mut window, Modifiers::NONE, Key::Num0);
+    assert_eq!(shows(&window), "shows 1d 00:00:00.000, the whole run");
+    kept(&window);
+}
+
+#[test]
+fn lanes_without_room_are_reached_by_the_wheel_over_their_names() {
+    let mut window = showing(recorded(CONSTRAINTS, "gui_lanes"), 0.0);
+    window.set_size(vec2(1100.0, 400.0));
+    window.run_steps(3);
+    let last = "violation keepout chaser";
+    assert!(window.query_by_label(last).is_none());
+    window.get_by_label("maneuver chaser").hover();
+    window.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0.0, -400.0),
+        phase: TouchPhase::Move,
+        source: MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    window.run_steps(30);
+    window.get_by_label(last);
+    assert!(window.query_by_label("maneuver chaser").is_none());
+}
+
+#[test]
+fn a_kind_the_files_do_not_hold_reads_not_computed() {
+    let window = window("gui_absent", 0.0);
+    for why in [
+        "the scenario has no eclipse detector",
+        "the scenario has no access detector",
+        "the scenario has no line_of_sight detector",
+        "the scenario has no constraints",
+    ] {
+        window.get_by_label(&format!("not computed: {why}"));
+    }
+    let subsystems = "not computed: no spacecraft has subsystems";
+    assert_eq!(window.get_all_by_label(subsystems).count(), 2);
+}
+
+/// Opens the palette by its key and types `text`.
+fn ask(window: &mut Harness<App>, text: &str) {
+    press(window, Modifiers::COMMAND, Key::P);
+    window.event(Event::Text(text.into()));
+    window.run_steps(2);
+}
+
+#[test]
+fn the_palette_goes_to_an_event_and_to_a_craft_by_name() {
+    let mut window = showing(recorded(CONSTRAINTS, "gui_palette"), 0.0);
+    ask(&mut window, "Chaser man");
+    press(&mut window, Modifiers::NONE, Key::Enter);
+    assert_eq!(field(&window, "UTC"), "2025-06-01 13:00:00.000");
+    window.get_by_label_contains("maneuver of chaser");
+    assert!(window.query_by_label("COMMANDS").is_none());
+
+    ask(&mut window, "chaser");
+    window.get_by_label_contains("look at").click();
+    window.run_steps(2);
+    assert!(caption(&window).starts_with("chaser  |"), "{}", caption(&window));
+    assert_eq!(field(&window, "UTC"), "2025-06-01 13:00:00.000");
+}
+
+#[test]
+fn the_palette_lists_commands_with_their_keys_and_does_the_one_chosen() {
+    let mut window = window("gui_commands", 0.0);
+    ask(&mut window, "2x rate");
+    for (name, key) in [("Rate 2x faster", "Shift+L"), ("Rate 2x slower", "Shift+K")] {
+        let row = window.get_by_label_contains(name).accesskit_node().label().expect("text");
+        assert!(row.contains(key), "{row}");
+    }
+    // The letters typed are no commands, and Down goes from faster to slower.
+    window.get_by_label("paused");
+    press(&mut window, Modifiers::NONE, Key::ArrowDown);
+    press(&mut window, Modifiers::NONE, Key::Enter);
+    assert_eq!(field(&window, "rate"), "0.5x");
+    ask(&mut window, "");
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    assert!(window.query_by_label("COMMANDS").is_none());
+    for (text, at, rate) in [
+        ("play", "", ""),
+        ("rate 1e4", "", "10000x"),
+        ("goto 2025-06-01 14:10", "2025-06-01 14:10:00.000", "10000x"),
+    ] {
+        ask(&mut window, text);
+        press(&mut window, Modifiers::NONE, Key::Enter);
+        if !at.is_empty() {
+            assert_eq!(field(&window, "UTC"), at);
+        }
+        if !rate.is_empty() {
+            assert_eq!(field(&window, "rate"), rate);
+        }
+    }
+    // To go somewhere is to stay there.
+    window.get_by_label("paused");
+    press(&mut window, Modifiers::NONE, Key::G);
+    window.event(Event::Text("2026-01-01 00:00".into()));
+    window.run_steps(2);
+    window.get_by_label("2026-01-01 00:00 is outside the run");
+}
+
+#[test]
+fn a_frame_of_a_crowded_run_with_the_palette_open_is_laid_out_in_time() {
+    // At 60 Hz; the best of twenty, as other work runs beside the tests.
+    const FRAME: Duration = Duration::from_micros(16_667);
+    let mut window = showing(crowded("gui_crowded"), 40_000.0);
+    ask(&mut window, "leo ecl");
+    let took = (0..20).map(|_| {
+        window.event(Event::Text(" ".into()));
+        let from = Instant::now();
+        window.step();
+        from.elapsed()
+    });
+    let best = took.min().expect("twenty");
+    println!("a frame in {best:?}");
+    assert!(best < FRAME, "{best:?}");
+}
+
+#[test]
+fn the_strip_is_one_line_however_narrow_the_window() {
+    let run = recorded(CONSTRAINTS, "gui_narrow");
+    let mut window = showing(run, 3600.0);
+    press(&mut window, Modifiers::NONE, Key::CloseBracket);
+    let top = window.get_by_role(Role::Image).rect().min.y;
+    window.set_size(vec2(1100.0, 700.0));
+    window.run_steps(3);
+    assert_eq!(window.get_by_role(Role::Image).rect().min.y, top);
+}
+
 #[test]
 fn with_no_run_the_three_regions_say_so() {
     let mut window =
@@ -262,6 +498,9 @@ fn the_same_arguments_give_the_same_picture_and_another_camera_another() {
     assert!(first == picture("b.png", &[]));
     let near = ["--focus", "leo", "--distance", "2000", "--yaw", "-30", "--pitch", "20"];
     assert!(first != picture("c.png", &near));
+    let asked = ["--event", "maneuver", "--timeline", "600", "--palette", "next"];
+    let open = picture("d.png", &asked);
+    assert!(open == picture("e.png", &asked) && open != first);
 }
 
 #[test]
@@ -272,7 +511,7 @@ fn what_cannot_be_shown_ends_with_its_cause() {
     std::fs::write(&broken, "schema = 2\n").expect("writes");
     let absent = out.with_file_name("absent.csv");
     let shown = [LEO, "--out", run];
-    let cases: [(&[&str], &str); 9] = [
+    let cases: [(&[&str], &str); 10] = [
         (&["absent.toml", "--out", run], "cannot read the scenario absent.toml: "),
         (&[broken.to_str().expect("text"), "--out", run], "broken.toml: "),
         (&[LEO, "--out", absent.to_str().expect("text")], "absent.leo.csv: "),
@@ -284,6 +523,10 @@ fn what_cannot_be_shown_ends_with_its_cause() {
         ),
         (&[&shown[..], &["--at", "-1"]].concat(), "--at -1 is outside the run"),
         (&[&shown[..], &["--at", "nan"]].concat(), "--at NaN is outside the run"),
+        (
+            &[&shown[..], &["--event", "eclipse"]].concat(),
+            "--event eclipse: no such event from then on",
+        ),
         (&[&shown[..], &["--focus", "geo"]].concat(), "--focus geo: the run has only leo"),
     ];
     for (args, cause) in cases {
