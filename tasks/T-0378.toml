@@ -1,0 +1,45 @@
+title = "The viewer's window: eframe behind the gui feature"
+agent = "implementer"
+owns = ["Cargo.toml", "Cargo.lock", "apps/apsis-viewer/Cargo.toml", "apps/apsis-viewer/src/main.rs", "apps/apsis-viewer/src/lib.rs", "apps/apsis-viewer/src/gui/mod.rs"]
+max_lines = 130
+goal = """
+ADR 0058 (items 3, 4 and its amendment of 2026-12-24: `eframe`/`egui` 0.38.1 with our own `wgpu`
+renderer) task T5, and ADR 0059 item 8's step 1 layout. The first interface code: a window with the
+three regions of step 1, each saying what is absent; no session, no file, no 3D yet. Read those, ADR
+0059 items 1 to 3, and spike C's prototype for how eframe 0.38.1 is used (source only, do not build
+there): `/home/davidyoung/claude-scratch/apsis-T-0368/proto/`.
+1. Root `Cargo.toml`, `[workspace.dependencies]`, exactly this line, in the list's alphabetical place:
+       eframe = { version = "=0.38.1", default-features = false, features = ["clipboard", "default_fonts", "wayland", "wgpu", "x11"] }
+2. `apps/apsis-viewer/Cargo.toml`: `eframe = { workspace = true, optional = true }`, `gui = ["dep:eframe"]`,
+   and `required-features = ["gui"]` on the `[[bin]]`. No other dependency: no `egui_tiles` (the dock is
+   step 3), no `egui_plot`, no `egui_kittest`, no direct `wgpu` (their first users add them).
+3. `src/lib.rs`: `#[cfg(feature = "gui")] pub mod gui;`.
+4. `src/gui/mod.rs`, exactly this API:
+       pub struct App { /* private */ }
+       impl App { pub fn new() -> Self; pub fn ui(&mut self, ctx: &egui::Context); }
+       impl eframe::App for App { ... }   // calls `ui`
+       pub fn run() -> eframe::Result;     // native window, title and app id "apsis-viewer"
+   `ui` lays out: a status strip (top panel) with the epoch and rate, a timeline bar (bottom panel), the
+   space viewport (central). With nothing loaded each shows a plain line saying what is absent and why
+   (ADR 0059: "not computed" is never an empty region): for example "no run loaded". Dark theme only,
+   egui's default fonts, no widget beyond labels: the content comes with the next tasks. Reading a
+   session will belong in eframe's `App::logic`, not in painting (a hidden window does not paint, spike
+   C): leave the hook where it will go only if eframe requires the method; write no placeholder code.
+5. `src/main.rs`: calls `apsis_viewer::gui::run()`, prints an error and exits 1 if it fails. Its `//!`
+   line says what the binary is.
+Tests, in a `mod tests` in `gui/mod.rs`, without a window (`egui::Context::default().run(...)`, as
+ADR 0058 item 4 asks; egui is `eframe::egui`), two: a frame of a new `App` completes and its output
+has shapes; the three regions' texts are present in the frame (search the painted text or use egui's
+accesskit output; say which). You cannot open the window (running cargo directly is blocked): do not
+try; the lead runs it in the hidden workspace.
+`cargo xtask verify` builds and tests with the feature on because this branch changes the viewer. The
+licence step (`cargo deny`, all features) must pass with `deny.toml` as it is on `main` (`BSL-1.0` and
+the `epaint_default_fonts` exception are there): if it reports any other licence or a banned crate,
+stop and report the exact lines; do not change features to get round it without saying so.
+Follow the `docs`, `simplify` and `testing` skills.
+"""
+accept = [
+  "the two tests pass under cargo xtask check -p apsis-viewer (which builds with the gui feature)",
+  "cargo xtask verify passes, the deny step included, with deny.toml unchanged",
+  "report: packages in Cargo.lock before and after, and the wall and CPU figures verify printed if any",
+]
