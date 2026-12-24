@@ -686,6 +686,15 @@ little engineering team").**
   an ADR as ADR 0056 did for the SVD. Then E2 then E3 in
   `apsis-net` `session.rs`, E4 and C1 on the CLI's `lib.rs`. Waiting on the user: guidance on the two spike
   screenshots, then the lead decides ADR 0058 item 1.
+- **PAUSED at the user's request (2026-12-24), agents stopped mid-task; nothing lost, resume each with
+  SendMessage or re-dispatch on its worktree's branch.** The user agreed the stack. T-0375 (E3): fix
+  amended, mutants finished, `verify` not yet run. T-0376 (E4): in progress, was fixing a test of its own
+  (`TrajectoryError::Io` is transparent). T-0377 (mechanic, the viewer's empty `gui = []` feature, so the
+  gate can name it): just dispatched. After T-0377 merges, the lead's T1: `xtask/src/check.rs` (gui on for
+  every compile step when the viewer or the workspace is in scope; when a branch changes a crate under
+  `crates/`, clippy also takes `--package apsis-viewer --features apsis-viewer/gui`; `apsis-cli` alone as
+  today), `task.rs` `mutants` with the feature when `src/gui/` changed, `deny.toml` lines of ADR 0058's
+  amendment; unit tests for the rows; `cargo xtask check -p xtask`. Then T5.
 - **STACK DECIDED (2026-12-24), ADR 0058 accepted by its amendment.** The user saw both pictures, found no
   deciding difference, and set the criteria: (1) performance, (2) ease of agentic use. On both: **C,
   `eframe`/`egui` 0.38.1 with `egui_tiles`, `egui_plot` 0.39.0, and our own renderer on `wgpu` 30**; not
