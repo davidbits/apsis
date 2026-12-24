@@ -686,6 +686,16 @@ little engineering team").**
   an ADR as ADR 0056 did for the SVD. Then E2 then E3 in
   `apsis-net` `session.rs`, E4 and C1 on the CLI's `lib.rs`. Waiting on the user: guidance on the two spike
   screenshots, then the lead decides ADR 0058 item 1.
+- **PAUSED at the user's request (2026-12-24, second pause), agents stopped; nothing lost.** No build or
+  window running, `main` clean. T-0379 (V6 `source::files`): worker DONE (five tests, verify ok), its
+  **review was stopped before a verdict**: start it again with `Task T-0379. Worktree <path>.` and the five
+  points (honesty of `provenance`/`stop`/`last`/`least` read from files, `least` is empty only because
+  `apsis-io` has no margins reader; whether dropping the file's first row loses the run's first state; a
+  run cut short by `--hours` or an error; only 2 mutants for a five-file reader; `Live::open` still sets
+  `Scene::ephemeris` to `None` though `Scenario` carries one, so the two modes disagree). T-0380
+  (`gui/picture.rs`, `--picture`): in progress, 2 commits on `task/T-0380`, tree clean; resume the worker
+  or re-dispatch on the branch. After T-0380: a `cargo xtask` command that runs `--picture` (no window),
+  the lead looks at the picture and keeps it for the user.
 - **Gate ready for the interface (2026-12-24).** T-0377 merged (the viewer's empty `gui` feature). T1 done by
   the lead: `xtask/src/check.rs` `gui()` (every compile step takes `--features apsis-viewer/gui` when the
   viewer or the whole workspace is in scope; a branch that changed another crate than `apsis-cli` has clippy
