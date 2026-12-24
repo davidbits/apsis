@@ -1,0 +1,22 @@
+title = "The run publishes the outcome of each maneuver and burn"
+agent = "numerics-engineer"
+tests = "T-0410"
+owns = ["crates/apsis-sim/src/schedule.rs", "crates/apsis-sim/src/run.rs"]
+goal = """
+ADR 0057, "Amendment: the run's files", task R2: `schedule::Outcome`, `schedule::Fate` and `Run::outcomes()`
+as item 1 decides them and as the stub `tasks/T-0411.stub/` declares them, against T-0410's
+`crates/apsis-sim/tests/outcomes.rs`. Read the amendment's item 1 and its bullet "On `run.rs`" (where the
+burn's end and the event loop are in `step_before`; the attitude controller of T-0394 and the ET order of
+T-0401 are merged since it was written: read `step_before` as it is now). You do not edit the test file: if a
+row is wrong, report it.
+
+Fixed: every sample, event, violation, change and checkpoint of a run keeps its bits; the snapshot `VERSION`
+stays 21 unless a checkpoint must carry something for the outcomes after a resume (then say what and why in
+the report before raising it: the lead decides). The prediction benchmark's instruction count moves by under
+0.1 %. No `#[allow]`.
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/outcomes.rs passes, and every other test is unchanged and passes",
+  "the report gives the prediction benchmark's instruction counts before and after, and what a checkpoint carries for the outcomes",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; cargo xtask verify passes on task/T-0411",
+]

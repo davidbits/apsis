@@ -1,0 +1,32 @@
+title = "Test the outcome a run publishes for each maneuver and burn"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/outcomes.rs", "crates/apsis-sim/tests/data/outcomes*"]
+goal = """
+ADR 0057, "Amendment: the run's files", task R1: read the whole amendment, above all item 1 (what an
+`Outcome` is, when the run decides it, each `Fate`, the order of `Run::outcomes()`, the rule at a boundary
+in `step_before`, the tie) and the bullet "R1" under its tasks. The API is the stub
+`tasks/T-0411.stub/crates/apsis-sim/src/{schedule,run}.rs`: `schedule::Outcome`, `schedule::Fate` with
+`flown`, and `Run::outcomes()` (the last `next_sample` call's, by `end`, then spacecraft, as `changes()`).
+T-0411 implements it against your file. The files half (`outcomes.csv`) is another task: none of it here.
+
+Write `crates/apsis-sim/tests/outcomes.rs` (follow `tests/control.rs` and the run's own tests for building
+plans with burns, failures, modes and subsystems; expected epochs by hand, in whole nanoseconds of ET, as
+the run now orders every epoch in ET: `schedule::et`, T-0401). Rows, one behaviour each:
+- each fate once, expected by hand: `Applied`; `Completed`; `Depleted` (end = start + floor(1e9 p / mdot)
+  ns); `Cut` (the failure's epoch); `Open` (under way at the plan's end, `end` there); `Failed`; `Mode` with
+  the mode's index; `Empty` (it would last under 1 ns);
+- a dead thruster in a mode without thrust is named `Failed`, not `Mode`;
+- an impulse at the start; one off the output grid at the end; a burn that begins where another ends (the
+  ended one comes first); two craft at one epoch (by spacecraft); `index` counts a craft's maneuvers and
+  burns in the schedule's order;
+- the tie of item 1 (a command and a rule at one epoch), as the amendment words it;
+- every outcome is published once, in the `next_sample` call that decides it, and none again; after a resume
+  from each sample the outcomes still to come are the same as uninterrupted, bit for bit;
+- the samples of a run are the same bits whether `outcomes()` is read or not; `flown` is true for the first
+  five fates and no other.
+Say in the report every place where the amendment did not decide what you had to assume.
+"""
+accept = [
+  "the rows above in crates/apsis-sim/tests/outcomes.rs, each named for its behaviour, expected values by hand with the arithmetic in a comment",
+  "no file under src/ and no existing test file is changed; cargo xtask verify passes (it lints the tests against the stub; T-0411 runs them)",
+]

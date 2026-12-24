@@ -1,0 +1,149 @@
+//! Time-ordered events applied to a run (ADR 0011), each naming its spacecraft (ADR 0015).
+#![allow(unused, clippy::all, clippy::pedantic, missing_docs)]
+
+use crate::world::SpacecraftId;
+use apsis_core::maneuver::{FiniteBurn, ImpulsiveManeuver};
+use apsis_core::subsystem::Failure;
+use hifitime::{Duration, Epoch, TimeScale};
+use serde::{Deserialize, Serialize};
+
+/// The time of `epoch` in ET, by which the crate orders epochs (ADR 0003). `Epoch`'s own order is TAI's: rounded to the
+/// ns, it ties some ET epochs 1 ns apart.
+pub(crate) fn et(epoch: Epoch) -> Duration {
+    epoch.to_et_duration()
+}
+
+/// Something that happens to one spacecraft at an epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    /// An impulsive burn of that spacecraft.
+    Maneuver(SpacecraftId, ImpulsiveManeuver),
+    /// A finite burn of that spacecraft, starting at its `start`.
+    Burn(SpacecraftId, FiniteBurn),
+    /// Sets that spacecraft's mode to the `u16` at the epoch.
+    Command(SpacecraftId, Epoch, u16),
+    /// A permanent failure of that spacecraft at the epoch.
+    Failure(SpacecraftId, Epoch, Failure),
+}
+
+impl Event {
+    /// When the event happens: a maneuver's epoch, a burn's start, a command's or failure's epoch.
+    #[must_use]
+    pub fn epoch(&self) -> Epoch {
+        match self {
+            Self::Maneuver(_, m) => m.epoch,
+            Self::Burn(_, b) => b.start,
+            Self::Command(_, t, _) | Self::Failure(_, t, _) => *t,
+        }
+    }
+
+    /// The spacecraft the event happens to.
+    #[must_use]
+    pub fn spacecraft(&self) -> SpacecraftId {
+        let (Self::Maneuver(id, _)
+        | Self::Burn(id, _)
+        | Self::Command(id, ..)
+        | Self::Failure(id, ..)) = self;
+        *id
+    }
+}
+
+/// Events in ET (ADR 0003), ordered by epoch; same-epoch events keep their input order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Schedule(Vec<Event>);
+
+impl Schedule {
+    /// Converts the epochs of `events` to ET and stable-sorts by them.
+    #[must_use]
+    pub fn new(mut events: Vec<Event>) -> Self {
+        for e in &mut events {
+            let (Event::Maneuver(_, ImpulsiveManeuver { epoch: t, .. })
+            | Event::Burn(_, FiniteBurn { start: t, .. })
+            | Event::Command(_, t, _)
+            | Event::Failure(_, t, _)) = e;
+            *t = t.to_time_scale(TimeScale::ET);
+        }
+        events.sort_by_key(|e| et(e.epoch()));
+        Self(events)
+    }
+
+    /// The events in application order.
+    #[must_use]
+    pub fn events(&self) -> &[Event] {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use apsis_core::maneuver::{Axes, Thrust};
+    use hifitime::Unit;
+
+    fn burn(t: f64, dv: f64) -> Event {
+        let (epoch, delta_v) = (Epoch::from_et_seconds(t), [dv, 0.0, 0.0].into());
+        let m = ImpulsiveManeuver { epoch, delta_v, axes: Axes::Inertial };
+        Event::Maneuver(SpacecraftId(0), m)
+    }
+
+    #[test]
+    fn new_orders_by_epoch_and_keeps_input_order_for_ties() {
+        let (a, b, c) = (burn(20.0, 1.0), burn(10.0, 2.0), burn(20.0, 3.0));
+        assert_eq!(Schedule::new(vec![a, b, c]).events(), [b, a, c]);
+    }
+
+    #[test]
+    fn epoch_and_spacecraft_forward_to_the_maneuver_and_the_burn() {
+        let e = burn(10.0, 2.0);
+        assert_eq!((e.epoch(), e.spacecraft()), (Epoch::from_et_seconds(10.0), SpacecraftId(0)));
+        let thrust = Thrust { force: [1.0, 0.0, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
+        let (start, duration) = (Epoch::from_et_seconds(30.0), 5 * Unit::Second);
+        let b = Event::Burn(SpacecraftId(3), FiniteBurn { start, duration, thrust });
+        assert_eq!((b.epoch(), b.spacecraft()), (start, SpacecraftId(3)));
+    }
+
+    #[test]
+    fn epoch_and_spacecraft_cover_a_command_and_a_failure() {
+        let t = Epoch::from_et_seconds(40.0);
+        let c = Event::Command(SpacecraftId(1), t, 2);
+        let f = Event::Failure(SpacecraftId(2), t, Failure::Thruster);
+        assert_eq!((c.epoch(), c.spacecraft()), (t, SpacecraftId(1)));
+        assert_eq!((f.epoch(), f.spacecraft()), (t, SpacecraftId(2)));
+    }
+
+    #[test]
+    fn new_orders_a_command_and_a_failure_among_burns() {
+        let t = Epoch::from_et_seconds(20.0);
+        let c = Event::Command(SpacecraftId(0), t, 1);
+        let f = Event::Failure(SpacecraftId(0), Epoch::from_et_seconds(5.0), Failure::Transmitter);
+        let (a, b) = (burn(20.0, 1.0), burn(30.0, 2.0));
+        assert_eq!(Schedule::new(vec![b, a, c, f]).events(), [f, a, c, b]);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outcome {
+    pub spacecraft: SpacecraftId,
+    pub index: usize,
+    pub start: Epoch,
+    pub end: Epoch,
+    pub fate: Fate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fate {
+    Applied,
+    Completed,
+    Depleted,
+    Cut,
+    Open,
+    Failed,
+    Mode(u16),
+    Empty,
+}
+
+impl Fate {
+    pub fn flown(self) -> bool {
+        unimplemented!()
+    }
+}

@@ -1,0 +1,32 @@
+title = "The last four places that order epochs by hifitime's own order"
+agent = "implementer"
+owns = [
+  "crates/apsis-sim/src/optimise.rs", "crates/apsis-sim/src/branch.rs", "crates/apsis-sim/tests/scales.rs",
+  "crates/apsis-io/src/scenario.rs", "crates/apsis-io/tests/scales.rs",
+]
+goal = """
+T-0401 made the run, the schedule, the twin and the branch order every epoch by its ET duration
+(`schedule::et`): `Epoch`'s own order is TAI's rounded to the ns and ties some ET epochs 1 ns apart, which
+hung runs. Its review found callers still on `Epoch`'s order. Fix these, each with a test that fails first
+(the tied pair T-0401's `tests/scales.rs` uses, e.g. ET 1_629_893_951 and ..952 ns as it builds them):
+1. `crates/apsis-sim/src/optimise.rs` (about 478): events after the problem's epoch are picked by `Epoch`'s
+   order, then `set_end` is called; an event 1 ns after the epoch and tied with it is not cancelled, so
+   `set_end` returns `Outside` and the optimisation fails where it ran before T-0401. Compare
+   `et(e.epoch()) > et(p.epoch)`.
+2. `crates/apsis-sim/src/branch.rs` (about 41, `f < u`): can call a branch stale when it is still current.
+3. `crates/apsis-io/src/scenario.rs` (about 908, `inside`, and the burn overlap check below it against
+   `flyable`): accepts an event 1 ns past the end that ties with it; the run then refuses it as
+   `InvalidPlan` where the scenario should say it is outside the run, naming the key. Compare
+   `to_et_duration()`.
+Then grep both crates' `src/` for any other comparison or equality of two `Epoch`s not through an ET
+duration and list each in the report with your judgement (fixed, or why it is safe); fix those in your
+files. One is known and not yours: `crates/apsis-sim/src/run.rs` about 512 (`e.epoch() == s.epoch`, applies
+the later of two tied events 1 ns early); T-0411 owns `run.rs` now, so report it, do not edit it.
+Fixed: a plan whose epochs do not tie keeps its bits; `T-0406.stub` holds a copy of `scenario.rs` for
+another task: do not touch `tasks/`.
+"""
+accept = [
+  "a test per item, failing before and passing after (say so in the report); every other test is unchanged and passes",
+  "the report's list of every remaining `Epoch` comparison in apsis-sim and apsis-io src/, each judged",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; cargo xtask verify passes on task/T-0412",
+]
