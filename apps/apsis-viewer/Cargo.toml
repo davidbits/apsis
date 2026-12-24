@@ -12,6 +12,10 @@ workspace = true
 name = "apsis-viewer"
 path = "src/main.rs"
 
+[features]
+# The interface: every UI and 3D dependency and `src/gui/` (ADR 0058 item 3).
+gui = []
+
 [dependencies]
 apsis-core = { path = "../../crates/apsis-core" }
 apsis-io = { path = "../../crates/apsis-io" }
