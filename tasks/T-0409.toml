@@ -1,0 +1,20 @@
+title = "A fixed-step attitude stores its configured step after every step"
+agent = "numerics-engineer"
+tests = "T-0408"
+owns = ["crates/apsis-core/src/propagator.rs"]
+goal = """
+Make the rows T-0408 adds to `crates/apsis-core/tests/attitude_restore.rs` pass (read `tasks/T-0408.toml`: it
+states the case and where the validator's programs are): an undriven attitude stores `Method::kept`'s step,
+signed with the direction of travel, after every step, not only in a segment whose forces have an edge
+(T-0403). The `cut` condition in `turn` then goes if nothing else needs it. You do not edit the test file.
+
+Fixed: no r, v, q, w, mass or Phi bit of any run moves, with or without an edge, driven or not: only the
+stored `attitude.h` of a fixed-step method in an edge-free segment may. Every pinned value keeps its bits; if
+one moves, report `BLOCKED` with its name and the old and new bits. The snapshot `VERSION` stays 21. No
+`#[allow]`.
+"""
+accept = [
+  "every test of crates/apsis-core/tests/attitude_restore.rs passes, and every other test is unchanged and passes",
+  "the report gives the validator's aimed count rerun on the fix (5 of 49 600 before) and the instruction counts of the prediction benchmark and an undriven tumble before and after",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; cargo xtask verify passes on task/T-0409",
+]

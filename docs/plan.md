@@ -30,11 +30,10 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
-- Last batch check: whole gate ok at the T-0395 merge (d59d426b; 2026-12-24, 1656 tests, none skipped).
-  **The batch check at the T-0403 merge (59bcdc82) failed**: one test of 1695 run, 37 not run, the viewer's
-  `a_frame_of_a_crowded_run_with_the_palette_open_is_laid_out_in_time` (17.99 ms against 16.67 ms, three
-  other gates running). Item 3 of T-0405 brings the frame to 12 ms or under. **No new dispatch until T-0405
-  is merged and `cargo xtask check` passes on `main`**; record that commit here. Merges since d59d426b: 6 (T-0400, an ADR).
+- Last batch check: whole gate ok at the T-0405 merge (15b14b97; 2026-12-25, 1734 tests, none skipped). The
+  one before failed at 59bcdc82 on the viewer's crowded-frame test (17.99 ms against 16.67 ms under load);
+  T-0405 took the frame to 3.5 to 6.7 ms (marks near the cursor compared by index, event names searched once
+  each). Merges since: 0.
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -122,8 +121,12 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Open: **T-0401** (a run hangs on epochs that tie in one scale and differ by 1 ns in another; back at its
   worker after review: the same order in `twin.rs` and `branch.rs`, which it now owns, `twin::mapped` in ET;
   then the `reviewer` again; a plan all in UTC, TDB or TAI gets the ET plan's bits: accepted, ADR 0003);
-  **T-0404** (test-author, L13: the controller's scenario keys; its model task L14 gets the next free id,
-  after L11); **T-0405** (builder: the batch review's two findings and the crowded frame's time).
+  **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
+  **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**; the
+  `"mode"` target is `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0407**
+  (implementer, S1: predictions in parts, `Session::scenario`; then `reviewer`); **T-0408** (test-author)
+  under **T-0409** (numerics-engineer, `propagator.rs`: the stored step after every step; then the
+  validator who found it, by SendMessage, and `reviewer`).
 - Found by T-0401's worker: `twin::mapped` counted its interval in the observation's scale (now in T-0401);
   hifitime's `to_time_scale(UTC)` is 1 s off in about the last 36 s before a leap second (seen 30 s before
   the 2016 one, read from its code, no task: confirm against SPICE before relying on UTC output there).

@@ -1,0 +1,37 @@
+title = "A session publishes a prediction in parts as it grows, and its scenario"
+agent = "implementer"
+owns = [
+  "crates/apsis-net/src/session.rs", "crates/apsis-net/src/wire.rs", "crates/apsis-net/src/service.rs",
+  "crates/apsis-net/tests/session.rs", "crates/apsis-net/tests/service.rs",
+  "apps/apsis-viewer/src/source.rs", "apps/apsis-viewer/src/recording.rs", "apps/apsis-viewer/src/events.rs",
+  "apps/apsis-viewer/tests/source.rs", "apps/apsis-viewer/tests/files.rs",
+]
+goal = """
+ADR 0057, "Amendment: the live session", task S1: read the whole amendment, above all item 1 (predictions as
+they grow: the types, their crate and signatures, what a reader sees of an outdated prediction, the grain),
+item 4 (`Session::scenario`, how a live session gives the viewer its `Environment`) and item 7 (S1's row,
+its tests, and the order on `session.rs`, `wire.rs` and the viewer's `source.rs`). The architect's prototype
+is at `/home/davidyoung/claude-scratch/apsis-T-0400/repo/proto`: it shows one way through `session.rs`
+(`drain` and `predict` replaced by one `grow`); it is evidence, not code to copy, and it never enters the
+repo. This task alone unblocks the viewer's step 5; the viewer's files you own are only what must change for
+the crate to compile and read the new shape (its live source, its recording, its events), no new element.
+
+Fixed:
+- The parts of a prediction joined are the samples, events, violations and changes of a plain `Run` of the
+  same plan, bit for bit; a session's record keeps its bytes (the pinned `RECORD`), and a session replayed
+  gives the same predictions.
+- Estimates arriving faster than a prediction completes no longer mean none is ever published (the defect
+  the amendment names): a test shows it.
+- Until S4 the service sends a prediction when it is finished, its parts as one message: no change to
+  `proto/apsis.proto`.
+- No edit to `apsis-sim` or `apsis-core`. If S1 cannot be done without one, report `BLOCKED` with what is
+  missing.
+Tests, in the task (no physical model): the amendment's list for S1 (the parts joined against a plain `Run`;
+where they end; `least` of a part; a reader that looks once at the end; an error mid-way; the last part alone
+has `stop`), `Session::scenario`, and the fast-estimates case.
+"""
+accept = [
+  "the tests above pass, in crates/apsis-net/tests/session.rs and service.rs; every other test is unchanged and passes, the viewer's included (`cargo xtask check -p apsis-viewer` with its gui feature as the gate runs it)",
+  "the report gives the time from an estimate to the first part and to the last for a day of leo-campaign, before and after, with the machine's load",
+  "cargo xtask mutants reports no missed mutant in the changed code of apsis-net, or each miss is explained; cargo xtask verify passes on task/T-0407",
+]
