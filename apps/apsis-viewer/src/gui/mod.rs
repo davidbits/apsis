@@ -55,36 +55,51 @@ pub fn run() -> eframe::Result {
 mod tests {
     use super::*;
 
-    fn frame() -> Vec<egui::epaint::ClippedShape> {
-        let mut app = App::new();
-        let mut output = egui::Context::default().run_pass(egui::RawInput::default(), |ctx| {
-            app.ui(ctx);
-        });
+    type Shapes = Vec<egui::epaint::ClippedShape>;
+
+    fn shapes(mut output: egui::FullOutput) -> Shapes {
         let shapes = std::mem::take(&mut output.shapes);
         output.drop_without_applying_deltas();
         shapes
     }
 
+    /// A frame as the window runs it, through [`eframe::App`].
+    fn window_frame() -> Shapes {
+        let (mut app, mut window) = (App::new(), eframe::Frame::_new_kittest());
+        shapes(egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            eframe::App::ui(&mut app, ui, &mut window);
+        }))
+    }
+
+    fn context_frame() -> Shapes {
+        let mut app = App::new();
+        shapes(egui::Context::default().run_pass(egui::RawInput::default(), |ctx| {
+            app.ui(ctx);
+        }))
+    }
+
     #[test]
     fn a_frame_of_a_new_app_has_shapes() {
-        assert_ne!(frame().len(), 0);
+        assert_ne!(window_frame().len(), 0);
     }
 
     #[test]
     fn each_region_paints_what_is_absent_and_why() {
-        let painted: Vec<String> = frame()
-            .into_iter()
-            .filter_map(|clipped| match clipped.shape {
-                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
-                _ => None,
-            })
-            .collect();
-        for line in [
-            "no run loaded: no epoch or rate",
-            "no run loaded: no time span",
-            "no run loaded: nothing to draw",
-        ] {
-            assert!(painted.iter().any(|text| text == line), "{line}: {painted:?}");
+        for frame in [window_frame(), context_frame()] {
+            let painted: Vec<String> = frame
+                .into_iter()
+                .filter_map(|clipped| match clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            for line in [
+                "no run loaded: no epoch or rate",
+                "no run loaded: no time span",
+                "no run loaded: nothing to draw",
+            ] {
+                assert!(painted.iter().any(|text| text == line), "{line}: {painted:?}");
+            }
         }
     }
 }
