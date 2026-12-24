@@ -140,3 +140,44 @@ fork. A campaign's start column on a resumed run that keeps its tallies covers o
 resume, while its margin covers the whole run. Against a run restarted from the fork state, least margins agree to
 the two trajectories' own difference (2.7e-4 m where they differ by 6.2e-4 m); subsystem edges differ by up to 7 ms
 and 2.7 J there, from the restarted integration, not the cut.
+
+## Amendment: the margin as a quantity
+2026-12-24, for T13 and T14. *Measured*: `/home/davidyoung/claude-scratch/apsis-T-0351/repo`, `tests/margin_proto.rs`.
+1. **Source.** `Quantity::Margin(usize)`: place k in the fork's constraints (`Branch::constrain`, else the forked
+   run's). `optimise` keeps its signature. It copies each `Margin` condition's `Limit::Band`, in order, into a list of
+   its own and gives every evaluation branch `constrain(&list)` (empty without a `Margin`): tallies count from the fork,
+   no other constraint runs (a contact limit refuses a plan cut under a day). `finish` folds no tally: an evaluation
+   calls `next_sample` to `None`, then reads `world()` and `least()`; outputs of 60 and 7000 s: same bits.
+2. **Value.** The least g over (fork, `Problem::epoch`] in m, 1, rad, J, bit or K, negative if violated; bound and
+   tolerance in that unit. The coast before the first maneuver counts, an impulse at the epoch does not. `least()` is
+   None only if every g is NaN (the span is never empty): `NotFinite(i)` at x0 or in a Jacobian, else a rejected trial.
+   `AtLeast(0)` holds the constraint, `AtLeast(b)` keeps a reserve, `Equal(0)` grazes it, `AtMost` is allowed. A
+   solution may miss by the tolerance (-3.9e-8 m measured), and `apsis run` then exits 3: ask b >= 2 tolerances.
+3. **Refused** by `optimise` before any run, after the controls: new `OptimiseError::NoMargin(usize)`, "condition {0}:
+   no band of its spacecraft there": k out of range, a limit not a `Band`, `Condition::spacecraft` not the constraint's.
+   One `Run::constrain` refuses (a subsystem level without the part): `OptimiseError::Run(RunError::InvalidPlan)` at x0.
+4. **Derivatives.** ADR 0052's steps stay: 1e-3 m/s moves a perilune 6 m, against 1e-6 m of noise (2e-7) and h/2 of
+   curvature (2e-6). At a tie (two passes, a band's sides, a segment edge) the row is one minimum's, or a mix by column:
+   the search may end `Stalled` or `Budget`, as at |dv| = 0. A band's sides as two constraints, a condition each, are
+   smooth; two passes under one floor have no cure. A least no variable moves (before the maneuver) is a zero row:
+   `Stalled`. `apsis optimise --help` states these three and item 2's reserve.
+5. **File.** `{ spacecraft = "leo", quantity = "margin", constraint = "floor", at_least = 1.0, tolerance = 1e-3 }`, in
+   `margins.csv`'s unit (rad, J; not deg, Wh). Refused at `optimise.conditions[i].constraint`: missing, unknown, no
+   band, beside another quantity; at `.spacecraft`: not the constraint's. `rewrite` keeps `constraints`. `fork_at_start`
+   (T-0347) takes over `monte_carlo`'s `fork.constrain(&s.constraints)`.
+6. **`margin_lifts_perilune`.** `tests/constraints.rs`'s lunar orbit (a 2500 km, e 0.2, from M = pi/2, T 11 216.77 s,
+   ET), a zero RTN impulse at apolune, T/4; epoch T; `Altitude(R)` in [300 km, inf). Speed at ra v(rp) = sqrt(2 mu rp /
+   (ra (ra + rp))): dv = v(R + 300 km + b) - v(a (1 - e)) = 6.349342470805 m/s at b = 0, 6.517339646674 at 1 km. d rp/dv
+   is 5951 s: a tolerance of 1e-3 m is 1.7e-7 m/s, under 1e-6. Measured: `Converged` within 1.6e-11 m/s (T axis `Equal`,
+   T and RTN `AtLeast`, from 0 and 20 m/s), 1 and 8 threads the same bits. Not run:
+   - Tie: impulse at T/8, R and T free, |r| in [2020, 2980] km, `AtLeast(0)`, 1e-4 m, epoch T. Least with rp, ra at
+     both: h = sqrt(2 mu rp ra / (rp + ra)), v_t = h / r, v_r by energy: 16.428902847516 m/s, both multipliers > 0.
+     Never `Converged` over 1e-6 m/s above it; as two constraints `Converged` within 1e-6.
+   - `NoMargin(1)`: k = len, a gap, another's band. `InvalidPlan`: energy, no battery. `NotFinite(0)`: inclination,
+     falling from rest on the x axis. [gap of no station, floor] at k = 1: the bits of [floor] at 0. `least()` of a
+     hand-made branch: altitude, inclination, range, a fork past a lower perilune. `Stalled`: a floor broken before the
+     maneuver; an inclination band broken, the impulse at the epoch.
+7. **Tasks** (lines), tests first: T13 `apsis-sim/tests/margin.rs` 240, on T14's stub: 4 reference rows, 2 tie, 6
+   refusal and place, 4 value, 2 `Stalled`, 2 thread. T14 `apsis-sim/src/optimise.rs` 80: items 1 to 3. T14b
+   `apsis-io/src/scenario.rs`, `tests/scenario.rs`, `tests/data/optimise_refused.txt` 160: 5 refusals, 2 loads, 1
+   `rewrite`. T14c, after T-0347, `apsis-cli/src/lib.rs`, `tests/optimise.rs` 90: solve, then `apsis run`; help.
