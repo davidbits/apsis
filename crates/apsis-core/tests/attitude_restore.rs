@@ -112,13 +112,20 @@ fn last(saves: &[Checkpoint]) -> (Checkpoint, RawAttitude) {
     (end, end.attitude.expect("an attitude"))
 }
 
-/// How the restores from every checkpoint of a run differ from it, `None` if each later checkpoint is equal.
-fn restores(forces: &Forces, label: &str, method: Method) -> Option<String> {
-    let saves = fly(forces, method, END, &start());
+/// How the restores from every checkpoint of the run from `from` to `end` differ from it, `None` if each later
+/// checkpoint is equal.
+fn restores(
+    forces: &Forces,
+    label: &str,
+    method: Method,
+    end: f64,
+    from: &Checkpoint,
+) -> Option<String> {
+    let saves = fly(forces, method, end, from);
     let want = last(&saves).1.q;
     let (mut differ, mut worst) = (0, 0.0_f64);
     for (i, at) in saves[..saves.len() - 1].iter().enumerate() {
-        let again = fly(forces, method, END, at);
+        let again = fly(forces, method, end, at);
         if again != saves[i + 1..] {
             differ += 1;
             worst = worst.max((last(&again).1.q - want).norm());
@@ -131,7 +138,7 @@ fn restores(forces: &Forces, label: &str, method: Method) -> Option<String> {
 }
 
 fn assert_restores(cases: impl IntoIterator<Item = (Edge, Method)>) {
-    let differs = |(e, m)| restores(&edged(e), &format!("{e:?}"), m);
+    let differs = |(e, m)| restores(&edged(e), &format!("{e:?}"), m, END, &start());
     let failed: Vec<String> = cases.into_iter().filter_map(differs).collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -232,8 +239,64 @@ fn rk4_without_an_edge_keeps_its_bits() {
 #[test]
 fn rk4_without_an_edge_restores() {
     for step in [10.0, 1.0] {
-        assert_eq!(restores(&coast(), "no edge", rk4(step)), None);
+        assert_eq!(restores(&coast(), "no edge", rk4(step), END, &start()), None);
     }
+}
+
+/// The step, the start's t and the segment's end, s: the end is 1.01 steps after a checkpoint, to within ulps,
+/// where the steps before it, summed, have left a step's length a few ulps under the configured one. Found by
+/// sweeping the ulps about such ends. From t = 0 every t of a 10 s run is exact, hence the start at 2.3 s.
+const AIMED: [(f64, f64, f64); 6] = [
+    (10.0, 2.3, 42.39999999999999),
+    (9.7, 0.0, 329.89699999999976),
+    (9.7, 0.0, -329.89699999999976),
+    (1.1, 0.0, 8.810999999999998),
+    (1.1, 0.0, -8.810999999999998),
+    (0.7, 0.0, 9.107),
+];
+
+#[test]
+fn rk4_without_an_edge_restores_a_last_step_of_1_01_steps() {
+    let differs = |(step, t, end): (f64, f64, f64)| {
+        let from = Checkpoint { t, ..start() };
+        let saves = fly(&coast(), rk4(step), end, &from);
+        // The case aimed at: the last step is 1.01 steps to 2 ulps of the end, each at most 2 eps |end|.
+        let taken = (end - saves[saves.len() - 2].t).abs();
+        assert!((taken - 1.01 * step).abs() <= 4.0 * f64::EPSILON * end.abs(), "{end}: {taken}");
+        restores(&coast(), &format!("step {step} to {end}"), rk4(step), end, &from)
+    };
+    let failed: Vec<String> = AIMED.into_iter().filter_map(differs).collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Each run, forward and backward, at 10 s and 1 s to an end that cuts the last step (95 s) or lengthens it
+/// (100.05 s): every checkpoint's stored attitude step is the configured one, signed as the run travels.
+fn assert_stores_the_configured_step(forces: impl Fn(f64) -> Forces) {
+    let mut failed = Vec::new();
+    for sign in [1.0, -1.0] {
+        for (step, end) in [(10.0, 95.0), (10.0, 100.05), (1.0, 95.5), (1.0, 100.005)] {
+            let saves = fly(&forces(sign), rk4(step), sign * end, &start());
+            let stored = saves.iter().map(|c| (c.t, c.attitude.expect("an attitude").h));
+            let want = sign * step;
+            let other: Vec<_> = stored.filter(|x| x.1.to_bits() != want.to_bits()).collect();
+            if let Some((t, h)) = other.first() {
+                let (n, of) = (other.len(), saves.len());
+                failed.push(format!("{want} s to {}: {h} at t {t}, {n} of {of}", sign * end));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn rk4_without_an_edge_stores_its_configured_step_after_every_step() {
+    assert_stores_the_configured_step(|_| coast());
+}
+
+/// The edge 23 s into the run, either way.
+#[test]
+fn rk4_with_an_edge_stores_its_configured_step_after_every_step() {
+    assert_stores_the_configured_step(|sign| edged(Edge::Time(sign * 23.0)));
 }
 
 /// The attitude at the end of the run with the edge at `e` against two segments cut there by hand, the first
