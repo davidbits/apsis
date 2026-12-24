@@ -671,6 +671,35 @@ fn restore_between_samples() {
     }
 }
 
+// Item 1, "Checkpoint": a restore flies the same pieces when the fixed step is shorter than the hold, so a cut
+// leaves it as configured, in the orbit's `h` and in the attitude's.
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn restores_keep_a_fixed_step_shorter_than_the_hold() {
+    let forces = earth();
+    let q = UnitQuaternion::from_scaled_axis(Vector3::new(0.3, -0.2, 0.4));
+    let at = start(q, Vector3::repeat(1e-3));
+    let mut c = control(1000, Target::Rtn(UnitQuaternion::identity()));
+    c.sensors = Sensors { attitude: 1e-5, rate: 1e-6, ..c.sensors };
+    c.couples = couples();
+    let c = controller(full(), c);
+    let integrator = Integrator { method: Method::Rk4 { step: 0.1 }, max_steps: 100_000 };
+    let s = segment(FrameId::EARTH_J2000, full(), both([1.0, 2.0, 30.0], 300.0)[1]);
+    let fly_from = |at, hold| {
+        let p = restore(&forces, &s, integrator, 600.0, &at);
+        let mut f = flight(&c, &s, 1000, p, hold);
+        f.noisy = true;
+        fly(&mut f, 600.0)
+    };
+    let (end, saves) = fly_from(at, hold([0.0; 3]));
+    assert!(end.1.state.propellant < 1.0, "couples fired");
+    for (i, &(from, held)) in saves.iter().enumerate().filter(|(_, s)| s.0.t < 600.0) {
+        let (again, seen) = fly_from(from, held);
+        assert_eq!(again, end, "restored at {}", from.t);
+        assert!(seen[1..] == saves[i + 1..], "a checkpoint differs, restored at {}", from.t);
+    }
+}
+
 /// 1 m/s^2 along x from `from` s on.
 struct Push {
     from: f64,
