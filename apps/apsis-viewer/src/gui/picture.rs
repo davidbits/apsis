@@ -62,13 +62,8 @@ fn settle(app: &mut App, [width, height]: [u32; 2]) -> (egui::Context, egui::Ful
     (ctx, output)
 }
 
-/// The frame's sRGB RGBA bytes, row by row.
-fn draw(
-    app: &mut App,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    size @ [width, height]: [u32; 2],
-) -> Result<Vec<u8>, PictureError> {
+/// The texture to draw into: not sRGB, so egui blends in gamma space, as in a window of eframe's.
+fn target(device: &wgpu::Device, [width, height]: [u32; 2]) -> Result<wgpu::Texture, PictureError> {
     // Without the scope, wgpu panics on a size the device cannot hold.
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -77,13 +72,24 @@ fn draw(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     if let Some(error) = block_on(scope.pop()) {
         return Err(error.into());
     }
+    Ok(texture)
+}
+
+/// The frame's gamma-encoded RGBA bytes, row by row.
+fn draw(
+    app: &mut App,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size @ [width, height]: [u32; 2],
+) -> Result<Vec<u8>, PictureError> {
+    let texture = target(device, size)?;
     let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -103,6 +109,9 @@ fn draw(
     let screen =
         ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point };
 
+    let [r, g, b, a] = eframe::App::clear_color(app, &ctx.global_style().visuals).map(f64::from);
+    let clear = wgpu::Color { r, g, b, a };
+
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let uploads = renderer.update_buffers(device, queue, &mut encoder, &jobs, &screen);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -110,7 +119,7 @@ fn draw(
         view: &view,
         depth_slice: None,
         resolve_target: None,
-        ops: wgpu::Operations::default(),
+        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
     };
     let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(attachment)],
@@ -171,5 +180,11 @@ mod tests {
         assert!(is(630, 345, panel));
         assert!(is(320, 180, egui::Color32::BLACK));
         Ok(())
+    }
+
+    #[test]
+    fn a_side_of_zero_is_a_texture_error() {
+        let refused = render(&mut App::new(), [0, 360]);
+        assert!(matches!(refused, Err(PictureError::Texture(_))), "{refused:?}");
     }
 }
