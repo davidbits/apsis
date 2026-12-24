@@ -632,8 +632,11 @@ little engineering team").**
   mechanic task on the root `Cargo.toml` when no other task owns it.
 - **T-0360 (merged 2026-12-24): the viewer's `Cursor`** (`advance`, `seek`, clamped to the span, rate kept
   at an end); 6 unit tests, no missed mutant.
+- **T-0363 (merged 2026-12-24): `plot::reduce`**, each pixel column's first, lowest, highest and last point,
+  gaps kept; reviewed (2 findings fixed), 26 of 26 mutants caught. **T-0364 (merged)**: the cursor's
+  `# Panics` note from the batch review.
 - **Open on the viewer**: T-0361 + T-0362 (interpolation, tests then model, stub in `tasks/T-0362.stub/`;
-  T-0361 owns the crate's `Cargo.toml`), T-0363 (`plot.rs`: each pixel column's extremes; owns `lib.rs`).
+  T-0361 owns the crate's `Cargo.toml`; tests reviewed, 4 findings fixed; model dispatched).
   Next, each waiting for a file: `view.rs` (ADR 0058 T2, after T-0363 for `lib.rs` and T-0362 for
   `Cargo.toml`), datasets (T4), `source.rs` (V3), `command.rs` (V5), T1.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
@@ -1052,7 +1055,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at bffa46e (2026-12-24), whole gate ok (10 steps); nothing in the range skipped review (T-0347 was reviewed, its fix round as listed; T-0351, T-0354, T-0356, T-0358 are documents read by the lead); merges since: 4 (T-0359, T-0357, T-0355, T-0360).** Reviewers and validators do not
+  **last batch check: at 8c3448d (2026-12-24; started there, only task files committed while it ran), whole gate ok; batch review of T-0359 and T-0360, merged on the gate alone: one finding (the cursor panics on a non-finite rate, undocumented), fixed by T-0364; merges since: 1 (T-0364).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
