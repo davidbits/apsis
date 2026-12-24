@@ -10,28 +10,30 @@
 mod serve;
 
 use anyhow::{Context, bail, ensure};
-use apsis_core::subsystem::{Mode, SubsystemState};
-use apsis_core::{catalogue::Sgp4, frame::FrameId, state::CartesianState, time};
+use apsis_core::{catalogue::Sgp4, state::CartesianState, time};
 use apsis_io::catalogue;
+use apsis_io::record::{
+    Output, Product, changes_path, constraint_paths, encode, encode_changes, encode_constraints,
+    encode_events, encode_subsystems, events_path, frame, has_subsystems, names, read_changes,
+    read_events, read_subsystems, read_track, read_violations, subsystems_path, track_path,
+    write_tracks,
+};
 use apsis_io::scenario::{self, Format, Scenario};
 use apsis_io::{campaign::event_columns, campaign::write_csv, trajectory};
 use apsis_net::catalogue::{CELESTRAK, Group, Query};
 use apsis_sim::branch::{Branch, predict};
 use apsis_sim::campaign::{CampaignError, Outcome, record, summarize};
 use apsis_sim::clock::ClockMode;
-use apsis_sim::constraint::Violation;
 use apsis_sim::optimise::{Status, optimise};
 use apsis_sim::run::{Plan, Run, RunError, StateEvent};
 use apsis_sim::schedule::Schedule;
 use apsis_sim::snapshot;
-use apsis_sim::subsystem::Change;
 use apsis_sim::world::{SpacecraftState as State, World, WorldState};
 use clap::{Args, Parser, Subcommand};
 use hifitime::{Duration, Epoch};
 use std::sync::{OnceLock, atomic::AtomicBool};
 use std::{ffi::OsString, fs, fs::File, io::Write, num::NonZeroUsize, path::Path, path::PathBuf};
 use std::{thread::available_parallelism, time::Instant};
-use trajectory::write_constraints_csv;
 
 /// A run ended with this many violations of its constraints (ADR 0054); every file was written, and `apsis` exits 3.
 #[derive(Debug)]
@@ -187,12 +189,6 @@ fn utc(text: &str) -> Result<Epoch, String> {
     time::parse_utc(text).map_err(|e| e.to_string())
 }
 
-#[derive(Clone)]
-struct Output {
-    path: PathBuf,
-    binary: bool,
-}
-
 fn output_format(path: &str) -> Result<Output, String> {
     let binary = match path.rsplit_once('.') {
         Some((_, "csv")) => false,
@@ -278,135 +274,6 @@ pub fn execute(
                 time::format_utc(c.elements)
             )?;
         }
-    }
-    Ok(())
-}
-
-fn names(s: &Scenario) -> Vec<String> {
-    s.plan.world.config().iter().map(|c| c.name.clone()).collect()
-}
-
-fn track_path(out: &Output, name: &str) -> PathBuf {
-    out.path.with_extension(format!("{name}.{}", if out.binary { "bin" } else { "csv" }))
-}
-
-fn encode(out: &Output, frame: FrameId, states: &[State]) -> anyhow::Result<Vec<u8>> {
-    let mut bytes = vec![];
-    if out.binary {
-        trajectory::write_binary(&mut bytes, frame, states)?;
-    } else {
-        trajectory::write_csv(&mut bytes, frame, states)?;
-    }
-    Ok(bytes)
-}
-
-fn read_track(out: &Output, path: &Path) -> anyhow::Result<Vec<State>> {
-    let file = File::open(path).with_context(|| path.display().to_string())?;
-    let read = if out.binary { trajectory::read_binary(file) } else { trajectory::read_csv(file) };
-    read.with_context(|| path.display().to_string())
-}
-
-fn frame(s: &Scenario) -> FrameId {
-    s.plan.world.state().spacecraft[0].orbit.frame
-}
-
-fn events_path(out: &Output) -> PathBuf {
-    out.path.with_extension("events.csv")
-}
-
-fn detector_names(s: &Scenario) -> Vec<String> {
-    s.physics.detectors.iter().map(|d| d.name.clone()).collect()
-}
-
-fn encode_events(s: &Scenario, events: &[StateEvent]) -> anyhow::Result<Vec<u8>> {
-    let mut bytes = vec![];
-    trajectory::write_events_csv(&mut bytes, frame(s), &names(s), &detector_names(s), events)?;
-    Ok(bytes)
-}
-
-fn read_events(s: &Scenario, path: &Path) -> anyhow::Result<Vec<StateEvent>> {
-    let file = File::open(path).with_context(|| path.display().to_string())?;
-    trajectory::read_events_csv(file, &names(s), &detector_names(s))
-        .with_context(|| path.display().to_string())
-}
-
-fn constraint_paths(out: &Output) -> [PathBuf; 2] {
-    ["violations.csv", "margins.csv"].map(|e| out.path.with_extension(e))
-}
-
-fn encode_constraints(s: &Scenario, p: &Product) -> anyhow::Result<[Vec<u8>; 2]> {
-    let (mut v, mut m, terms) = (vec![], vec![], &s.physics.constraints);
-    write_constraints_csv(&mut v, &mut m, &names(s), terms, &p.violations, &p.least)?;
-    Ok([v, m])
-}
-
-fn read_violations(s: &Scenario, path: &Path) -> anyhow::Result<Vec<Violation>> {
-    let file = File::open(path).with_context(|| path.display().to_string())?;
-    trajectory::read_violations_csv(file, &s.physics.constraints)
-        .with_context(|| path.display().to_string())
-}
-
-fn changes_path(out: &Output) -> PathBuf {
-    out.path.with_extension("changes.csv")
-}
-
-fn subsystems_path(out: &Output, name: &str) -> PathBuf {
-    out.path.with_extension(format!("{name}.subsystems.csv"))
-}
-
-fn has_subsystems(s: &Scenario) -> bool {
-    s.plan.world.config().iter().any(|c| c.subsystems.is_some())
-}
-
-fn encode_subsystems(modes: &[Mode], states: &[State]) -> anyhow::Result<Vec<u8>> {
-    let mut bytes = vec![];
-    trajectory::write_subsystems_csv(&mut bytes, modes, states)?;
-    Ok(bytes)
-}
-
-fn read_subsystems(path: &Path) -> anyhow::Result<Vec<SubsystemState>> {
-    let file = File::open(path).with_context(|| path.display().to_string())?;
-    trajectory::read_subsystems_csv(file).with_context(|| path.display().to_string())
-}
-
-fn encode_changes(s: &Scenario, changes: &[Change]) -> anyhow::Result<Vec<u8>> {
-    let mut bytes = vec![];
-    trajectory::write_changes_csv(&mut bytes, s.plan.world.config(), changes)?;
-    Ok(bytes)
-}
-
-fn read_changes(s: &Scenario, path: &Path) -> anyhow::Result<Vec<Change>> {
-    let file = File::open(path).with_context(|| path.display().to_string())?;
-    trajectory::read_changes_csv(file, s.plan.world.config())
-        .with_context(|| path.display().to_string())
-}
-
-struct Product {
-    tracks: Vec<Vec<State>>,
-    events: Vec<StateEvent>,
-    violations: Vec<Violation>,
-    least: Vec<Option<(f64, Epoch)>>,
-    changes: Vec<Change>,
-}
-
-fn write_tracks(out: &Output, s: &Scenario, p: &Product) -> anyhow::Result<()> {
-    let mut files = vec![(events_path(out), encode_events(s, &p.events)?)];
-    let craft = s.plan.world.config();
-    for (c, states) in craft.iter().zip(&p.tracks) {
-        files.push((track_path(out, &c.name), encode(out, frame(s), states)?));
-        if let Some(subsystems) = &c.subsystems {
-            let bytes = encode_subsystems(&subsystems.modes, states)?;
-            files.push((subsystems_path(out, &c.name), bytes));
-        }
-    }
-    if has_subsystems(s) {
-        files.push((changes_path(out), encode_changes(s, &p.changes)?));
-    }
-    if !s.constraints.is_empty() {
-        files.extend(constraint_paths(out).into_iter().zip(encode_constraints(s, p)?));
-    }
-    for (path, bytes) in files {
-        fs::write(&path, bytes).with_context(|| path.display().to_string())?;
     }
     Ok(())
 }
@@ -719,15 +586,18 @@ fn key(o: &CartesianState, tail: &[f64]) -> impl PartialEq + use<> {
 }
 
 /// Prints `identical` when `file` holds `want`; else fails at the first of `old` and `new` that `key` tells apart.
-fn verify<T, K: PartialEq>(
+fn verify<T, K: PartialEq, E>(
     file: &Path,
     want: &[u8],
     new: &[T],
-    old: impl FnOnce(&Path) -> anyhow::Result<Vec<T>>,
+    old: impl FnOnce(&Path) -> Result<Vec<T>, E>,
     key: impl Fn(&T) -> K,
     noun: &str,
     stdout: &mut impl Write,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<()>
+where
+    anyhow::Error: From<E>,
+{
     let bytes = fs::read(file).with_context(|| file.display().to_string())?;
     if bytes == want {
         return Ok(writeln!(stdout, "identical {} {} {noun}s", file.display(), new.len())?);

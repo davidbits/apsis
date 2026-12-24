@@ -1,0 +1,198 @@
+//! The files a run writes beside its `--out` path (ADR 0022, 0024, 0054): their names, writers and readers.
+
+use crate::{scenario::Scenario, trajectory};
+use apsis_core::{frame::FrameId, subsystem::Mode, subsystem::SubsystemState};
+use apsis_sim::world::SpacecraftState as State;
+use apsis_sim::{constraint::Violation, run::StateEvent, subsystem::Change};
+use hifitime::Epoch;
+use std::{fs, fs::File, path::Path, path::PathBuf};
+use trajectory::{TrajectoryError, write_constraints_csv};
+
+/// Why a run's file cannot be written or read.
+#[derive(Debug, thiserror::Error)]
+pub enum RecordError {
+    /// The file at `path` cannot be opened, read or written.
+    #[error("{}", path.display())]
+    File {
+        /// The file.
+        path: PathBuf,
+        /// What failed.
+        #[source]
+        source: TrajectoryError,
+    },
+    /// What was to be written cannot be encoded.
+    #[error(transparent)]
+    Encode(#[from] TrajectoryError),
+}
+
+fn at<E: Into<TrajectoryError>>(path: &Path) -> impl FnOnce(E) -> RecordError {
+    move |e| RecordError::File { path: path.into(), source: e.into() }
+}
+
+/// Where a run writes: the other files are named after `path`.
+#[derive(Clone)]
+pub struct Output {
+    /// The `--out` path.
+    pub path: PathBuf,
+    /// Trajectories are binary, not CSV.
+    pub binary: bool,
+}
+
+/// The spacecraft's names, by id.
+#[must_use]
+pub fn names(s: &Scenario) -> Vec<String> {
+    s.plan.world.config().iter().map(|c| c.name.clone()).collect()
+}
+
+/// The trajectory of the spacecraft `name`.
+#[must_use]
+pub fn track_path(out: &Output, name: &str) -> PathBuf {
+    out.path.with_extension(format!("{name}.{}", if out.binary { "bin" } else { "csv" }))
+}
+
+/// A trajectory file of `states`, all in `frame`.
+pub fn encode(out: &Output, frame: FrameId, states: &[State]) -> Result<Vec<u8>, TrajectoryError> {
+    let mut bytes = vec![];
+    if out.binary {
+        trajectory::write_binary(&mut bytes, frame, states)?;
+    } else {
+        trajectory::write_csv(&mut bytes, frame, states)?;
+    }
+    Ok(bytes)
+}
+
+/// Reads a trajectory file, in the form `out` says.
+pub fn read_track(out: &Output, path: &Path) -> Result<Vec<State>, RecordError> {
+    let file = File::open(path).map_err(at(path))?;
+    let read = if out.binary { trajectory::read_binary(file) } else { trajectory::read_csv(file) };
+    read.map_err(at(path))
+}
+
+/// The frame of the scenario's states.
+#[must_use]
+pub fn frame(s: &Scenario) -> FrameId {
+    s.plan.world.state().spacecraft[0].orbit.frame
+}
+
+/// The state events file.
+#[must_use]
+pub fn events_path(out: &Output) -> PathBuf {
+    out.path.with_extension("events.csv")
+}
+
+fn detector_names(s: &Scenario) -> Vec<String> {
+    s.physics.detectors.iter().map(|d| d.name.clone()).collect()
+}
+
+/// The state events file of `events`.
+pub fn encode_events(s: &Scenario, events: &[StateEvent]) -> Result<Vec<u8>, TrajectoryError> {
+    let mut bytes = vec![];
+    trajectory::write_events_csv(&mut bytes, frame(s), &names(s), &detector_names(s), events)?;
+    Ok(bytes)
+}
+
+/// Reads a state events file.
+pub fn read_events(s: &Scenario, path: &Path) -> Result<Vec<StateEvent>, RecordError> {
+    let file = File::open(path).map_err(at(path))?;
+    trajectory::read_events_csv(file, &names(s), &detector_names(s)).map_err(at(path))
+}
+
+/// The violations and margins files.
+#[must_use]
+pub fn constraint_paths(out: &Output) -> [PathBuf; 2] {
+    ["violations.csv", "margins.csv"].map(|e| out.path.with_extension(e))
+}
+
+/// The violations and margins files of `p`.
+pub fn encode_constraints(s: &Scenario, p: &Product) -> Result<[Vec<u8>; 2], TrajectoryError> {
+    let (mut v, mut m, terms) = (vec![], vec![], &s.physics.constraints);
+    write_constraints_csv(&mut v, &mut m, &names(s), terms, &p.violations, &p.least)?;
+    Ok([v, m])
+}
+
+/// Reads a violations file.
+pub fn read_violations(s: &Scenario, path: &Path) -> Result<Vec<Violation>, RecordError> {
+    let file = File::open(path).map_err(at(path))?;
+    trajectory::read_violations_csv(file, &s.physics.constraints).map_err(at(path))
+}
+
+/// The mode changes file.
+#[must_use]
+pub fn changes_path(out: &Output) -> PathBuf {
+    out.path.with_extension("changes.csv")
+}
+
+/// The subsystem levels file of the spacecraft `name`.
+#[must_use]
+pub fn subsystems_path(out: &Output, name: &str) -> PathBuf {
+    out.path.with_extension(format!("{name}.subsystems.csv"))
+}
+
+/// Whether any spacecraft has subsystems, and so whether there is a changes file.
+#[must_use]
+pub fn has_subsystems(s: &Scenario) -> bool {
+    s.plan.world.config().iter().any(|c| c.subsystems.is_some())
+}
+
+/// The subsystem levels file of `states`.
+pub fn encode_subsystems(modes: &[Mode], states: &[State]) -> Result<Vec<u8>, TrajectoryError> {
+    let mut bytes = vec![];
+    trajectory::write_subsystems_csv(&mut bytes, modes, states)?;
+    Ok(bytes)
+}
+
+/// Reads a subsystem levels file.
+pub fn read_subsystems(path: &Path) -> Result<Vec<SubsystemState>, RecordError> {
+    let file = File::open(path).map_err(at(path))?;
+    trajectory::read_subsystems_csv(file).map_err(at(path))
+}
+
+/// The mode changes file of `changes`.
+pub fn encode_changes(s: &Scenario, changes: &[Change]) -> Result<Vec<u8>, TrajectoryError> {
+    let mut bytes = vec![];
+    trajectory::write_changes_csv(&mut bytes, s.plan.world.config(), changes)?;
+    Ok(bytes)
+}
+
+/// Reads a mode changes file.
+pub fn read_changes(s: &Scenario, path: &Path) -> Result<Vec<Change>, RecordError> {
+    let file = File::open(path).map_err(at(path))?;
+    trajectory::read_changes_csv(file, s.plan.world.config()).map_err(at(path))
+}
+
+/// What a run produced.
+pub struct Product {
+    /// Samples of each spacecraft, by id.
+    pub tracks: Vec<Vec<State>>,
+    /// State events, in time order.
+    pub events: Vec<StateEvent>,
+    /// Constraint violations.
+    pub violations: Vec<Violation>,
+    /// Least margin of each constraint and its epoch.
+    pub least: Vec<Option<(f64, Epoch)>>,
+    /// Mode changes.
+    pub changes: Vec<Change>,
+}
+
+/// Writes every file of `p` except the covariance and snapshots, replacing existing ones.
+pub fn write_tracks(out: &Output, s: &Scenario, p: &Product) -> Result<(), RecordError> {
+    let mut files = vec![(events_path(out), encode_events(s, &p.events)?)];
+    let craft = s.plan.world.config();
+    for (c, states) in craft.iter().zip(&p.tracks) {
+        files.push((track_path(out, &c.name), encode(out, frame(s), states)?));
+        if let Some(subsystems) = &c.subsystems {
+            let bytes = encode_subsystems(&subsystems.modes, states)?;
+            files.push((subsystems_path(out, &c.name), bytes));
+        }
+    }
+    if has_subsystems(s) {
+        files.push((changes_path(out), encode_changes(s, &p.changes)?));
+    }
+    if !s.constraints.is_empty() {
+        files.extend(constraint_paths(out).into_iter().zip(encode_constraints(s, p)?));
+    }
+    for (path, bytes) in files {
+        fs::write(&path, bytes).map_err(at(&path))?;
+    }
+    Ok(())
+}
