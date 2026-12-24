@@ -21,7 +21,7 @@
           {
             "type": "command",
             "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop.py\"",
-            "timeout": 900
+            "timeout": 1800
           }
         ]
       }

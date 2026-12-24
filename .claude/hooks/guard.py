@@ -8,8 +8,9 @@ import tomllib
 from fnmatch import fnmatch
 from pathlib import Path
 
-# Matches at a command word: the start of a line, or after a shell separator or a `--` wrapper.
-COMMAND = r"(?:^|[;&|(]|--)\s*"
+# Matches at a command word: the start of a line, or after a shell separator or a `--` wrapper, past any
+# `env` and `NAME=value` in front of it.
+COMMAND = r"(?:^|[;&|(]|--)\s*(?:env\s+)?(?:\w+=\S*\s+)*"
 
 BASH_RULES = [
     (r"git\s+add\s+(-A|--all|\.)(\s|$)", "Stage files by exact path: git add <path>..."),
@@ -23,7 +24,8 @@ BASH_RULES = [
 # Applies inside the project only: a prototype outside it has no gate.
 CARGO_RULE = (
     r"cargo\s+(build|check|clippy|test|nextest)\b",
-    "Use `cargo xtask check [-p <crate>]`: one line per step, full logs in target/xtask/.",
+    "Use `cargo xtask quick [-p <crate>]` while working (or `check -p <crate>` for every step): one line per "
+    "step, full logs in target/xtask/.",
 )
 PROJECT = Path(__file__).resolve().parents[2]
 
@@ -54,7 +56,7 @@ def check_write(path):
         return
     branch = git(top, "branch", "--show-current")
     if not branch.startswith("task/"):
-        deny("This worktree is not on a task branch. Run `git switch -c task/<id>` first.")
+        deny("This worktree is not on a task branch. Run `sh xtask/start.sh <id>` first.")
     contract = Path(top, "tasks", branch.removeprefix("task/") + ".toml")
     if not contract.is_file():
         deny(f"No contract at {contract}. The branch name must match a file in tasks/.")
