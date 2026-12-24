@@ -217,6 +217,9 @@ dependencies = [
 [[package]]
 name = "apsis-viewer"
 version = "0.1.0"
+dependencies = [
+ "hifitime",
+]
 
 [[package]]
 name = "async-trait"

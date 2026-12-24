@@ -11,3 +11,6 @@ workspace = true
 [[bin]]
 name = "apsis-viewer"
 path = "src/main.rs"
+
+[dependencies]
+hifitime.workspace = true
