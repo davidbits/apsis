@@ -322,28 +322,42 @@ mod tests {
     }
 
     #[test]
-    fn a_prediction_keeps_its_violations_and_margins() {
-        let (start, end, at) = (Some(epoch(3)), Some(epoch(9)), epoch(5));
+    fn a_predictions_parts_join_in_order_under_the_last_parts_margins() {
         let origin = Origin { plan: [1; 32], fork: None };
-        let p = Prediction {
-            provenance: Provenance { origin, until: None },
-            samples: vec![],
-            events: vec![],
-            violations: vec![Violation { constraint: 2, start, end, worst: -1.5, at }],
-            least: vec![Some((-1.5, at)), None],
-            stop: Some(Ok(())),
-            changes: vec![],
-            last: None,
+        let part = |detector, constraint, least, stop| {
+            let state = CartesianState {
+                epoch: epoch(5),
+                frame: FrameId::EARTH_J2000,
+                position: [1.0, 2.0, 3.0].into(),
+                velocity: [4.0, 5.0, 6.0].into(),
+            };
+            let (spacecraft, at) = (SpacecraftId(0), epoch(5));
+            let event = StateEvent { spacecraft, detector, rising: true, state, other: None };
+            let (start, end) = (Some(epoch(3)), Some(epoch(9)));
+            Arc::new(Prediction {
+                provenance: Provenance { origin, until: None },
+                samples: vec![],
+                events: vec![event],
+                violations: vec![Violation { constraint, start, end, worst: -1.5, at }],
+                least,
+                stop,
+                changes: vec![],
+                last: None,
+            })
         };
-        let got = prediction(&[Arc::new(p)]).unwrap();
-        let want = proto::Violation {
-            constraint: 2,
+        let first = part(7, 2, vec![Some((-0.5, epoch(4))), None], None);
+        let last = part(8, 0, vec![Some((-1.5, epoch(5))), None], Some(Ok(())));
+        let got = prediction(&[first, last]).unwrap();
+        assert_eq!(got.events.iter().map(|e| e.detector).collect::<Vec<_>>(), [7, 8]);
+        let violation = |constraint| proto::Violation {
+            constraint,
             start: Some(3),
             end: Some(9),
             worst: -1.5,
             worst_epoch: 5,
         };
-        assert_eq!(got.violations, [want]);
+        assert_eq!(got.violations, [violation(2), violation(0)]);
+        // ADR 0057: a part's `least` is of the run up to its end, so the whole's is the last part's.
         let least = proto::Margin { value: Some(-1.5), epoch: Some(5) };
         assert_eq!(got.least, [least, proto::Margin::default()]);
     }
