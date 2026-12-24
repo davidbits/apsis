@@ -1,0 +1,53 @@
+title = "ADR 0053 amendment: the control loop in the propagator and the run"
+agent = "architect"
+tier = "surface"
+owns = ["docs/adr/0053-attitude-control.md"]
+goal = """
+ADR 0053's tasks T1 to T3 are merged (`apsis-core` `control.rs`: `Controller::new`, `command`, `drive`, and
+`tests/control_law.rs`). T4 to T12 are not, and the ADR gives the next step one line:
+`impl Propagator<'_> { pub fn drive(&mut self, d: Drive) -> Res<f64>; } // attitude's t to min(until, step end)`.
+That is not enough to write reference tests before the model, as the loop requires for a physical model. Add
+"Amendment: the loop" to the ADR, in the form of "Amendment: the controller" (numbered items, exact), that a
+`test-author` and a `numerics-engineer` can each work from without asking. Read ADR 0049 (the split attitude
+integration and the joint segment of a body-axes burn), ADR 0050 (subsystems, `Event::Command`,
+`Event::Failure`, `Run::with_subsystems`) and `crates/apsis-core/src/propagator.rs` first: today `step` takes
+the attitude's sub-steps across the whole orbit step itself (`spin`), and `attitude(t)` retakes one.
+
+Settle, each with its reason and what was rejected:
+1. The call protocol of `Propagator::drive` beside `step`, `attitude`, `interpolate`, `locate`, `checkpoint` and
+   `restore`: who advances the attitude when a segment is driven, in what order the caller calls, what a call
+   out of order or on a segment without an attitude returns, how a sample or a pulse end inside an orbit step
+   cuts the attitude's steps (landed bit-exactly, method restarted) and how it cuts a joint step. What a
+   `Checkpoint` carries so that a restore at any sample, or between two, gives the same bits. A segment
+   that is never driven keeps today's path, bits and instruction count.
+2. The right-hand side with wheels: J' w' = L_env + L_c - U - w x (J' w + H_w), with H_w(t) in closed form
+   over the span; where `Drive.spin` enters `inertia_at`.
+3. The run (`apsis-sim` `run.rs`, the plan's next engine step, with `world.rs`, `snapshot.rs`, `branch.rs`,
+   `campaign.rs` and `apsis-net` `wire.rs`): the order of work at one epoch (the ADR's "One epoch" sentence),
+   where the sample index k, the held `Command` and `ControlState` live, how a fork, a resume and 1 or 8
+   threads reach the same bits, how failures and modes reach `command`, and the refusal of a control without
+   `mass_properties` before `command` is reached (item 6 of the controller's amendment says why).
+4. The tests of `apsis-core/tests/control_loop.rs` (the ADR's `wheels_conserve_momentum`,
+   `single_axis_slew_is_the_recurrence`, `small_angle_settles`) with every input and bound stated so that the
+   reference comes from a committed `mpmath` script, plus the rows the protocol of item 1 needs (order,
+   refusals, restore bit for bit, an undriven segment's bits). Say which bounds you measured and which you
+   derived. For `apsis-sim/tests/control.rs`: `bsk` is not installed on this machine; say whether
+   `regulated_wheels_match_basilisk` can be generated here (a venv under
+   `/home/davidyoung/claude-scratch/apsis-T-0385/`, as `crates/apsis-core/tests/data/gravity_gradient_bsk.py`
+   was) and, if not, what stands in for it.
+5. The task list from here, replacing T4 to T12's line: for each task its crate, the files it owns, the agent,
+   what it depends on, and which pairs are tests-then-model. One reviewable change in one crate each; tasks
+   that can run side by side own disjoint files.
+
+A throwaway prototype is welcome where a choice turns on a measurement (the cost of a cut, bits after a
+restore): under `/home/davidyoung/claude-scratch/apsis-T-0385/`, never in the repo; the amendment cites its
+path. Change nothing above the amendment except the status line's "Amended" note. Out of scope: the scenario
+file's keys and the output CSV (already in the ADR), any code in `crates/`.
+"""
+accept = [
+  "the amendment's items 1 to 5 are in docs/adr/0053-attitude-control.md, each choice with a reason and a rejected alternative",
+  "a reader can write the signature, the call order and every refusal of `Propagator::drive` from item 1 alone",
+  "every test row of item 4 has inputs, the reference's source and a bound, marked measured or derived",
+  "item 5 lists each remaining task with crate, owned files, agent and dependencies",
+  "`cargo xtask verify` passes; the report lists the open questions that remain, if any, and the prototype's path",
+]
