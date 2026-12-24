@@ -1,6 +1,6 @@
 title = "A run with events in mixed time scales ends"
 agent = "numerics-engineer"
-owns = ["crates/apsis-sim/src/run.rs", "crates/apsis-sim/src/schedule.rs", "crates/apsis-sim/tests/scales.rs"]
+owns = ["crates/apsis-sim/src/run.rs", "crates/apsis-sim/src/schedule.rs", "crates/apsis-sim/src/twin.rs", "crates/apsis-sim/src/branch.rs", "crates/apsis-sim/tests/scales.rs"]
 goal = """
 A defect on `main`, found by T-0394's worker and not understood: a run can hang when one craft's scheduled
 events are given at epochs in different time scales (ET, UTC, TDB mixed). In its random plans (its scratch
@@ -22,6 +22,15 @@ hanging: the smallest hanging plan; the same plan with every epoch converted to 
 the mixed one; two events 1 ns apart given in different scales keep their order; events at one instant given
 in different scales are applied in the schedule's order for one epoch. A plan whose epochs are all in one
 scale keeps its bits (the existing determinism tests show it).
+
+Added after the review: the callers that filter or accept events still use `Epoch`'s order (TAI, rounded to
+the ns) while the run now compares exact ET durations, so an event 1 ns past an end that hifitime ties with
+it passes `twin.rs` (about 113, 150, 186) and `branch.rs` (about 89, 118) and is then refused by the run, or
+leaves a twin's plan that can no longer run; `Branch::set_end` accepts an end before the last event. Convert
+the incoming `t`, `epoch` and `end` to ET in `twin.rs` and `branch.rs` and compare durations there, by the
+same helper as the run, so that one order holds in the crate. `twin::mapped` then counts its interval in ET:
+remove the tolerance the twin test in `scales.rs` allows for it. Tests with the tied pair through
+`Twin::prior`, `Twin::apply` and `Branch::set_end`. A plan all in ET keeps its bits.
 """
 accept = [
   "the root cause, in the report, with the smallest plan that showed it and the line it was at",
