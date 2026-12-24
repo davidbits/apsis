@@ -423,6 +423,8 @@ fn wheels_conserve_momentum() {
             worst = worst.max((total - initial).norm() / initial.norm());
         }
         assert!(worst <= bound, "{frame:?}: {worst:e}");
+        // A guard that the slew flew, not the amendment's bound: the T-0385 prototype ends 3.7e-9 rad from q1, and
+        // a craft that never turned is 1.56 rad off it.
         let turned = now(&f.p).1.orientation.angle_to(&q1);
         assert!(turned < 0.01, "{frame:?}: {turned} rad from the slew's end");
     }
