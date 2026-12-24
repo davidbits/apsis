@@ -86,6 +86,35 @@ fn far_away_only_the_cursors_piece_is_rebuilt_and_it_is_split_at_the_craft() {
     let vertices: Vec<_> = tracks[0].vertices().collect();
     assert_eq!(vertices.len(), PIECE * lines.anchors[0].len());
     let anchor = lines.anchors[0][0].expect("kept");
-    let first = eye.position + anchor + Vector3::from(vertices[0]).cast::<f64>();
+    let first = eye.position + anchor + Vector3::from_column_slice(&vertices[0][..3]).cast::<f64>();
     assert!((first - run.at(run.span().0)[0].position).norm() < 1.0);
+}
+
+#[test]
+fn a_revolution_is_a_period_and_the_turns_are_counted_from_the_cursor() {
+    let run = recording("track_turns");
+    let tracks = track::tracks(&run);
+    // Before the scenario's maneuver: 2 pi (a^3 / mu)^(1/2) with a 6878 km.
+    let period = 5676.81;
+    let start = run.span().0;
+    let [from, to] = tracks[0].revolution(start + 100.0 * Unit::Second);
+    assert_eq!(from, start);
+    // The vertices are half a degree apart.
+    assert!(((to - start).to_seconds() - 100.0 - period).abs() < period / 720.0, "{}", to - start);
+    let cursor = start + 3000.0 * Unit::Second;
+    let camera = Camera::towards(Focus::Craft(0), &Vector3::new(1.0, 1.0, 1.0), 300.0);
+    let eye = camera.eye(&run.at(cursor)[0].position, 6.4e6, SIZE);
+    let lines = track::lines(&run, &tracks, &eye, cursor);
+    for strip in &lines.near {
+        assert_eq!(strip.points.len(), strip.turns.len());
+        assert!(strip.turns.is_sorted());
+        assert!(strip.turns.iter().all(|turn| if strip.past {
+            *turn <= 0.0
+        } else {
+            *turn >= 0.0
+        }));
+    }
+    let begin = -std::f64::consts::TAU * 3000.0 / period;
+    // Within the orbit's eccentricity, 0.01, twice over.
+    assert!((lines.turns[0][0] - begin).abs() < 0.04, "{}", lines.turns[0][0]);
 }

@@ -41,24 +41,28 @@ struct BodyOut {
     return vec4f(select(color, lit, view.sun.w > 0.0), 1.0);
 }
 
-// One for each piece: its anchor, m from the eye, and its colour, clear when it is not to be drawn.
+// One for each piece: its anchor, m from the eye, with its first vertex's turn from the cursor, rad; and its colour,
+// whose w is 0 when it is not to be drawn, 1 as it is, 2 to fade over a revolution before the cursor.
 struct Piece { offset: vec4f, color: vec4f };
 @group(0) @binding(3) var<storage, read> pieces: array<Piece>;
 // `track::PIECE`: the last vertex of a piece starts no chord.
 const PIECE: u32 = 129u;
 const HALF_WIDTH: f32 = 0.9;
+const REVOLUTION: f32 = 6.2831853;
 
 struct LineOut {
     @builtin(position) clip: vec4f,
     @location(0) @interpolate(linear) across: f32,
-    @location(1) @interpolate(flat) color: vec4f,
+    @location(1) @interpolate(linear) color: vec4f,
 };
 
-@vertex fn line_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32, @location(0) a: vec3f, @location(1) b: vec3f) -> LineOut {
+@vertex fn line_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32, @location(0) a: vec4f, @location(1) b: vec4f) -> LineOut {
     let piece = pieces[i / PIECE];
-    var ca = view.clip * vec4f(a + piece.offset.xyz, 1.0);
-    var cb = view.clip * vec4f(b + piece.offset.xyz, 1.0);
-    if i % PIECE == PIECE - 1u || piece.color.a == 0.0 || max(ca.w, cb.w) <= 0.1 {
+    var ca = view.clip * vec4f(a.xyz + piece.offset.xyz, 1.0);
+    var cb = view.clip * vec4f(b.xyz + piece.offset.xyz, 1.0);
+    let turn = piece.offset.w + vec2f(a.w, b.w);
+    let faded = piece.color.a == 0.0 || piece.color.a == 2.0 && turn.y < -REVOLUTION;
+    if i % PIECE == PIECE - 1u || faded || max(ca.w, cb.w) <= 0.1 {
         return LineOut(vec4f(0.0, 0.0, 0.0, 1.0), 0.0, vec4f());
     }
     // Cut at the near plane.
@@ -69,9 +73,12 @@ struct LineOut {
     let along = select(vec2f(1.0, 0.0), d / length(d), length(d) > 1e-6);
     let side = f32(v & 1u) * 2.0 - 1.0;
     let reach = side * (HALF_WIDTH + 1.0);
-    let c = select(ca, cb, v == 2u || v >= 4u);
+    let far = v == 2u || v >= 4u;
+    let c = select(ca, cb, far);
+    let left = clamp(1.0 + select(turn.x, turn.y, far) / REVOLUTION, 0.0, 1.0);
+    let alpha = select(1.0, left * left, piece.color.a == 2.0);
     let shift = 2.0 * reach * vec2f(-along.y, along.x) / view.size.xy;
-    return LineOut(vec4f(c.xy + shift * c.w, c.zw), reach, piece.color);
+    return LineOut(vec4f(c.xy + shift * c.w, c.zw), reach, vec4f(piece.color.rgb, alpha));
 }
 
 @fragment fn line_fragment(in: LineOut) -> @location(0) vec4f {

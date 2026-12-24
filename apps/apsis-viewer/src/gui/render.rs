@@ -9,7 +9,7 @@ use nalgebra::{Matrix4, Vector3};
 use wgpu::util::DeviceExt as _;
 
 use crate::body::{Body, Pose};
-use crate::track::{Lines, PIECE, Track};
+use crate::track::{self, Lines, PIECE, Track};
 use crate::view::{Eye, to_render};
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -19,7 +19,10 @@ const SAMPLES: u32 = 4;
 /// Of the globe, around and from pole to pole (ADR 0058 item 2).
 const SEGMENTS: [u32; 2] = [512, 256];
 
-/// An anchor and a colour, as `Piece` in the shader.
+/// Bytes of a line's vertex: its place and its turn.
+const VERTEX: u64 = 16;
+
+/// An anchor with its turn, and a colour, as `Piece` in the shader.
 type PieceData = [[f32; 4]; 2];
 
 /// What outlives a frame, kept with egui's renderer.
@@ -37,6 +40,13 @@ struct Painter {
     finished: Option<wgpu::BindGroup>,
 }
 
+/// The pieces of a set of vertices, drawn twice: their whole length dim, then what is past as a trail that fades away
+/// over a revolution. So the way a spacecraft goes shows also where it has been before, and where others have.
+struct Pieces {
+    dim: Vec<PieceData>,
+    trail: Vec<PieceData>,
+}
+
 /// One frame of the viewport.
 pub struct Shot {
     size: [u32; 2],
@@ -44,22 +54,19 @@ pub struct Shot {
     view: Vec<[f32; 4]>,
     globe: bool,
     /// Of the run's own vertices, by track.
-    pieces: Vec<PieceData>,
-    /// Pieces of a track, and those of them that are past.
+    whole: Pieces,
+    /// Pieces of a track, and those of them before the cursor's.
     of_track: usize,
     split: usize,
     /// Of the vertices near the eye.
-    near: Vec<[f32; 3]>,
-    near_pieces: Vec<PieceData>,
-    /// Pieces of `near` ahead of the cursor, which come first.
-    near_ahead: usize,
+    near: Vec<[f32; 4]>,
+    near_pieces: Pieces,
 }
 
-/// A spacecraft's line colour, dimmer ahead of the cursor.
-fn line_color(color: egui::Color32, past: bool) -> [f32; 4] {
-    let dim = if past { 1.0 } else { 0.22 };
+/// A spacecraft's dim colour, and that of its trail: a `w` of 2 is for the shader to fade.
+fn line_colors(color: egui::Color32) -> [[f32; 4]; 2] {
     let [r, g, b, _] = egui::Rgba::from(color).to_array();
-    [r * dim, g * dim, b * dim, 1.0]
+    [(0.13, 1.0), (1.0, 2.0)].map(|(dim, w)| [r * dim, g * dim, b * dim, w])
 }
 
 impl Shot {
@@ -85,37 +92,39 @@ impl Shot {
         view.push(four(pose.sun.unwrap_or_default(), pose.sun.is_some()));
         view.push(four(Vector3::new(eye.size[0], eye.size[1], 0.0), false));
 
-        let pieces = lines.anchors.iter().zip(colors).flat_map(|(anchors, color)| {
-            anchors.iter().enumerate().map(|(k, anchor)| match anchor {
-                Some(anchor) => [four(*anchor, false), line_color(*color, k < lines.split)],
-                None => [[0.0; 4]; 2],
-            })
-        });
-        let (mut near, mut near_pieces) = (vec![], vec![]);
-        let mut add = |past: bool| {
-            for strip in lines.near.iter().filter(|s| s.past == past && s.points.len() > 1) {
-                for first in (0..strip.points.len() - 1).step_by(PIECE - 1) {
-                    let last = strip.points.len() - 1;
-                    near.extend((0..PIECE).map(|i| to_render(&strip.points[last.min(first + i)])));
-                    near_pieces.push([[0.0; 4], line_color(colors[strip.craft], past)]);
-                }
+        let of_track = lines.anchors.first().map_or(1, Vec::len);
+        let mut whole = Pieces { dim: vec![], trail: vec![] };
+        for ((anchors, turns), color) in lines.anchors.iter().zip(&lines.turns).zip(colors) {
+            let [dim, trail] = line_colors(*color);
+            for (anchor, turn) in anchors.iter().zip(turns) {
+                let anchor = anchor.map(|anchor| track::point(&anchor, *turn));
+                let piece = |color| anchor.map_or([[0.0; 4]; 2], |anchor| [anchor, color]);
+                whole.dim.push(piece(dim));
+                whole.trail.push(piece(trail));
             }
-            near_pieces.len()
-        };
-        let near_ahead = add(false);
-        add(true);
+        }
+        let (mut near, mut near_pieces) = (vec![], Pieces { dim: vec![], trail: vec![] });
+        for strip in lines.near.iter().filter(|s| s.points.len() > 1) {
+            let last = strip.points.len() - 1;
+            let [dim, trail] = line_colors(colors[strip.craft]);
+            for first in (0..last).step_by(PIECE - 1) {
+                let vertices = (0..PIECE).map(|i| last.min(first + i));
+                near.extend(vertices.map(|i| track::point(&strip.points[i], strip.turns[i])));
+                near_pieces.dim.push([[0.0; 4], dim]);
+                near_pieces.trail.push([[0.0; 4], if strip.past { trail } else { [0.0; 4] }]);
+            }
+        }
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "whole pixels")]
         let size = eye.size.map(|x| x as u32);
         Self {
             size,
             view,
             globe: body.radii.is_some(),
-            pieces: pieces.collect(),
-            of_track: lines.anchors.first().map_or(1, Vec::len),
+            whole,
+            of_track,
             split: lines.split,
             near,
             near_pieces,
-            near_ahead,
         }
     }
 }
@@ -252,11 +261,11 @@ pub fn install(
     // A chord is an instance: the same vertices twice, the second time from the next one on.
     let point = |attributes| {
         let step_mode = wgpu::VertexStepMode::Instance;
-        Some(wgpu::VertexBufferLayout { array_stride: 12, step_mode, attributes })
+        Some(wgpu::VertexBufferLayout { array_stride: VERTEX, step_mode, attributes })
     };
     let chord = [
-        point(&wgpu::vertex_attr_array![0 => Float32x3]),
-        point(&wgpu::vertex_attr_array![1 => Float32x3]),
+        point(&wgpu::vertex_attr_array![0 => Float32x4]),
+        point(&wgpu::vertex_attr_array![1 => Float32x4]),
     ];
     let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
     let white = || image::RgbaImage::from_pixel(1, 1, image::Rgba([u8::MAX; 4]));
@@ -308,34 +317,30 @@ impl Shot {
             pass.draw(0..6 * SEGMENTS[0] * SEGMENTS[1], 0..1);
         }
         // The cursor's piece is always near, so there are pieces of both kinds or of none.
-        if self.near_pieces.is_empty() {
+        if self.near.is_empty() {
             return;
         }
-        let bound = |pieces: &[PieceData]| {
+        let near = buffer(device, bytemuck::cast_slice(&self.near), wgpu::BufferUsages::VERTEX);
+        pass.set_pipeline(&painter.line);
+        let mut draw = |vertices: &wgpu::Buffer, pieces: &[PieceData], ranges: &[[usize; 2]]| {
             let pieces = buffer(device, bytemuck::cast_slice(pieces), wgpu::BufferUsages::STORAGE);
             let entries =
                 [entry(0, view.as_entire_binding()), entry(3, pieces.as_entire_binding())];
-            bind(device, &painter.line, &entries)
-        };
-        let near = buffer(device, bytemuck::cast_slice(&self.near), wgpu::BufferUsages::VERTEX);
-        let whole = (&painter.tracks, &bound(&self.pieces));
-        let near = (&near, &bound(&self.near_pieces));
-        pass.set_pipeline(&painter.line);
-        let mut draw = |(vertices, pieces): (&wgpu::Buffer, &wgpu::BindGroup), from, to| {
-            if from < to {
-                pass.set_bind_group(0, pieces, &[]);
-                pass.set_vertex_buffer(0, vertices.slice(..));
-                pass.set_vertex_buffer(1, vertices.slice(12..));
+            pass.set_bind_group(0, &bind(device, &painter.line, &entries), &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_vertex_buffer(1, vertices.slice(VERTEX..));
+            for [from, to] in ranges.iter().filter(|[from, to]| from < to) {
                 #[expect(clippy::cast_possible_truncation, reason = "a buffer holds fewer")]
                 pass.draw(0..6, (from * PIECE) as u32..(to * PIECE - 1) as u32);
             }
         };
-        // What is past goes over what is ahead.
-        let tracks = || (0..self.pieces.len()).step_by(self.of_track);
-        tracks().for_each(|first| draw(whole, first + self.split, first + self.of_track));
-        draw(near, 0, self.near_ahead);
-        tracks().for_each(|first| draw(whole, first, first + self.split));
-        draw(near, self.near_ahead, self.near_pieces.len());
+        let (whole, near_all) = (&self.whole, [[0, self.near_pieces.dim.len()]]);
+        draw(&painter.tracks, &whole.dim, &[[0, whole.dim.len()]]);
+        draw(&near, &self.near_pieces.dim, &near_all);
+        let past = (0..whole.trail.len()).step_by(self.of_track);
+        let past: Vec<_> = past.map(|first| [first, first + self.split]).collect();
+        draw(&painter.tracks, &whole.trail, &past);
+        draw(&near, &self.near_pieces.trail, &near_all);
     }
 }
 
