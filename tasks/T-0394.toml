@@ -16,8 +16,12 @@ Also fixed:
 - `Branch::configure` and `displace` refuse a controlled craft as `BranchError::Spacecraft` until task L9.
 - A plan without a control keeps its bits and, within noise, its instruction count: report the prediction
   benchmark before and after.
-- The run refuses a craft id over 4094 with a control and a sample index of 2^51 or more (`Draws::sensor`
-  wraps past them).
+- The run refuses, as `InvalidPlan` when it is built, a controlled craft with an id of 4095 or more and a
+  resumed `Held.next` of 2^51 or more (`Draws::sensor` wraps past them).
+- The `ControlState` refusals of item 3 cover a resume too: a `Held.state` and a checkpoint world's
+  `ControlState` that are not finite, have negative propellant, or momentum past the wheels' count.
+- From the test author's throwaway loop: while the attitude is behind, `checkpoint().t` is the orbit step's
+  start, so `operate` takes the orbit time `drive` returns.
 No `#[allow]`.
 """
 accept = [
