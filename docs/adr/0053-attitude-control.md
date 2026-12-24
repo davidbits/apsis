@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-17
 Amended by ADR 0056 (2026-12-24): X^+ is taken by `symmetric_eigen` of the Gram matrix, not nalgebra's `pseudo_inverse`.
+Amended (2026-12-24) by "Amendment: the loop" below: `Propagator::drive`, the run and the tasks from T4 on.
 
 ## Decision
 **Sampled**: at t_k = start + k T (exact ns), held over [t_k, t_k+1); samples and pulse ends cut ADR 0049's attitude
@@ -141,3 +142,210 @@ Hamilton; n() normalised; +-dq: sign so dq_4 >= 0; [x: v]: a wrong x gives v; l_
    so one on the grid may come out 1 ns short, and the propellant after a cut may be 5e-13 kg, not 0. A `Slew`
    with P = 0 holds q0 for every s. `command` needs the segment's inertia: without it J' is NaN and the clamp
    gives -u_max, so T4 and T11 refuse a control without `mass_properties` before it is reached.
+
+## Amendment: the loop
+2026-12-24. It replaces `Propagator::drive`'s signature, `Environment`'s `controller`, the cost under "Why" and T4 to
+T12. "Measured" is by the prototype, `/home/davidyoung/claude-scratch/apsis-T-0385/` (`README.txt`; not merged): release
+build, DOP853 1e-12. A *piece* is one `drive` call; a *hold* is [t_k, t_k+1). t is segment ET s.
+
+1. **`Propagator::drive`**, the only call that advances a driven segment, its orbit step included.
+   ```rust
+   pub fn drive(&mut self, d: Drive) -> Res<[f64; 2]>; // [attitude's t, orbit's t], equal once the step is crossed
+   pub fn heading(&self) -> Option<(f64, Attitude)>;   // the attitude's own t and value there; None without one
+   ```
+   - *Split segment* (no body-axes thrust). If the attitude is level with the orbit, `drive` first takes one whole orbit
+     step, `step`'s bits, never cut by the loads. Then it takes the attitude's sub-steps from `d.start` to
+     min(`d.until`, orbit's t) and lands there bit for bit. The method starts afresh in each piece.
+   - *Joint segment* (body-axes thrust). `drive` takes one joint step, cut to end at min(`d.until`, segment end), so the
+     two times are always equal. The method starts afresh in each piece: at its start or, with a force's edge within
+     `CARRY` ahead and before the piece's end, on the edge's far side, carried under the loads of `d`.
+   - *Step length*. A cut keeps the larger of the lengths proposed before and after it. A driven split piece passes on
+     the length asked for (`RawAttitude.h`), not `init`'s, which is clamped to the piece: with that one, a pulse's last
+     nanosecond set the step of every later RK4 piece and the run did not end. The retake just before a force's edge
+     applies only to an edge before the piece's end.
+   - *Caller*, until the two times are equal, then again for the next step: `(t, truth) = p.heading()`; if t = t_k: y =
+     `p.interpolate(t)` (`p.checkpoint().y` if level), `command`; then `[t, o] = p.drive(ctrl.drive(t_k, &command,
+     &state, t, t_k+1))`.
+   - *Refusals*, checked in this order, nothing changed by one:
+
+     | Call | Returns |
+     |---|---|
+     | `drive`, no attitude; segment integrated backward; not `start` < `until` (so NaN) | `InvalidConfig` |
+     | `drive`, `start` not the attitude's t, bit for bit (a piece skipped, repeated or overlapping) | `OutsideStep` |
+     | `drive` at the segment's end | `Ok([end, end])`, nothing done |
+     | `step` while the attitude is behind the orbit | `OutsideStep` |
+     | `attitude(t)`, t outside [step start, attitude's t] | `OutsideStep` |
+
+     `until` may be past the step, the segment or infinite. A non-finite load or a singular I - S gives
+     `StepSizeUnderflow`, a spent budget `MaxSteps`; after these two the propagator is spent, as after `step`'s.
+   - *While behind*, `interpolate` and `locate` work over the whole orbit step. `attitude(t)` retakes a sub-step under
+     the drive that made it: the last with `start` <= the sub-step's start, kept until the next orbit step.
+   - *`step`* on a level driven segment is allowed and unloaded (a joint one starts afresh).
+   - *`Checkpoint`* has no new field. Level, `checkpoint` is the present point; behind, the start of the orbit step, the
+     last point where orbit and attitude share a t. The caller keeps the hold in force there (item 3), restores and
+     drives the same pieces. Measured: a restore after 154 to 184 pieces spread over each of six runs (split and joint,
+     DOP853 and RK4, wheels, couples dumping, T 1 and 0.3 s, noise) and at each level point of ten runs with a force's
+     edge: 0 differ.
+   - *Never driven*: today's path; the end's bits after 24 h equal the merged code's, with and without an attitude.
+     Instructions + 0.06 % (tumble), + 0.30 % (point mass alone, 37 an orbit step), with `#[inline(always)]` on the
+     step's body: not zero, because the step loop now takes its limit as an argument.
+
+   Rejected: *`step` for the orbit and `drive` for the attitude*: a flag must then tell `step` whether to turn the
+   attitude. *A closure asked for each drive*: the run must integrate the subsystems between the orbit step and the
+   samples (item 3). *Cutting the orbit step at samples*: a step per hold where a LEO orbit needs about 1 in 115 s.
+   *Drives or the attitude's own t in `Checkpoint`*: serialised at every checkpoint to save retaking one step. *Not
+   starting the joint method afresh*: its first stage has the old loads; 155 of 155 restores differed and the slew's
+   error rose from 1.3e-15 to 1.8e-8 rad. *A new error variant*: both cases exist.
+2. **Right-hand side.** In the Euler equation only, with i = `inertia_at(t)` and L_env as today: undriven w' = i^-1
+   (L_env - w x i w), today's expression and bits; driven, J' = i - `d.spin`, w' = J'^-1 (L_env + `d.couples` -
+   `d.torque` - w x (J' w + `d.momentum` + `d.torque` (t - `d.start`))).
+   - S leaves i here and nowhere else: h_i is the wheel's absolute spin momentum (it includes J_s g . w), so J' w + H_w
+     is the total. The gravity gradient keeps the full i: the wheels' mass is there. Rejected: I - S as
+     `Segment.inertia`, which would change the gravity gradient and be subtracted twice by `command`.
+   - H_w(t) is the closed form: with H_w frozen at the piece's start, the gyrostat of item 4 is off by 5.4e-3 rad/s.
+     Rejected: h_i as integrated states, whose error would enter momentum conservation, for no gain without friction.
+   - ADR 0043's dTT/dET multiplies w' in an Earth-centred segment, while h_i advances in ET as the samples do. Total
+     momentum is therefore off by at most 3.4e-10 of what is exchanged (measured 6.2e-11 of |H|), as that ADR's mass
+     flow. Rejected: a factor on U, which would make `ControlState` depend on the frame.
+3. **The run** (`apsis-sim`).
+   ```rust
+   pub struct Held { pub next: u64, pub command: Command, pub state: ControlState, pub error: Option<f64> } // Copy
+   // serde. `next`: the next sample's k; the rest is sample next - 1's, before the first zero, the initial state, None.
+   // SpacecraftConfig + control: Option<Control>; SpacecraftState + control: Option<ControlState>, at its epoch;
+   // SpacecraftCheckpoint + control: Option<Held>, at `step_start`, before a sample due there; WorldError + Control.
+   impl Run<'_> { pub fn held(&self, id: SpacecraftId) -> Option<&Held>; } // in force at the last output sample
+   impl Sunlight { pub fn ephemeris(&self) -> &Arc<Ephemeris>; }           // apsis_core::subsystem
+   ```
+   - **Samples**: t_k = (plan start + k T - segment epoch), an exact `Duration`, `to_seconds()`. k runs on across
+     segments; a hold or a pulse under way goes on into the next segment. Rejected: k from 0 in each segment: an impulse
+     would repeat the noise.
+   - **One epoch**, in order: crossings and acts (ADR 0050: modes, failures); maneuvers, burns and burn stops (a new
+     segment); the control sample; the output sample. So sample k sees y after an impulse at t_k, the mode and failures
+     set at t_k; an output at t_k shows the state after command k. Rejected: output first: a restart from it would hold
+     a command its row does not show.
+   - **`Track::step`**, controlled: (a) if a sample is due at `heading`'s t, take it; (b) one `drive` piece; (c) after
+     the piece that stepped the orbit: `locate`, then `operate` over the whole step, so the mode at each later sample is
+     known; (d) again from (a) until level; (e) `margins`. One rule in (a), "due if t_`next` <= t", also serves
+     `state_at`, for an output on t_k at a step's end; taking it early changes no bit. `Track` keeps the `Held`s of the
+     current step to read any epoch in it: h_i = `state`.h_i + u_i (t - t_k); propellant and `dumping` as `state` (after
+     the pulses commanded). Everything outside `Track` sees the attitude level with the orbit. Rejected: `operate` after
+     the last piece, as today after `step`: a mode change inside the step would miss the samples behind it. `Held` in
+     `SpacecraftState`: the world would carry the run's cursor.
+   - **Mode and failures**: `mode` = that of the last `Sub` at or before t_k, None without subsystems. `out` = the bits
+     of `Failure::Wheel(i)` (i) and `Couple(j)` (8 + j) at epochs <= t_k, read from the acts, not stored: a failure acts
+     from the next sample and a pulse under way ends as commanded. Rejected: cutting the hold at a failure, a sample off
+     the grid. `Health::after` ignores the two. A craft with a control and no subsystems accepts only these two acts.
+   - **The controller** is built by `Run::with_subsystems` from `SpacecraftConfig.control`, `mass_properties` and
+     `environment[i].sunlight.ephemeris()`. Rejected: a built one in `Environment` (the Decision): it is outside the
+     plan, so outside the snapshot's digest, and `configure` or a campaign could not change it.
+   - **Refusals.** `World::new`: `WorldError::Control` for a control without `mass_properties`, or a control and a
+     `ControlState` not both present; `mass_properties` already needs an attitude, so `command` never lacks an inertia.
+     `RunError::InvalidPlan`: a `ControlError`; no `environment[i]`; a wheel or couple failure without a control or out
+     of its range; a `ControlState` not finite, propellant < 0 or nonzero past the wheels' count; a resumed `Held`
+     present without a control or absent with one. Rejected: a check in `command`: it runs at every sample.
+   - **Same bits.** *Resume*: retake the step from `step_start` with its `Held`. *Fork*: the same, and a changed future
+     cannot reach a sample before the fork. *Threads*: noise is `Draws::sensor(seed, stream, id, k)`; each run owns its
+     controller and no state is shared. `VERSION` 21. Rejected: a stored generator or the step's drives in the
+     checkpoint: both follow from k and `Held`.
+   - **`Branch::configure`, `displace`** keep the `Held` in force at t0 (from the retake that gives Phi, which now needs
+     the environment), so t0 need not be a sample. They refuse, as `BranchError::Spacecraft`, a control added or
+     dropped, a changed `period` or number of wheels or couples. A campaign sets `stream` = k for branch k through
+     `configure`, so the past keeps its noise. Rejected: writing `stream` into the plan alone: the retaken step would
+     change.
+   - **`Array.normal_body`** (its own task): the power uses the actual attitude, so `operate` runs after each piece,
+     over that piece, only for such an array; a mode at t_k then depends on attitudes before t_k alone. It needs a
+     control. Cost not measured; a Sun lookup is 3.1 to 3.8 us, a piece 3.9 us. Rejected: the power at the target
+     attitude: a slew, a saturated wheel or a failure would not reach the battery.
+   - **`apsis-net`**: `Failure`'s `oneof` + `uint32 wheel = 6`, `uint32 couple = 7`, above 255 refused as `WireError`;
+     the index is checked by the run. `Estimate` keeps its fields: control telemetry has no consumer yet.
+   - **Cost**, 24 h, three wheels, `Rtn`: 0.34 s at T 1 s, 0.69 s at 0.5 s, 3.5 s at 0.1 s (machine loaded; 29.6 k
+     instructions a piece, 24.5 k of them `drive`): 3.4 times the estimate under "Why". A controlled campaign is
+     dominated by its pieces. Accepted: DOP853's 12 stages, each reading the orbit, are the cost, and T sets it.
+4. **Tests.** Bounds: *D* derived, *M* measured on the prototype, its value in brackets. All need kernels (`#[ignore =
+   "dataset: gm_de440, pck00011"]`; `Controller::new` takes an `Ephemeris`), except those of hand-built `Drive`s.
+   - **Common input.** Epoch ET 1e8 s; frame centre 10, orientation 1 (dTT/dET = 1, so the reference needs no time
+     scale); a test `ForceModel` that calls `PointMass` with mu 3.986004418e14 and gives no torque; r (6878e3, 0, 0) m,
+     v = 1.005 sqrt(mu/r) (0, cos i, sin i), i 51.6 deg; mass 750 kg; DOP853 1e-12, first steps 0. W3: wheels x, y, z,
+     J_s 0.05, u_max 0.2, Omega_max 628. C6: couples (r, 2F) = (y, z), (z, y), (z, x), (x, z), (x, y), (y, x), 1 N m
+     each, isp 200 s, `min_on` 0.02 s, 1 kg. `Regulator` 0.05, 0.7. I_f = [100, 3, -2; 3, 150, 4; -2, 4, 200]. No noise,
+     w 0, h 0 unless given. "Both": without thrust, and joint with body thrust (1, 2, 3) N, isp 3e5 s.
+   - **Reference**: `tests/data/control_loop.py`, 40-digit `mpmath` on the f64 inputs, writes `control_loop.csv` (1227
+     rows `case,k,t,values`). Its recurrences and closed forms are below; the prototype's is `ref/control_loop.py`.
+
+   | Test, `apsis-core/tests/control_loop.rs` | Input beyond the common | Bound |
+   |---|---|---|
+   | `single_axis_slew_is_the_recurrence`, both | I diag(100, 150, 200), W3, T 0.5, `Slew`([1, z90], epoch + 10 s, 90 s), 200 s; every sample; 86 of 401 at u_max | angle 1e-13 rad D [1.3e-15], rate 1e-14 rad/s D [5.4e-17], wheel 1e-11 rad/s D [3.1e-13] |
+   | `pulses_are_the_recurrence`, both | the same I, C6, no wheels, T 1, `Inertial`(1), q 0.1 rad about z, 400 s; every sample | angle 1e-12 rad M [3.4e-14], rate 1e-14 rad/s M [1.1e-16], on-time s and propellant kg 1e-14 M [1.1e-16] |
+   | `gyrostat_is_the_closed_form`, both | no controller: I diag(150, 150, 200), S diag(0, 0, 5), H_w (20 + 0.02 t) z, U 0.02 z, L_c 0, w (0.02, 0, 0.03), pieces to multiples of 7 s; `attitude(50 j)`, j 1 to 12 | rate 5e-11 rad/s M [7.3e-12], attitude 5e-10 rad M [6.6e-11]; at 1e-13, 5e-12 and 5e-11 M [7.6e-13, 6.3e-12] |
+   | `torqued_gyrostat_is_the_closed_form`, both | the same, L_c 0.1 z; rate only | 5e-11 rad/s M [7.9e-12] |
+   | `small_angle_settles` | I_f, W3, T 1, `Inertial`(1), 1e-4 rad about (1, 1, 1), 400 s; q's rotation vector / 1e-4 against x_k (1, 1, 1)/sqrt 3 | 1e-8 D [1.5e-10]; last sample over 2 %: k = 117 in both |
+   | `wheels_conserve_momentum` | I_f, W3, h (3, -2, 4), T 0.5, sigma 1e-5 rad, 1e-6 rad/s, z_i = sqrt 2 sin(12.9898 (6 k + i)), i 0 to 5, `Slew`([1, exp(0.6, -0.8, 1.2)], epoch + 300 s, 1800 s), 3600 s; q (J' w + Sum g h) against its start after every piece | relative 1e-12 D [5.3e-15]; the same in EARTH_J2000 1e-9 D [6.2e-11] |
+
+     Where D comes from: slew, 401 sums each rounded to eps/2 of its largest value; small angle, the terms left out are
+     of order theta_0^2 = 1e-8; momentum, a rounding of eps/2 in each of 7200 holds, and item 2's 3.4e-10 of the
+     exchange. The ADR's 1e-10, 1e-12, 1e-9 and 1e-5 are thereby tightened.
+   - **Formulas.** Slew and pulses, about z: tau = J (a_r - 2 wn (wn sin((theta - theta_r)/2) + zeta (w - w_r))), J
+     199.95 (wheels) or 200. Slew: u = -tau clamped as `command` (e), a = -u/J, theta += T w + T^2 a/2, w += T a, h += u
+     T, Omega = h/J_s - w. Pulses: t_j = floor(min(1, |tau|) 1e9)/1e9, 0 under `min_on`, a = sign(tau)/J, theta += T w +
+     a t_j (T - t_j/2), w += a t_j. Small: x'' = -(wn^2 x + 2 zeta wn x'), held over T, from (1, 0). Gyrostat, a 150, c
+     195, l = L_c, u = U: w3 = 0.03 + (l - u) t/c, H3 = 0.03 c + 20, w1 + i w2 = 0.02 exp(i f), f = (H3 t + l t^2/2)/a
+     - 0.03 t - (l - u) t^2/(2 c); for l = 0, H = (0.02 a, 0, H3), q = (H/|H|, |H| t/a) * (z, -f).
+   - **What each row catches** (measured, the error it makes): S left out, slew 1.4e-4 rad; H_w frozen, momentum 1.2e-4;
+     no w x J' w, momentum 1.4e-2; U's sign, nearly all; a sub-step retaken without its drive, only the split gyrostats
+     (5.3e-3 rad/s), as they alone read `attitude(t)` inside a piece; task L1's defect, only the pulses (5.6e-2 rad).
+
+   | Protocol row, same file | Input and what must hold; all D, bit for bit unless said |
+   |---|---|
+   | `refusals` | each line of item 1's table; to be behind: drive with `until` 1e9 to an orbit step past 60 s, then for 0.01 s. Then `checkpoint` is the step's start, `heading` the piece's end, `interpolate` works at the orbit's t, `attitude` there is refused |
+   | `zero_drive_is_step`, both, isp 300 | EARTH_J2000, `PointMass`, I_f, 1 deg/s about (1, 1, 1), 7200 s: zero loads, S 0, `until` 1e9: every checkpoint equals `step`'s |
+   | `restore_between_samples` | the same segment, W3, h (0.5, 0.2, -0.3), the noise above, `Rtn`(1), q exp(0.3, -0.2, 0.4), w 1e-3 (1, 1, 1), 600 s. Cases: wheels; + C6 with `Dump` 0.02, 0.005, 0.05; that at T 0.3; that joint, (1, 2, 30) N, isp 300; the last two T 1 cases by RK4 10 s. From `checkpoint` and the hold there after every piece: the same end and hold |
+   | `edge_inside_a_hold`, both | the gyrostat, `until` each whole second, + 1 m/s^2 along x from t_e in (10.0005, 20.3, 30.0000005, 40, 49.9995) s with its edge, 60 s: restores as above; r 1e-7 m, v 1e-10 m/s M [2.8e-9, 3.3e-12] against two arcs at 1e-13 cut at t_e |
+   | `undriven_bits` | `zero_drive_is_step`'s segment without thrust, 24 h, by `step`: `to_bits` of r, v, q, w as today's code gives them, pinned by the test's author before the model exists |
+
+   - **`apsis-sim/tests/control.rs`.** `regulated_wheels_match_basilisk` can be generated here: `bsk` 2.12.2 runs in
+     `/home/davidyoung/claude-scratch/apsis-T-0265/bsk/venv` (Python 3.14), so nothing stands in for it. The script is
+     `ref/control_bsk.py`, to be committed as `tests/data/control_bsk.py` with its CSV (step 0.01 s, a row each 50 s).
+     Input: common orbit, `PointMass` (gravity gradient), frame centre 10 and `Sunlight` of 10, so Basilisk's time is
+     ET; I_f, W3 with u_max 0.1, h (5, -2.5, 2.5), T 0.5, `Rtn`(1), q = q_rtn * (n(1, 1, 1), 30 deg), w 0, 3000 s,
+     output 50 s. Bounds M: [BN] 1e-11 [9.9e-13], rate 1e-12 rad/s [8.6e-15], wheel 1e-9 rad/s [1.1e-10]; Basilisk's
+     step of 0.02, 0.01 or 0.005 s changes none of them. Seven samples are at u_max. The law is this ADR's in Python, so
+     the row checks the dynamics, the hold and the order, not the law; `control_law.rs` checks that by hand. Others, D:
+     `orbit_is_untouched` (split: r, v bits with and without the control); `resume_at_each_sample`, `fork`,
+     `one_or_eight_threads` (bits, with noise, an impulse and a burn off the grid); `failed_wheel` (at t_k: out at k; at
+     t_k + 1 ns: at k + 1); `mode_at_a_sample`; `pulse_across_a_segment` (an impulse of 1 m/s inside a pulse: w at the
+     pulse's end as without it, 1e-14 rad/s); `propellant` (sum of the pulses, 1e-12 kg); `refusals` (each of item 3's).
+5. **Tasks**, replacing T4 to T12. TA test-author, NE numerics-engineer, IM implementer; Rust lines in brackets.
+
+   | Task | Crate, files owned | Agent | After |
+   |---|---|---|---|
+   | L1 a pulse that never ends (below) | `apsis-core`: `src/control.rs`, `tests/control_law.rs` (10) | NE | |
+   | L2 tests of items 1, 2 | `apsis-core`: `tests/control_loop.rs`, `tests/data/control_loop.{py,csv}` (300) | TA | |
+   | L3 `drive`, `heading`; tests = L2 | `apsis-core`: `src/propagator.rs` (120) | NE | L1, L2 |
+   | L4 the types of item 3, `VERSION`; a control and the two failures are refused as `InvalidPlan` until L7 | `apsis-core`: `src/subsystem.rs`; `apsis-sim`: `src/{world,run,snapshot,subsystem,schedule}.rs`; every file with a literal of the two structs (200) | IM | T-0384 |
+   | L5 `Draws::sensor`, `sensor_noise` (Decision's bounds) | `apsis-sim`: `src/random.rs`, `tests/random.rs` (80) | IM | |
+   | L6 tests of item 3 | `apsis-sim`: `tests/control.rs`, `tests/data/control_bsk.{py,csv}` (300) | TA | L4 |
+   | L7 the loop; tests = L6 | `apsis-sim`: `src/control.rs` (new), `src/{lib,run,branch}.rs`; `configure` and `displace` refuse a controlled craft until L9 (250) | NE | L3, L4, L5, L6 |
+   | L8 tests of branches and campaigns | `apsis-sim`: `tests/control_branch.rs` (120) | TA | L7 |
+   | L9 `configure`, `displace`, `stream`; tests = L8 | `apsis-sim`: `src/{branch,campaign,run}.rs` (100) | NE | L8 |
+   | L10 tests of `normal_body` | `apsis-sim`: `tests/normal_body.rs` (100) | TA | L7 |
+   | L11 `normal_body`; tests = L10; reports its cost | `apsis-core`: `src/subsystem.rs`; `apsis-sim`: `src/{run,subsystem}.rs`; literals of `Array` (120) | NE | L9, L10 |
+   | L12 failures on the wire | `apsis-net`: `src/wire.rs`, `proto/apsis.proto`, `tests/proto.rs` (40) | IM | L4 |
+   | L13 tests of the scenario's keys | `apsis-io`: `tests/control.rs` (200) | TA | L7 |
+   | L14 `[spacecraft.control]`; tests = L13 | `apsis-io`: `src/scenario.rs` (220) | IM | L11, L13 |
+   | L15 the CSV | `apsis-io`: `src/trajectory.rs`; `apsis-cli`: `src/lib.rs`, a test (150) | IM | L14 |
+
+   - Pairs, tests then model: L2-L3, L6-L7, L8-L9, L10-L11, L13-L14. A pair lands together (`merge` of the model). L3's
+     stub is `drive` and `heading` that return `InvalidConfig` and None: only `undriven_bits` passes on it.
+   - Side by side, files disjoint: L1, L2, L4, L5; then L3, L6, L12; L8, L10, L13 after L7.
+   - L4 and L11 cross crates because a new public field breaks every literal of its struct: about 35 files for L4, among
+     them `apps/apsis-viewer`'s `interpolate.rs`, which T-0384 owns now. Rejected: `Default` on the structs: a missing
+     orbit or mass would compile. L14 comes after L11 because `"mode"` needs `normal_body`.
+   - **L1.** `Controller::drive`, merged, and item 3 of "the controller" light couple j if on_j > `from` - t_k. After
+     the cut at t_k + on_j that difference rounds below on_j in half of 100 000 random pulses, and the couple stays lit
+     to the end of the hold. t_k 18, on 0.025831106, d 1 N m: the second piece, 18.025831106 to 19, has couples 1 N m,
+     not 0. The test is t_k + on_j > `from`, the sum the cut itself uses; that case is the regression row. Rejected: a
+     tolerance, which would drop a 1 ns remainder.
+
+**Limits.** A twin's update restarts the run at its estimate, so there k is 0, the grid takes that epoch's phase and the
+noise sequence begins again; h, propellant and `dumping` go on. The step budget `max_steps` counts joint steps cut at
+samples: a body-axes burn needs at least one a hold.
