@@ -51,7 +51,7 @@ pub enum BranchError {
     /// The event to cancel is not scheduled.
     #[error("no such event")]
     NoSuchEvent,
-    /// The spacecraft cannot be reconfigured: unknown, burning, or a config that adds or drops drag,
+    /// The spacecraft cannot be reconfigured: unknown, burning, controlled, or a config that adds or drops drag,
     /// radiation, `mass_properties`, `subsystems` or a part with a state (battery, storage, thermal node).
     #[error("spacecraft cannot be reconfigured")]
     Spacecraft,
@@ -151,7 +151,10 @@ impl<'a> Branch<'a> {
         let (next_event, burning) =
             (self.at.spacecraft[i].next_event, self.at.spacecraft[i].burn_stop);
         let areas = (old.drag.is_some(), old.radiation.is_some());
-        if burning.is_some() || areas != (config.drag.is_some(), config.radiation.is_some()) {
+        if burning.is_some()
+            || old.control.is_some()
+            || areas != (config.drag.is_some(), config.radiation.is_some())
+        {
             return Err(BranchError::Spacecraft);
         }
         let mut configs = self.plan.world.config().to_vec();
@@ -162,7 +165,7 @@ impl<'a> Branch<'a> {
         let (orbit, propellant, craft) = (&state.orbit, state.propellant_mass, &world.config()[i]);
         let phi = transition_at(&self.plan, i, &self.forces[i], &self.at.spacecraft[i], self.t0)
             .map_err(|_| BranchError::Spacecraft)?;
-        let start = (orbit, phi, state.attitude, state.subsystems);
+        let start = (orbit, phi, state.attitude, state.subsystems, None);
         let track = segment_at((&[], &[]), self.t0, start, craft, propellant, None, next_event);
         self.plan.world = world;
         self.at.spacecraft[i] = track;

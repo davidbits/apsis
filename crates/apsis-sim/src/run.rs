@@ -9,10 +9,13 @@
 //! Constraints (ADR 0054) are cut on the same steps and overlaps and folded by the call that reaches a cut's end.
 //! Subsystems (ADR 0050) are integrated over each step once it is taken, on its dense output: they touch the orbit
 //! only by skipping maneuvers and burns and ending a burn. At one epoch their changes come first, then commands and
-//! failures, then maneuvers and burns, then the sample.
+//! failures, then maneuvers and burns, then the controller's sample, then the output's.
+//! A controlled craft's attitude follows each orbit step in pieces, cut at the controller's samples and its pulses' ends
+//! (ADR 0053, "Amendment: the loop", item 3); outside a step it is level with the orbit.
 
 use crate::branch::{Branch, BranchError, Origin, Provenance};
 use crate::constraint::{Call, Constraint, Fold, Level, Limit, Tally, Violation};
+use crate::control::{Loop, bit, first, has, holds};
 use crate::schedule::{Event, Schedule};
 use crate::subsystem::{Bus, Change, Health, Sky, Sub, valid, value};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
@@ -114,8 +117,8 @@ pub enum RunError {
     /// one spacecraft overlap, a burn names a spacecraft whose dry mass is not positive, a body-axes event
     /// names one without an attitude, a body-axes burn one with a covariance, a pair names a spacecraft not
     /// in the world or one spacecraft twice, or a spacecraft's subsystems, their state, its environment, its
-    /// commands or its failures are refused (ADR 0050, "Amendment: the integration", item 8). A spacecraft with a
-    /// control, and a wheel or couple failure, are refused: no run drives a controller yet (ADR 0053).
+    /// commands or its failures are refused (ADR 0050, "Amendment: the integration", item 8), or its control, that
+    /// control's state, hold or failures (ADR 0053, "Amendment: the loop", item 3): an id from 4095 on, no environment.
     #[error("invalid plan")]
     InvalidPlan,
     /// The propagator failed.
@@ -259,7 +262,7 @@ struct Track<'a> {
     pending: Vec<StateEvent>,
     /// Its maneuvers and burns.
     events: Vec<Event>,
-    /// Its commands and failures.
+    /// Its commands and failures, but its wheels' and couples', which `control` has.
     acts: Vec<Event>,
     propagator: Propagator<'a>,
     at: SpacecraftCheckpoint,
@@ -276,6 +279,8 @@ struct Track<'a> {
     suns: Vec<(f64, Vector3<f64>)>,
     /// Subsystem changes not yet delivered, in epoch order.
     changes: Vec<Change>,
+    /// `None` without a control.
+    control: Option<Loop>,
 }
 
 /// Where the segment ends: the next maneuver or burn, the stop of the active burn, which a thruster failure in
@@ -354,18 +359,22 @@ fn certain(
     Ok(found)
 }
 
+/// What a segment starts from: the orbit, the transition matrix, the attitude, the subsystems and the control's hold.
+type Start<'a> = (
+    &'a CartesianState,
+    Option<Matrix6<f64>>,
+    Option<Attitude>,
+    Option<SubsystemState>,
+    Option<Held>,
+);
+
 /// The track at the start of the segment from `s` with transition matrix `phi` and attitude `a`, before its first
 /// step; the attitude integrates from `a`'s unit quaternion with the inertia at `propellant` (ADR 0049).
-/// `sub` is copied through.
+/// `sub` and `held` are copied through.
 pub(crate) fn segment_at(
     events: (&[Event], &[Event]),
     end: Epoch,
-    (s, phi, a, sub): (
-        &CartesianState,
-        Option<Matrix6<f64>>,
-        Option<Attitude>,
-        Option<SubsystemState>,
-    ),
+    (s, phi, a, sub, held): Start,
     craft: &SpacecraftConfig,
     propellant: f64,
     burn: Option<(Thrust, Epoch)>,
@@ -399,7 +408,7 @@ pub(crate) fn segment_at(
         next_event,
         burn_stop,
         subsystems: sub,
-        control: None,
+        control: held,
     }
 }
 
@@ -433,9 +442,14 @@ impl Track<'_> {
         s.orbit = self.in_segment(epoch)?;
         s.propellant_mass = self.propellant_at(epoch);
         s.attitude = self.attitude(epoch)?;
+        let t = (epoch - self.at.segment.epoch).to_seconds();
         if let Some(e) = self.environment {
-            let t = (epoch - self.at.segment.epoch).to_seconds();
             s.subsystems = self.subsystems(e, t, craft)?;
+        }
+        if self.control.is_some() {
+            self.sample(t, craft)?;
+            let segment = &self.at.segment;
+            s.control = self.control.as_mut().map(|c| c.state_at(segment, t));
         }
         if let Some(phi) = self.transition(epoch)? {
             let p0 = plan.world.state().spacecraft[self.id.0 as usize].covariance;
@@ -494,11 +508,11 @@ impl Track<'_> {
                 }
                 self.at.next_event += 1;
             }
-            let next = self.at.next_event;
+            let (next, held) = (self.at.next_event, self.control.as_ref().map(Loop::last));
             self.at = segment_at(
                 (&self.events, &self.acts),
                 plan.end,
-                (&s, phi, a, sub.map(|b| b.z)),
+                (&s, phi, a, sub.map(|b| b.z), held),
                 craft,
                 left,
                 burn,
@@ -515,11 +529,19 @@ impl Track<'_> {
         if before.t > self.at.step_start.t {
             self.at.step_start = before;
             self.at.subsystems = self.subs.last().map(|b| b.z);
+            self.at.control = self.control.as_ref().map(|c| c.before(&self.at.segment, before.t));
         }
-        self.propagator.step()?;
+        if let Some((c, held)) = self.control.as_mut().zip(self.at.control) {
+            c.restart(held);
+        }
+        let [mut attitude, orbit] = self.piece(craft)?;
         self.locate()?;
+        // Before the later samples, which read the mode it finds.
         if let Some(e) = self.environment {
-            self.operate(e, craft)?;
+            self.operate(e, craft, orbit)?;
+        }
+        while attitude < orbit {
+            [attitude, _] = self.piece(craft)?;
         }
         if !self.constraints.is_empty() {
             self.margins(craft)?;
@@ -527,11 +549,48 @@ impl Track<'_> {
         Ok(())
     }
 
-    /// Integrates the subsystems over the step just taken, cut at the shadow's edges and the stations' (ADR 0050).
-    fn operate(&mut self, e: &Environment, craft: &SpacecraftConfig) -> Result<(), RunError> {
+    /// Takes the orbit's step unless the attitude is behind it, and the attitude's to the orbit or, with a control, to the
+    /// next sample or pulse end after the samples due; the times they have reached, s since the segment epoch.
+    fn piece(&mut self, craft: &SpacecraftConfig) -> Result<[f64; 2], RunError> {
+        if self.control.is_some()
+            && let Some((t, _)) = self.propagator.heading()
+        {
+            self.sample(t, craft)?;
+            if let Some(c) = &self.control {
+                return Ok(self.propagator.drive(c.drive(&self.at.segment, t))?);
+            }
+        }
+        self.propagator.step()?;
+        Ok([self.propagator.checkpoint().t; 2])
+    }
+
+    /// Takes the control's samples due at `t` s, the attitude's own time.
+    #[expect(clippy::float_cmp, reason = "level with the orbit, take its state")]
+    fn sample(&mut self, t: f64, craft: &SpacecraftConfig) -> Result<(), RunError> {
+        let segment = self.at.segment;
+        while self.control.as_ref().is_some_and(|c| c.due(&segment, t)) {
+            let reached = self.propagator.checkpoint();
+            let y = if reached.t == t { reached.y } else { self.propagator.interpolate(t)? };
+            let mode = craft.subsystems.as_ref().zip(self.sub(t));
+            let mode = mode.map(|(c, b)| &c.modes[usize::from(b.z.mode)]);
+            if let Some((c, (_, truth))) = self.control.as_mut().zip(self.propagator.heading()) {
+                c.sample((&segment, t), &y, &truth, mode);
+            }
+        }
+        Ok(())
+    }
+
+    /// Integrates the subsystems over the step just taken, to `to` s, cut at the shadow's edges and the stations'
+    /// (ADR 0050).
+    fn operate(
+        &mut self,
+        e: &Environment,
+        craft: &SpacecraftConfig,
+        to: f64,
+    ) -> Result<(), RunError> {
         let start = sub_at(&self.acts, &self.at);
         let Some((config, start)) = craft.subsystems.as_ref().zip(start) else { return Ok(()) };
-        let (seg, to, mut cuts) = (self.at.segment, self.propagator.checkpoint().t, vec![]);
+        let (seg, mut cuts) = (self.at.segment, vec![]);
         let lit = config.array.is_some() || config.thermal.is_some();
         let edges = e.sunlight.edges().iter().filter(|_| lit).map(|g| g as &dyn EventFunction);
         for g in edges.chain(e.stations.iter().map(|g| g as _)) {
@@ -765,7 +824,7 @@ fn track<'a>(
 ) -> Result<Track<'a>, RunError> {
     let (orbit, config) = (&plan.world.state().spacecraft[i], &plan.world.config()[i]);
     let (events, acts): (Vec<_>, Vec<_>) = (plan.schedule.events().iter())
-        .filter(|e| e.spacecraft().0 as usize == i)
+        .filter(|e| e.spacecraft().0 as usize == i && bit(e).is_none())
         .copied()
         .partition(|e| matches!(e, Event::Maneuver(..) | Event::Burn(..)));
     if !flyable(&events, orbit, config) {
@@ -777,6 +836,7 @@ fn track<'a>(
         orbit.covariance.map(|_| Matrix6::identity()),
         orbit.attitude,
         orbit.subsystems,
+        orbit.control.map(first),
     );
     let resumed = at.is_some();
     let at = at.map_or_else(
@@ -787,6 +847,7 @@ fn track<'a>(
         },
     );
     let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
+    let control = Loop::of(plan, id, environment, at.control)?;
     let propagator = restore((plan, id), forces, &at)?;
     let subs: Vec<_> = sub_at(&acts, &at).into_iter().collect();
     // Item 8's bounds on the state the run starts from, `at`'s if given, else the plan's; `transition_at`, which starts
@@ -813,21 +874,25 @@ fn track<'a>(
         subs,
         suns: vec![],
         changes: vec![],
+        control,
     })
 }
 
-/// Whether a run accepts the environments, and each spacecraft's subsystems and acts with its own (ADR 0050, item 8).
+/// Whether a run accepts the environments, and each spacecraft's subsystems and acts with its own (ADR 0050, item 8;
+/// ADR 0053, "Amendment: the loop", item 3).
 fn equipped(plan: &Plan, environment: &[Environment]) -> bool {
     let crafts = plan.world.state().spacecraft.iter().zip(plan.world.config().iter());
-    !controlled(plan)
-        && (environment.is_empty() || environment.len() == crafts.len())
+    (environment.is_empty() || environment.len() == crafts.len())
         && crafts.enumerate().all(|(i, (s, craft))| {
-            let mut acts = plan.schedule.events().iter().filter(|a| {
-                a.spacecraft().0 as usize == i
-                    && matches!(a, Event::Command(..) | Event::Failure(..))
+            let own = plan.schedule.events().iter().filter(|a| a.spacecraft().0 as usize == i);
+            if !own.clone().all(|a| has(craft.control.as_ref(), a)) {
+                return false;
+            }
+            let mut acts = own.filter(|a| {
+                matches!(a, Event::Command(..) | Event::Failure(..)) && bit(a).is_none()
             });
             let Some(c) = &craft.subsystems else { return acts.next().is_none() };
-            let start = (&s.orbit, None, None, None);
+            let start = (&s.orbit, None, None, None, None);
             let at = segment_at((&[], &[]), plan.end, start, craft, s.propellant_mass, None, 0);
             let stations = c.storage.as_ref().map_or(0, |s| s.stations.len());
             environment.get(i).is_some_and(|e| {
@@ -837,22 +902,16 @@ fn equipped(plan: &Plan, environment: &[Environment]) -> bool {
         })
 }
 
-/// Whether `plan` asks for a controller, which no run drives yet (ADR 0053).
-fn controlled(plan: &Plan) -> bool {
-    let actuator =
-        |e: &Event| matches!(e, Event::Failure(_, _, Failure::Wheel(_) | Failure::Couple(_)));
-    plan.world.config().iter().any(|c| c.control.is_some())
-        || plan.schedule.events().iter().any(actuator)
-}
-
 /// Whether each track of `at` has a subsystem state with the parts and a mode its config declares: [`World::new`]'s
-/// check, on the state the tracks continue from.
+/// check, on the state the tracks continue from. And whether each control may hold its state in `at`'s world.
 fn declared(plan: &Plan, at: &RunCheckpoint) -> bool {
     let mut held = at.world.clone();
     for (s, track) in held.spacecraft.iter_mut().zip(&at.spacecraft) {
         s.subsystems = track.subsystems;
     }
-    World::new(plan.world.config().clone(), held).is_ok()
+    let mut controls = plan.world.config().iter().zip(&at.world.spacecraft);
+    controls.all(|(c, s)| c.control.as_ref().zip(s.control).is_none_or(|(c, z)| holds(c, &z)))
+        && World::new(plan.world.config().clone(), held).is_ok()
 }
 
 /// Spacecraft `i`'s Phi at `epoch` in the step its checkpoint `at` holds, that step retaken.
@@ -1097,6 +1156,13 @@ impl<'a> Run<'a> {
             next_sample: self.next_sample,
             constraints: self.tallies.clone(),
         }
+    }
+
+    /// The control hold of `id` in force at the last output sample; `None` without a control and until this run, started
+    /// or resumed, has taken an output sample.
+    #[must_use]
+    pub fn held(&self, id: SpacecraftId) -> Option<&Held> {
+        self.tracks.get(id.0 as usize)?.control.as_ref()?.shown.as_ref()
     }
 
     /// The plan's digest and the last sample's epoch, to test a branch's [`Provenance`] against.
@@ -1653,7 +1719,7 @@ mod tests {
     }
 
     #[test]
-    fn a_craft_with_a_control_is_refused() {
+    fn a_control_without_an_environment_is_refused() {
         let epoch = Epoch::from_et_seconds(0.0);
         let (position, velocity) = ([7.0e6, 0.0, 0.0].into(), [0.0, 7.5e3, 0.0].into());
         let orbit = CartesianState { epoch, frame: FrameId::EARTH_J2000, position, velocity };
@@ -1706,7 +1772,7 @@ mod tests {
 
     #[test]
     #[ignore = "dataset: de440s, gm_de440, pck00011"]
-    fn a_wheel_or_couple_failure_is_refused() {
+    fn a_wheel_or_couple_failure_without_a_control_is_refused() {
         // A craft with subsystems, so that its other acts are accepted.
         let (forces, environment) = around();
         for (failure, want) in [
