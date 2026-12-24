@@ -4,7 +4,7 @@ use crate::branch::{Branch, BranchError, predict};
 use crate::campaign::{shifted, stage, tangents, with_vector};
 use crate::constraint::{Constraint, Limit};
 use crate::run::{Run, RunError};
-use crate::schedule::{Event, Schedule};
+use crate::schedule::{Event, Schedule, et};
 use crate::world::{SpacecraftId, World, WorldState};
 use apsis_core::elements::to_keplerian;
 use apsis_core::maneuver::{FiniteBurn, G0, ImpulsiveManeuver};
@@ -474,8 +474,14 @@ impl<'a> Search<'a> {
     fn branch(&self, x: &[f64]) -> Result<Branch<'a>, BranchError> {
         let mut b = self.fork.clone();
         b.constrain(self.bands);
-        let late: Vec<_> =
-            b.plan.schedule.events().iter().filter(|e| e.epoch() > self.p.epoch).copied().collect();
+        let late: Vec<_> = b
+            .plan
+            .schedule
+            .events()
+            .iter()
+            .filter(|e| et(e.epoch()) > et(self.p.epoch))
+            .copied()
+            .collect();
         for e in &late {
             b.cancel(e)?;
         }

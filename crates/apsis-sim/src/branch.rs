@@ -38,7 +38,8 @@ impl Provenance {
     /// Whether the branch still predicts the live run `live`: the same plan, and its last sample before `until`.
     #[must_use]
     pub fn current(&self, live: &Origin) -> bool {
-        self.origin.plan == live.plan && self.until.is_none_or(|u| live.fork.is_none_or(|f| f < u))
+        self.origin.plan == live.plan
+            && self.until.is_none_or(|u| live.fork.is_none_or(|f| et(f) < et(u)))
     }
 }
 

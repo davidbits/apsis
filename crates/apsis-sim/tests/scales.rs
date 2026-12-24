@@ -8,6 +8,7 @@ use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{EventFunction, Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState, time::parse_utc};
 use apsis_sim::branch::BranchError;
+use apsis_sim::optimise::{Control, Problem, Variable, optimise};
 use apsis_sim::run::{Detector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::twin::{Input, Twin};
@@ -15,7 +16,8 @@ use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, W
 use hifitime::TimeScale::{ET, TAI, TDB, UTC};
 use hifitime::{Epoch, TimeScale, Unit};
 use nalgebra::{Matrix6, Vector3, Vector6};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 /// Earth's, m^3/s^2.
 const MU: f64 = 3.986004418e14;
@@ -294,6 +296,41 @@ fn a_branch_refuses_what_is_a_nanosecond_outside_it_though_hifitime_ties_them() 
     assert_eq!(before.schedule(across(b)), Err(BranchError::Outside));
     before.schedule(across(a)).expect("the end is inside");
     assert_eq!(before.provenance().until, Some(a));
+}
+
+#[test]
+fn a_branch_is_current_at_a_fork_a_nanosecond_before_its_change_though_hifitime_ties_them() {
+    let ([a, b], (forces, detectors)) = (tied(), around());
+    let plan = plan(at(0, ET), at(9_000_000_000, ET), vec![]);
+    let plan = Plan { output: a - at(0, ET), ..plan };
+    let mut run = Run::new(plan, &forces, &detectors, &[]).expect("valid");
+    assert!(run.next_sample().expect("propagates").is_some());
+    let mut branch = run.fork().expect("at a sample");
+    branch.schedule(across(b)).expect("after the fork");
+    assert!(run.next_sample().expect("propagates").is_some());
+    assert_eq!(run.origin().fork, Some(a));
+    assert!(branch.provenance().current(&run.origin()));
+}
+
+#[test]
+fn an_optimisation_cancels_an_event_a_nanosecond_after_its_epoch_though_hifitime_ties_them() {
+    let ([a, b], (forces, detectors)) = (tied(), around());
+    let events = vec![across(at(1_000_000_000, ET)), across(b)];
+    let plan = plan(at(0, ET), at(9_000_000_000, ET), events);
+    let schedule = plan.schedule.clone();
+    let mut run = Run::new(plan, &forces, &detectors, &[]).expect("valid");
+    run.next_sample().expect("propagates");
+    let problem = Problem {
+        epoch: a,
+        variables: vec![Variable { control: Control::DeltaV(0, 2), min: -200.0, max: 200.0 }],
+        conditions: vec![],
+        delta_v: true,
+        max_evaluations: 50,
+    };
+    let fork = run.fork().expect("after a sample");
+    let cancel = AtomicBool::new(false);
+    let got = optimise(&problem, Some(MU), &schedule, &fork, NonZeroUsize::MIN, &cancel);
+    assert!(got.is_ok(), "{got:?}");
 }
 
 #[test]
