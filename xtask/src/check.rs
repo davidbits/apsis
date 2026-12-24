@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use anyhow::{Result, bail};
 use apsis_io::dataset;
+use cargo_metadata::MetadataCommand;
 
 use crate::{arch, log_dir};
 
@@ -49,11 +50,27 @@ pub enum Level {
     Full,
 }
 
+/// `packages` and every workspace crate that depends on one of them, however far up: what a change to them can
+/// break. Named to cargo one by one, so that only their test programs are built.
+fn rdeps(root: &Path, packages: &[String]) -> Result<Vec<String>> {
+    let meta = MetadataCommand::new().current_dir(root).no_deps().exec()?;
+    let mut found = packages.to_vec();
+    while let Some(next) = meta.workspace_packages().into_iter().find(|p| {
+        !found.contains(&p.name.to_string())
+            && p.dependencies.iter().any(|d| found.contains(&d.name))
+    }) {
+        found.push(next.name.to_string());
+    }
+    Ok(found)
+}
+
 /// The gate's steps in order, each with its command line; `data` and `all` are [`data_env`]'s. With `slow`
 /// false the tests run under nextest's `work` profile, which leaves out the slowest (`.config/nextest.toml`).
+/// `tested` are the crates whose tests run when `dependents` is set ([`rdeps`]).
 fn steps(
     packages: Option<&[String]>,
     dependents: bool,
+    tested: &[String],
     data: &[String],
     all: bool,
     slow: bool,
@@ -61,9 +78,8 @@ fn steps(
     let named: Vec<&str> =
         packages.unwrap_or_default().iter().flat_map(|p| ["--package", p.as_str()]).collect();
     let scope = if packages.is_some() { named } else { vec!["--workspace"] };
-    let filter = packages.unwrap_or_default().iter().map(|p| format!("rdeps(={p})"));
-    let filter = filter.collect::<Vec<_>>().join(" + ");
-    let tests = if dependents { vec!["--workspace", "-E", &filter] } else { scope.clone() };
+    let tested: Vec<&str> = tested.iter().flat_map(|p| ["--package", p.as_str()]).collect();
+    let tests = if dependents { tested } else { scope.clone() };
     // `check -p` may name a crate without a library (xtask), which has no doctests to select.
     let docs = if dependents { scope.clone() } else { vec!["--workspace"] };
     let (lint, gui) = gui(packages, dependents);
@@ -100,12 +116,13 @@ pub fn run(root: &Path, packages: Option<&[String]>, dependents: bool, level: Le
     fs::create_dir_all(log_dir(root))?;
     arch::check(root)?;
     println!("ok   arch");
+    let tested = if dependents { rdeps(root, packages.unwrap_or_default())? } else { vec![] };
     let last = match level {
         Level::Text => TEXT_STEPS,
         Level::Quick => QUICK_STEPS,
         Level::Work | Level::Full => usize::MAX,
     };
-    for (i, (name, argv)) in steps(packages, dependents, &data, all, level == Level::Full)
+    for (i, (name, argv)) in steps(packages, dependents, &tested, &data, all, level == Level::Full)
         .into_iter()
         .enumerate()
         .take(last)
@@ -197,7 +214,8 @@ mod tests {
     fn compile(packages: Option<&[&str]>, dependents: bool) -> [String; 4] {
         let packages: Option<Vec<String>> =
             packages.map(|p| p.iter().map(|&p| p.to_owned()).collect());
-        let all = steps(packages.as_deref(), dependents, &[], false, true);
+        let tested = packages.clone().unwrap_or_default();
+        let all = steps(packages.as_deref(), dependents, &tested, &[], false, true);
         [0, 1, 2, 3].map(|i| all[TEXT_STEPS + i].1.join(" "))
     }
 
@@ -226,14 +244,37 @@ mod tests {
 
     #[test]
     fn only_a_gate_short_of_full_leaves_the_slow_tests_out() {
-        let test = |slow| steps(None, false, &[], false, slow)[TEXT_STEPS + 1].1.join(" ");
+        let test = |slow| steps(None, false, &[], &[], false, slow)[TEXT_STEPS + 1].1.join(" ");
         assert!(test(false).contains("nextest run --no-tests=pass --profile work --workspace"));
         assert!(!test(true).contains("--profile"));
     }
 
     #[test]
+    fn dependents_are_found_through_every_layer_and_a_leaf_has_none() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask has a parent");
+        let of = |name: &str| rdeps(root, &[name.to_owned()]).expect("metadata reads");
+        assert_eq!(of("apsis-viewer"), ["apsis-viewer"]);
+        let mut core = of("apsis-core");
+        core.sort();
+        let all = [
+            "apsis-cli",
+            "apsis-core",
+            "apsis-io",
+            "apsis-net",
+            "apsis-sim",
+            "apsis-viewer",
+            "xtask",
+        ];
+        assert_eq!(core, all);
+        let tests =
+            steps(None, true, &of("apsis-viewer"), &[], false, true)[TEXT_STEPS + 1].1.join(" ");
+        assert!(tests.contains("--no-tests=pass --package apsis-viewer"), "{tests}");
+        assert!(!tests.contains("--workspace"), "{tests}");
+    }
+
+    #[test]
     fn the_quick_gate_ends_with_the_tests() {
-        assert_eq!(steps(None, false, &[], false, false)[QUICK_STEPS - 1].0, "test");
+        assert_eq!(steps(None, false, &[], &[], false, false)[QUICK_STEPS - 1].0, "test");
     }
 
     #[test]
