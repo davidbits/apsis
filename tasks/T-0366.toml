@@ -1,0 +1,29 @@
+title = "Scenario keys for a margin condition in [optimise]"
+agent = "implementer"
+owns = ["crates/apsis-io/src/scenario.rs", "crates/apsis-io/tests/scenario.rs", "crates/apsis-io/tests/data/optimise_refused.txt"]
+max_lines = 160
+goal = """
+ADR 0054 "Amendment: the margin as a quantity", item 5, task T14b. The optimiser takes a constraint's
+least margin as a condition since T-0353: `apsis_sim::optimise::Quantity::Margin(usize)`, the `usize`
+the constraint's place in the scenario's `constraints`. Let a scenario file say it. Read the ADR's
+amendment (items 1 to 5), how `crates/apsis-io/src/scenario.rs` reads the `[optimise]` table today and
+refuses its errors (T-0342: its helpers `named` and `directed`, the refusals pinned in
+`tests/data/optimise_refused.txt`), and how `rewrite` writes a solved plan back.
+A condition `{ spacecraft = "leo", quantity = "margin", constraint = "floor", at_least = 1.0,
+tolerance = 1e-3 }` loads as `Quantity::Margin(i)`, i the place of the constraint named "floor"; the
+values are in the unit of `margins.csv` (rad, J; not deg, Wh) and are not converted. Refused, each with
+the path of the key at fault as the other refusals give it: at `optimise.conditions[i].constraint`:
+missing when the quantity is "margin"; naming no constraint; naming a constraint without a band;
+present beside another quantity; and at `optimise.conditions[i].spacecraft`: not the spacecraft the
+constraint is on. `rewrite` keeps the scenario's `constraints` and the condition's keys as written.
+Tests in `crates/apsis-io/tests/scenario.rs`, one behaviour each: the five refusals (their texts added
+to `tests/data/optimise_refused.txt` in its form), two loads (a floor on the named spacecraft; a second
+constraint, so the index is not always 0), one `rewrite` (constraints and the margin condition survive
+and load again to the same problem). Change nothing else in the scenario format. Follow the `docs`,
+`simplify` and `testing` skills.
+"""
+accept = [
+  "the eight tests pass; the existing scenario tests pass unchanged",
+  "cargo xtask mutants: no missed mutant in the changed lines, or each one explained",
+  "cargo xtask verify passes",
+]

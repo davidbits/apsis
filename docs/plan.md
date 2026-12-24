@@ -639,6 +639,13 @@ little engineering team").**
   T-0361 owns the crate's `Cargo.toml`; tests reviewed, 4 findings fixed; model dispatched).
   Next, each waiting for a file: `view.rs` (ADR 0058 T2, after T-0363 for `lib.rs` and T-0362 for
   `Cargo.toml`), datasets (T4), `source.rs` (V3), `command.rs` (V5), T1.
+- **User's decision (2026-12-24): the user looks at the interface only after v1 is finished, not before.**
+  So the lead chooses the stack on measurements, judges the look from screenshots kept at each build
+  step, and takes ADR 0059's four recommended choices (A) as decided until v1. Spikes open: T-0367 (A:
+  Bevy + `bevy_egui`) and T-0368 (C: eframe + `wgpu`, and + `re_renderer`), each to
+  `docs/research/spike-<k>.md`, offscreen where they can (a visible window only for pointer focus and
+  detached panels, short). Then the lead decides ADR 0058 item 1 and the `deny.toml` lines, does T1
+  (`xtask`, `deny.toml`), and opens T5.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
@@ -647,14 +654,14 @@ little engineering team").**
   breaks. A worker never edits the other track's paths: it reports BLOCKED with the request.
 - Priority when both want the same file or the machine: rule 6, the engine first.
 
-**State (2026-12-24).** No task is open: `tasks/` is empty and there is no worktree but `main`'s. ADR 0052
-T1 to T4 are merged. Batch check done at a42d5b1. Open (dispatched 2026-12-24), owned paths disjoint:
-T-0352 (test-author) + T-0353 (numerics-engineer, stub committed): ADR 0054 T13 + T14, `Quantity::Margin`
-in the optimiser. Order: T-0352, reviewer, T-0353, reviewer and numerics-validator, `cargo xtask merge
-T-0353`. Then, one at a time: T14b (`apsis-io` `scenario.rs`, `tests/scenario.rs`,
-`tests/data/optimise_refused.txt`: the `quantity = "margin"`, `constraint = "<name>"` keys, 5 refusals, 2
-loads, 1 `rewrite`; 160 lines by the ADR) and T14c (`apsis-cli` `lib.rs`, `tests/optimise.rs`: `fork_at_start`
-takes the scenario's constraints, solve then `apsis run`, the help's three lines on ties and the reserve; 90).
+**State (2026-12-24, later).** T-0352 + T-0353 merged: ADR 0054 T13 + T14, `Quantity::Margin` in the
+optimiser, VALID at the fourth validation (20 margin tests; a derivative check before `Converged`, inside
+the box, judging only rows that hold the minimum, on the whole row's norm; 4,804 margin plans identical to
+the validator's variant; 27,353 plans without a margin bit-identical to before; limits recorded in ADR 0054
+item 8). Open on the engine: T-0366 (T14b: the `quantity = "margin"` keys in `apsis-io`). Then T14c
+(`apsis-cli` `lib.rs`, `tests/optimise.rs`: `fork_at_start` takes the scenario's constraints, solve then
+`apsis run`, the help's three lines on ties and the reserve; 90 lines), then E1 on `scenario.rs`, E4 and C1
+on the CLI's `lib.rs` (ADR 0057), ADR 0053 T4, ADR 0051 task 5.
 - T-0347 (merged 2026-12-24): **`apsis optimise <scenario> --out <file> [--threads <t>]`** (ADR 0052 T5) and
   `scenarios/leo-rendezvous.toml` (the ADR's LEO case: 990.320441 m/s). Exit 0 only for `Converged`; a
   `Stalled` or `Budget` plan is still written; the help states the local optimum, limits in the box, and
@@ -1055,7 +1062,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at 8c3448d (2026-12-24; started there, only task files committed while it ran), whole gate ok; batch review of T-0359 and T-0360, merged on the gate alone: one finding (the cursor panics on a non-finite rate, undocumented), fixed by T-0364; merges since: 1 (T-0364).** Reviewers and validators do not
+  **last batch check: at 8c3448d (2026-12-24; started there, only task files committed while it ran), whole gate ok; batch review of T-0359 and T-0360, merged on the gate alone: one finding (the cursor panics on a non-finite rate, undocumented), fixed by T-0364; merges since: 2 (T-0364, T-0353 with T-0352).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
