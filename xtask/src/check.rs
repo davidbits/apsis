@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::path::Path;
 use std::process::Command;
+use std::time::Instant;
 
 use anyhow::{Result, bail};
 use apsis_io::dataset;
@@ -10,8 +11,10 @@ use apsis_io::dataset;
 use crate::{arch, log_dir};
 
 const TAIL_LINES: usize = 40;
-/// The leading steps that need no compiling: fmt, typos, markers.
-const TEXT_STEPS: usize = 3;
+/// The leading steps that need no compiling: fmt, typos, markers, hooks.
+const TEXT_STEPS: usize = 4;
+/// The steps of the quick gate: the text steps, clippy and the tests.
+const QUICK_STEPS: usize = TEXT_STEPS + 2;
 /// The steps after them that compile crates: clippy, test, doctest, doc.
 const COMPILE_STEPS: usize = 4;
 /// Builds the viewer's interface, which is off by default (ADR 0058 item 3).
@@ -33,13 +36,28 @@ fn gui(
     }
 }
 
-/// The gate's steps in order, each with its command line; `data` and `all` are [`data_env`]'s.
+/// How much of the gate a run takes (docs/research/retro-2026-12-24.md, proposals A and D).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Level {
+    /// Text steps only: tests whose model is not written cannot compile.
+    Text,
+    /// The work-in-progress gate of surface code: text steps, clippy and the tests, without the slow tests.
+    Quick,
+    /// Every step, without the slow tests: a core worker's gate.
+    Work,
+    /// Every step and every test: what a merge and the batch check run.
+    Full,
+}
+
+/// The gate's steps in order, each with its command line; `data` and `all` are [`data_env`]'s. With `slow`
+/// false the tests run under nextest's `work` profile, which leaves out the slowest (`.config/nextest.toml`).
 fn steps(
     packages: Option<&[String]>,
     dependents: bool,
     data: &[String],
     all: bool,
-) -> [(&'static str, Vec<String>); 9] {
+    slow: bool,
+) -> [(&'static str, Vec<String>); 10] {
     let named: Vec<&str> =
         packages.unwrap_or_default().iter().flat_map(|p| ["--package", p.as_str()]).collect();
     let scope = if packages.is_some() { named } else { vec!["--workspace"] };
@@ -50,6 +68,7 @@ fn steps(
     let docs = if dependents { scope.clone() } else { vec!["--workspace"] };
     let (lint, gui) = gui(packages, dependents);
     let ignored: &[&str] = if all { &["--run-ignored", "all"] } else { &[] };
+    let profile: &[&str] = if slow { &[] } else { &["--profile", "work"] };
     let data: Vec<&str> = data.iter().map(String::as_str).collect();
     let nextest = ["cargo", "nextest", "run", "--no-tests=pass"];
     let doc = ["env", "RUSTDOCFLAGS=-D warnings", "cargo", "doc", "--no-deps"];
@@ -58,11 +77,12 @@ fn steps(
         ("fmt", line(&[&["cargo", "fmt", "--all", "--check"]])),
         ("typos", line(&[&["typos"]])),
         ("markers", line(&[&["sh", "-c", "! git grep -nE 'TODO|FIXME|XXX' -- '*.rs' ':!xtask'"]])),
+        ("hooks", line(&[&["python3", "-I", ".claude/hooks/test_guard.py"]])),
         (
             "clippy",
             line(&[&["cargo", "clippy", "--all-targets"], &scope, lint, &["--", "-D", "warnings"]]),
         ),
-        ("test", line(&[&["env"], &data, &nextest, &tests, gui, ignored])),
+        ("test", line(&[&["env"], &data, &nextest, profile, &tests, gui, ignored])),
         ("doctest", line(&[&["cargo", "test", "--doc"], &docs, gui])),
         ("doc", line(&[&doc, &docs, gui])),
         ("deny", line(&[&["cargo", "deny", "check"]])),
@@ -70,34 +90,43 @@ fn steps(
     ]
 }
 
-/// Runs the gate; with `compiles` false, only the steps a branch of not yet compilable tests can pass.
+/// Runs the gate as far as `level` goes, printing each step with its wall seconds.
 ///
 /// `packages` limits clippy, doctests and docs to those crates, and the tests to them or, with `dependents`,
 /// to them and every crate that depends on one: what a change to them can break. An empty list compiles nothing.
-pub fn run(
-    root: &Path,
-    packages: Option<&[String]>,
-    dependents: bool,
-    compiles: bool,
-) -> Result<()> {
+pub fn run(root: &Path, packages: Option<&[String]>, dependents: bool, level: Level) -> Result<()> {
     let (data, all) = data_env();
     let nothing = packages.is_some_and(<[String]>::is_empty);
     fs::create_dir_all(log_dir(root))?;
     arch::check(root)?;
     println!("ok   arch");
-    for (i, (name, argv)) in steps(packages, dependents, &data, all)
+    let last = match level {
+        Level::Text => TEXT_STEPS,
+        Level::Quick => QUICK_STEPS,
+        Level::Work | Level::Full => usize::MAX,
+    };
+    for (i, (name, argv)) in steps(packages, dependents, &data, all, level == Level::Full)
         .into_iter()
         .enumerate()
-        .take(if compiles { usize::MAX } else { TEXT_STEPS })
+        .take(last)
     {
         if nothing && (TEXT_STEPS..TEXT_STEPS + COMPILE_STEPS).contains(&i) {
             println!("skip {name}: no crate changed");
             continue;
         }
+        let start = Instant::now();
         step(root, name, &argv.iter().map(String::as_str).collect::<Vec<_>>())?;
-        println!("ok   {name}");
+        println!("ok   {name} {}s", start.elapsed().as_secs());
     }
     Ok(())
+}
+
+/// The quick gate while working: formats the tree in place, then the text steps, clippy and the tests of
+/// `packages` alone, without the slow tests.
+pub fn quick(root: &Path, packages: Option<&[String]>) -> Result<()> {
+    fs::create_dir_all(log_dir(root))?;
+    step(root, "fmt", &["cargo", "fmt", "--all"])?;
+    run(root, packages, false, Level::Quick)
 }
 
 /// `APSIS_DATASET_<NAME>=<path>` for each verified dataset, and whether none is missing, in which case
@@ -168,8 +197,8 @@ mod tests {
     fn compile(packages: Option<&[&str]>, dependents: bool) -> [String; 4] {
         let packages: Option<Vec<String>> =
             packages.map(|p| p.iter().map(|&p| p.to_owned()).collect());
-        let all = steps(packages.as_deref(), dependents, &[], false);
-        [3, 4, 5, 6].map(|i| all[i].1.join(" "))
+        let all = steps(packages.as_deref(), dependents, &[], false, true);
+        [0, 1, 2, 3].map(|i| all[TEXT_STEPS + i].1.join(" "))
     }
 
     #[test]
@@ -193,6 +222,18 @@ mod tests {
             "--package apsis-core --package apsis-viewer --features apsis-viewer/gui -- -D";
         assert!(clippy.ends_with(&format!("{viewer} warnings")), "{clippy}");
         assert!(rest.iter().all(|line| !line.contains("apsis-viewer")), "{rest:?}");
+    }
+
+    #[test]
+    fn only_a_gate_short_of_full_leaves_the_slow_tests_out() {
+        let test = |slow| steps(None, false, &[], false, slow)[TEXT_STEPS + 1].1.join(" ");
+        assert!(test(false).contains("nextest run --no-tests=pass --profile work --workspace"));
+        assert!(!test(true).contains("--profile"));
+    }
+
+    #[test]
+    fn the_quick_gate_ends_with_the_tests() {
+        assert_eq!(steps(None, false, &[], false, false)[QUICK_STEPS - 1].0, "test");
     }
 
     #[test]

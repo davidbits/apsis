@@ -1,0 +1,7 @@
+# The `work` profile is the gate while a task is in progress (`cargo xtask quick`, and `verify` without
+# `--full`): it leaves out the four slowest tests, 290 of 850 test seconds in a wide run
+# (docs/research/dev-cpu.md, change 4). The merge and the batch check use the default profile, which runs all.
+[profile.work]
+default-filter = """not (binary(twin_milestone) | binary(milestone)
+  | test(every_scenario_validates_and_runs_to_its_sample_count)
+  | test(every_other_shipped_scenario_equals_its_copy_with_the_top_level_pair_as_a_profile))"""

@@ -19,6 +19,13 @@ enum Cli {
         #[arg(short, long)]
         package: Option<String>,
     },
+    /// The quick gate while working: format in place, then typos, clippy and the tests of one crate without
+    /// the slow tests. No doctests, docs, licences or dependents: `verify` and the merge run what it skips.
+    Quick {
+        /// The crate; without it, the crates the branch and the working tree changed against `main`.
+        #[arg(short, long)]
+        package: Option<String>,
+    },
     /// Download the pinned datasets that are absent from the cache or fail verification.
     Fetch,
     /// Reject a staged commit that adds too many Rust lines or leaves the task's owned paths.
@@ -29,6 +36,9 @@ enum Cli {
         /// Skip the gate: the merge of a stack runs it once, on the top branch.
         #[arg(long)]
         no_gate: bool,
+        /// Every step and every test, as the merge runs it.
+        #[arg(long)]
+        full: bool,
     },
     /// Mutation-test the Rust code changed on the current task branch.
     Mutants {
@@ -51,11 +61,12 @@ fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().context("xtask has no parent")?;
     match Cli::parse() {
         Cli::Check { package } => {
-            check::run(root, package.map(|p| vec![p]).as_deref(), false, true)
+            check::run(root, package.map(|p| vec![p]).as_deref(), false, check::Level::Full)
         }
+        Cli::Quick { package } => task::quick(root, package),
         Cli::Fetch => fetch::run(),
         Cli::Staged => task::staged(root),
-        Cli::Verify { no_gate } => task::verify(root, no_gate),
+        Cli::Verify { no_gate, full } => task::verify(root, no_gate, full),
         Cli::Mutants { since } => task::mutants(root, since.as_deref()),
         Cli::Viewer { args } => check::viewer(root, &args),
         Cli::Merge { id } => task::merge(root, &id),

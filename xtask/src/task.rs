@@ -11,12 +11,28 @@ use serde::Deserialize;
 use crate::{check, git, log_dir};
 
 const MAX_COMMIT_LINES: usize = 300;
+/// Where a surface task may change files: the viewer, the documents, and the workspace's dependency list.
+const SURFACE: [&str; 5] = ["apps/apsis-viewer/", "docs/", "tasks/", "Cargo.toml", "Cargo.lock"];
+
+/// How a task is checked (docs/research/retro-2026-12-24.md, proposal A).
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Tier {
+    /// Physics, numerics, determinism, carried state, wire and file formats: the whole loop.
+    #[default]
+    Core,
+    /// The viewer: the quick gate while working, the crate's whole gate at the merge, review in batches.
+    Surface,
+}
 
 /// The machine-checked part of a task contract in `tasks/<id>.toml`.
 #[derive(Deserialize)]
 struct Task {
     owns: Vec<String>,
-    max_lines: usize,
+    /// A limit on the Rust lines the branch adds; without it the worker reports the figure.
+    max_lines: Option<usize>,
+    #[serde(default)]
+    tier: Tier,
     /// The test task this model task is stacked on: `task/<tests>` is its base and merges with it.
     tests: Option<String>,
 }
@@ -102,19 +118,34 @@ fn added_rust_lines(dir: &Path, selection: &[&str]) -> Result<usize> {
 }
 
 pub fn staged(root: &Path) -> Result<()> {
+    let branch = git(root, &["branch", "--show-current"])?;
+    let task = branch.strip_prefix("task/").map(|id| Ok::<_, anyhow::Error>((id, load(root, id)?)));
+    let task = task.transpose()?;
     let added = added_rust_lines(root, &["--cached"])?;
+    // A surface step is one visible result: a new panel is one commit, whatever its length.
     ensure!(
-        added <= MAX_COMMIT_LINES,
+        added <= MAX_COMMIT_LINES || task.as_ref().is_some_and(|(_, t)| t.tier == Tier::Surface),
         "FAIL size: commit adds {added} Rust lines (limit {MAX_COMMIT_LINES}). Split it into atomic commits."
     );
     // A commit is the one place every edit passes through, whichever tool made it.
-    if let Some(id) = git(root, &["branch", "--show-current"])?.strip_prefix("task/") {
-        in_scope(id, &load(root, id)?, &git(root, &["diff", "--cached", "--name-only"])?)?;
+    if let Some((id, task)) = task {
+        in_scope(id, &task, &git(root, &["diff", "--cached", "--name-only"])?)?;
     }
     Ok(())
 }
 
-pub fn verify(dir: &Path, no_gate: bool) -> Result<()> {
+/// The quick gate on `package`, or on the crates the branch and the working tree changed against `main`.
+pub fn quick(dir: &Path, package: Option<String>) -> Result<()> {
+    let crates = if let Some(package) = package {
+        Some(vec![package])
+    } else {
+        let untracked = git(dir, &["ls-files", "--others", "--exclude-standard"])?;
+        affected(&(git(dir, &["diff", "--name-only", "main"])? + "\n" + &untracked), false)
+    };
+    check::quick(dir, crates.as_deref())
+}
+
+pub fn verify(dir: &Path, no_gate: bool, full: bool) -> Result<()> {
     let branch = git(dir, &["branch", "--show-current"])?;
     let id = branch
         .strip_prefix("task/")
@@ -127,14 +158,25 @@ pub fn verify(dir: &Path, no_gate: bool) -> Result<()> {
     let dirty = git(dir, &["status", "--porcelain"])?;
     ensure!(dirty.is_empty(), "FAIL clean: commit or discard these changes:\n{dirty}");
 
-    in_scope(id, &task, &git(dir, &["diff", "--name-only", &format!("{base}...HEAD")])?)?;
+    let changed = git(dir, &["diff", "--name-only", &format!("{base}...HEAD")])?;
+    in_scope(id, &task, &changed)?;
+    let surface = task.tier == Tier::Surface;
+    let core: Vec<&str> =
+        changed.lines().filter(|f| !SURFACE.iter().any(|s| f.starts_with(s))).collect();
+    ensure!(
+        !surface || core.is_empty(),
+        "FAIL tier: a surface task changed {core:?}. Revert them and report the need to the lead: \
+         code outside the viewer takes a core contract."
+    );
 
     let added = added_rust_lines(dir, &[&format!("{base}...HEAD")])?;
-    ensure!(
-        added <= task.max_lines,
-        "FAIL size: branch adds {added} Rust lines (task limit {}). Simplify, or ask the lead to split the task.",
-        task.max_lines
-    );
+    println!("ok   size: the branch adds {added} Rust lines");
+    if let Some(max) = task.max_lines {
+        ensure!(
+            added <= max,
+            "FAIL size: branch adds {added} Rust lines (task limit {max}). Simplify, or ask the lead to split the task."
+        );
+    }
 
     let lint = Command::new("committed").arg(format!("{base}..HEAD")).current_dir(dir).output()?;
     ensure!(lint.status.success(), "FAIL commits:\n{}", String::from_utf8_lossy(&lint.stdout));
@@ -143,22 +185,9 @@ pub fn verify(dir: &Path, no_gate: bool) -> Result<()> {
         return Ok(());
     }
     match model_of(dir, id)? {
-        None => {
-            // The stop hook and the merge ask again for a commit the worker has just proven: a gate that
-            // passed here, with the same data tests, proves the same (docs/research/dev-cpu.md, change 1).
-            let stamp = log_dir(dir).join("verified");
-            let state =
-                format!("{} data={}", git(dir, &["rev-parse", "HEAD"])?, check::data_env().1);
-            if fs::read_to_string(&stamp).is_ok_and(|s| s == state) {
-                println!("ok   gate: passed already at {state}");
-                return Ok(());
-            }
-            let crates = affected(&git(dir, &["diff", "--name-only", "main...HEAD"])?);
-            check::run(dir, crates.as_deref(), crates.is_some(), true)?;
-            Ok(fs::write(stamp, state)?)
-        }
+        None => gate(dir, surface, full),
         Some(model) => {
-            check::run(dir, None, false, false)?;
+            check::run(dir, None, false, check::Level::Text)?;
             // `cargo fmt --all` skips a test file whose crate the model task has yet to create.
             let changed =
                 git(dir, &["diff", "--name-only", &format!("{base}...HEAD"), "--", "*.rs"])?;
@@ -173,9 +202,36 @@ pub fn verify(dir: &Path, no_gate: bool) -> Result<()> {
     }
 }
 
+/// Runs the gate on the crates the branch changed, unless it passed at this commit and level already: the
+/// stop hook and the merge ask again for a commit the worker has just proven (docs/research/dev-cpu.md, change 1).
+fn gate(dir: &Path, surface: bool, full: bool) -> Result<()> {
+    let level = match (full, surface) {
+        (true, _) => check::Level::Full,
+        (false, true) => check::Level::Quick,
+        (false, false) => check::Level::Work,
+    };
+    let stamp = log_dir(dir).join("verified");
+    let state =
+        format!("{} data={} {level:?}", git(dir, &["rev-parse", "HEAD"])?, check::data_env().1);
+    fs::create_dir_all(log_dir(dir))?;
+    if fs::read_to_string(&stamp).is_ok_and(|s| s == state) {
+        println!("ok   gate: passed already at {state}");
+        return Ok(());
+    }
+    // New packages only leave every other crate's build as it was; the batch check runs them all.
+    let manifest = ["diff", "--numstat", "main...HEAD", "--", "Cargo.toml", "Cargo.lock"];
+    let grown =
+        surface && git(dir, &manifest)?.lines().all(|l| l.split_whitespace().nth(1) == Some("0"));
+    let crates = affected(&git(dir, &["diff", "--name-only", "main...HEAD"])?, grown);
+    let dependents = crates.is_some() && level != check::Level::Quick;
+    check::run(dir, crates.as_deref(), dependents, level)?;
+    Ok(fs::write(stamp, state)?)
+}
+
 /// The crates `changed` touches, or `None` when a path outside the crates, the docs and the contracts
-/// changed (the workspace manifest, a scenario, the tooling), which any crate may read.
-fn affected(changed: &str) -> Option<Vec<String>> {
+/// changed (the workspace manifest, a scenario, the tooling), which any crate may read. With `manifest`
+/// the workspace manifest and its lock file do not count: the caller has seen they only gained lines.
+fn affected(changed: &str, manifest: bool) -> Option<Vec<String>> {
     let mut crates = vec![];
     for path in changed.lines() {
         let mut parts = path.split('/');
@@ -184,6 +240,7 @@ fn affected(changed: &str) -> Option<Vec<String>> {
                 crates.push(name.to_owned());
             }
             (Some("crates" | "apps" | "docs" | "tasks"), _) => {}
+            (Some("Cargo.toml" | "Cargo.lock" | ""), None) if manifest || path.is_empty() => {}
             _ => return None,
         }
     }
@@ -293,7 +350,7 @@ pub fn merge(root: &Path, id: &str) -> Result<()> {
         // The worktree's own xtask, not this one: the dataset manifest is compiled in, so a task that
         // pins a dataset has data tests this binary cannot feed (T-0213).
         // The gate runs once, on the top of the stack, which holds every commit below it.
-        let gate: &[&str] = if Some(id) == stack.last() { &[] } else { &["--no-gate"] };
+        let gate: &[&str] = if Some(id) == stack.last() { &["--full"] } else { &["--no-gate"] };
         let own = Command::new("cargo")
             .args(["xtask", "verify"])
             .args(gate)
@@ -349,10 +406,14 @@ mod tests {
     #[test]
     fn affected_names_each_crate_once_and_gives_up_outside_them() {
         let changed = "crates/a/src/x.rs\napps/b/tests/y.rs\ncrates/a/Cargo.toml\ndocs/plan.md\ntasks/T-1.toml";
-        assert_eq!(affected(changed), Some(vec!["a".to_owned(), "b".to_owned()]));
-        assert_eq!(affected("docs/adr/1.md"), Some(vec![]));
-        assert_eq!(affected("crates/a/src/x.rs\nscenarios/leo.toml"), None);
-        assert_eq!(affected("Cargo.toml"), None);
+        assert_eq!(affected(changed, false), Some(vec!["a".to_owned(), "b".to_owned()]));
+        assert_eq!(affected("docs/adr/1.md", false), Some(vec![]));
+        assert_eq!(affected("crates/a/src/x.rs\nscenarios/leo.toml", false), None);
+        assert_eq!(affected("Cargo.toml", false), None);
+        assert_eq!(affected("apps/b/src/x.rs\n\nCargo.lock", false), None);
+        let grown = "Cargo.toml\nCargo.lock\n\napps/b/src/x.rs";
+        assert_eq!(affected(grown, true), Some(vec!["b".to_owned()]));
+        assert_eq!(affected("Cargo.toml\nxtask/src/main.rs", true), None);
     }
 
     #[test]
