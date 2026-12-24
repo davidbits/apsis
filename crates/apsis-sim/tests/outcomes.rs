@@ -11,7 +11,9 @@ use apsis_core::frame::FrameId;
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::state::CartesianState;
-use apsis_core::subsystem::{Environment, Sunlight};
+use apsis_core::subsystem::{
+    Battery, Environment, Failure, Mode, Quantity, Rule, SubsystemState, Subsystems, Sunlight,
+};
 use apsis_sim::constraint::{Constraint, Level, Limit};
 use apsis_sim::run::{Plan, Run, RunCheckpoint};
 use apsis_sim::schedule::{Event, Fate, Outcome, Schedule};
@@ -282,4 +284,259 @@ fn flown_is_true_for_the_first_five_fates_only() {
     assert_eq!(fates.map(Fate::flown), [true; 5]);
     let skipped = [Fate::Failed, Fate::Mode(0), Fate::Mode(2), Fate::Empty];
     assert_eq!(skipped.map(Fate::flown), [false; 4]);
+}
+
+fn command(craft: u32, ns: i64, mode: u16) -> Event {
+    Event::Command(SpacecraftId(craft), at(ns), mode)
+}
+
+fn thruster_failure(craft: u32, ns: i64) -> Event {
+    Event::Failure(SpacecraftId(craft), at(ns), Failure::Thruster)
+}
+
+/// Modes 0 and 1 thrust, mode 2 does not.
+fn modes() -> Subsystems {
+    let mode = |thrust| {
+        let (name, pointing) = (String::new(), None);
+        Mode { name, load: 0.0, data: 0.0, pointing, thrust, transmit: true }
+    };
+    let modes = [true, true, false].map(mode).to_vec();
+    Subsystems { array: None, battery: None, storage: None, thermal: None, modes, rules: vec![] }
+}
+
+/// `plan` with `parts` on every craft, in mode 0, a battery at 8e5 J.
+fn equipped(mut plan: Plan, parts: &Subsystems) -> Plan {
+    let mut config = plan.world.config().to_vec();
+    let mut state = plan.world.state().clone();
+    let energy = parts.battery.map(|_| 8e5);
+    for (c, s) in config.iter_mut().zip(&mut state.spacecraft) {
+        c.subsystems = Some(parts.clone());
+        s.subsystems = Some(SubsystemState { mode: 0, energy, data: None, temperature: None });
+    }
+    plan.world = World::new(config.into(), state).expect("parts match");
+    plan
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_burn_a_failure_ends_is_cut_at_the_failures_epoch() {
+    // The failure at 90.25 s ends the burn that would use its 1 kg only at 70 + 700/3 s. At 90.25 s the burn's end comes
+    // before the impulse there, which the dead thruster skips.
+    let t = 90 * S + S / 4;
+    let events = vec![burn(0, 70 * S, 1000 * S), impulse(0, t), thruster_failure(0, t)];
+    let p = equipped(plan(&[1.0], 180 * S, events), &modes());
+    let want = [(2, 0, 0, 70 * S, t, Fate::Cut), (2, 0, 1, t, t, Fate::Failed)];
+    assert_eq!(published(&p), want);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_burn_a_failure_ends_at_the_plans_end_is_cut_not_open() {
+    let events = vec![burn(0, 70 * S, 1000 * S), thruster_failure(0, 150 * S)];
+    let p = equipped(plan(&[1.0], 150 * S, events), &modes());
+    assert_eq!(published(&p), [(3, 0, 0, 70 * S, 150 * S, Fate::Cut)]);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_failure_at_a_burns_stop_leaves_it_completed() {
+    // Item 1: `Cut` only before the stop.
+    let events = vec![burn(0, 70 * S, 30 * S), thruster_failure(0, 100 * S)];
+    let p = equipped(plan(&[1.0], 180 * S, events), &modes());
+    assert_eq!(published(&p), [(2, 0, 0, 70 * S, 100 * S, Fate::Completed)]);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_dead_thruster_skips_maneuvers_and_burns_as_failed() {
+    // The failure at the impulse's epoch applies first (ADR 0050, item 5).
+    let events = vec![impulse(0, 70 * S), thruster_failure(0, 70 * S), burn(0, 130 * S, 10 * S)];
+    let p = equipped(plan(&[1.0], 180 * S, events), &modes());
+    let want = [(2, 0, 0, 70 * S, 70 * S, Fate::Failed), (3, 0, 1, 130 * S, 130 * S, Fate::Failed)];
+    assert_eq!(published(&p), want);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_mode_without_thrust_skips_maneuvers_and_burns_with_its_index() {
+    let events = vec![command(0, 70 * S, 2), impulse(0, 70 * S), burn(0, 130 * S, 10 * S)];
+    let p = equipped(plan(&[1.0], 180 * S, events), &modes());
+    let want =
+        [(2, 0, 0, 70 * S, 70 * S, Fate::Mode(2)), (3, 0, 1, 130 * S, 130 * S, Fate::Mode(2))];
+    assert_eq!(published(&p), want);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_dead_thruster_in_a_mode_without_thrust_is_named_failed() {
+    let events = vec![
+        command(0, 10 * S, 2),
+        thruster_failure(0, 20 * S),
+        impulse(0, 70 * S),
+        burn(0, 130 * S, 10 * S),
+    ];
+    let p = equipped(plan(&[1.0], 180 * S, events), &modes());
+    let want = [(2, 0, 0, 70 * S, 70 * S, Fate::Failed), (3, 0, 1, 130 * S, 130 * S, Fate::Failed)];
+    assert_eq!(published(&p), want);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_burn_under_way_into_a_mode_without_thrust_is_completed() {
+    // ADR 0050, item 6: only a dead thruster stops a burn. The impulse during it is skipped, and published first; the
+    // burn keeps its own start across that boundary.
+    let events = vec![burn(0, 70 * S, 30 * S), command(0, 80 * S, 2), impulse(0, 90 * S)];
+    let p = equipped(plan(&[1.0], 180 * S, events), &modes());
+    let want =
+        [(2, 0, 1, 90 * S, 90 * S, Fate::Mode(2)), (2, 0, 0, 70 * S, 100 * S, Fate::Completed)];
+    assert_eq!(published(&p), want);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_rule_that_fires_at_a_commands_epoch_holds_over_the_command() {
+    // Item 1's tie. At 100 s a command to mode 0 and a battery that keeps half of 1e6 J: E = 8e5 J is cut to 5e5 J, under
+    // the rule's 6e5 J, which enters mode 2. Changes come before a later command's mode: the run is in mode 2.
+    let (name, quantity) = (String::new(), Quantity::Energy);
+    let rules = vec![Rule { name, quantity, level: 6e5, rising: false, mode: Some(2) }];
+    let battery = Some(Battery { capacity: 1e6, charge: 1.0, discharge: 1.0 });
+    let parts = Subsystems { battery, rules, ..modes() };
+    let failure = Event::Failure(SpacecraftId(0), at(100 * S), Failure::Battery(0.5));
+    for tie in [[command(0, 100 * S, 0), failure], [failure, command(0, 100 * S, 0)]] {
+        let events = [&tie[..], &[impulse(0, 100 * S), impulse(0, 200 * S)]].concat();
+        let p = equipped(plan(&[1.0], 240 * S, events), &parts);
+        let want = [
+            (2, 0, 0, 100 * S, 100 * S, Fate::Mode(2)),
+            (4, 0, 1, 200 * S, 200 * S, Fate::Mode(2)),
+        ];
+        assert_eq!(published(&p), want);
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn an_index_counts_its_spacecrafts_maneuvers_and_burns_in_schedule_order() {
+    // Listed out of order, among a command, a failure and another craft's. The two equal impulses at 130 s are told
+    // apart by their index alone.
+    let events = vec![
+        impulse(0, 130 * S),
+        burn(0, 70 * S, 10 * S),
+        impulse(1, 75 * S),
+        command(0, 5 * S, 1),
+        impulse(0, 10 * S),
+        thruster_failure(1, 100 * S),
+        impulse(0, 130 * S),
+        impulse(1, 140 * S),
+    ];
+    let p = equipped(plan(&[1.0, 1.0], 180 * S, events), &modes());
+    let want = [
+        (1, 0, 0, 10 * S, 10 * S, Fate::Applied),
+        (2, 1, 0, 75 * S, 75 * S, Fate::Applied),
+        (2, 0, 1, 70 * S, 80 * S, Fate::Completed),
+        (3, 0, 2, 130 * S, 130 * S, Fate::Applied),
+        (3, 0, 3, 130 * S, 130 * S, Fate::Applied),
+        (3, 1, 1, 140 * S, 140 * S, Fate::Failed),
+    ];
+    assert_eq!(published(&p), want);
+}
+
+/// Every fate, on three craft, to an end at 500.5 s: calls 0 to 8 sample, call 9 returns `None`.
+fn every_fate() -> Plan {
+    let events = vec![
+        impulse(0, 0),
+        burn(0, 10 * S, 40 * S),
+        impulse(0, 30 * S),
+        burn(0, 50 * S, 0),
+        command(0, 70 * S, 2),
+        impulse(0, 80 * S),
+        command(0, 90 * S, 0),
+        burn(0, 100 * S, 195 * S),
+        command(0, 150 * S, 2),
+        impulse(0, 160 * S),
+        command(0, 170 * S, 0),
+        burn(0, 300 * S, 10 * S),
+        impulse(0, 500 * S + S / 2),
+        impulse(1, 30 * S),
+        burn(1, 200 * S, 100 * S),
+        thruster_failure(1, 230 * S + S / 4),
+        impulse(1, 300 * S),
+        burn(2, 100 * S, 20 * S),
+        burn(2, 420 * S, 1000 * S),
+    ];
+    equipped(plan(&[1.0, 100.0, 100.0], 500 * S + S / 2, events), &modes())
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn each_outcome_is_published_once_by_the_call_that_decides_it() {
+    // Craft 0's first burn leaves 1 - 40 * 3/700 = 29/35 kg at 100 s, so its next lasts (29/35) / (3/700) = 580/3 s:
+    // end = 100 s + 193_333_333_333 ns. Under mdot * 1 ns is left, so the burn at 300 s is `Empty`.
+    let (cut, end) = (230 * S + S / 4, 500 * S + S / 2);
+    let want = [
+        (0, 0, 0, 0, 0, Fate::Applied),
+        (1, 0, 2, 30 * S, 30 * S, Fate::Applied),
+        (1, 1, 0, 30 * S, 30 * S, Fate::Applied),
+        (1, 0, 1, 10 * S, 50 * S, Fate::Completed),
+        (1, 0, 3, 50 * S, 50 * S, Fate::Empty),
+        (2, 0, 4, 80 * S, 80 * S, Fate::Mode(2)),
+        (2, 2, 0, 100 * S, 120 * S, Fate::Completed),
+        (3, 0, 6, 160 * S, 160 * S, Fate::Mode(2)),
+        (4, 1, 1, 200 * S, cut, Fate::Cut),
+        (5, 0, 5, 100 * S, 293_333_333_333, Fate::Depleted),
+        (5, 0, 7, 300 * S, 300 * S, Fate::Empty),
+        (5, 1, 2, 300 * S, 300 * S, Fate::Failed),
+        (9, 0, 8, end, end, Fate::Applied),
+        (9, 2, 1, 420 * S, end, Fate::Open),
+    ];
+    let p = every_fate();
+    let around = around(&p);
+    let mut run = start(&p, &around, None);
+    assert_eq!(run.outcomes(), []);
+    assert_eq!(rows(&mut run), want);
+    assert_eq!(run.next_sample().expect("done"), None);
+    assert_eq!(run.outcomes(), []);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_resume_after_any_call_publishes_the_outcomes_still_to_come() {
+    // Among the checkpoints: mid-burn past an impulse's boundary, and at the sample where a burn ended.
+    let p = every_fate();
+    let around = around(&p);
+    let whole = calls(&mut start(&p, &around, None));
+    assert_eq!(whole.len(), 10);
+    let mut run = start(&p, &around, None);
+    for done in 0..=whole.len() {
+        let mut resumed = start(&p, &around, Some(run.checkpoint()));
+        assert_eq!(resumed.outcomes(), []);
+        // Once the run is over, one more call still publishes nothing.
+        let mut rest = whole[done..].to_vec();
+        if rest.is_empty() {
+            rest.push(vec![]);
+        }
+        assert_eq!(format!("{:?}", calls(&mut resumed)), format!("{rest:?}"), "after {done}");
+        run.next_sample().expect("propagates");
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn reading_the_outcomes_changes_no_bit_of_a_run() {
+    let p = every_fate();
+    let around = around(&p);
+    let bits = |read: bool| {
+        let mut run = start(&p, &around, None);
+        let mut all = vec![];
+        loop {
+            let sample = run.next_sample().expect("propagates").cloned();
+            if read {
+                std::hint::black_box(run.outcomes().to_vec());
+            }
+            all.push(format!("{sample:?} {:?}", run.checkpoint()));
+            if sample.is_none() {
+                return all;
+            }
+        }
+    };
+    assert_eq!(bits(true), bits(false));
 }
