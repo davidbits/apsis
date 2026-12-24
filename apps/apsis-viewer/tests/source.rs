@@ -31,9 +31,9 @@ fn epoch(world: &WorldState) -> Epoch {
     world.spacecraft[0].orbit.epoch
 }
 
-/// Polls until the prediction of the latest plan is shown; the bound only stops a hang.
+/// Polls until the prediction of the latest plan is shown; the bound only stops a hang, inside the 20 s a mutant is given.
 fn predicted(live: &mut Live) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         live.poll();
         if live.shown.prediction.is_some() && !live.shown.stale {
