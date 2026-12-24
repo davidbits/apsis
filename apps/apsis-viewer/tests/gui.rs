@@ -6,9 +6,10 @@ mod window;
 use apsis_viewer::format;
 use apsis_viewer::gui::App;
 use common::{LEO, cost::cost, crowded, recorded, run_files};
+use eframe::egui::epaint::ClippedShape;
 use eframe::egui::{
-    Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Role, TouchPhase,
-    vec2,
+    Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Role, Shape,
+    TouchPhase, vec2,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -295,7 +296,7 @@ fn lanes_without_room_are_reached_by_the_wheel_over_their_names() {
     window.run_steps(3);
     let last = "violation keepout chaser";
     assert!(window.query_by_label(last).is_none());
-    window.get_by_label("maneuver chaser").hover();
+    window.get_by_label("derived maneuver chaser").hover();
     window.event(Event::MouseWheel {
         unit: MouseWheelUnit::Point,
         delta: vec2(0.0, -400.0),
@@ -305,7 +306,32 @@ fn lanes_without_room_are_reached_by_the_wheel_over_their_names() {
     });
     window.run_steps(30);
     window.get_by_label(last);
-    assert!(window.query_by_label("maneuver chaser").is_none());
+    assert!(window.query_by_label("derived maneuver chaser").is_none());
+}
+
+#[test]
+fn a_lane_read_off_the_plan_says_so_in_a_narrow_window_however_long_its_name() {
+    let craft = "a_spacecraft_with_a_name_that_no_lane_has_room_for";
+    let burn = "burns = [{ start_utc = \"2025-06-01T14:00:00Z\", duration_s = 600.0, axes = \"rtn\", \
+                thrust_n = [0.0, 5.0, 0.0], isp_s = 300.0 }]\nmaneuvers = ";
+    let text = CONSTRAINTS.replace("chaser", craft).replace("maneuvers = ", burn);
+    let mut window = showing(recorded(&text, "gui_derived"), 0.0);
+    window.set_size(vec2(1000.0, 700.0));
+    window.run_steps(3);
+    let names = timeline(&window).min.x;
+    // What is painted, not the text before it is cut.
+    let painted = |shape: &ClippedShape| match &shape.shape {
+        Shape::Text(text) if text.pos.x < names => {
+            let glyphs = text.galley.rows.iter().flat_map(|row| &row.glyphs);
+            Some(glyphs.map(|glyph| glyph.chr).collect::<String>())
+        }
+        _ => None,
+    };
+    let painted: Vec<_> = window.output().shapes.iter().filter_map(painted).collect();
+    for name in ["derived maneuver a_", "derived burn a_"] {
+        let lane = painted.iter().find(|text| text.starts_with(name));
+        assert!(lane.is_some_and(|lane| lane.ends_with('\u{2026}')), "{name}: {painted:?}");
+    }
 }
 
 #[test]

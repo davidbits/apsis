@@ -139,13 +139,12 @@ impl Show {
         let mut chosen = None;
         for (k, lane) in lanes[self.lane..self.lane + shown].iter().enumerate() {
             let place = Rect::from_min_size(row(k), vec2(names.width() - 8.0, LANE));
-            let name = format!("{} {}", lane.kind.name(), lane.of);
             let selected = match self.selected {
                 Object::Station(k) => lane.detector == Some(k),
                 object => object.craft().is_some() && object.craft() == lane.craft,
             };
             let color = if selected { Color32::WHITE } else { TEXT };
-            let name = egui::RichText::new(name.trim_end()).color(color);
+            let name = egui::RichText::new(lane.name()).color(color);
             let layout = egui::Layout::left_to_right(egui::Align::Center);
             let builder = egui::UiBuilder::new().max_rect(place).layout(layout);
             let clicked = ui.scope_builder(builder, |ui| {

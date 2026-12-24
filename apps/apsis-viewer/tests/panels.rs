@@ -31,7 +31,7 @@ fn selected(window: &mut Harness<App>, name: &str, kind: &str, lane: Option<&str
     assert!(caption(window).contains(&format!("|  selected: {name}  |")), "{}", caption(window));
     let titled = |node: &Rect| node.min.x > 1200.0 && node.max.y < 80.0;
     assert!(window.get_all_by_label(name).any(|n| titled(&n.rect())), "the inspector");
-    for other in ["maneuver chaser", "contact turin leo", "violation keepout chaser"] {
+    for other in ["derived maneuver chaser", "contact turin leo", "violation keepout chaser"] {
         assert_eq!(
             row(window, other).1,
             lane == Some(other) || lane == Some("chaser") && other.ends_with("chaser")

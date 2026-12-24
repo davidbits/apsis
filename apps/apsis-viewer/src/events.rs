@@ -130,6 +130,16 @@ pub struct Lane {
     pub note: String,
 }
 
+impl Lane {
+    /// Its name. That a maneuver or a burn is derived comes before the spacecraft's name, which may be cut.
+    #[must_use]
+    pub fn name(&self) -> String {
+        let derived = matches!(self.kind, Kind::Maneuver | Kind::Burn);
+        let derived = if derived { "derived " } else { "" };
+        format!("{derived}{} {}", self.kind.name(), self.of).trim_end().to_owned()
+    }
+}
+
 /// Everything that happened in a run.
 #[derive(Clone, Debug, Default)]
 pub struct Events {
