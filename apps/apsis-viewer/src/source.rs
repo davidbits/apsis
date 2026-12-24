@@ -51,16 +51,21 @@ fn unlike(plan: &Plan, i: usize, track: &[SpacecraftState], rows: Option<usize>)
     };
     // The first row has the impulses at the start in it, unless they were skipped (ADR 0050).
     let own = plan.schedule.events().iter().filter(|e| e.spacecraft().0 as usize == i);
-    let impulses = own.filter_map(|e| match e {
-        Scheduled::Maneuver(_, m) if m.epoch == start.orbit.epoch => Some(m.delta_v.norm()),
+    let mut impulses = own.filter_map(|e| match e {
+        Scheduled::Maneuver(_, m) if m.epoch == start.orbit.epoch => Some(m),
         _ => None,
     });
-    // The files keep every digit, so only an impulse's own rounding is allowed for.
-    let impulse = impulses.sum::<f64>() * (1.0 + 1e-9);
+    let flown = impulses.try_fold(start.orbit, |orbit, m| {
+        start.attitude.map_or(*m, |a| m.to_inertial(&a.orientation)).apply(&orbit)
+    });
+    // The files keep every digit, so only the rounding of the sums is allowed for, a few units in the last place.
+    let rounding = 8.0 * f64::EPSILON * start.orbit.velocity.norm();
+    let velocity = first.orbit.velocity;
+    let flown = flown.is_ok_and(|orbit| (velocity - orbit.velocity).norm() <= rounding);
     let differs = [
         ("epoch", !same(first.orbit.epoch, start.orbit.epoch)),
         ("position", first.orbit.position != start.orbit.position),
-        ("velocity", (first.orbit.velocity - start.orbit.velocity).norm() > impulse),
+        ("velocity", velocity != start.orbit.velocity && !flown),
         ("propellant", (first.propellant_mass - start.propellant_mass).abs() > 0.0),
     ];
     if let Some((what, _)) = differs.into_iter().find(|d| d.1) {

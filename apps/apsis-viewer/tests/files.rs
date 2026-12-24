@@ -3,8 +3,9 @@
 use apsis_io::record::{self, Output, Product, RecordError, write_tracks};
 use apsis_io::scenario::{Format, Scenario, parse};
 use apsis_sim::world::{World, WorldState};
-use apsis_sim::{branch::Origin, run::Run, snapshot::digest};
+use apsis_sim::{branch::Origin, run::Run, schedule::Schedule, snapshot::digest};
 use apsis_viewer::source::{Live, files};
+use nalgebra::{Rotation3, Vector3};
 use std::{fs, fs::File, path::Path, path::PathBuf};
 
 /// Two spacecraft in LEO, no dataset.
@@ -189,13 +190,49 @@ fn a_scenario_edited_after_its_run_is_refused_by_what_differs_at_the_start() {
     );
 }
 
+/// `scenario` with chaser's maneuver, `along` m/s along track, at the start.
+fn burnt_at_the_start(along: &str) -> Scenario {
+    let text = include_str!("../../../scenarios/leo-constraints.toml");
+    let text = text.replace("2025-06-01T13:00:00Z", "2025-06-01T12:00:00Z");
+    let text = text.replace("[0.0, 2.0, 0.0]", &format!("[0.0, {along}, 0.0]"));
+    parse(&text, Format::Toml).expect("valid")
+}
+
+#[test]
+fn a_velocity_edited_by_less_than_an_impulse_at_the_start_is_refused() {
+    let burnt = || burnt_at_the_start("2.0");
+    let (out, _) = written(&burnt(), "files_burnt_edited", false);
+    let velocity = burnt().plan.world.state().spacecraft[1].orbit.velocity;
+    let turned = Rotation3::from_axis_angle(&Vector3::z_axis(), 1e-4) * velocity;
+    for edited in [velocity + velocity.normalize() * 0.5, velocity * (1.0 + 1e-12), turned] {
+        assert!((edited - velocity).norm() < 2.0);
+        let mut s = burnt();
+        let mut state = s.plan.world.state().clone();
+        state.spacecraft[1].orbit.velocity = edited;
+        s.plan.world = World::new(s.plan.world.config().clone(), state).expect("consistent");
+        let text = why(s, &out);
+        assert!(text.contains("the velocity of its first row is not the scenario's"), "{text}");
+    }
+}
+
+#[test]
+fn a_tiny_impulse_at_the_start_and_one_that_was_skipped_are_no_difference() {
+    for (along, name) in [("1e-6", "files_tiny"), ("-3e-9", "files_tinier")] {
+        let (out, p) = written(&burnt_at_the_start(along), name, false);
+        let start = scenario().plan.world.state().spacecraft[1].orbit.velocity;
+        assert_ne!(p.tracks[1][0].orbit.velocity, start);
+        assert!(files(burnt_at_the_start(along), &out).is_ok(), "{along}");
+    }
+    // As a run writes them whose impulse was skipped.
+    let mut idle = burnt_at_the_start("2.0");
+    idle.plan.schedule = Schedule::new(vec![]);
+    let (out, _) = written(&idle, "files_skipped", false);
+    assert!(files(burnt_at_the_start("2.0"), &out).is_ok());
+}
+
 #[test]
 fn an_impulse_at_the_start_is_no_difference() {
-    let burnt = || {
-        let text = include_str!("../../../scenarios/leo-constraints.toml");
-        let text = text.replace("2025-06-01T13:00:00Z", "2025-06-01T12:00:00Z");
-        parse(&text, Format::Toml).expect("valid")
-    };
+    let burnt = || burnt_at_the_start("2.0");
     let (out, p) = written(&burnt(), "files_burnt", false);
     let start = burnt().plan.world.state().spacecraft[1].orbit.velocity;
     assert!((p.tracks[1][0].orbit.velocity - start).norm() > 1.9);
