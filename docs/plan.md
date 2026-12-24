@@ -661,9 +661,11 @@ little engineering team").**
 optimiser, VALID at the fourth validation (20 margin tests; a derivative check before `Converged`, inside
 the box, judging only rows that hold the minimum, on the whole row's norm; 4,804 margin plans identical to
 the validator's variant; 27,353 plans without a margin bit-identical to before; limits recorded in ADR 0054
-item 8). Open on the engine: T-0366 (T14b: the `quantity = "margin"` keys in `apsis-io`). Then T14c
-(`apsis-cli` `lib.rs`, `tests/optimise.rs`: `fork_at_start` takes the scenario's constraints, solve then
-`apsis run`, the help's three lines on ties and the reserve; 90 lines), then E1 on `scenario.rs`, E4 and C1
+item 8). T-0366 merged (T14b: `quantity = "margin"`, `constraint = "<name>"` in `[optimise]`, five refusals;
+reviewed, approved; `rewrite` drops `[optimise]` as ADR 0052 has it and keeps `constraints`). T-0365 merged
+(`blue_marble` and `moon_color` pinned in `datasets.toml`, hashes as ADR 0058). Open on the engine: T-0369
+(T14c: `apsis optimise` over a margin, `scenarios/lunar-margin.toml`; touches the fork: reviewed before
+merge). Then E1 on `scenario.rs`, E4 and C1
 on the CLI's `lib.rs` (ADR 0057), ADR 0053 T4, ADR 0051 task 5.
 - T-0347 (merged 2026-12-24): **`apsis optimise <scenario> --out <file> [--threads <t>]`** (ADR 0052 T5) and
   `scenarios/leo-rendezvous.toml` (the ADR's LEO case: 990.320441 m/s). Exit 0 only for `Converged`; a
@@ -1065,7 +1067,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at 8c3448d (2026-12-24; started there, only task files committed while it ran), whole gate ok; batch review of T-0359 and T-0360, merged on the gate alone: one finding (the cursor panics on a non-finite rate, undocumented), fixed by T-0364; merges since: 2 (T-0364, T-0353 with T-0352).** Reviewers and validators do not
+  **last batch check: at 8c3448d (2026-12-24; started there, only task files committed while it ran), whole gate ok; batch review of T-0359 and T-0360, merged on the gate alone: one finding (the cursor panics on a non-finite rate, undocumented), fixed by T-0364; merges since: 4 (T-0364, T-0353 with T-0352, T-0365, T-0366).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
