@@ -686,15 +686,14 @@ little engineering team").**
   an ADR as ADR 0056 did for the SVD. Then E2 then E3 in
   `apsis-net` `session.rs`, E4 and C1 on the CLI's `lib.rs`. Waiting on the user: guidance on the two spike
   screenshots, then the lead decides ADR 0058 item 1.
-- **PAUSED at the user's request (2026-12-24), agents stopped mid-task; nothing lost, resume each with
-  SendMessage or re-dispatch on its worktree's branch.** The user agreed the stack. T-0375 (E3): fix
-  amended, mutants finished, `verify` not yet run. T-0376 (E4): in progress, was fixing a test of its own
-  (`TrajectoryError::Io` is transparent). T-0377 (mechanic, the viewer's empty `gui = []` feature, so the
-  gate can name it): just dispatched. After T-0377 merges, the lead's T1: `xtask/src/check.rs` (gui on for
-  every compile step when the viewer or the workspace is in scope; when a branch changes a crate under
-  `crates/`, clippy also takes `--package apsis-viewer --features apsis-viewer/gui`; `apsis-cli` alone as
-  today), `task.rs` `mutants` with the feature when `src/gui/` changed, `deny.toml` lines of ADR 0058's
-  amendment; unit tests for the rows; `cargo xtask check -p xtask`. Then T5.
+- **Gate ready for the interface (2026-12-24).** T-0377 merged (the viewer's empty `gui` feature). T1 done by
+  the lead: `xtask/src/check.rs` `gui()` (every compile step takes `--features apsis-viewer/gui` when the
+  viewer or the whole workspace is in scope; a branch that changed another crate than `apsis-cli` has clippy
+  also take the viewer with it), `task.rs` `mutants` with the feature when `src/gui/` changed, `deny.toml`
+  (`[graph] all-features`, `BSL-1.0`, the fonts exception: "not encountered" warning until T5). Checked:
+  `cargo xtask check -p xtask` and `-p apsis-viewer` pass, three unit tests. **Not yet exercised**: the
+  clippy-with-the-viewer path (first `verify` of a `crates/` branch after its rebase: T-0375 or T-0376) and
+  `mutants` with the feature. Resumed after the pause: T-0375 (E3) and T-0376 (E4) running. Next: T5.
 - **STACK DECIDED (2026-12-24), ADR 0058 accepted by its amendment.** The user saw both pictures, found no
   deciding difference, and set the criteria: (1) performance, (2) ease of agentic use. On both: **C,
   `eframe`/`egui` 0.38.1 with `egui_tiles`, `egui_plot` 0.39.0, and our own renderer on `wgpu` 30**; not
@@ -1125,7 +1124,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: after T-0371 (2026-12-24), whole gate ok; batch review of T-0372, merged on the gate alone: APPROVE, each of the three points answered from the diff; merges since: 2 (T-0373, T-0374).** Reviewers and validators do not
+  **last batch check: after T-0371 (2026-12-24), whole gate ok; batch review of T-0372, merged on the gate alone: APPROVE, each of the three points answered from the diff; merges since: 3 (T-0373, T-0374, T-0377).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
