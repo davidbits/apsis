@@ -905,7 +905,11 @@ const BODY_NEEDS: &str = "body axes need an attitude";
 /// The maneuvers and burns of spacecraft `n` as events, each inside the run `[start, end]`.
 fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
     let id = SpacecraftId(u32::try_from(n).map_err(|_| RunError::InvalidPlan)?);
-    let inside = |from: Epoch, to: Epoch| run.0 <= from && to <= run.1;
+    // In ET, as the run compares: `Epoch`'s order ties some ET epochs 1 ns apart, and `end` is a sum, which can be one.
+    let inside = |from: Epoch, to: Epoch| {
+        run.0.to_et_duration() <= from.to_et_duration()
+            && to.to_et_duration() <= run.1.to_et_duration()
+    };
     let mut events = vec![];
     for (i, m) in s.maneuvers.iter().enumerate() {
         let key = format!("spacecraft[{n}].maneuvers[{i}]");
@@ -916,7 +920,7 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
         let maneuver = ImpulsiveManeuver { epoch, delta_v: m.delta_v_m_s, axes: m.axes };
         events.push(Event::Maneuver(id, maneuver));
     }
-    let mut burns: Vec<(Epoch, Epoch)> = vec![];
+    let mut burns: Vec<(Duration, Duration)> = vec![];
     for (i, b) in s.burns.iter().enumerate() {
         let key = format!("spacecraft[{n}].burns[{i}]");
         let start = utc(format!("{key}.start_utc"), &b.start_utc)?;
@@ -929,12 +933,9 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
         let duration = Duration::from_seconds(b.duration_s);
         let stop = start + duration;
         check(inside(start, stop), &key, "is outside the run")?;
-        check(
-            burns.iter().all(|&(a, z)| z <= start || stop <= a),
-            &key,
-            "overlaps an earlier burn",
-        )?;
-        burns.push((start, stop));
+        let (from, to) = (start.to_et_duration(), stop.to_et_duration());
+        check(burns.iter().all(|&(a, z)| z <= from || to <= a), &key, "overlaps an earlier burn")?;
+        burns.push((from, to));
         let thrust = Thrust { force: b.thrust_n, isp: b.isp_s, axes: b.axes };
         events.push(Event::Burn(id, FiniteBurn { start, duration, thrust }));
     }
@@ -1155,7 +1156,8 @@ fn acts(
     let when = |key: &str, text: &str| {
         let key = format!("{key}.epoch_utc");
         let at = utc(key.clone(), text)?;
-        check(start <= at && at <= end, key, "must be within the run")?;
+        let within = start <= at && at.to_et_duration() <= end.to_et_duration();
+        check(within, key, "must be within the run")?;
         Ok::<_, ScenarioError>(at)
     };
     let mut events: Vec<Event> = vec![];
@@ -1534,7 +1536,8 @@ fn air(
                 None => Arc::clone(record.insert(read_record()?)),
             };
             let (from, to) = r.span();
-            if ![start, end].iter().all(|e| (from..to).contains(e)) {
+            let span = from.to_et_duration()..to.to_et_duration();
+            if ![start, end].iter().all(|e| span.contains(&e.to_et_duration())) {
                 let (from, to) = (format_utc(from), format_utc(to));
                 return Err(ScenarioError::WeatherSpan { key, from, to });
             }
@@ -2232,7 +2235,8 @@ fn problem(
     use optimise::{Bound, Quantity};
     let at = "optimise.epoch_utc";
     let epoch = utc(at.into(), &o.epoch_utc)?;
-    check(start < epoch && epoch <= end, at, "must be after the start, within the run")?;
+    let within = start < epoch && epoch.to_et_duration() <= end.to_et_duration();
+    check(within, at, "must be after the start, within the run")?;
     let delta_v = match o.objective.as_str() {
         "delta_v" => true,
         "none" => false,
