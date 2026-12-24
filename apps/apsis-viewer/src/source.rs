@@ -4,8 +4,7 @@ use apsis_core::ephemeris::Ephemeris;
 use apsis_io::scenario::{Physics, Scenario};
 use apsis_net::session::{self, Prediction, Reply, Session};
 use apsis_sim::run::{Plan, RunError};
-use apsis_sim::snapshot::{SnapshotError, digest};
-use apsis_sim::{twin::Input, world::WorldState};
+use apsis_sim::{snapshot::SnapshotError, snapshot::digest, twin::Input, world::WorldState};
 use std::fs::File;
 use std::sync::Arc;
 use tokio::sync::{mpsc::error::TrySendError, oneshot};
@@ -81,11 +80,7 @@ impl Live {
     }
 
     /// Sends `input` without blocking; the receiver gets the new plan's digest, or why the input was refused.
-    #[expect(
-        clippy::result_large_err,
-        clippy::type_complexity,
-        reason = "ADR 0057's signature: the channel's own error hands the input back"
-    )]
+    #[expect(clippy::result_large_err, clippy::type_complexity, reason = "ADR 0057's signature")]
     pub fn submit(
         &self,
         input: Input,
