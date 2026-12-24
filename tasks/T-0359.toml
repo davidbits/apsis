@@ -1,6 +1,6 @@
 title = "Scaffold apps/apsis-viewer with its four plain modules"
 agent = "mechanic"
-owns = ["apps/apsis-viewer/Cargo.toml", "apps/apsis-viewer/src/*"]
+owns = ["apps/apsis-viewer/Cargo.toml", "apps/apsis-viewer/src/*", "Cargo.lock"]
 max_lines = 40
 goal = """
 ADR 0057 task V0, the part that needs no UI stack (ADR 0058 is not decided: add no UI, rendering or
