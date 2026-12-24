@@ -2225,3 +2225,14 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   first quick gate in 27 s. Lesson for the lead: a file a command reports missing is checked a second way
   before it is written about or removed (the ledger was reported gone, then deleted by a probe's clean-up, and
   restored from the command's saved output).
+- 2026-12-24, the new loop run end to end without an agent (throwaway worktrees, a scratch clone; nothing of it
+  on `main`). A fresh worktree: seeded in 2.6 s; a surface `verify` 16.6 s (clippy 5, tests 6); the same commit
+  again 2.3 s ("passed already"); the stop hook exit 0 on a verified commit and on a new one (stamp moved to
+  it). `merge` over a moved `main`: 78.3 s, then 16.6 s once the gate named the dependent crates to cargo
+  instead of `--workspace -E rdeps(..)`, which built every crate's test programs to run one crate's. A surface
+  commit of 400 Rust lines is accepted, the same under a core contract refused; a surface branch that changes
+  `crates/` fails `verify` at `tier`. Core `verify` after an `apsis-io` edit: 91 s, 643 tests, none of the four
+  slow ones; the whole gate on `main`: 1533 tests, test step 232 s. Found by running it: the quick gate wrote
+  its log before the directory existed; a full stamp did not satisfy a quick one (one stamp per level now);
+  `stop.py`'s `busy` matches any process in the worktree whose command line contains "cargo", the tester's
+  own shell included.

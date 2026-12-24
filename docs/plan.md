@@ -26,11 +26,13 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   regions that say "no run loaded", with `gui/picture.rs` rendering it to a PNG without a window. Engine
   requests E1 to E4 of ADR 0057 are merged.
 - **The loop was changed on 2026-12-24** (`docs/research/retro-2026-12-24.md`, proposals A to H, all applied;
-  the entry is at the end of `docs/log.md`). Not yet exercised by a task: a surface contract through `builder`,
-  `start.sh` in an agent's worktree, the merge's `--full` gate, the stop hook's stamp ("passed already").
-  Watch each on the first task and fix the tooling before the second.
-- Last batch check: whole gate ok at 2fef7b8 (after T-0378). Merged since without a whole-workspace gate:
-  T-0376, T-0379, T-0380, T-0381 and the lead's tooling. **A batch check is due before the next milestone.**
+  measurements in the last entries of `docs/log.md`). Run for real in throwaway worktrees and a scratch clone:
+  `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
+  per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
+  (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
+- Last batch check: whole gate ok at dacf57c (2026-12-24, 1533 tests, none skipped), with the new tooling.
+  No batch review was run with it: T-0376, T-0379 to T-0381 and the lead's tooling commits since 2fef7b8
+  are unread by a reviewer.
 - **Open: T-0383** (surface, the interface's step 1 whole, dispatched 2026-12-24 20:07 as the first task
   through the new loop). The agent types are read when a session starts: `builder` exists only from the
   next session on, so T-0383 went to a general-purpose agent on opus told to read `.claude/agents/builder.md`.
