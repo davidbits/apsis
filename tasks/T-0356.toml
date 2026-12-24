@@ -1,0 +1,52 @@
+title = "Survey: Rust UI frameworks for the viewer"
+agent = "architect"
+owns = ["docs/research/ui-frameworks.md"]
+max_lines = 0
+goal = """
+The user (2026-12-24) asks that the interface be built on as much existing, maintained work as possible at
+a very high standard of quality, after a thorough look at where Rust user interfaces stand today, and
+names two things to check: the repository https://github.com/anomalyco/rune , and the GPU-accelerated UI
+framework built by the team behind the Zed editor, said to be open source as a separate package now
+(GPUI; verify what it is called, where it lives and how it is published today). `BRIEF.md` section 11
+names Bevy with `bevy_egui` and `egui_plot`; that is a guideline, and ADR 0058 (task T-0355, in flight:
+it measures the Bevy stack as one candidate) will decide with this survey in hand.
+What is being built: a native desktop application for a space-mission simulator, not a web application
+and not a form-based tool. Closest in kind: Universe Sandbox, Kerbal Space Program's map view, STK,
+Cosmographia, NASA Eyes. One or more real-time 3D viewports over `f64` state from metres to tens of
+astronomical units (bodies, spacecraft, trajectories, ground tracks, vectors, uncertainty envelopes),
+dense engineering panels around them (time control and time warp, an event timeline, telemetry plots
+with 1e5 to 1e6 points, object and subsystem inspectors, scenario branching), driven at display rate by
+snapshots from a headless engine (ADR 0057, in flight). Linux first (this machine: Arch, Wayland), then
+macOS and Windows. The project is MIT; `deny.toml` holds the licences allowed.
+Write `docs/research/ui-frameworks.md` (a survey, not a decision; four pages at most; tables where they
+carry it). Nothing from memory: this field moves by the month. Every fact comes from a primary source
+you opened during this task (the repository, its releases and changelog, its documentation, its issue
+tracker, crates.io) and carries the date of the release or commit it rests on; a claim you could not
+verify is marked so. Web search results are leads, not sources.
+1. The two named projects first, each in full: what it is, who maintains it, licence, how it is
+   published (crates.io or git only), release cadence and last release, platform support (Wayland), what
+   has been built with it, whether a custom 3D scene (a `wgpu` or other GPU surface the application
+   renders itself) can live inside its layout and how, its text, input and accessibility, how it is
+   tested headless, and what it would mean for this project. If the `rune` repository is not a UI
+   framework, say what it is and why the user may have pointed at it.
+2. The field, same columns for each, so they can be compared: Bevy's own UI and its newer widget work;
+   Bevy with `bevy_egui`; `egui`/`eframe` with a custom `wgpu` viewport; GPUI and the component
+   libraries built on it; `iced`; Slint; Xilem, Masonry and Vello; Floem; Makepad; Dioxus and Tauri (web
+   technology: evaluate honestly, including why it does or does not suit a simulator); Freya; and any
+   maintained framework you find that this list misses. For the 3D side where the UI framework does not
+   provide it: Bevy as renderer only, `wgpu` directly, `rend3`, `three-d`, Fyrox.
+3. The combinations that could actually carry this application (a UI layer plus a 3D layer, or one
+   engine for both), no more than five, each with: what it gives for free, what would have to be written
+   here, its risk (maintenance, API churn per release, bus factor, licence), and its cost to this
+   repository's build as far as documented. Do not build prototypes: name the two or three combinations
+   worth a spike and exactly what each spike should measure (ADR 0058 will run them).
+4. What existing applications of this kind in Rust are built on (find them and cite them), and what
+   their authors report.
+Change no file but the survey.
+"""
+accept = [
+  "both named projects covered from their primary sources, each fact dated",
+  "one comparison table over the whole field with the same columns, unverified cells marked",
+  "at most five combinations with what is free, what is written here, and the risk; two or three named for a spike with what to measure",
+  "a source list: every URL opened, with the date of the release or commit read",
+]

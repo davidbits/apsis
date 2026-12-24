@@ -1,0 +1,59 @@
+title = "ADR 0059: viewer interaction design"
+agent = "architect"
+owns = ["docs/adr/0059-viewer-interaction-design.md"]
+max_lines = 0
+goal = """
+The user (2026-12-24) sets the bar for the interface: it is a simulator, not a web application, and the
+conventions of web design are not to be accepted because they are standard. Universe Sandbox is named as
+very close in kind. Write `docs/adr/0059-viewer-interaction-design.md` (the ADRs' form; three pages at
+most): how a person operates Apsis through `apsis-viewer`, decided before any widget is chosen, so that
+the framework and components (ADR 0058, with the surveys T-0356 and T-0357, all in flight) are picked to
+serve it and not the reverse. Independent of any framework: name behaviours, not widgets of a library.
+Read first: `BRIEF.md` (whole: what the engine does; section 11 lists what the viewer shows; section 12
+the commands), `README.md`, `docs/plan.md`'s roadmap, the shipped `scenarios/`, and what the engine
+publishes today (`crates/apsis-sim/src/{twin,branch,run,world,constraint,subsystem}.rs`,
+`crates/apsis-net/proto/apsis.proto`): samples, state events, predictions and forks, Monte Carlo
+envelopes, constraint violations and margins, subsystem levels and mode changes, maneuvers and burns,
+optimiser solutions, ground stations and access.
+Study, from primary sources opened during this task (official manuals, documentation, developer talks
+and posts; cite each; mark what you could not verify; nothing from memory), how these handle the same
+problems, and what each gets right and wrong for an engineering user: Universe Sandbox; Kerbal Space
+Program (map view, maneuver nodes, time warp); Orbiter; SpaceEngine; Celestia; OpenSpace; NASA Eyes;
+Cosmographia; STK; GMAT; FreeFlyer if documented publicly; Children of a Dead Earth; and one flight or
+vehicle simulator's instrument design for dense live data.
+Decide, each as a numbered item a task can be written from:
+1. The model of the screen: what is always visible, what is summoned, how many viewports, how panels
+   relate to the 3D scene (overlaid, docked, detachable), and how the layout adapts from a laptop to
+   several monitors. A drawing in text of the default workspace.
+2. Time as the first control: play, pause, rate (time warp across how many orders of magnitude and how
+   it is chosen), stepping, scrubbing along a timeline that carries events, burns, eclipses, contacts,
+   violations and mode changes; how past (recorded), present (live) and future (predicted, forked) are
+   told apart at a glance; what happens to the camera and the plots when time jumps.
+3. Space and scale: focus and follow, frames of reference (inertial, body-fixed, RTN of a spacecraft,
+   Sun-synchronous), moving between a spacecraft at metres and the Solar System without losing the
+   object; true scale against labelled illustrative scale; how trajectories, ground tracks, vectors,
+   access lines, shadows and uncertainty envelopes are drawn and decluttered.
+4. Direct manipulation: what can be changed in the scene itself (a maneuver's vector and epoch, a burn,
+   a fork point) against in a panel, how a change becomes a command to the engine and how its effect
+   (the predicted trajectory, the constraint margins) is shown before it is committed; undo.
+5. Reading the mission: inspectors, telemetry and analysis plots linked to the timeline and the scene,
+   constraint and margin displays, alarms; information density, units and number formatting for
+   engineers; colour, contrast and typography for long sessions and for the black of space.
+6. Input: mouse, keyboard-first operation with a command palette, and what a game controller or 3D mouse
+   would map to if supported later.
+7. What is deliberately not taken from web and form applications, with the reason for each (page
+   navigation, modal dialogs for routine work, hamburger menus, cards with whitespace, infinite scroll,
+   and whatever else your study shows), and what is taken from games and simulators instead.
+8. The list of interface elements this design needs (each named by behaviour, with its hardest
+   requirement), so the component survey can be checked against it, and the order in which they would be
+   built so that something useful is on screen after each step (first: a finished run's trajectory
+   around its central body with time control).
+Decisions are the lead's to accept: where two approaches are defensible, give both with what each costs
+and recommend one. Change no file but the ADR.
+"""
+accept = [
+  "items 1 to 8, each a decision with its reason, independent of any UI framework",
+  "the study of the named applications with a source for each observation, unverified ones marked",
+  "the text drawing of the default workspace and the element list with hardest requirements",
+  "the build order, each step leaving something usable on screen",
+]

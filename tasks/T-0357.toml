@@ -1,0 +1,41 @@
+title = "Survey: components and crates for a simulator interface"
+agent = "architect"
+owns = ["docs/research/ui-components.md"]
+max_lines = 0
+goal = """
+The user (2026-12-24) asks that the interface offload as much as it can to existing, maintained crates at
+a very high standard of quality. A sister survey (T-0356, `docs/research/ui-frameworks.md`, in flight)
+covers the frameworks; this one covers the parts. What is being built: a native desktop viewer for a
+space-mission simulator (closest in kind: Universe Sandbox, Kerbal Space Program's map view, STK,
+Cosmographia, NASA Eyes): real-time 3D viewports over `f64` state from metres to tens of astronomical
+units, with dense engineering panels. Linux first (Arch, Wayland), then macOS and Windows. MIT project;
+`deny.toml` holds the licences allowed. `BRIEF.md` section 11 lists what the viewer shows.
+Write `docs/research/ui-components.md` (a survey, not a decision; four pages at most, mostly tables).
+Nothing from memory: every crate's row comes from crates.io and its repository as opened during this
+task, with version, date of last release, licence, the framework and framework version it targets,
+downloads or dependents as a sign of use, open issues that matter here, and what it does not do. For
+each need below, the maintained options under each of these hosts where they exist: Bevy, `egui`, GPUI,
+`iced`; and say plainly where nothing maintained exists and it must be written here.
+1. The 3D scene: large-scale precision and floating origin (`big_space` and alternatives); orbit and
+   follow cameras; picking; lines and polylines with screen-space width for trajectories and ground
+   tracks (millions of vertices); instanced points for star fields and debris; labels and billboards
+   anchored to 3D points; gizmos and vector arrows; planets (spheroid meshes, level of detail, textures,
+   atmosphere scattering, rings, night lights, eclipse shadows); star catalogues and sky boxes; logarithmic
+   or reversed depth.
+2. The panels: docking and tiling layouts with saved workspaces; plots (line, scatter, heat map, at 1e5
+   to 1e6 points, linked time axes, cursors); a timeline with events, intervals and a scrubber; tables
+   and trees with 1e4 rows; property inspectors; a command palette; key-binding and shortcut handling;
+   notifications; file dialogs; theming, fonts and icon sets suited to dense engineering displays.
+3. Around them: screenshots and video capture; a headless test harness for UI code; settings
+   persistence; logging and frame profiling; accessibility.
+4. Assets: sources of body textures, elevation and star data with their licences (NASA, USGS, ESA,
+   Hipparcos or Gaia subsets), sizes, and what ADR 0007's dataset manifest would pin.
+End with a matrix, needs against hosts: covered by a maintained crate, covered partly, or absent, so that
+ADR 0058 can see at a glance what each host leaves to write. Change no file but the survey.
+"""
+accept = [
+  "every need of items 1 to 4 has a row per host with a named crate and version or the word absent",
+  "each crate row dated and licensed from its primary source",
+  "the closing matrix of needs against hosts",
+  "a source list: every URL opened, with the date read",
+]

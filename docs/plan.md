@@ -540,6 +540,17 @@ little engineering team").**
   engine side) and T-0355 (ADR 0058, the rendering stack: pins, `f64` precision and `big_space`, the cost
   in the gate, headless testing, assets). Read and accept both, then scaffold `apps/apsis-viewer` (the
   first task owns the root `Cargo.toml` lines ADR 0058 gives).
+- **The user's bar for the interface (2026-12-24)**: investigate the state of Rust user interfaces,
+  frameworks, packages and component libraries thoroughly and offload as much as possible to maintained
+  work at a very high standard; do not accept web design's conventions because they are standard: this is a
+  simulator (Universe Sandbox is close in kind). To check by name: https://github.com/anomalyco/rune and the
+  Zed team's GPU-accelerated UI framework (GPUI). So, before ADR 0058 is accepted, three more architect
+  tasks, each owning one file: T-0356 (`docs/research/ui-frameworks.md`: the two named projects and the
+  field, from primary sources, dated; the combinations worth a spike), T-0357
+  (`docs/research/ui-components.md`: maintained crates per need and per host, and what is left to write),
+  T-0358 (ADR 0059, interaction design from a study of simulators, framework-independent, with the element
+  list). T-0355 writes ADR 0058 as *proposed* with the Bevy stack measured as one candidate; the lead then
+  opens the spikes the survey names and ADR 0058 is decided on all of it. Nothing is scaffolded before.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
