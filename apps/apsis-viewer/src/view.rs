@@ -114,7 +114,7 @@ mod tests {
     #[expect(clippy::cast_possible_truncation, reason = "the renderer path is f32")]
     fn assert_drawn_within_a_hundredth_of_a_pixel(craft: f64) {
         let mut state = 0x5eed_u64;
-        // Knuth's MMIX generator, uniform in [-1, 1).
+        // Knuth's MMIX multiplier with increment 1, uniform in [-1, 1).
         let mut random = move || {
             state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             (state >> 11) as f64 / (1_u64 << 52) as f64 - 1.0
