@@ -134,7 +134,7 @@ fn every_crossing_of_a_level_says_which_level_did_what() {
             "data storage empty",
             "temperature full",
             "temperature empty",
-            "rule low"
+            "rule low, to mode safe"
         ]
     );
 }

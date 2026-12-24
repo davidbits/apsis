@@ -8,7 +8,7 @@ use apsis_sim::branch::BranchError;
 use apsis_sim::run::RunError;
 use apsis_sim::snapshot::{SnapshotError, digest};
 use apsis_sim::{schedule::Event, twin::Input, world::SpacecraftId, world::WorldState};
-use apsis_viewer::source::Live;
+use apsis_viewer::source::{Live, State};
 use hifitime::{Epoch, Unit};
 use nalgebra::Matrix6;
 use std::time::{Duration, Instant};
@@ -39,8 +39,7 @@ fn predicted(live: &mut Live) -> Parts {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         live.poll();
-        let done = live.shown.prediction.last().is_some_and(|p| p.stop.is_some());
-        if done && !live.shown.stale {
+        if live.shown.latest().ended() {
             return live.shown.prediction.clone();
         }
         assert!(Instant::now() < deadline, "no prediction");
@@ -66,8 +65,8 @@ fn it_opens_showing_the_scenarios_plan_and_no_prediction() {
     let published = digest(&s.plan, &s.physics).expect("serialises");
     let (scene, live) = Live::open(s, File::create("/dev/null").expect("opens"));
     assert_eq!((live.shown.plan.0.schedule.events(), live.shown.plan.1), (&*events, published));
-    assert!(live.shown.prediction.is_empty() && live.shown.predicted.is_none());
-    assert!(!live.shown.stale && live.shown.past.is_empty() && scene.ephemeris.is_none());
+    assert!(live.shown.prediction.is_empty() && live.shown.older.is_empty());
+    assert!(live.shown.past.is_empty() && scene.ephemeris.is_none());
     assert_eq!((scene.physics.clone(), scene.mu), (physics, Some(3.986_004_418e14)));
     live.close().expect("recorded");
 }
@@ -78,7 +77,6 @@ fn the_first_prediction_arrives_with_the_plan_it_was_computed_from() {
     let prediction = predicted(&mut live);
     assert_eq!(stop(&prediction), Some(&Ok(())));
     assert_eq!(Ok(prediction[0].provenance.origin.plan), digest(&live.shown.plan.0, &()));
-    assert_eq!(live.shown.predicted.as_ref().map(|p| p.1), Some(live.shown.plan.1));
     live.close().expect("recorded");
 }
 
@@ -92,10 +90,12 @@ fn the_samples_before_an_estimates_epoch_are_kept_as_past() {
     let given = EstimatedState { state: orbit, covariance, provenance: Provenance::Given };
     accept(&live, &Input::Estimate(SpacecraftId(0), given));
     predicted(&mut live);
-    let before: Vec<Epoch> = samples(&old).map(epoch).filter(|&e| e < t).collect();
-    // An hour of samples at 60 s, with or without one at the start itself.
-    assert!(before.len() >= 59);
-    assert_eq!(live.shown.past.iter().map(epoch).collect::<Vec<_>>(), before);
+    // To the first at the end of the past or after it, for what is between two.
+    let before: Vec<Epoch> = samples(&old).map(epoch).filter(|&e| e <= t).collect();
+    assert_eq!(before.len(), 60);
+    let [past] = &live.shown.past[..] else { panic!("one stretch is past") };
+    assert_eq!(samples(&past.of.parts).map(epoch).collect::<Vec<_>>(), before);
+    assert_eq!((past.state, past.span.1), (State::Past, t - 1 * Unit::Nanosecond));
     live.close().expect("recorded");
 }
 

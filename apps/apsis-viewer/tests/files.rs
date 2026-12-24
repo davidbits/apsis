@@ -103,7 +103,7 @@ fn csv_files_give_the_runs_samples_under_a_sessions_digests() {
     assert_eq!((prediction.samples.len(), prediction.samples[0].spacecraft.len()), (360, 2));
     assert_eq!(prediction.samples, predicted(&p));
     let published = digest(&s.plan, &s.physics).expect("serialises");
-    assert_eq!((shown.plan.1, shown.predicted.map(|p| p.1)), (published, Some(published)));
+    assert_eq!(shown.plan.1, published);
     let fork = Some(s.plan.world.state().spacecraft[0].orbit.epoch);
     let origin = Origin { plan: digest(&s.plan, &()).expect("serialises"), fork };
     assert_eq!(prediction.provenance.origin, origin);

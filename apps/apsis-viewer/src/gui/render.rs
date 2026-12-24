@@ -12,7 +12,8 @@ use wgpu::util::DeviceExt as _;
 
 use crate::body::{Body, Pose};
 use crate::frame::Frame;
-use crate::track::{self, Lines, PIECE, Seen, Track};
+use crate::source::State;
+use crate::track::{self, Dash, Lines, PIECE, Seen, Track};
 use crate::view::{Eye, to_render};
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -25,7 +26,7 @@ const SEGMENTS: [u32; 2] = [512, 256];
 /// Bytes of a line's vertex: its place and its turn.
 const VERTEX: u64 = 16;
 
-/// An anchor with its turn, a colour and half a width, as `Piece` in the shader.
+/// An anchor with its turn, a colour and a style, as `Piece` in the shader.
 type PieceData = [[f32; 4]; 3];
 /// Half the width of a trajectory, px.
 const TRACK: f32 = 0.9;
@@ -49,7 +50,10 @@ struct Painter {
 impl Painter {
     /// Keeps the vertices of `seen`, and of no other that no viewport shows any more.
     fn keep(&mut self, device: &wgpu::Device, seen: &Arc<Seen>) {
-        self.tracks.retain(|_, (seen, _)| seen.strong_count() > 0);
+        // Those of the same frame are of another time of a session.
+        self.tracks.retain(|frame, (kept, _)| {
+            kept.strong_count() > 0 && (*frame != seen.frame || kept.as_ptr() == Arc::as_ptr(seen))
+        });
         self.tracks.entry(seen.frame).or_insert_with(|| {
             let vertices: Vec<_> = seen.tracks.iter().flat_map(Track::vertices).collect();
             let vertices = bytemuck::cast_slice(&vertices);
@@ -119,10 +123,30 @@ pub struct Shot {
     over: Own,
 }
 
-/// A spacecraft's dim colour, and that of its trail: a `w` of 2 is for the shader to fade.
-fn line_colors(color: egui::Color32) -> [[f32; 4]; 2] {
+/// A spacecraft's dim colour, and that of its trail: a `w` of 2 is for the shader to fade. What is predicted is
+/// brighter, for its dashes to be seen, and what is outdated has lost most of its colour.
+fn line_colors(color: egui::Color32, state: State) -> [[f32; 4]; 2] {
     let [r, g, b, _] = egui::Rgba::from(color).to_array();
-    [(0.13, 1.0), (1.0, 2.0)].map(|(dim, w)| [r * dim, g * dim, b * dim, w])
+    let grey = |x: f32| if state == State::Outdated { 0.25 * x + 0.12 } else { x };
+    let dim = match state {
+        State::Recorded | State::Past => 0.13,
+        State::Predicted => 0.55,
+        State::Outdated => 0.7,
+    };
+    [(dim, 1.0), (1.0, 2.0)].map(|(dim, w)| [grey(r) * dim, grey(g) * dim, grey(b) * dim, w])
+}
+
+/// Half a width, a period, a phase and the share of a period that is drawn: solid lines are of what is recorded or past,
+/// long dashes of what is predicted and dots of what is outdated.
+fn style(Dash { state, period, phase }: Dash) -> [f32; 4] {
+    let share = match state {
+        State::Recorded | State::Past => 0.0,
+        State::Predicted => 0.65,
+        State::Outdated => 0.25,
+    };
+    #[expect(clippy::cast_possible_truncation, reason = "the renderer takes f32")]
+    let [period, phase] = [period as f32, phase as f32];
+    [TRACK, period, phase, if period > 0.0 { share } else { 0.0 }]
 }
 
 impl Shot {
@@ -136,7 +160,6 @@ impl Shot {
         colors: &[egui::Color32],
         [under, over]: [&[Stroke]; 2],
     ) -> Self {
-        const STYLE: [f32; 4] = [TRACK, 0.0, 0.0, 0.0];
         let radii = body.radii.unwrap_or_default();
         let model = Matrix4::new_translation(&(pose.centre - eye.position))
             * pose.attitude.unwrap_or_default().to_homogeneous()
@@ -153,11 +176,13 @@ impl Shot {
 
         let of_track = lines.anchors.first().map_or(1, Vec::len);
         let mut whole = Pieces { dim: vec![], trail: vec![] };
-        for ((anchors, turns), color) in lines.anchors.iter().zip(&lines.turns).zip(colors) {
-            let [dim, trail] = line_colors(*color);
-            for (anchor, turn) in anchors.iter().zip(turns) {
+        for (id, color) in colors.iter().enumerate() {
+            let pieces = lines.anchors[id].iter().zip(&lines.turns[id]).zip(&lines.dashes[id]);
+            for ((anchor, turn), dash) in pieces {
+                let [dim, trail] = line_colors(*color, dash.state);
                 let anchor = anchor.map(|anchor| track::point(&anchor, *turn));
-                let piece = |color| anchor.map_or([[0.0; 4]; 3], |anchor| [anchor, color, STYLE]);
+                let piece =
+                    |color| anchor.map_or([[0.0; 4]; 3], |anchor| [anchor, color, style(*dash)]);
                 whole.dim.push(piece(dim));
                 whole.trail.push(piece(trail));
             }
@@ -165,13 +190,20 @@ impl Shot {
         let (mut near, mut near_pieces) = (vec![], Pieces { dim: vec![], trail: vec![] });
         for strip in lines.near.iter().filter(|s| s.points.len() > 1) {
             let last = strip.points.len() - 1;
-            let [dim, trail] = line_colors(colors[strip.craft]);
+            let [dim, trail] = line_colors(colors[strip.craft], strip.state);
+            let length = strip.points.windows(2).map(|w| (w[1] - w[0]).norm()).sum();
+            let distance = strip.points.iter().map(Vector3::norm).fold(f64::INFINITY, f64::min);
+            let turned = [strip.turns[0], strip.turns[last]];
+            // Its vertices' turns are from the cursor's.
+            let period = Dash::new(strip.state, length, turned, distance, eye).period;
+            let phase = if period > 0.0 { lines.turned[strip.craft] / period } else { 0.0 };
+            let style = style(Dash { state: strip.state, period, phase: phase.rem_euclid(1.0) });
             for first in (0..last).step_by(PIECE - 1) {
                 let vertices = (0..PIECE).map(|i| last.min(first + i));
                 near.extend(vertices.map(|i| track::point(&strip.points[i], strip.turns[i])));
-                near_pieces.dim.push([[0.0; 4], dim, STYLE]);
+                near_pieces.dim.push([[0.0; 4], dim, style]);
                 let trail = if strip.past { trail } else { [0.0; 4] };
-                near_pieces.trail.push([[0.0; 4], trail, STYLE]);
+                near_pieces.trail.push([[0.0; 4], trail, style]);
             }
         }
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "whole pixels")]

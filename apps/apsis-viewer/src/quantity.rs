@@ -73,6 +73,8 @@ pub const WH: Unit = Unit::new("Wh", "J", 3600.0, 3);
 pub const MBIT: Unit = Unit::new("Mbit", "bit", 1e6, 3);
 /// Temperatures.
 pub const KELVIN: Unit = Unit::new("K", "K", 1.0, 2);
+/// Durations.
+pub const SECONDS: Unit = Unit::new("s", "s", 1.0, 1);
 /// Ratios.
 pub const RATIO: Unit = Unit::new("", "", 1.0, 7);
 

@@ -209,11 +209,11 @@ pub fn umbras(run: &Recording, id: usize, [from, to]: [Epoch; 2]) -> Vec<[Epoch;
     };
     let stretches = run.events.lanes.iter().filter(own).flat_map(|lane| &lane.events);
     let cut = |k: &usize| {
-        let When::Between([begin, end]) = run.events.all[*k].when else { return None };
-        let stretch = [begin.unwrap_or(from).max(from), end.unwrap_or(to).min(to)];
+        let event = &run.events.all[*k];
+        let stretch = [event.at().max(from), event.end().min(to)];
         (stretch[0] < stretch[1]).then_some(stretch)
     };
-    stretches.filter_map(cut).collect()
+    stretches.filter_map(cut).flat_map(|stretch| run.split(stretch)).collect()
 }
 
 /// The lines of an arrow from `at` along the unit vector `along`, each m from `eye`: the shaft, `length` pixels where

@@ -1,4 +1,6 @@
 //! The native viewer of Apsis: it draws what a session publishes and submits commands, and owns no physical state (ADR 0057).
+pub mod alerts;
+pub mod board;
 pub mod body;
 pub mod camera;
 pub mod command;

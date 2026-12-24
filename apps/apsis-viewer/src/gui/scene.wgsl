@@ -42,7 +42,8 @@ struct BodyOut {
 }
 
 // One for each piece: its anchor, m from the eye, with its first vertex's turn from the cursor, rad; and its colour,
-// whose w is its opacity, or 2 to fade over a revolution before the cursor; and in style.x half its width, px.
+// whose w is its opacity, or 2 to fade over a revolution before the cursor; and in style half its width, px, then of its
+// dashes the period in turn, rad, how far into one the turn 0 is, in periods, and the share drawn, 0 for a solid line.
 struct Piece { offset: vec4f, color: vec4f, style: vec4f };
 @group(0) @binding(3) var<storage, read> pieces: array<Piece>;
 // `track::PIECE`: the last vertex of a piece starts no chord.
@@ -53,7 +54,10 @@ struct LineOut {
     @builtin(position) clip: vec4f,
     @location(0) @interpolate(linear) across: f32,
     @location(1) @interpolate(linear) color: vec4f,
-    @location(2) @interpolate(flat) half_width: f32,
+    // Half the width, and the share of a dash.
+    @location(2) @interpolate(flat) style: vec2f,
+    // In periods of its dashes, from the last whole one before the chord.
+    @location(3) @interpolate(linear) dash: f32,
 };
 
 @vertex fn line_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32, @location(0) a: vec4f, @location(1) b: vec4f) -> LineOut {
@@ -63,7 +67,7 @@ struct LineOut {
     let turn = piece.offset.w + vec2f(a.w, b.w);
     let faded = piece.color.a == 0.0 || piece.color.a == 2.0 && turn.y < -REVOLUTION;
     if i % PIECE == PIECE - 1u || faded || max(ca.w, cb.w) <= 0.1 {
-        return LineOut(vec4f(0.0, 0.0, 0.0, 1.0), 0.0, vec4f(), 0.0);
+        return LineOut(vec4f(0.0, 0.0, 0.0, 1.0), 0.0, vec4f(), vec2f(), 0.0);
     }
     // Cut at the near plane.
     let cut = (0.1 - ca.w) / (cb.w - ca.w);
@@ -78,11 +82,23 @@ struct LineOut {
     let left = clamp(1.0 + select(turn.x, turn.y, far) / REVOLUTION, 0.0, 1.0);
     let alpha = select(piece.color.a, left * left, piece.color.a == 2.0);
     let shift = 2.0 * reach * vec2f(-along.y, along.x) / view.size.xy;
-    return LineOut(vec4f(c.xy + shift * c.w, c.zw), reach, vec4f(piece.color.rgb, alpha), piece.style.x);
+    var dash = 0.0;
+    if piece.style.w > 0.0 {
+        let phase = vec2f(a.w, b.w) / piece.style.y + piece.style.z;
+        dash = select(phase.x, phase.y, far) - floor(phase.x);
+    }
+    let position = vec4f(c.xy + shift * c.w, c.zw);
+    return LineOut(position, reach, vec4f(piece.color.rgb, alpha), piece.style.xw, dash);
 }
 
 @fragment fn line_fragment(in: LineOut) -> @location(0) vec4f {
-    return vec4f(in.color.rgb, in.color.a * clamp(in.half_width + 0.5 - abs(in.across), 0.0, 1.0));
+    let width = max(fwidth(in.dash), 1e-6);
+    let across = clamp(in.style.x + 0.5 - abs(in.across), 0.0, 1.0);
+    let share = in.style.y;
+    // From the middle of the dash to its ends; as dense as the dashes are where they are finer than pixels.
+    let off = abs(fract(in.dash - share * 0.5 + 0.5) - 0.5);
+    let dashed = mix(clamp((share * 0.5 - off) / width + 0.5, 0.0, 1.0), share, clamp(width * 2.0 - 0.5, 0.0, 1.0));
+    return vec4f(in.color.rgb, in.color.a * across * select(1.0, dashed, share > 0.0));
 }
 
 // The finished viewport, pixel for pixel, into the interface's own pass.

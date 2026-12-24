@@ -1,33 +1,277 @@
 //! What the viewer shows and where it comes from (ADR 0057).
 
 use apsis_io::record::{self, Output, RecordError};
-use apsis_io::scenario::Scenario;
+use apsis_io::scenario::{ConstraintKind, ConstraintTerm, Scenario};
 use apsis_net::session::{self, Parts, Prediction, Reply, Session};
 use apsis_sim::branch::{Origin, Provenance};
+use apsis_sim::constraint::Violation;
 use apsis_sim::run::{Plan, RunError};
 use apsis_sim::{
     schedule::Event as Scheduled, snapshot::SnapshotError, snapshot::digest, twin::Input,
     world::SpacecraftState, world::WorldState,
 };
 use hifitime::{Epoch, Unit};
-use std::{fs::File, io, path::Path, sync::Arc};
-use tokio::sync::{mpsc::error::TrySendError, oneshot};
+use std::{fs::File, io, path::Path, sync::Arc, thread::JoinHandle, vec};
+use tokio::sync::oneshot::{self, error::TryRecvError};
+use tokio::sync::{mpsc, mpsc::error::TrySendError, watch};
 
 /// The scenario behind what is shown: what the session does not publish.
 pub type Scene = Arc<Scenario>;
 
+/// A plan and its published digest.
+pub type Planned = Arc<(Plan, [u8; 32])>;
+
+/// Where what is shown at an epoch comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// A finished run's files.
+    Recorded,
+    /// What a prediction of a session said of the time before now: not the truth.
+    Past,
+    /// The latest prediction, its plan's start included.
+    Predicted,
+    /// A prediction of a plan before the latest, where the latest prediction has not got yet.
+    Outdated,
+}
+
+/// A plan and as much of its prediction as is known.
+#[derive(Clone)]
+pub struct Predicted {
+    /// What the prediction was computed from.
+    pub plan: Planned,
+    /// Its parts, in order.
+    pub parts: Parts,
+}
+
+impl Predicted {
+    /// The epoch of its last world.
+    #[must_use]
+    pub fn reach(&self) -> Epoch {
+        let last = self.parts.iter().rev().find_map(|p| p.last.as_ref().or(p.samples.last()));
+        epoch(last.unwrap_or(self.plan.0.world.state()))
+    }
+
+    /// Whether its run has ended, by an error too.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.parts.last().is_some_and(|p| p.stop.is_some())
+    }
+
+    /// The violations it lists, then those that its least margins show to be open: of these only the epoch of the
+    /// worst margin is published, which stands for the start, and `true` says so.
+    #[must_use]
+    pub fn violations(&self) -> Vec<(Violation, bool)> {
+        let listed = self.parts.iter().flat_map(|p| &p.violations);
+        let mut all: Vec<_> = listed.map(|v| (*v, false)).collect();
+        for (constraint, least) in least(&self.parts).into_iter().enumerate() {
+            let Some((worst, at)) = least.filter(|l| l.0 < 0.0) else { continue };
+            if all.iter().all(|(v, _)| v.constraint != constraint || v.at != at) {
+                let open = Violation { constraint, start: Some(at), end: None, worst, at };
+                all.push((open, true));
+            }
+        }
+        all
+    }
+}
+
+/// Each constraint's least margin over `parts` and its epoch, in the scenario's order; empty before the first.
+#[must_use]
+pub fn least(parts: &[Arc<Prediction>]) -> Vec<Option<(f64, Epoch)>> {
+    let mut all = vec![];
+    for part in parts {
+        all.resize(part.least.len().max(all.len()), None);
+        for (least, new) in all.iter_mut().zip(&part.least) {
+            let lower = |new: &(f64, Epoch)| least.is_none_or(|old: (f64, Epoch)| new.0 < old.0);
+            *least = new.filter(lower).or(*least);
+        }
+    }
+    all
+}
+
+/// The time in which one prediction is shown.
+#[derive(Clone)]
+pub struct Stretch {
+    /// The prediction, which may be of more time.
+    pub of: Predicted,
+    /// Its state here.
+    pub state: State,
+    /// The first and the last epoch.
+    pub span: (Epoch, Epoch),
+}
+
+/// A violation of a limit on a duration that an outdated prediction had and the latest has not, though only the start
+/// of the plan has moved, from which such a limit counts (ADR 0057, the live session, item 4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Uncounted {
+    /// As the outdated prediction had it.
+    pub violation: Violation,
+    /// The start it counted from.
+    pub since: Epoch,
+}
+
+/// How a session is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Health {
+    /// How it ended: `Err` with why the record could not be kept; `None` while it runs.
+    pub ended: Option<Result<(), String>>,
+    /// Why the last input that was fed to it was refused.
+    pub refused: Option<String>,
+}
+
 /// What a frame draws.
+#[derive(Clone)]
 pub struct Shown {
     /// The latest accepted plan and its digest.
-    pub plan: Arc<(Plan, [u8; 32])>,
-    /// The parts of the latest prediction taken; empty before the first.
+    pub plan: Planned,
+    /// The parts of its prediction; empty before the first.
     pub prediction: Parts,
-    /// The plan `prediction` was computed from.
-    pub predicted: Option<Arc<(Plan, [u8; 32])>>,
-    /// Samples before the start of `predicted`, as earlier predictions had them: not the truth.
-    pub past: Vec<WorldState>,
-    /// Whether `prediction` is of an older plan than `plan`.
-    pub stale: bool,
+    /// Predictions of plans before it, the newest first, each reaching farther than all that are newer.
+    pub older: Vec<Predicted>,
+    /// What was shown of the time before the plan's start, in order.
+    pub past: Vec<Stretch>,
+    /// Violations that only the count's new start has cleared.
+    pub uncounted: Vec<Uncounted>,
+    /// Of the session; `None` for a finished run.
+    pub live: Option<Health>,
+}
+
+fn epoch(world: &WorldState) -> Epoch {
+    world.spacecraft[0].orbit.epoch
+}
+
+fn start(plan: &Plan) -> Epoch {
+    epoch(plan.world.state())
+}
+
+const TICK: Unit = Unit::Nanosecond;
+
+/// What of `of` is needed to show it in `span`, as one part: the samples up to the first after it, for what is between
+/// two, and what happened up to its end.
+fn cut(of: &Predicted, span: (Epoch, Epoch)) -> Predicted {
+    let samples: Vec<_> = of.parts.iter().flat_map(|p| p.samples.iter().chain(&p.last)).collect();
+    // The plan's world is before the first: without another before the span it is the one before it.
+    let from = samples.partition_point(|w| epoch(w) <= span.0).saturating_sub(1);
+    let to = samples.partition_point(|w| epoch(w) < span.1);
+    let samples = samples[from.min(to)..(to + 1).min(samples.len())].iter().copied().cloned();
+    let begun = |v: &(Violation, bool)| v.0.start.is_none_or(|start| start <= span.1);
+    let (open, listed): (Vec<_>, Vec<_>) =
+        of.violations().into_iter().filter(begun).partition(|v| v.1);
+    let mut least = vec![];
+    for (v, _) in open {
+        least.resize(least.len().max(v.constraint + 1), None);
+        least[v.constraint] = Some((v.worst, v.at));
+    }
+    let events = of.parts.iter().flat_map(|p| &p.events);
+    let changes = of.parts.iter().flat_map(|p| &p.changes);
+    let part = of.parts.first().map(|first| Prediction {
+        provenance: first.provenance,
+        samples: samples.collect(),
+        events: events.filter(|e| e.state.epoch <= span.1).copied().collect(),
+        violations: listed.into_iter().map(|v| v.0).collect(),
+        least,
+        stop: None,
+        changes: changes.filter(|c| c.epoch <= span.1).copied().collect(),
+        last: None,
+    });
+    Predicted { plan: of.plan.clone(), parts: part.map(Arc::new).into_iter().collect() }
+}
+
+impl Shown {
+    /// The latest plan and its prediction.
+    #[must_use]
+    pub fn latest(&self) -> Predicted {
+        Predicted { plan: self.plan.clone(), parts: self.prediction.clone() }
+    }
+
+    /// The start of the latest plan: the last estimate's epoch.
+    #[must_use]
+    pub fn now(&self) -> Epoch {
+        start(&self.plan.0)
+    }
+
+    /// Whether what is ahead of now is all of plans before the latest.
+    #[must_use]
+    pub fn stale(&self) -> bool {
+        self.prediction.is_empty() && !self.older.is_empty()
+    }
+
+    /// What is shown when, in order: at every epoch one prediction.
+    #[must_use]
+    pub fn stretches(&self) -> Vec<Stretch> {
+        let state = if self.live.is_some() { State::Predicted } else { State::Recorded };
+        let latest = self.latest();
+        let mut reach = latest.reach();
+        let mut all = self.past.clone();
+        all.push(Stretch { of: latest, state, span: (self.now(), reach) });
+        for of in &self.older {
+            let span = (reach + 1 * TICK, of.reach());
+            reach = span.1;
+            all.push(Stretch { of: of.clone(), state: State::Outdated, span });
+        }
+        all
+    }
+
+    /// Goes on to `plan`: what was shown before its start is past, and the prediction outdated.
+    fn restart(&mut self, plan: Planned) {
+        let now = start(&plan.0);
+        let gone = self.stretches().into_iter().filter(|s| s.span.0 < now);
+        let past = gone.map(|s| {
+            if s.state == State::Past && s.span.1 < now {
+                return s;
+            }
+            let span = (s.span.0, s.span.1.min(now - 1 * TICK));
+            Stretch { of: cut(&s.of, span), state: State::Past, span }
+        });
+        self.past = past.collect();
+        if !self.prediction.is_empty() {
+            self.older.insert(0, self.latest());
+        }
+        if later(&plan.0, now) != later(&self.plan.0, now) {
+            self.uncounted.clear();
+        }
+        (self.plan, self.prediction) = (plan, Parts::default());
+        self.older.retain(|old| old.reach() > now);
+    }
+
+    /// Drops the outdated predictions that the latest has overtaken, by its end too, but for violations that it has
+    /// only stopped counting towards; `limits` are the scenario's constraints.
+    fn overtake(&mut self, limits: &[ConstraintTerm]) {
+        let latest = self.latest();
+        let mut reach = latest.reach();
+        let (kept, dropped) = std::mem::take(&mut self.older).into_iter().partition(|old| {
+            let farther = !latest.ended() && old.reach() > reach;
+            reach = reach.max(old.reach());
+            farther
+        });
+        self.older = kept;
+        let dropped: Vec<Predicted> = dropped;
+        let now = self.now();
+        let again = |a: &Violation, b: &Violation| {
+            a.constraint == b.constraint
+                && a.start.is_none_or(|a| b.end.is_none_or(|b| a <= b))
+                && b.start.is_none_or(|b| a.end.is_none_or(|a| b <= a))
+        };
+        for old in dropped.iter().filter(|old| later(&old.plan.0, now) == later(&self.plan.0, now))
+        {
+            for (violation, _) in old.violations() {
+                if !matches!(limits[violation.constraint].kind, ConstraintKind::Band(..))
+                    && !self.uncounted.iter().any(|u| again(&u.violation, &violation))
+                {
+                    self.uncounted.push(Uncounted { violation, since: start(&old.plan.0) });
+                }
+            }
+        }
+        let counted = latest.violations();
+        self.uncounted.retain(|Uncounted { violation, .. }| {
+            violation.end.is_none_or(|end| end > now)
+                && !counted.iter().any(|(v, _)| again(v, violation))
+        });
+    }
+}
+
+/// The events of `plan` after `now`.
+fn later(plan: &Plan, now: Epoch) -> Vec<Scheduled> {
+    plan.schedule.events().iter().filter(|e| e.epoch() > now).copied().collect()
 }
 
 // The files keep whole nanoseconds of ET.
@@ -146,19 +390,35 @@ pub fn files(scenario: Scenario, out: &Output) -> Result<(Scene, Shown), RecordE
         last,
     };
     let plan = Arc::new((scenario.plan.clone(), published));
-    let shown = Shown {
-        plan: plan.clone(),
-        prediction: [Arc::new(prediction)].into(),
-        predicted: Some(plan),
-        past: vec![],
-        stale: false,
-    };
+    let prediction = [Arc::new(prediction)].into();
+    let (older, past, uncounted) = (vec![], vec![], vec![]);
+    let shown = Shown { plan, prediction, older, past, uncounted, live: None };
     Ok((Arc::new(scenario), shown))
+}
+
+/// Inputs that are fed to a session, each when the prediction before it has ended.
+struct Feed {
+    waiting: vec::IntoIter<Input>,
+    /// How many were sent.
+    sent: usize,
+    answer: Option<oneshot::Receiver<Result<[u8; 32], RunError>>>,
+    /// Of the prediction after the last one, how many parts are taken.
+    parts: usize,
 }
 
 /// A session live in this process.
 pub struct Live {
-    session: Session,
+    inputs: mpsc::Sender<(Input, Option<Reply>)>,
+    estimate: watch::Receiver<Planned>,
+    prediction: watch::Receiver<Parts>,
+    /// `None` once it has ended.
+    thread: Option<JoinHandle<Result<(), SnapshotError>>>,
+    scene: Scene,
+    /// The digest of the shown plan alone, as `Origin` has it: the published one is of plan and physics.
+    origin: [u8; 32],
+    /// The parts read last.
+    read: Parts,
+    feed: Feed,
     /// As of the last [`Live::poll`].
     pub shown: Shown,
 }
@@ -170,37 +430,128 @@ impl Live {
     /// If a plan does not serialise.
     #[must_use]
     pub fn open(scenario: Scenario, record: File) -> (Scene, Self) {
-        let session = session::spawn(scenario, record);
-        let plan = session.estimate.borrow().clone();
-        let (prediction, past) = (Parts::default(), vec![]);
-        let shown = Shown { plan, prediction, predicted: None, past, stale: false };
-        (session.scenario.clone(), Self { session, shown })
+        let live = Self::of(session::spawn(scenario, record));
+        (live.scene.clone(), live)
     }
 
-    /// Takes what the session has published; call once a frame. A prediction of an older plan than the latest
-    /// is not taken.
+    /// Shows `session`.
     ///
     /// # Panics
     /// If a plan does not serialise.
-    pub fn poll(&mut self) {
+    #[must_use]
+    pub fn of(session: Session) -> Self {
+        let Session { inputs, estimate, prediction, thread, scenario: scene, .. } = session;
+        let plan = estimate.borrow().clone();
+        let origin = digest(&plan.0, &()).expect("a plan serialises");
+        let shown = Shown {
+            plan,
+            prediction: Parts::default(),
+            older: vec![],
+            past: vec![],
+            uncounted: vec![],
+            live: Some(Health::default()),
+        };
+        let waiting = vec![].into_iter();
+        let feed = Feed { waiting, sent: 0, answer: None, parts: usize::MAX };
+        let (thread, read) = (Some(thread), Parts::default());
+        Self { inputs, estimate, prediction, thread, scene, origin, read, feed, shown }
+    }
+
+    /// The scenario of the session.
+    #[must_use]
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// Has [`Live::poll`] send `inputs`, each once the prediction of the plan before it has ended, and take no more
+    /// than the first `parts` of the prediction after the last: what is shown then follows from the scenario and the
+    /// inputs alone.
+    pub fn feed(&mut self, inputs: Vec<Input>, parts: usize) {
+        self.feed = Feed { waiting: inputs.into_iter(), sent: 0, answer: None, parts };
+    }
+
+    /// Whether nothing more is to come but by an input: all is fed, and the prediction has ended or has as many parts
+    /// as are to be taken; or the session has ended.
+    #[must_use]
+    pub fn settled(&self) -> bool {
+        let fed = self.feed.waiting.len() == 0 && self.feed.answer.is_none();
+        let enough = self.shown.prediction.len() >= self.feed.parts;
+        self.thread.is_none() || fed && (enough || self.shown.latest().ended())
+    }
+
+    /// Takes the answer to the input fed last and sends the next; says whether the answer was a refusal.
+    fn advance(&mut self) -> bool {
+        let mut refused = false;
+        if let Some(answer) = &mut self.feed.answer {
+            let why = match answer.try_recv() {
+                Err(TryRecvError::Empty) => return false,
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) => Some(why.to_string()),
+                Err(TryRecvError::Closed) => Some("the session ended".to_owned()),
+            };
+            self.feed.answer = None;
+            if let Some(why) = why {
+                refused = true;
+                let why = format!("input {} was refused: {why}", self.feed.sent);
+                self.shown.live.get_or_insert_default().refused = Some(why);
+            }
+        } else if self.shown.latest().ended()
+            && let Some(input) = self.feed.waiting.as_slice().first()
+            && let Ok(answer) = self.submit(*input)
+        {
+            self.feed.waiting.next();
+            self.feed.sent += 1;
+            self.feed.answer = Some(answer);
+        }
+        refused
+    }
+
+    /// Takes `parts` if they are of the shown plan.
+    fn take(&mut self, parts: &Parts) -> bool {
+        let fed = self.feed.waiting.len() == 0 && self.feed.answer.is_none();
+        let most = if fed { self.feed.parts } else { usize::MAX };
+        let parts = if parts.len() > most { parts[..most].into() } else { parts.clone() };
+        if parts.first().is_none_or(|p| p.provenance.origin.plan != self.origin)
+            || parts.len() <= self.shown.prediction.len()
+        {
+            return false;
+        }
+        self.shown.prediction = parts;
+        self.shown.overtake(&self.scene.physics.constraints);
+        true
+    }
+
+    /// Takes what the session has published, without blocking it; says whether what is shown has changed. A prediction
+    /// of a plan before the latest that was not seen while that was the latest is not taken.
+    ///
+    /// # Panics
+    /// If a plan does not serialise.
+    pub fn poll(&mut self) -> bool {
+        // Before the channels, so that what the thread published last is still read.
+        let ended = self.thread.take_if(|thread| thread.is_finished());
+        // The answer before the plan, which is published before it.
+        let mut changed = self.advance();
         // The prediction first: its plan was published before it, so the plan read next is never older.
         // Each borrow ends with its statement: a held `Ref` blocks the twin.
-        let parts = self.session.prediction.borrow().clone();
-        let shown = &mut self.shown;
-        shown.plan = self.session.estimate.borrow().clone();
-        // `Origin` digests the plan alone, not the published digest of plan and physics.
-        let plan = digest(&shown.plan.0, &()).expect("a plan serialises");
-        let of_plan = |p: &Arc<Prediction>| p.provenance.origin.plan == plan;
-        if parts.first().is_some_and(of_plan) {
-            // Adds nothing while the parts held are of this plan: none of their samples is before its start.
-            let start = shown.plan.0.world.state().spacecraft[0].orbit.epoch;
-            let before = |w: &&WorldState| w.spacecraft[0].orbit.epoch < start;
-            let old = shown.prediction.iter().flat_map(|p| &p.samples);
-            shown.past.extend(old.take_while(before).cloned());
-            shown.prediction = parts;
-            shown.predicted = Some(shown.plan.clone());
+        let parts = self.prediction.borrow().clone();
+        let plan = self.estimate.borrow().clone();
+        if !Arc::ptr_eq(&parts, &self.read) || !Arc::ptr_eq(&plan, &self.shown.plan) {
+            changed |= self.take(&parts);
+            if !Arc::ptr_eq(&plan, &self.shown.plan) {
+                self.origin = digest(&plan.0, &()).expect("a plan serialises");
+                self.shown.restart(plan);
+                self.take(&parts);
+                changed = true;
+            }
+            self.read = parts;
         }
-        shown.stale = shown.prediction.first().is_some_and(|p| !of_plan(p));
+        if let Some(thread) = ended {
+            let how = thread.join().map_err(|_| "its thread panicked".to_owned());
+            let how = how.and_then(|how| how.map_err(|why| format!("its record: {why}")));
+            self.shown.live.get_or_insert_default().ended = Some(how);
+            changed = true;
+        }
+        changed
     }
 
     /// Sends `input` without blocking; the receiver gets the new plan's digest, or why the input was refused.
@@ -211,7 +562,7 @@ impl Live {
     ) -> Result<oneshot::Receiver<Result<[u8; 32], RunError>>, TrySendError<(Input, Option<Reply>)>>
     {
         let (reply, answer) = oneshot::channel();
-        self.session.inputs.try_send((input, Some(reply))).map(|()| answer)
+        self.inputs.try_send((input, Some(reply))).map(|()| answer)
     }
 
     /// Ends the inputs and waits for the twin.
@@ -219,9 +570,8 @@ impl Live {
     /// # Panics
     /// If the twin thread panicked.
     pub fn close(self) -> Result<(), SnapshotError> {
-        let Session { inputs, thread, .. } = self.session;
-        drop(inputs);
-        thread.join().expect("the twin thread does not panic")
+        drop(self.inputs);
+        self.thread.map_or(Ok(()), |t| t.join().expect("the twin thread does not panic"))
     }
 }
 
@@ -230,15 +580,13 @@ mod tests {
     use super::*;
     use apsis_io::scenario::{Format, parse};
     use std::time::{Duration, Instant};
-    use tokio::sync::watch;
 
     /// Polls until the latest plan's prediction is shown; the bound only stops a hang.
     fn predicted(live: &mut Live) -> Parts {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             live.poll();
-            let done = live.shown.prediction.last().is_some_and(|p| p.stop.is_some());
-            if done && !live.shown.stale {
+            if live.shown.latest().ended() {
                 return live.shown.prediction.clone();
             }
             assert!(Instant::now() < deadline, "no prediction");
@@ -254,17 +602,19 @@ mod tests {
         let (old, first) = (predicted(&mut live), live.shown.plan.1);
         // Holds `poll` at the old prediction, however soon the predictor publishes the new one.
         let (_, held) = watch::channel(old.clone());
-        let real = std::mem::replace(&mut live.session.prediction, held);
+        let real = std::mem::replace(&mut live.prediction, held);
         let input = Input::Cancel(live.shown.plan.0.schedule.events()[0]);
         live.submit(input).expect("room").blocking_recv().expect("answered").expect("accepted");
         live.poll();
-        assert!(live.shown.stale);
-        assert_eq!(live.shown.prediction[0].provenance, old[0].provenance);
-        assert_eq!(live.shown.predicted.as_ref().map(|p| p.1), Some(first));
-        live.session.prediction = real;
+        assert!(live.shown.stale() && live.shown.prediction.is_empty());
+        let [outdated] = &live.shown.older[..] else { panic!("one is outdated") };
+        assert_eq!((outdated.plan.1, outdated.parts.len()), (first, old.len()));
+        let states: Vec<_> = live.shown.stretches().iter().map(|s| s.state).collect();
+        assert_eq!(states, [State::Predicted, State::Outdated]);
+        live.prediction = real;
         let new = predicted(&mut live)[0].provenance.origin.plan;
         assert_eq!(Ok(new), digest(&live.shown.plan.0, &()));
-        assert_eq!(live.shown.predicted.as_ref().map(|p| p.1), Some(live.shown.plan.1));
+        assert!(live.shown.older.is_empty());
         live.close().expect("recorded");
     }
 }

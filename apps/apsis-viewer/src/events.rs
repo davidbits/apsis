@@ -1,24 +1,27 @@
-//! What happened in a finished run: the events of its plan and its files, as instants and intervals in lanes. The
-//! viewer locates none itself, and a kind the run does not hold reads "not computed" (ADR 0059 item 2).
+//! What happened in a run, or will by a session's prediction: the events of its plans and of its files or parts, as
+//! instants and intervals in lanes. The viewer locates none itself, and a kind the run does not hold reads "not
+//! computed" (ADR 0059 item 2).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use apsis_core::maneuver::{Axes, FiniteBurn};
 use apsis_core::subsystem::{Failure, Quantity, Subsystems};
 use apsis_io::scenario::{ConstraintKind, DetectorKind, Physics};
-use apsis_net::session::Prediction;
 use apsis_sim::constraint::Level;
 use apsis_sim::optimise::Element;
 use apsis_sim::subsystem::{Change, Crossing};
 use apsis_sim::{run::Plan, schedule::Event as Scheduled, world::WorldState};
-use hifitime::Epoch;
+use hifitime::{Epoch, Unit as Of};
 use nalgebra::Vector3;
 
-use crate::interpolate::world_at;
+use crate::format;
+use crate::quantity::{DEGREES, KELVIN, KM, MBIT, RATIO, SECONDS, Unit, WH};
+use crate::recording::{Span, world};
+use crate::source::{State, Stretch, Uncounted, least};
 
 /// What the files do not say and the viewer reads off the plan is labelled so wherever it shows.
 const DERIVED: &str = "derived from the plan";
+const PLANNED: &str = "planned: not predicted yet";
 
 /// What kind of thing happened; lanes are in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,6 +49,20 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// All, in the lanes' order.
+    const ALL: [Self; 10] = [
+        Self::Maneuver,
+        Self::Burn,
+        Self::Command,
+        Self::Failure,
+        Self::Mode,
+        Self::Level,
+        Self::Eclipse,
+        Self::Contact,
+        Self::Link,
+        Self::Violation,
+    ];
+
     /// The word its lanes and its events' names have.
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -69,7 +86,7 @@ impl Kind {
 pub enum When {
     /// At once.
     At(Epoch),
-    /// From the first to the second; `None` where it was under way at that end of the run.
+    /// From the first to the second; `None` where it was under way at that end of [`Event::within`].
     Between([Option<Epoch>; 2]),
 }
 
@@ -88,6 +105,30 @@ pub struct Event {
     pub done: bool,
     /// A maneuver's change of velocity, m/s, or a burn's force, N, as planned, and the axes of either.
     pub push: Option<(Vector3<f64>, Axes)>,
+    /// The prediction or the files that have it.
+    pub state: State,
+    /// The first and last epoch it was looked for in: the run's, or those of the predictions that have it.
+    pub within: [Epoch; 2],
+}
+
+impl Event {
+    /// When it begins, or was first seen under way.
+    #[must_use]
+    pub fn at(&self) -> Epoch {
+        match self.when {
+            When::At(at) => at,
+            When::Between([begin, _]) => begin.unwrap_or(self.within[0]),
+        }
+    }
+
+    /// When it ends, or was last seen under way.
+    #[must_use]
+    pub fn end(&self) -> Epoch {
+        match self.when {
+            When::At(at) => at,
+            When::Between([_, end]) => end.unwrap_or(self.within[1]),
+        }
+    }
 }
 
 /// The part of an event that is at a [`Mark`].
@@ -154,109 +195,122 @@ pub struct Events {
     pub marks: Vec<Mark>,
 }
 
-/// An event with the places its ends were located at.
-type Located = (Event, [Option<Vector3<f64>>; 2]);
+/// An event with the places its ends were located at and, of a violation, its worst margin if that is known.
+struct Located {
+    event: Event,
+    places: [Option<Vector3<f64>>; 2],
+    worst: Option<f64>,
+}
 
-impl Events {
-    /// The events of a run of `plan` that gave the prediction `parts`; `samples` are its states with the last.
-    #[must_use]
-    pub fn new(
-        names: &[String],
-        physics: &Physics,
-        plan: &Plan,
-        parts: &[Arc<Prediction>],
-        samples: &[WorldState],
-    ) -> Self {
-        let mut events = Self { names: names.to_vec(), ..Self::default() };
-        let changes: Vec<_> = parts.iter().flat_map(|p| &p.changes).copied().collect();
-        events.own(names, plan, &changes, samples);
-        events.watched(names, physics, parts);
-        events.constrained(names, physics, parts);
-        events.lanes.sort_by_key(|lane| lane.kind);
-        for mark in &mut events.marks {
-            // Not located by the engine.
-            if mark.place.x.is_nan() {
-                let craft = events.all[mark.event].craft;
-                mark.place = world_at(plan, samples, mark.at)[craft].position;
-            }
+impl From<Event> for Located {
+    fn from(event: Event) -> Self {
+        Self { event, places: [None; 2], worst: None }
+    }
+}
+
+/// Of a lane: its kind, its detector or constraint, and its spacecraft.
+type Key = (Kind, usize, usize);
+
+/// Lanes being filled.
+type Lanes = BTreeMap<Key, Vec<Located>>;
+
+/// Where the events that are looked for come from.
+struct Source<'a> {
+    names: &'a [String],
+    physics: &'a Physics,
+    stretch: &'a Stretch,
+    span: &'a Span,
+    /// Whether it is where the run begins.
+    first: bool,
+}
+
+/// Whether the plan has events of this kind, not the prediction.
+fn scheduled(kind: Kind) -> bool {
+    matches!(kind, Kind::Maneuver | Kind::Burn | Kind::Command | Kind::Failure)
+}
+
+impl Source<'_> {
+    /// What of `found` is in this stretch. What the latest plan has after it is kept too.
+    fn clip(&self, mut found: Located) -> Option<Located> {
+        let (state, (from, to)) = (self.stretch.state, self.span.ends);
+        let Event { kind, when, within, .. } = &mut found.event;
+        if state == State::Recorded {
+            return Some(found);
         }
-        events.marks.sort_by_key(|mark| mark.at);
-        events
+        let ahead = state == State::Predicted && scheduled(*kind);
+        // The schedule is the latest plan's.
+        let replaced = state == State::Outdated && scheduled(*kind);
+        // A failure is permanent: every later plan has it again at its start.
+        let again = !self.first && *kind == Kind::Failure && *when == When::At(from);
+        let (begin, end) = match *when {
+            When::At(at) => (at, at),
+            When::Between([begin, end]) => (begin.unwrap_or(within[0]), end.unwrap_or(within[1])),
+        };
+        if replaced || again || begin > to && !ahead || end < from || end == from && begin < from {
+            return None;
+        }
+        if let When::Between([begin, end]) = when {
+            *begin = begin.filter(|at| *at >= from);
+            *end = end.filter(|at| *at <= to || ahead);
+        }
+        *within = [within[0].max(from), within[1].min(to)];
+        Some(found)
     }
 
-    fn lane(
-        &mut self,
-        (kind, craft): (Kind, Option<usize>),
-        of: &str,
-        note: impl Into<String>,
-        events: Vec<Located>,
-    ) {
-        let first = self.all.len();
-        for (event, places) in events {
-            let edges = match event.when {
-                When::At(at) => [Some((at, Edge::Whole)), None],
-                When::Between([begin, end]) => {
-                    // A mode ends where the next begins.
-                    let end = end.filter(|_| event.kind != Kind::Mode);
-                    [begin.map(|at| (at, Edge::Begin)), end.map(|at| (at, Edge::End))]
-                }
+    /// Adds `found` to the lane `key`: an interval that was under way when a later plan began goes on in it.
+    fn add(&self, lanes: &mut Lanes, key: Key, found: impl IntoIterator<Item = Located>) {
+        let lane = lanes.entry(key).or_default();
+        for next in found.into_iter().filter_map(|found| self.clip(found)) {
+            let goes_on = |last: &&mut Located| {
+                let (a, b) = (&last.event, &next.event);
+                let open = matches!(
+                    (a.when, b.when),
+                    (When::Between([_, None]), When::Between([None, _]))
+                );
+                let same = key.0 == Kind::Violation || a.what == b.what;
+                open && same
+                    && a.state == State::Past
+                    && b.state != State::Outdated
+                    && b.within[0] - a.within[1] <= 1 * Of::Nanosecond
             };
-            for ((at, edge), place) in
-                edges.into_iter().zip(places).filter_map(|(e, p)| Some((e?, p)))
+            let Some(last) = lane.last_mut().filter(goes_on) else {
+                lane.push(next);
+                continue;
+            };
+            if let (When::Between([begin, _]), When::Between([_, end])) =
+                (last.event.when, next.event.when)
             {
-                let place = place.unwrap_or(Vector3::repeat(f64::NAN));
-                self.marks.push(Mark { at, event: self.all.len(), edge, place });
+                last.event.when = When::Between([begin, end]);
             }
-            self.all.push(event);
+            last.event.within[1] = next.event.within[1];
+            last.event.state = next.event.state;
+            last.places[1] = next.places[1];
+            last.worst = last.worst.into_iter().chain(next.worst).reduce(f64::min);
         }
-        let (of, events) = (of.to_owned(), (first..self.all.len()).collect());
-        self.lanes.push(Lane { kind, craft, detector: None, of, events, note: note.into() });
     }
 
     /// The plan's events and what the subsystems did.
-    fn own(&mut self, names: &[String], plan: &Plan, changes: &[Change], samples: &[WorldState]) {
-        let mut lanes = BTreeMap::<(Kind, usize), Vec<Located>>::new();
-        for craft in 0..names.len() {
-            for event in Craft::new(craft, plan, changes, samples).events() {
-                lanes.entry((event.kind, craft)).or_default().push((event, [None; 2]));
+    fn own(&self, lanes: &mut Lanes) {
+        let changes = self.stretch.of.parts.iter().flat_map(|p| &p.changes);
+        let changes: Vec<_> = changes.copied().collect();
+        for craft in 0..self.names.len() {
+            for event in Craft::new(craft, self.span, &changes).events() {
+                self.add(lanes, (event.kind, 0, craft), [event.into()]);
             }
-        }
-        let subsystems = plan.world.config().iter().any(|c| c.subsystems.is_some());
-        let kinds =
-            [Kind::Maneuver, Kind::Burn, Kind::Command, Kind::Failure, Kind::Mode, Kind::Level];
-        for kind in kinds {
-            if !lanes.keys().any(|key| key.0 == kind) {
-                let note = match kind {
-                    Kind::Mode | Kind::Level if !subsystems => {
-                        "not computed: no spacecraft has subsystems"
-                    }
-                    Kind::Level => "none filled, emptied or fired a rule",
-                    _ => "none scheduled",
-                };
-                self.lane((kind, None), "", note, vec![]);
-            }
-        }
-        for ((kind, craft), events) in lanes {
-            self.lane((kind, Some(craft)), &names[craft], "", events);
         }
     }
 
     /// The detectors' stretches, a lane for each detector and spacecraft.
-    fn watched(&mut self, names: &[String], physics: &Physics, parts: &[Arc<Prediction>]) {
+    fn watched(&self, lanes: &mut Lanes) {
+        let Self { names, physics, .. } = self;
         let mut found = BTreeMap::<_, Vec<_>>::new();
-        for event in parts.iter().flat_map(|p| &p.events) {
+        for event in self.stretch.of.parts.iter().flat_map(|p| &p.events) {
             found.entry((event.detector, event.spacecraft.0)).or_default().push(event);
         }
-        let mut seen = vec![];
         for (id, term) in (0..).zip(&physics.detectors) {
             let detector = &term.name;
             // The stretches are where the function is on the side it goes to when `rising` is `inside`.
-            let (kind, inside, pair) = match term.kind {
-                DetectorKind::Eclipse { .. } => (Kind::Eclipse, false, None),
-                DetectorKind::Access(_) => (Kind::Contact, true, None),
-                DetectorKind::LineOfSight { between, .. } => (Kind::Link, true, Some(between)),
-            };
-            seen.push(kind);
+            let (kind, inside, pair) = kind_of(&term.kind);
             let craft = match pair {
                 Some([first, _]) => first.0..first.0 + 1,
                 None => 0..u32::try_from(names.len()).expect("ids are u32"),
@@ -277,63 +331,190 @@ impl Events {
                     Some([_, other]) => format!("{detector} to {}", names[other.0 as usize]),
                     None => detector.clone(),
                 };
-                let event = |(when, places)| {
-                    let (what, when) = (what.clone(), When::Between(when));
-                    (Event { kind, craft, what, when, done: true, push: None }, places)
-                };
-                let events = stretches.into_iter().map(event).collect();
-                let of = format!("{detector} {}", names[craft]);
-                self.lane((kind, Some(craft)), &of, "none begins or ends", events);
-                if let Some(lane) = self.lanes.last_mut() {
-                    lane.detector = Some(id as usize);
-                }
-            }
-        }
-        for (kind, detector) in
-            [(Kind::Eclipse, "eclipse"), (Kind::Contact, "access"), (Kind::Link, "line_of_sight")]
-        {
-            if !seen.contains(&kind) {
-                let note = format!("not computed: the scenario has no {detector} detector");
-                self.lane((kind, None), "", note, vec![]);
+                let located = stretches.into_iter().map(|(when, places)| {
+                    let event = self.event(kind, craft, what.clone(), When::Between(when));
+                    Located { event, places, worst: None }
+                });
+                self.add(lanes, (kind, id as usize, craft), located);
             }
         }
     }
 
     /// The constraints' violations, a lane for each constraint.
-    fn constrained(&mut self, names: &[String], physics: &Physics, parts: &[Arc<Prediction>]) {
-        const KIND: Kind = Kind::Violation;
-        if physics.constraints.is_empty() {
-            self.lane((KIND, None), "", "not computed: the scenario has no constraints", vec![]);
-        }
-        for (k, term) in physics.constraints.iter().enumerate() {
+    fn constrained(&self, lanes: &mut Lanes) {
+        let violations = self.stretch.of.violations();
+        for (k, term) in self.physics.constraints.iter().enumerate() {
             let craft = term.spacecraft.0 as usize;
-            let violations = parts.iter().flat_map(|p| &p.violations);
-            let own = violations.filter(|v| v.constraint == k).map(|v| {
-                let what = format!("{}, worst margin {}", term.name, margin(&term.kind, v.worst));
-                let when = When::Between([v.start, v.end]);
-                (Event { kind: KIND, craft, what, when, done: true, push: None }, [None; 2])
-            });
-            let note = match parts.last().and_then(|p| p.least.get(k)) {
-                Some(Some((least, _))) => {
-                    format!("met throughout, least margin {}", margin(&term.kind, *least))
+            let own = violations.iter().filter(|(v, _)| v.constraint == k).map(|(v, open)| {
+                let when = if *open { [None, None] } else { [v.start, v.end] };
+                let mut event =
+                    self.event(Kind::Violation, craft, term.name.clone(), When::Between(when));
+                if *open {
+                    event.within[0] = v.at;
                 }
-                _ => "not computed: the files hold no margin".to_owned(),
-            };
-            let own = own.collect();
-            self.lane((KIND, Some(craft)), &format!("{} {}", term.name, names[craft]), note, own);
+                let (from, to) = self.span.ends;
+                let whole = self.stretch.state == State::Recorded;
+                let worst = (whole || from <= v.at && v.at <= to).then_some(v.worst);
+                Located { event, places: [None; 2], worst }
+            });
+            self.add(lanes, (Kind::Violation, k, craft), own);
         }
+    }
+
+    fn event(&self, kind: Kind, craft: usize, what: String, when: When) -> Event {
+        let (state, within) = (self.stretch.state, whole(self.span));
+        Event { kind, craft, what, when, done: true, push: None, state, within }
+    }
+}
+
+/// The epochs that the plan of `span` has states for.
+fn whole(span: &Span) -> [Epoch; 2] {
+    let start = span.plan.0.world.state();
+    [start, span.samples.last().unwrap_or(start)].map(|w| w.spacecraft[0].orbit.epoch)
+}
+
+/// The kind of a detector's stretches, the way its function goes at their begin, and the two that a link is between.
+fn kind_of(kind: &DetectorKind) -> (Kind, bool, Option<[apsis_sim::world::SpacecraftId; 2]>) {
+    match *kind {
+        DetectorKind::Eclipse { .. } => (Kind::Eclipse, false, None),
+        DetectorKind::Access(_) => (Kind::Contact, true, None),
+        DetectorKind::LineOfSight { between, .. } => (Kind::Link, true, Some(between)),
+    }
+}
+
+/// The violations that only the count's new start has cleared.
+fn uncounted(all: &[Uncounted], physics: &Physics, spans: &[Span], lanes: &mut Lanes) {
+    let origin = spans[0].ends.0;
+    for Uncounted { violation: v, since } in all {
+        let term = &physics.constraints[v.constraint];
+        let craft = term.spacecraft.0 as usize;
+        let since = format::elapsed((*since - origin).to_seconds());
+        let what = format!(
+            "{}, counted since T+{since}: the latest plan counts from its own start",
+            term.name
+        );
+        let from = v.start.unwrap_or(v.at);
+        let within = [from, v.end.unwrap_or(from.max(v.at))];
+        let (kind, when) = (Kind::Violation, When::Between([v.start, v.end]));
+        let state = State::Outdated;
+        let event = Event { kind, craft, what, when, done: true, push: None, state, within };
+        let found = Located { event, places: [None; 2], worst: Some(v.worst) };
+        lanes.entry((kind, v.constraint, craft)).or_default().push(found);
+    }
+}
+
+impl Events {
+    /// The events of a run that is shown as `stretches`, whose states are `spans`.
+    #[must_use]
+    pub fn new(
+        names: &[String],
+        physics: &Physics,
+        stretches: &[Stretch],
+        spans: &[Span],
+        cleared: &[Uncounted],
+    ) -> Self {
+        let mut lanes = Lanes::new();
+        for (k, (stretch, span)) in stretches.iter().zip(spans).enumerate() {
+            let source = Source { names, physics, stretch, span, first: k == 0 };
+            source.own(&mut lanes);
+            source.watched(&mut lanes);
+            source.constrained(&mut lanes);
+        }
+        uncounted(cleared, physics, spans, &mut lanes);
+        let mut events = Self { names: names.to_vec(), ..Self::default() };
+        let mut found = lanes.into_iter().filter(|(key, own)| {
+            // The plan's kinds are told below when there are none.
+            !own.is_empty() || !own_kind(key.0)
+        });
+        let notes = Notes::new(physics, stretches, spans);
+        let mut next = found.next();
+        for kind in Kind::ALL {
+            let mut none = true;
+            while let Some((key, own)) = next.take_if(|(key, _)| key.0 == kind) {
+                events.lane(key, own, physics, &notes);
+                (none, next) = (false, found.next());
+            }
+            if none {
+                let (note, of) = (notes.absent(kind), String::new());
+                let lane = Lane { kind, craft: None, detector: None, of, events: vec![], note };
+                events.lanes.push(lane);
+            }
+        }
+        let end = spans[spans.len() - 1].ends.1;
+        events.marks.retain(|mark| mark.at <= end || stretches[0].state == State::Recorded);
+        for mark in &mut events.marks {
+            // Not located by the engine.
+            if mark.place.x.is_nan() {
+                let craft = events.all[mark.event].craft;
+                mark.place = world(spans, mark.at)[craft].position;
+            }
+        }
+        events.marks.sort_by_key(|mark| mark.at);
+        events
+    }
+
+    /// Adds the lane `key` with the events `own`.
+    fn lane(
+        &mut self,
+        (kind, place, craft): Key,
+        mut own: Vec<Located>,
+        physics: &Physics,
+        notes: &Notes,
+    ) {
+        own.sort_by_key(|found| found.event.at());
+        let first = self.all.len();
+        for Located { mut event, places, worst } in own {
+            if kind == Kind::Violation {
+                let limit = &physics.constraints[place].kind;
+                let worst = worst.map_or("not known in this part of it".to_owned(), |worst| {
+                    margin(limit, worst)
+                });
+                let begun = event.within[0] > notes.origin
+                    && event.when == When::Between([None, None])
+                    && event.state == State::Predicted;
+                let open = if begun { ", under way: its begin is not published yet" } else { "" };
+                event.what = format!("{}, worst margin {worst}{open}", event.what);
+            }
+            let edges = match event.when {
+                When::At(at) => [Some((at, Edge::Whole)), None],
+                When::Between([begin, end]) => {
+                    // A mode ends where the next begins.
+                    let end = end.filter(|_| event.kind != Kind::Mode);
+                    [begin.map(|at| (at, Edge::Begin)), end.map(|at| (at, Edge::End))]
+                }
+            };
+            for ((at, edge), place) in
+                edges.into_iter().zip(places).filter_map(|(e, p)| Some((e?, p)))
+            {
+                let place = place.unwrap_or(Vector3::repeat(f64::NAN));
+                self.marks.push(Mark { at, event: self.all.len(), edge, place });
+            }
+            self.all.push(event);
+        }
+        let name = &self.names[craft];
+        let (of, detector) = match kind {
+            Kind::Eclipse | Kind::Contact | Kind::Link => {
+                (format!("{} {name}", physics.detectors[place].name), Some(place))
+            }
+            Kind::Violation => (format!("{} {name}", physics.constraints[place].name), None),
+            _ => (name.clone(), None),
+        };
+        let events = (first..self.all.len()).collect();
+        let note = notes.of(kind, place);
+        self.lanes.push(Lane { kind, craft: Some(craft), detector, of, events, note });
     }
 
     /// The name of the event `k` of [`Events::all`], at one of its edges or as a whole.
     #[must_use]
     pub fn name(&self, k: usize, edge: Edge) -> String {
-        let Event { kind, craft, what, .. } = &self.all[k];
+        let Event { kind, craft, what, state, .. } = &self.all[k];
         let edge = match edge {
             Edge::Whole => "",
             Edge::Begin => " begins",
             Edge::End => " ends",
         };
-        format!("{} of {}{edge}, {what}", kind.name(), self.names[*craft])
+        let outdated = if *state == State::Outdated { "outdated prediction: " } else { "" };
+        format!("{outdated}{} of {}{edge}, {what}", kind.name(), self.names[*craft])
     }
 
     /// What happened at every mark.
@@ -344,13 +525,11 @@ impl Events {
     /// The interval of `lane` under way at `at`, by its place in [`Events::all`].
     #[must_use]
     pub fn current(&self, lane: &Lane, at: Epoch) -> Option<usize> {
-        let begun = |k: &usize| match self.all[*k].when {
-            When::At(begin) => begin <= at,
-            When::Between([begin, _]) => begin.is_none_or(|begin| begin <= at),
-        };
+        let begun = |k: &usize| self.all[*k].at() <= at;
         let k = lane.events[..lane.events.partition_point(begun)].last()?;
-        let lasts = |end: Option<Epoch>| end.is_none_or(|end| at < end);
-        matches!(self.all[*k].when, When::Between([_, end]) if lasts(end)).then_some(*k)
+        let event = &self.all[*k];
+        let lasts = |end: Option<Epoch>| end.map_or(at <= event.within[1], |end| at < end);
+        matches!(event.when, When::Between([_, end]) if lasts(end)).then_some(*k)
     }
 
     /// The intervals of spacecraft `craft` under way at `at`, by their places in [`Events::all`], in the lanes' order.
@@ -389,6 +568,8 @@ struct Craft<'a> {
     id: usize,
     plan: &'a Plan,
     samples: &'a [WorldState],
+    state: State,
+    within: [Epoch; 2],
     changes: Vec<&'a Change>,
     subsystems: Option<&'a Subsystems>,
     /// The mode at the start; `None` without subsystems.
@@ -400,12 +581,16 @@ struct Craft<'a> {
 }
 
 impl<'a> Craft<'a> {
-    fn new(id: usize, plan: &'a Plan, changes: &'a [Change], samples: &'a [WorldState]) -> Self {
+    fn new(id: usize, span: &'a Span, changes: &'a [Change]) -> Self {
+        let (plan, samples, state) = (&span.plan.0, &*span.samples, span.state);
+        let within = whole(span);
         let changes: Vec<_> = changes.iter().filter(|c| c.spacecraft.0 as usize == id).collect();
         let subsystems = plan.world.config()[id].subsystems.as_ref();
         let first = plan.world.state().spacecraft[id].subsystems.map(|s| s.mode);
         let modes = changes.iter().map(|c| (c.epoch, c.mode)).collect();
-        let mut craft = Self { id, plan, samples, changes, subsystems, first, modes, failed: None };
+        let failed = None;
+        let mut craft =
+            Self { id, plan, samples, state, within, changes, subsystems, first, modes, failed };
         let own: Vec<_> = craft.scheduled().collect();
         craft.failed = own.iter().find_map(|e| match **e {
             Scheduled::Failure(_, at, Failure::Thruster) => Some(at),
@@ -446,15 +631,28 @@ impl<'a> Craft<'a> {
     }
 
     fn event(&self, kind: Kind, what: String, when: When) -> Event {
-        Event { kind, craft: self.id, what, when, done: true, push: None }
+        let Self { id: craft, state, within, .. } = *self;
+        Event { kind, craft, what, when, done: true, push: None, state, within }
+    }
+
+    /// Whether it is ahead of what is predicted yet.
+    fn ahead(&self, at: Epoch) -> bool {
+        self.state != State::Recorded && at > self.within[1]
+    }
+
+    /// What is said of a maneuver or a burn that has an effect.
+    fn flown(&self) -> &'static str {
+        if matches!(self.state, State::Recorded | State::Past) { "flown" } else { "to be flown" }
     }
 
     /// An instant that has no effect if there is a reason `why`; the files do not say.
     fn tried(&self, kind: Kind, what: &str, at: Epoch, why: Option<String>) -> Event {
+        let (why, flown) = (why.filter(|_| !self.ahead(at)), self.flown());
         let done = why.is_none();
         let what = match why {
-            None => format!("{what} (flown: {DERIVED})"),
-            Some(why) => format!("{what} (not flown: {why}; {DERIVED})"),
+            None if self.ahead(at) => format!("{what} ({PLANNED})"),
+            None => format!("{what} ({flown}: {DERIVED})"),
+            Some(why) => format!("{what} (not {flown}: {why}; {DERIVED})"),
         };
         Event { done, ..self.event(kind, what, When::At(at)) }
     }
@@ -493,7 +691,12 @@ impl<'a> Craft<'a> {
                 Crossing::Empty(q) => format!("{} empty", quantity(q)),
                 Crossing::Rule(k) => {
                     let rule = self.subsystems.and_then(|s| s.rules.get(usize::from(k)));
-                    format!("rule {}", rule.map_or_else(|| k.to_string(), |r| r.name.clone()))
+                    let name = rule.map_or_else(|| k.to_string(), |r| r.name.clone());
+                    if rule.is_some_and(|r| r.mode.is_some()) {
+                        format!("rule {name}, to mode {}", self.mode(change.mode))
+                    } else {
+                        format!("rule {name}")
+                    }
                 }
             };
             self.event(Kind::Level, what, When::At(change.epoch))
@@ -527,12 +730,18 @@ impl<'a> Craft<'a> {
             });
             let stop = burn.stop((held - used.sum::<f64>()).max(0.0));
             let empty = || (stop <= burn.start).then(|| "no propellant".to_owned());
-            if let Some(why) = self.skipped(burn.start).or_else(empty) {
+            if let Some(why) =
+                self.skipped(burn.start).or_else(empty).filter(|_| !self.ahead(burn.start))
+            {
                 return self.tried(Kind::Burn, &what, burn.start, Some(why));
             }
             let end = self.failed.map_or(stop, |failed| stop.min(failed)).min(self.plan.end);
             flown.push((burn, end));
-            let what = format!("{what} (flown, and its end: {DERIVED})");
+            let what = if self.ahead(burn.start) {
+                format!("{what} ({PLANNED})")
+            } else {
+                format!("{what} ({}, and its end: {DERIVED})", self.flown())
+            };
             let push = Some((burn.thrust.force, burn.thrust.axes));
             let when = When::Between([Some(burn.start), Some(end)]);
             Event { push, ..self.event(Kind::Burn, what, when) }
@@ -570,27 +779,105 @@ fn quantity(quantity: Quantity) -> &'static str {
     }
 }
 
+/// Whether a plan and its subsystems have events of this kind, which no detector finds.
+fn own_kind(kind: Kind) -> bool {
+    scheduled(kind) || matches!(kind, Kind::Mode | Kind::Level)
+}
+
+/// Why a lane has no events.
+struct Notes {
+    /// Of each constraint.
+    limits: Vec<String>,
+    /// Whether some spacecraft has subsystems.
+    subsystems: bool,
+    /// " so far" while a prediction grows.
+    so_far: &'static str,
+    /// Where the run begins.
+    origin: Epoch,
+}
+
+impl Notes {
+    fn new(physics: &Physics, stretches: &[Stretch], spans: &[Span]) -> Self {
+        let origin = spans[0].ends.0;
+        let latest =
+            stretches.iter().rfind(|s| s.state != State::Outdated).unwrap_or(&stretches[0]);
+        let recorded = latest.state == State::Recorded;
+        let least = least(&latest.of.parts);
+        let reach = format::elapsed((latest.span.1 - origin).to_seconds());
+        let limit = |(k, term): (usize, &apsis_io::scenario::ConstraintTerm)| match least
+            .get(k)
+            .copied()
+            .flatten()
+        {
+            Some((least, _)) => {
+                let least = margin(&term.kind, least);
+                if recorded {
+                    format!("met throughout, least margin {least}")
+                } else {
+                    format!("met up to T+{reach}, least margin {least}")
+                }
+            }
+            None if recorded => "not computed: the files hold no margin".to_owned(),
+            None => "not predicted yet".to_owned(),
+        };
+        let limits = physics.constraints.iter().enumerate().map(limit).collect();
+        let config = spans[0].plan.0.world.config();
+        let subsystems = config.iter().any(|c| c.subsystems.is_some());
+        let so_far = if recorded || latest.of.ended() { "" } else { " so far" };
+        Self { limits, subsystems, so_far, origin }
+    }
+
+    /// Of a lane of a detector or a constraint.
+    fn of(&self, kind: Kind, place: usize) -> String {
+        if kind == Kind::Violation {
+            self.limits[place].clone()
+        } else {
+            format!("none begins or ends{}", self.so_far)
+        }
+    }
+
+    /// Of a kind without a lane.
+    fn absent(&self, kind: Kind) -> String {
+        let detector = match kind {
+            Kind::Mode | Kind::Level if !self.subsystems => {
+                return "not computed: no spacecraft has subsystems".to_owned();
+            }
+            Kind::Level => return format!("none filled, emptied or fired a rule{}", self.so_far),
+            Kind::Violation => return "not computed: the scenario has no constraints".to_owned(),
+            Kind::Eclipse => "eclipse",
+            Kind::Contact => "access",
+            Kind::Link => "line_of_sight",
+            _ => return "none scheduled".to_owned(),
+        };
+        format!("not computed: the scenario has no {detector} detector")
+    }
+}
+
+/// The unit a constraint's margin is shown in.
+#[must_use]
+pub fn margin_unit(kind: &ConstraintKind) -> Unit {
+    let ConstraintKind::Band(level, ..) = kind else { return SECONDS };
+    match level {
+        Level::Altitude(_) | Level::Range(_) | Level::Element(Element::SemiMajorAxis, _) => KM,
+        Level::Element(Element::Eccentricity, _) => Unit { decimals: 6, ..RATIO },
+        Level::Element(..) => DEGREES,
+        Level::Subsystem(Quantity::Energy) => WH,
+        Level::Subsystem(Quantity::Data) => MBIT,
+        Level::Subsystem(Quantity::Temperature) => KELVIN,
+    }
+}
+
 /// A constraint's margin with its unit.
 fn margin(kind: &ConstraintKind, x: f64) -> String {
-    match kind {
-        ConstraintKind::Band(level, ..) => match level {
-            Level::Altitude(_) | Level::Range(_) | Level::Element(Element::SemiMajorAxis, _) => {
-                format!("{:.3} km", x / 1e3)
-            }
-            Level::Element(Element::Eccentricity, _) => format!("{x:.6}"),
-            Level::Element(..) => format!("{:.4}\u{b0}", x.to_degrees()),
-            Level::Subsystem(Quantity::Energy) => format!("{:.3} Wh", x / 3600.0),
-            Level::Subsystem(Quantity::Data) => format!("{:.3} Mbit", x / 1e6),
-            Level::Subsystem(Quantity::Temperature) => format!("{x:.2} K"),
-        },
-        _ => format!("{x:.1} s"),
-    }
+    margin_unit(kind).with(x).replace(" \u{b0}", "\u{b0}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::Predicted;
     use apsis_io::scenario::{Format, parse};
+    use apsis_net::session::Parts;
     use apsis_sim::{schedule::Schedule, world::SpacecraftId};
 
     #[test]
@@ -602,7 +889,10 @@ mod tests {
             Scheduled::Failure(SpacecraftId(0), at, Failure::Wheel(2)),
             Scheduled::Failure(SpacecraftId(0), at, Failure::Couple(3)),
         ]);
-        let events = Craft::new(0, &plan, &[], &[]).events();
+        let plan = std::sync::Arc::new((plan, [0; 32]));
+        let of = Predicted { plan, parts: Parts::default() };
+        let span = Span::new(&Stretch { of, state: State::Recorded, span: (at, at) });
+        let events = Craft::new(0, &span, &[]).events();
         let names: Vec<_> = events.iter().map(|e| e.what.as_str()).collect();
         assert_eq!(names, ["wheel 2", "couple 3"]);
     }
