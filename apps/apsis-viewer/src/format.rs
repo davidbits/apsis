@@ -61,6 +61,16 @@ pub fn parse_rate(text: &str) -> Option<f64> {
     (f64::is_finite(rate) && rate != 0.0).then_some(rate)
 }
 
+/// A camera typed as its yaw and pitch, degrees, and its distance, km; as rad and m.
+#[must_use]
+pub fn parse_camera(text: &str) -> Option<[f64; 3]> {
+    let numbers =
+        text.split_whitespace().map(|word| word.parse().ok().filter(|x: &f64| x.is_finite()));
+    let numbers: Vec<_> = numbers.collect::<Option<_>>()?;
+    let [yaw, pitch, km] = numbers[..] else { return None };
+    (km > 0.0).then_some([yaw.to_radians(), pitch.to_radians(), km * 1e3])
+}
+
 /// A length of one significant digit, m or km.
 #[must_use]
 pub fn length(m: f64) -> String {
@@ -115,6 +125,7 @@ pub fn tick(least: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::PI;
 
     #[test]
     fn utc_is_the_nearest_millisecond_and_reads_back() {
@@ -161,6 +172,14 @@ mod tests {
         assert_eq!(parse_rate("20"), Some(20.0));
         for none in ["", "x", "fast", "0", "nan", "inf"] {
             assert_eq!(parse_rate(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn a_camera_is_two_angles_and_a_distance() {
+        assert_eq!(parse_camera(" 180 -90 2 "), Some([PI, -PI / 2.0, 2e3]));
+        for none in ["", "1 2", "1 2 0", "1 2 -3", "1 2 nan", "1 2 3 4", "a b c"] {
+            assert_eq!(parse_camera(none), None, "{none}");
         }
     }
 

@@ -9,6 +9,7 @@ use std::f64::consts::TAU;
 use hifitime::Epoch;
 use nalgebra::Vector3;
 
+use crate::frame::Frame;
 use crate::interpolate::Drawn;
 use crate::recording::Recording;
 use crate::view::{Eye, rebuild, to_render};
@@ -21,13 +22,16 @@ const TURN: f64 = 0.5 * std::f64::consts::PI / 180.0;
 pub const CHORD: f64 = 0.1;
 /// A chord's greatest length in distances to the eye, which bounds the rounding of its ends.
 const LONGEST: f64 = 8.0;
+/// From 10 s these end at the clock's nanosecond: only an eye on the line itself needs them all.
+const HALVINGS: u32 = 30;
 
 #[derive(Clone, Copy)]
 struct Vertex {
     at: Epoch,
     position: Vector3<f64>,
     velocity: Vector3<f64>,
-    /// How far the velocity has turned since the run's start, rad: a revolution is 2 pi of it on any orbit.
+    /// How far the velocity in the run's frame has turned since the run's start, rad: a revolution is 2 pi of it on
+    /// any orbit, and in any frame.
     turned: f64,
 }
 
@@ -42,6 +46,31 @@ struct Piece {
     length: f64,
     /// The distance of the eye, m, that shows no chord and no rounding, at a focal length of one pixel and at any.
     smooth: [f64; 2],
+}
+
+/// A run in one frame: what the viewports in it draw.
+pub struct Seen {
+    /// The frame.
+    pub frame: Frame,
+    /// Every spacecraft's track, by id.
+    pub tracks: Vec<Track>,
+    /// Where each of the run's marks is, m.
+    pub marks: Vec<Vector3<f64>>,
+}
+
+impl Seen {
+    /// `run` in `frame`.
+    #[must_use]
+    pub fn new(run: &Recording, frame: Frame) -> Self {
+        let place = |mark: &crate::events::Mark| match frame {
+            Frame::Inertial => mark.place,
+            // Only RTN axes need the spacecraft.
+            Frame::Fixed => frame.axes(run, mark.at, &[]).point(&mark.place),
+            Frame::Rtn(_) => frame.axes(run, mark.at, &run.at(mark.at)).point(&mark.place),
+        };
+        let marks = run.events.marks.iter().map(place).collect();
+        Self { frame, tracks: tracks(run, frame), marks }
+    }
 }
 
 /// One spacecraft's trajectory.
@@ -74,26 +103,40 @@ pub struct Lines {
     pub near: Vec<Strip>,
 }
 
-/// Every spacecraft's track, by id.
+/// Every spacecraft's track in `frame`, by id.
 #[must_use]
-pub fn tracks(run: &Recording) -> Vec<Track> {
-    let at = |at: Epoch| -> Vec<Vertex> {
-        let craft = run.at(at).into_iter();
-        craft
-            .map(|d| Vertex { at, position: d.position, velocity: d.velocity, turned: 0.0 })
-            .collect()
+pub fn tracks(run: &Recording, frame: Frame) -> Vec<Track> {
+    // The run's own world, and the frame then.
+    let at = |at: Epoch| {
+        let world = run.at(at);
+        let axes = frame.axes(run, at, &world);
+        (at, world, axes)
     };
-    let mut epochs = run.epochs();
-    let mut last = epochs.next().map_or(vec![], at);
-    let mut tracks: Vec<_> = last.iter().map(|v| vec![*v]).collect();
-    for epoch in epochs {
+    let start = at(run.span().0);
+    let vertices = |(at, world, axes): &(Epoch, Vec<Drawn>, _)| -> Vec<Vertex> {
+        let axes: &crate::frame::Axes = axes;
+        let vertex =
+            |d: Drawn| Vertex { at: *at, position: d.position, velocity: d.velocity, turned: 0.0 };
+        axes.drawn(world).into_iter().map(vertex).collect()
+    };
+    let mut tracks: Vec<_> = vertices(&start).into_iter().map(|v| vec![v]).collect();
+    // The vertex before, and the state before.
+    let (mut before, mut last) = (start.clone(), start);
+    for epoch in run.epochs().skip(1) {
         let next = at(epoch);
-        let turn = last.iter().zip(&next).map(|(a, b)| a.velocity.angle(&b.velocity));
+        let turns = last.1.iter().zip(&next.1).map(|(a, b)| a.velocity.angle(&b.velocity));
+        let turn = turns.fold(last.2.turned(&next.2), f64::max);
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "0 to 360")]
-        let parts = (turn.fold(0.0, f64::max) / TURN).ceil().max(1.0) as u32;
-        let (from, step) = (last[0].at, (epoch - last[0].at) / f64::from(parts));
+        let parts = (turn / TURN).ceil().max(1.0) as u32;
+        let (from, step) = (last.0, (epoch - last.0) / f64::from(parts));
         for world in (1..parts).map(|j| at(from + step * f64::from(j))).chain([next.clone()]) {
-            tracks.iter_mut().zip(world).for_each(|(track, v)| track.push(v));
+            for (id, mut v) in vertices(&world).into_iter().enumerate() {
+                let track = &mut tracks[id];
+                let turn = before.1[id].velocity.angle(&world.1[id].velocity);
+                v.turned = track[track.len() - 1].turned + turn;
+                track.push(v);
+            }
+            before = world;
         }
         last = next;
     }
@@ -120,11 +163,7 @@ fn coarse(a: &Vertex, b: &Vertex, eye: &Eye) -> bool {
 }
 
 impl Track {
-    fn new(mut vertices: Vec<Vertex>) -> Self {
-        for k in 1..vertices.len() {
-            let turn = vertices[k - 1].velocity.angle(&vertices[k].velocity);
-            vertices[k].turned = vertices[k - 1].turned + turn;
-        }
+    fn new(vertices: Vec<Vertex>) -> Self {
         let pieces = (0..vertices.len() - 1).step_by(PIECE - 1).map(|first| {
             let part = &vertices[first..vertices.len().min(first + PIECE)];
             let anchor = part[part.len() / 2].position;
@@ -147,6 +186,17 @@ impl Track {
     #[must_use]
     pub fn extent(&self) -> f64 {
         self.vertices.iter().map(|v| v.position.norm()).fold(0.0, f64::max)
+    }
+
+    /// The epoch and the place, m, of every vertex.
+    pub fn places(&self) -> impl Iterator<Item = (Epoch, Vector3<f64>)> {
+        self.vertices.iter().map(|v| (v.at, v.position))
+    }
+
+    /// The place, m, of the last vertex up to `at`.
+    #[must_use]
+    pub fn before(&self, at: Epoch) -> Vector3<f64> {
+        self.vertices[self.vertices.partition_point(|v| v.at <= at).max(1) - 1].position
     }
 
     fn part(&self, piece: &Piece) -> &[Vertex] {
@@ -205,7 +255,7 @@ pub fn point(relative: &Vector3<f64>, turn: f64) -> [f32; 4] {
 
 /// Appends the curve after `a` up to `b` to `strip`, `now` being the turn at the cursor, halving chords until none shows.
 fn refine(
-    run: &Recording,
+    (run, frame): (&Recording, Frame),
     (eye, now): (&Eye, f64),
     [a, b]: [&Vertex; 2],
     halvings: u32,
@@ -213,21 +263,47 @@ fn refine(
 ) {
     if halvings > 0 && coarse(a, b, eye) {
         let at = a.at + (b.at - a.at) * 0.5;
-        let drawn = &run.at(at)[strip.craft];
+        let drawn = &frame.drawn(run, at)[strip.craft];
         let turned = f64::midpoint(a.turned, b.turned);
         let middle = Vertex { at, position: drawn.position, velocity: drawn.velocity, turned };
-        refine(run, (eye, now), [a, &middle], halvings - 1, strip);
-        refine(run, (eye, now), [&middle, b], halvings - 1, strip);
+        refine((run, frame), (eye, now), [a, &middle], halvings - 1, strip);
+        refine((run, frame), (eye, now), [&middle, b], halvings - 1, strip);
     } else {
         strip.points.push(b.position - eye.position);
         strip.turns.push(b.turned - now);
     }
 }
 
-/// The lines of `tracks`, those of `run`, from `eye`, split at `cursor`, an epoch of the run.
+/// The curve of spacecraft `craft` from one epoch of the run to a later one, m from `eye`.
 #[must_use]
-pub fn lines(run: &Recording, tracks: &[Track], eye: &Eye, cursor: Epoch) -> Lines {
-    let now = run.at(cursor);
+pub fn arc(
+    run: &Recording,
+    Seen { frame, tracks, .. }: &Seen,
+    eye: &Eye,
+    craft: usize,
+    [from, to]: [Epoch; 2],
+) -> Vec<Vector3<f64>> {
+    let track = &tracks[craft];
+    let end = |at| {
+        let Drawn { position, velocity, .. } = frame.drawn(run, at)[craft];
+        Vertex { at, position, velocity, turned: track.turned(at) }
+    };
+    let first = track.vertices.partition_point(|v| v.at <= from);
+    let last = track.vertices.partition_point(|v| v.at < to).max(first);
+    let vertices = [&[end(from)], &track.vertices[first..last], &[end(to)]].concat();
+    let points = vec![vertices[0].position - eye.position];
+    let mut strip = Strip { craft, past: true, points, turns: vec![0.0] };
+    for w in vertices.windows(2) {
+        refine((run, *frame), (eye, 0.0), [&w[0], &w[1]], HALVINGS, &mut strip);
+    }
+    strip.points
+}
+
+/// The lines of `seen`, which is `run`, from `eye`, split at `cursor`, an epoch of the run.
+#[must_use]
+pub fn lines(run: &Recording, seen: &Seen, eye: &Eye, cursor: Epoch) -> Lines {
+    let (frame, tracks) = (seen.frame, &seen.tracks);
+    let now = frame.drawn(run, cursor);
     let starts = |p: &Piece| tracks[0].vertices[p.first].at <= cursor;
     let split = tracks[0].pieces.partition_point(starts).saturating_sub(1);
     let mut near = vec![];
@@ -237,8 +313,7 @@ pub fn lines(run: &Recording, tracks: &[Track], eye: &Eye, cursor: Epoch) -> Lin
         let turns = vec![first.turned - turned[craft]];
         let mut strip = Strip { craft, past, points: vec![first.position - eye.position], turns };
         for w in vertices.windows(2) {
-            // From 10 s, 30 halvings end at the clock's nanosecond: only an eye on the line itself needs them.
-            refine(run, (eye, turned[craft]), [&w[0], &w[1]], 30, &mut strip);
+            refine((run, frame), (eye, turned[craft]), [&w[0], &w[1]], HALVINGS, &mut strip);
         }
         near.push(strip);
     };

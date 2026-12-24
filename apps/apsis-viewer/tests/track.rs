@@ -3,7 +3,8 @@
 mod common;
 
 use apsis_viewer::camera::{Camera, Focus};
-use apsis_viewer::track::{self, CHORD, PIECE};
+use apsis_viewer::frame::Frame;
+use apsis_viewer::track::{self, CHORD, PIECE, Seen};
 use apsis_viewer::view::{Eye, to_render};
 use common::recording;
 use hifitime::Unit;
@@ -33,15 +34,15 @@ fn on_chord(p: &Vector3<f64>, ends: &[Vector3<f64>]) -> Vector3<f64> {
 #[test]
 fn near_the_craft_the_line_is_the_curve_without_jitter() {
     let run = recording("track_smooth");
-    let tracks = track::tracks(&run);
+    let seen = Seen::new(&run, Frame::Inertial);
     let direction = Vector3::new(0.3, -0.5, 0.8);
     for seconds in [3000.0, 3007.3, 21_600.0, 70_123.4] {
         let cursor = run.span().0 + seconds * Unit::Second;
         let craft = run.at(cursor)[0].position;
         for distance in [5.0, 300.0, 2e4, 4e5] {
             let camera = Camera::towards(Focus::Craft(0), &direction, distance);
-            let eye = camera.eye(&craft, 6.4e6, SIZE);
-            let lines = track::lines(&run, &tracks, &eye, cursor);
+            let eye = camera.eye(&craft, (&Vector3::zeros(), 6.4e6), SIZE);
+            let lines = track::lines(&run, &seen, &eye, cursor);
             let strips: Vec<_> = lines.near.iter().map(|s| &s.points).collect();
             for point in strips.iter().flat_map(|s| s.iter()) {
                 let Some(exact) = eye.project(&(eye.position + point)) else { continue };
@@ -71,11 +72,11 @@ fn near_the_craft_the_line_is_the_curve_without_jitter() {
 #[test]
 fn far_away_only_the_cursors_piece_is_rebuilt_and_it_is_split_at_the_craft() {
     let run = recording("track_split");
-    let tracks = track::tracks(&run);
+    let seen = Seen::new(&run, Frame::Inertial);
     let cursor = run.span().0 + 3000.0 * Unit::Second;
     let camera = Camera::towards(Focus::Body, &Vector3::new(1.0, 1.0, 1.0), 2e8);
-    let eye = camera.eye(&Vector3::zeros(), 6.4e6, SIZE);
-    let lines = track::lines(&run, &tracks, &eye, cursor);
+    let eye = camera.eye(&Vector3::zeros(), (&Vector3::zeros(), 6.4e6), SIZE);
+    let lines = track::lines(&run, &seen, &eye, cursor);
     let missing: Vec<_> =
         (0..lines.anchors[0].len()).filter(|k| lines.anchors[0][*k].is_none()).collect();
     assert_eq!(missing, [lines.split]);
@@ -83,7 +84,7 @@ fn far_away_only_the_cursors_piece_is_rebuilt_and_it_is_split_at_the_craft() {
     let craft = run.at(cursor)[0].position - eye.position;
     assert_eq!((past.past, past.points.last()), (true, Some(&craft)));
     assert_eq!((ahead.past, ahead.points.first()), (false, Some(&craft)));
-    let vertices: Vec<_> = tracks[0].vertices().collect();
+    let vertices: Vec<_> = seen.tracks[0].vertices().collect();
     assert_eq!(vertices.len(), PIECE * lines.anchors[0].len());
     let anchor = lines.anchors[0][0].expect("kept");
     let first = eye.position + anchor + Vector3::from_column_slice(&vertices[0][..3]).cast::<f64>();
@@ -93,18 +94,18 @@ fn far_away_only_the_cursors_piece_is_rebuilt_and_it_is_split_at_the_craft() {
 #[test]
 fn a_revolution_is_a_period_and_the_turns_are_counted_from_the_cursor() {
     let run = recording("track_turns");
-    let tracks = track::tracks(&run);
+    let seen = Seen::new(&run, Frame::Inertial);
     // Before the scenario's maneuver: 2 pi (a^3 / mu)^(1/2) with a 6878 km.
     let period = 5676.81;
     let start = run.span().0;
-    let [from, to] = tracks[0].revolution(start + 100.0 * Unit::Second);
+    let [from, to] = seen.tracks[0].revolution(start + 100.0 * Unit::Second);
     assert_eq!(from, start);
     // The vertices are half a degree apart.
     assert!(((to - start).to_seconds() - 100.0 - period).abs() < period / 720.0, "{}", to - start);
     let cursor = start + 3000.0 * Unit::Second;
     let camera = Camera::towards(Focus::Craft(0), &Vector3::new(1.0, 1.0, 1.0), 300.0);
-    let eye = camera.eye(&run.at(cursor)[0].position, 6.4e6, SIZE);
-    let lines = track::lines(&run, &tracks, &eye, cursor);
+    let eye = camera.eye(&run.at(cursor)[0].position, (&Vector3::zeros(), 6.4e6), SIZE);
+    let lines = track::lines(&run, &seen, &eye, cursor);
     for strip in &lines.near {
         assert_eq!(strip.points.len(), strip.turns.len());
         assert!(strip.turns.is_sorted());

@@ -45,6 +45,9 @@ fn selected(window: &mut Harness<App>, name: &str, kind: &str, lane: Option<&str
 #[test]
 fn a_selection_made_in_any_one_place_shows_in_the_others() {
     let mut window = showing(equipped("panels_select"), 0.0);
+    // Room for every lane.
+    window.set_size(vec2(1600.0, 2000.0));
+    window.run_steps(3);
     selected(&mut window, "leo", "spacecraft", Some("contact turin leo"));
     // In the tree.
     let chaser = row(&window, "chaser spacecraft").0.center();
@@ -180,7 +183,13 @@ fn scene(window: &Harness<App>) -> Vec<String> {
 #[test]
 fn the_scene_marks_only_events_in_the_timelines_window_and_a_lane_counts_the_others() {
     let mut window = showing(equipped("panels_marks"), 3000.0);
-    let named = |window: &Harness<App>| scene(window).iter().filter(|t| t.contains(" of ")).count();
+    // Room for every lane.
+    window.set_size(vec2(1600.0, 2000.0));
+    window.run_steps(3);
+    // But for the legend.
+    let event =
+        |t: &&String| t.contains(" of ") && !t.starts_with("vectors ") && !t.starts_with("lines ");
+    let named = |window: &Harness<App>| scene(window).iter().filter(event).count();
     assert!(named(&window) > 0, "{:?}", scene(&window));
     // Between two events, down to a window that has neither.
     type_over(&mut window, "UTC", "2025-06-01 12:55:00");
@@ -296,6 +305,8 @@ fn named_workspaces_are_kept_in_their_file_and_a_bad_file_is_left_as_it_is() {
 #[test]
 fn the_menus_open_a_workspace_and_choose_what_is_plotted() {
     let mut window = showing(equipped("panels_menus"), 0.0);
+    window.state_mut().perform("plot altitude").expect("known");
+    window.run_steps(2);
     let hit = |window: &mut Harness<App>, name: &str| {
         let at = window.get_by_role_and_label(Role::Button, name).rect().center();
         click(window, at);
@@ -324,6 +335,8 @@ fn the_menus_open_a_workspace_and_choose_what_is_plotted() {
 #[test]
 fn the_cross_of_a_tab_closes_its_panel_and_the_scene_and_the_timeline_have_none() {
     let mut window = showing(equipped("panels_close"), 0.0);
+    window.state_mut().perform("plot altitude").expect("known");
+    window.run_steps(2);
     // At the right end of the tab.
     let close = |window: &mut Harness<App>, tab: &str| {
         let tab = window.get_by_label_contains(tab).rect();
@@ -349,6 +362,8 @@ fn panels_are_resized_and_moved_by_dragging_and_the_workspace_gives_them_back() 
     let mut window = showing(equipped("panels_drag"), 0.0);
     let scene = |window: &Harness<App>| window.get_by_role(Role::Image).rect();
     let (first, was) = (tabs(&window), scene(&window));
+    window.state_mut().perform("plot altitude").expect("known");
+    window.run_steps(2);
     let drag = |window: &mut Harness<App>, from: Pos2, to: Pos2| {
         window.hover_at(from);
         window.drag_at(from);

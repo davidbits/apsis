@@ -310,7 +310,10 @@ fn lanes_without_room_are_reached_by_the_wheel_over_their_names() {
 
 #[test]
 fn a_kind_the_files_do_not_hold_reads_not_computed() {
-    let window = window("gui_absent", 0.0);
+    let mut window = window("gui_absent", 0.0);
+    // Room for every lane.
+    window.set_size(vec2(1600.0, 2000.0));
+    window.run_steps(3);
     for why in [
         "the scenario has no eclipse detector",
         "the scenario has no access detector",

@@ -10,7 +10,8 @@ use egui_tiles::{
 use serde::{Deserialize, Serialize};
 
 use super::palette::Target;
-use super::{Show, TEXT, space_frame};
+use super::space::Sight;
+use super::{Show, TEXT, VIEWS, space_frame};
 use crate::quantity::Quantity;
 
 /// A panel.
@@ -21,6 +22,16 @@ pub enum Pane {
     Inspector,
     Timeline,
     Plot(Plot),
+    /// A viewport beside the first, by its number from 1 on.
+    View(usize),
+    Map,
+}
+
+impl Pane {
+    /// Of viewport `k`.
+    pub fn view(k: usize) -> Self {
+        if k == 0 { Self::Scene } else { Self::View(k) }
+    }
 }
 
 /// What a plot is of.
@@ -38,6 +49,9 @@ pub struct Plot {
 struct Workspace {
     name: String,
     layout: Tree<Pane>,
+    /// How each viewport looked at the run.
+    #[serde(default)]
+    views: Vec<Sight>,
 }
 
 /// The two width rules of ADR 0059 item 1.
@@ -64,7 +78,7 @@ impl Width {
 }
 
 /// The workspaces that are always there.
-const BUILT_IN: [&str; 2] = ["Flight", "Plots"];
+const BUILT_IN: [&str; 3] = ["Flight", "Plots", "Ground"];
 
 pub struct Dock {
     pub tree: Tree<Pane>,
@@ -75,6 +89,8 @@ pub struct Dock {
     width: Width,
     /// The second plot of the workspace of plots.
     second: Quantity,
+    /// The viewports in the tree when the panels were last drawn, as they borrow it then.
+    pub shown: Vec<usize>,
     saved: Vec<Workspace>,
     /// Where they are kept.
     file: Option<PathBuf>,
@@ -95,34 +111,40 @@ fn split(tiles: &mut Tiles<Pane>, dir: LinearDir, children: &[(TileId, f32)]) ->
     tiles.insert_container(linear)
 }
 
-/// The layout of the workspace `name` of [`BUILT_IN`].
+/// The layout of the workspace `name` of [`BUILT_IN`]. In each the scene has half of the window (ADR 0059 item 1).
 fn built_in(name: &str, width: Width, second: Quantity) -> Tree<Pane> {
     let mut tiles = Tiles::default();
-    let flight = name == BUILT_IN[0];
     let scene = tabbed(&mut tiles, Pane::Scene);
-    let row = match (width, flight) {
-        (Width::Wide, true) => {
-            let [objects, inspector] =
-                [Pane::Objects, Pane::Inspector].map(|pane| tabbed(&mut tiles, pane));
-            vec![(objects, 0.12), (scene, 0.66), (inspector, 0.22)]
+    let mut rows = if name == BUILT_IN[1] {
+        let [altitude, second] = [Quantity::Altitude, second].map(|quantity| {
+            tabbed(&mut tiles, Pane::Plot(Plot { quantity, of: None, follows: true }))
+        });
+        vec![(scene, 0.585), (altitude, 0.13), (second, 0.13)]
+    } else if name == BUILT_IN[2] {
+        let map = tabbed(&mut tiles, Pane::Map);
+        if width == Width::Narrow {
+            vec![(scene, 0.585), (map, 0.26)]
+        } else {
+            let row = [(map, 0.31), (scene, 0.69)];
+            vec![(split(&mut tiles, LinearDir::Horizontal, &row), 0.82)]
         }
-        (Width::Merged, true) => {
-            let both = [Pane::Inspector, Pane::Objects].map(|pane| tiles.insert_pane(pane));
-            vec![(scene, 0.70), (tiles.insert_tab_tile(both.to_vec()), 0.30)]
-        }
-        (Width::Narrow, _) => vec![],
-        (_, false) => vec![(scene, 0.74), (tabbed(&mut tiles, Pane::Inspector), 0.26)],
+    } else {
+        let row = match width {
+            Width::Wide => {
+                let [objects, inspector] =
+                    [Pane::Objects, Pane::Inspector].map(|pane| tabbed(&mut tiles, pane));
+                vec![(objects, 0.105), (scene, 0.655), (inspector, 0.24)]
+            }
+            Width::Merged => {
+                let both = [Pane::Inspector, Pane::Objects].map(|pane| tiles.insert_pane(pane));
+                vec![(scene, 0.72), (tiles.insert_tab_tile(both.to_vec()), 0.28)]
+            }
+            Width::Narrow => vec![(scene, 1.0)],
+        };
+        vec![(split(&mut tiles, LinearDir::Horizontal, &row), 0.835)]
     };
-    let top = if row.is_empty() { scene } else { split(&mut tiles, LinearDir::Horizontal, &row) };
-    let mut plot = |quantity| {
-        let plot = Plot { quantity, of: None, follows: true };
-        tabbed(&mut tiles, Pane::Plot(plot))
-    };
-    let mut rows = vec![(top, if flight { 0.52 } else { 0.38 }), (plot(Quantity::Altitude), 0.15)];
-    if !flight {
-        rows.push((plot(second), 0.15));
-    }
-    rows.push((tabbed(&mut tiles, Pane::Timeline), if flight { 0.33 } else { 0.32 }));
+    let rest = 1.0 - rows.iter().map(|row| row.1).sum::<f32>();
+    rows.push((tabbed(&mut tiles, Pane::Timeline), rest));
     let root = split(&mut tiles, LinearDir::Vertical, &rows);
     Tree::new(Id::unique("dock"), root, tiles)
 }
@@ -135,6 +157,16 @@ fn read(bytes: &[u8]) -> Result<Vec<Workspace>, String> {
     };
     let part = saved.iter().find(|w| !whole(&w.layout));
     part.map_or(Ok(()), |w| Err(format!("{} has no scene or no timeline", w.name)))?;
+    let known = |pane: &Pane| !matches!(pane, Pane::View(k) if !(1..VIEWS).contains(k));
+    let strange = saved.iter().find(|w| {
+        let mut panes = w.layout.tiles.tiles().filter_map(|t| match t {
+            Tile::Pane(pane) => Some(pane),
+            Tile::Container(_) => None,
+        });
+        w.views.len() > VIEWS || !panes.all(known)
+    });
+    let refused = |w: &Workspace| Err(format!("{} has over {VIEWS} viewports", w.name));
+    strange.map_or(Ok(()), refused)?;
     Ok(saved)
 }
 
@@ -143,7 +175,7 @@ impl Dock {
         let width = Width::Wide;
         let tree = built_in(BUILT_IN[0], width, second);
         let (opened, current) = (tree.clone(), BUILT_IN[0].to_owned());
-        Self { tree, opened, current, width, second, saved: vec![], file: None }
+        Self { tree, opened, current, width, second, shown: vec![0], saved: vec![], file: None }
     }
 
     /// Every workspace's name.
@@ -161,12 +193,15 @@ impl Dock {
         self.saved.iter().any(|w| w.name == self.current)
     }
 
-    /// Gives the panels the layout of the workspace `name`.
-    pub fn open(&mut self, name: &str) {
-        let saved = self.saved.iter().find(|w| w.name == name).map(|w| w.layout.clone());
-        self.tree = saved.unwrap_or_else(|| built_in(name, self.width, self.second));
+    /// Gives the panels the layout of the workspace `name`; returns how the viewports looked at the run in it, if it is
+    /// one of the user's.
+    pub fn open(&mut self, name: &str) -> Vec<Sight> {
+        let saved = self.saved.iter().find(|w| w.name == name).cloned();
+        let views = saved.as_ref().map_or(vec![], |w| w.views.clone());
+        self.tree = saved.map_or_else(|| built_in(name, self.width, self.second), |w| w.layout);
         self.opened = self.tree.clone();
         name.clone_into(&mut self.current);
+        views
     }
 
     /// Lays a workspace that comes with the viewer out anew when the window has become `points` wide, unless the user
@@ -179,7 +214,7 @@ impl Dock {
     }
 
     /// Keeps the layout as the workspace `name`, over an older one of the user's.
-    pub fn save(&mut self, name: &str) -> Result<(), String> {
+    pub fn save(&mut self, name: &str, views: Vec<Sight>) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("a workspace needs a name".to_owned());
@@ -188,7 +223,7 @@ impl Dock {
             return Err(format!("{name} comes with the viewer: save under another name"));
         }
         self.saved.retain(|w| w.name != name);
-        self.saved.push(Workspace { name: name.to_owned(), layout: self.tree.clone() });
+        self.saved.push(Workspace { name: name.to_owned(), layout: self.tree.clone(), views });
         self.open(name);
         self.write()
     }
@@ -236,12 +271,35 @@ impl Dock {
         if let Some(id) = self.tree.tiles.find_pane(&pane) {
             self.tree.set_visible(id, !shown);
         } else {
-            let (after, share) = if pane == Pane::Inspector { (1, 0.38) } else { (0, 0.25) };
+            let (after, share) = match pane {
+                Pane::Inspector => (1, 0.38),
+                Pane::Map => (0, 0.5),
+                _ => (0, 0.25),
+            };
             self.insert(pane, Pane::Scene, (LinearDir::Horizontal, after, share));
         }
         if !shown {
             self.tree.make_active(|_, tile| *tile == Tile::Pane(pane));
         }
+    }
+
+    /// Opens another viewport beside viewport `beside`, and returns its number; `None` when all are open.
+    pub fn viewport(&mut self, beside: usize) -> Option<usize> {
+        let k = (1..VIEWS).find(|k| self.tree.tiles.find_pane(&Pane::View(*k)).is_none())?;
+        self.insert(Pane::View(k), Pane::view(beside), (LinearDir::Horizontal, 1, 0.5));
+        Some(k)
+    }
+
+    /// Closes viewport `k`, but not the first.
+    pub fn close(&mut self, k: usize) {
+        if let Some(id) = self.tree.tiles.find_pane(&Pane::View(k)) {
+            self.tree.remove_recursively(id);
+        }
+    }
+
+    /// The viewports there are, by number.
+    pub fn views(&self) -> impl Iterator<Item = usize> {
+        (0..VIEWS).filter(|k| self.tree.tiles.find_pane(&Pane::view(*k)).is_some())
     }
 
     /// Opens a plot of `quantity` over the timeline.
@@ -261,9 +319,16 @@ impl Dock {
             && row.dir == dir
             && let Some(place) = row.children.iter().position(|child| *child == old)
         {
-            // Of the whole row.
-            let all: f32 = row.children.iter().map(|child| row.shares[*child]).sum();
             row.children.insert(place + after, new);
+            if matches!(pane, Pane::View(_) | Pane::Map) {
+                // Only of what the other had.
+                let whole = row.shares[old];
+                row.shares.set_share(old, whole * (1.0 - share));
+                row.shares.set_share(new, whole * share);
+                return;
+            }
+            // Of the whole row.
+            let all: f32 = row.children.iter().map(|child| row.shares[*child]).sum::<f32>() - 1.0;
             row.shares.set_share(new, all * share / (1.0 - share));
             return;
         }
@@ -294,6 +359,7 @@ impl Show {
     /// Draws the panels and returns what was asked for in them.
     pub(super) fn panels(&mut self, ui: &mut egui::Ui) -> Vec<Target> {
         self.dock.fit(ui.ctx().content_rect().width());
+        self.dock.shown = self.dock.views().collect();
         // Out of the way while the panels borrow the rest.
         let mut tree = std::mem::replace(&mut self.dock.tree, Tree::empty(Id::unique("no dock")));
         let mut panels = Panels { show: self, asked: vec![], set: None, closed: None };
@@ -304,9 +370,9 @@ impl Show {
         {
             *pane = Pane::Plot(plot);
         }
-        // A plot is gone; another panel keeps its place for when it is summoned.
+        // A plot or a viewport is gone; another panel keeps its place for when it is summoned.
         if let Some(id) = closed {
-            if matches!(tree.tiles.get_pane(&id), Some(Pane::Plot(_))) {
+            if matches!(tree.tiles.get_pane(&id), Some(Pane::Plot(_) | Pane::View(_))) {
                 tree.remove_recursively(id);
             } else {
                 tree.set_visible(id, false);
@@ -321,8 +387,13 @@ impl Behavior<Pane> for Panels<'_> {
     fn pane_ui(&mut self, ui: &mut egui::Ui, id: TileId, pane: &mut Pane) -> UiResponse {
         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
         ui.visuals_mut().override_text_color = Some(TEXT);
-        if *pane == Pane::Scene {
-            space_frame(ui).inner_margin(0).show(ui, |ui| self.show.space(ui));
+        let scene = match *pane {
+            Pane::Scene => Some(0),
+            Pane::View(k) => Some(k),
+            _ => None,
+        };
+        if let Some(k) = scene {
+            space_frame(ui).inner_margin(0).show(ui, |ui| self.show.space(ui, k));
             return UiResponse::None;
         }
         let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 4));
@@ -332,7 +403,8 @@ impl Behavior<Pane> for Panels<'_> {
                 Pane::Inspector => self.asked.extend(self.show.inspector(ui)),
                 Pane::Timeline => self.show.timeline(ui),
                 Pane::Plot(plot) => self.show.plot(ui, id, *plot),
-                Pane::Scene => {}
+                Pane::Map => self.show.map(ui),
+                Pane::Scene | Pane::View(_) => {}
             }
             ui.take_available_space();
         });
@@ -343,6 +415,8 @@ impl Behavior<Pane> for Panels<'_> {
         match pane {
             Pane::Objects => "OBJECTS".into(),
             Pane::Scene => "SCENE".into(),
+            Pane::View(k) => format!("SCENE {}", *k + 1).into(),
+            Pane::Map => "GROUND MAP".into(),
             Pane::Inspector => "INSPECTOR".into(),
             Pane::Timeline => "TIMELINE".into(),
             Pane::Plot(plot) => self.show.plot_title(plot).into(),
@@ -367,6 +441,8 @@ impl Behavior<Pane> for Panels<'_> {
                     self.set = Some((id, plot));
                 }
             }
+            Some(Pane::Scene) => self.asked.extend(self.show.view_bar(ui, 0)),
+            Some(Pane::View(k)) => self.asked.extend(self.show.view_bar(ui, *k)),
             _ => {}
         }
     }
@@ -425,7 +501,7 @@ mod tests {
         };
         rows.shares.set_share(rows.children[0], 1.0 / 3.0);
         assert!(dock.changed());
-        dock.save(" mine ").expect("saves");
+        dock.save(" mine ", vec![]).expect("saves");
         let layout = dock.tree.clone();
         assert!(!dock.changed() && dock.current == "mine");
         dock.open("Flight");
@@ -437,13 +513,13 @@ mod tests {
         assert_eq!(read(&bytes).expect("reads")[0].layout, layout);
         dock.delete().expect("deletes");
         assert!(dock.tree == layout && dock.names().eq(BUILT_IN));
-        assert!(dock.save("Flight").is_err() && dock.save(" ").is_err());
+        assert!(dock.save("Flight", vec![]).is_err() && dock.save(" ", vec![]).is_err());
     }
 
     #[test]
     fn a_workspace_without_a_scene_is_refused() {
         let layout = Tree::new_tabs(Id::unique("bare"), vec![Pane::Timeline]);
-        let bare = [Workspace { name: "bare".into(), layout }];
+        let bare = [Workspace { name: "bare".into(), layout, views: vec![] }];
         let error = read(&serde_json::to_vec(&bare).expect("writes")).err();
         assert_eq!(error.as_deref(), Some("bare has no scene or no timeline"));
     }

@@ -1,0 +1,175 @@
+//! Several viewports and the ground map through the interface's own entries (ADR 0059 items 1, 3 and 8).
+
+mod common;
+mod window;
+
+use apsis_viewer::gui::App;
+use common::{equipped, recorded};
+use eframe::egui::epaint::ClippedShape;
+use eframe::egui::{Key, Modifiers, PointerButton, Rect, Role, Shape, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use std::path::Path;
+use window::{ask, button, caption, click, field, press, showing, type_over};
+
+/// The captions of the viewports and the map, from left to right, and where each is.
+fn pictures(window: &Harness<App>) -> Vec<(String, Rect)> {
+    let all = window.get_all_by_role(Role::Image);
+    let mut all: Vec<_> =
+        all.map(|n| (n.accesskit_node().label().expect("captioned"), n.rect())).collect();
+    all.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    all
+}
+
+/// What a caption says of the frame, the selection and the camera.
+fn parts(caption: &str) -> [&str; 3] {
+    let parts: Vec<_> = caption.split("  |  ").collect();
+    [parts[1], parts[2], parts[4]]
+}
+
+/// How many texts painted in the last frame begin with `start`.
+fn told(window: &Harness<App>, start: &str) -> usize {
+    let text = |s: &&ClippedShape| matches!(&s.shape, Shape::Text(t) if t.galley.text().starts_with(start));
+    window.output().shapes.iter().filter(text).count()
+}
+
+fn perform(window: &mut Harness<App>, text: &str) {
+    window.state_mut().perform(text).expect("known");
+    window.run_steps(2);
+}
+
+#[test]
+fn viewports_share_the_cursor_and_the_selection_but_no_camera_and_no_frame() {
+    let mut window = showing(equipped("scenes_two"), 3000.0);
+    let inertial = "Earth inertial, J2000 axes";
+    assert_eq!(parts(&caption(&window))[..2], [inertial, "selected: leo"]);
+    press(&mut window, Modifiers::NONE, Key::V);
+    window.get_by_label("SCENE 2");
+    // The new one is in use.
+    ask(&mut window, "frame rtn of chaser");
+    press(&mut window, Modifiers::NONE, Key::Enter);
+    let before = pictures(&window);
+    let [first, second] = &before[..] else { panic!("{before:?}") };
+    assert_eq!(parts(&first.0)[0], inertial);
+    assert_eq!(parts(&second.0)[0], "RTN of chaser");
+
+    // A drag in the first turns the camera of the first alone.
+    let middle = first.1.center() + vec2(60.0, -200.0);
+    window.hover_at(middle);
+    button(&window, middle, PointerButton::Secondary, true);
+    window.hover_at(middle + vec2(80.0, 30.0));
+    window.run_steps(2);
+    button(&window, middle + vec2(80.0, 30.0), PointerButton::Secondary, false);
+    window.run_steps(2);
+    let after = pictures(&window);
+    assert_ne!(parts(&after[0].0)[2], parts(&before[0].0)[2]);
+    assert_eq!(after[1].0, before[1].0);
+
+    // The selection, made in the tree, and the epoch are for both.
+    let chaser = window.get_all_by_role(Role::Button);
+    let chaser = chaser.map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()));
+    let row = chaser.into_iter().find(|(name, _)| name.starts_with("chaser spacecraft"));
+    let row = row.expect("in the tree").1.center();
+    click(&mut window, row);
+    for (caption, _) in pictures(&window) {
+        assert_eq!(parts(&caption)[1], "selected: chaser");
+    }
+    type_over(&mut window, "UTC", "2025-06-01 12:20:00");
+    // 1200 s, with the link under way: each viewport tells it.
+    assert_eq!(told(&window, "lines of sight of chaser: link crosslink to chaser"), 2);
+
+    // The drag had the first in use; the next one is the second. Closed, the first is in use again.
+    press(&mut window, Modifiers::NONE, Key::Tab);
+    perform(&mut window, "close the viewport");
+    assert_eq!(pictures(&window).len(), 1);
+    assert_eq!(parts(&caption(&window))[0], inertial);
+    let refused = window.state_mut().perform("close the viewport").expect_err("refused");
+    assert_eq!(refused, "the first viewport stays");
+}
+
+#[test]
+fn in_its_own_axes_a_spacecraft_has_a_maneuvers_vector_only_at_its_epoch() {
+    let mut window = showing(equipped("scenes_push"), 3600.0);
+    perform(&mut window, "chaser");
+    let drawn = |window: &Harness<App>| told(window, "\u{394}v ");
+    assert_eq!(drawn(&window), 1);
+    perform(&mut window, "frame rtn of chaser");
+    assert_eq!(drawn(&window), 1);
+    type_over(&mut window, "UTC", "2025-06-01 13:00:10");
+    assert_eq!(drawn(&window), 0);
+    // Elsewhere it stays where it was flown.
+    perform(&mut window, "frame earth inertial");
+    assert_eq!(drawn(&window), 1);
+}
+
+#[test]
+fn the_scene_has_half_of_the_window_in_every_workspace_that_comes_with_the_viewer() {
+    let sizes = [vec2(1920.0, 1080.0), vec2(1366.0, 768.0), vec2(1000.0, 700.0)];
+    for size in sizes {
+        let mut window = showing(equipped("scenes_room"), 0.0);
+        window.set_size(size);
+        window.run_steps(3);
+        for workspace in ["flight", "plots", "ground"] {
+            perform(&mut window, &format!("workspace {workspace}"));
+            let scenes = |window: &Harness<App>| {
+                let all = pictures(window).into_iter();
+                let scenes = all.filter(|(text, _)| text.starts_with("Earth  |  "));
+                scenes.map(|(_, rect)| rect.area()).sum::<f32>()
+            };
+            let share = scenes(&window) / (size.x * size.y);
+            assert!(share >= 0.5, "{workspace} at {size}: {share}");
+            // A second viewport takes only of the first.
+            perform(&mut window, "new viewport");
+            let both = scenes(&window) / (size.x * size.y);
+            assert!(both > share - 0.01, "{workspace} at {size}: {both}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn the_map_is_opened_by_its_key_and_tells_where_the_craft_is() {
+    let mut window = showing(equipped("scenes_map"), 0.0);
+    press(&mut window, Modifiers::NONE, Key::M);
+    let shown = pictures(&window);
+    let map = shown.iter().find(|(text, _)| text.starts_with("ground map: ")).expect("open");
+    assert!(map.0.contains("leo over "), "{}", map.0);
+    assert!(map.0.contains("equirectangular, WGS 84 geodetic"), "{}", map.0);
+    press(&mut window, Modifiers::NONE, Key::M);
+    assert_eq!(pictures(&window).len(), 1);
+}
+
+#[test]
+fn a_body_the_engine_has_no_axes_of_says_so_instead_of_a_map() {
+    let moon = include_str!("../../../scenarios/leo-24h.toml")
+        .replace("naif_id = 399, mu_m3_s2 = 3.986004418e14", "naif_id = 301, mu_m3_s2 = 4.9e12");
+    let mut window = showing(recorded(&moon, "scenes_moon"), 0.0);
+    press(&mut window, Modifiers::NONE, Key::M);
+    window.get_by_label_contains("not computed: the engine publishes no orientation of Moon");
+    window.state_mut().perform("frame moon-fixed").expect_err("no such frame");
+}
+
+#[test]
+fn a_kept_workspace_has_its_viewports_frames_and_cameras() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scenes_kept/workspaces.json");
+    // Of the run of this test before.
+    let _absent = std::fs::remove_file(&file);
+    let mut window = showing(equipped("scenes_kept"), 0.0);
+    window.state_mut().keep(file.clone()).expect("nothing there yet");
+    for text in ["new viewport", "frame rtn of chaser", "camera 30 20 500", "save workspace mine"] {
+        perform(&mut window, text);
+    }
+    let own = pictures(&window);
+    assert!(own[1].0.contains("seen from 500 km, yaw 30.0°, pitch 20.0°"), "{}", own[1].0);
+
+    let mut window = showing(equipped("scenes_kept"), 0.0);
+    window.state_mut().keep(file.clone()).expect("reads");
+    perform(&mut window, "workspace mine");
+    assert_eq!(pictures(&window), own);
+    // For a run of one spacecraft there is no chaser to look from.
+    let mut window = showing(common::recording("scenes_kept_one"), 0.0);
+    window.state_mut().keep(file).expect("reads");
+    perform(&mut window, "workspace mine");
+    assert_eq!(parts(&pictures(&window)[1].0)[0], "Earth inertial, J2000 axes");
+    assert_eq!(field(&window, "UTC"), "2025-06-01 12:00:00.000");
+}

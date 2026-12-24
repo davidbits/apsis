@@ -5,7 +5,9 @@ use hifitime::Epoch;
 
 use super::keys::{BINDINGS, Command};
 use super::{Show, TEXT};
-use crate::{camera::Focus, format, objects::Object, palette::Names, quantity::Quantity};
+use crate::{
+    camera::Focus, format, frame::Frame, objects::Object, palette::Names, quantity::Quantity,
+};
 
 /// Matches shown at a time, where the window is high enough for them.
 const ROWS: usize = 14;
@@ -34,6 +36,10 @@ pub enum Target {
     Mark(usize),
     Epoch(Epoch),
     Rate(f64),
+    /// Shows the viewport in use in it.
+    Frame(Frame),
+    /// Puts the camera of the viewport in use there: yaw and pitch, rad, and the distance, m.
+    Camera([f64; 3]),
 }
 
 /// The open palette.
@@ -60,12 +66,15 @@ impl Show {
         Quantity::PLAIN.into_iter().chain((0..several).map(Quantity::Range))
     }
 
-    /// The names of all targets: the commands', the plots', the objects', the marks'.
+    /// The names of all targets: the commands', the plots', the frames', the objects', the marks'.
     pub(super) fn names(&self) -> Names {
         let commands = BINDINGS.iter().map(|b| b.name.to_owned());
         let plots = self.plots().map(|quantity| format!("Plot {}", quantity.name(&self.run)));
+        let frames = self.frames.iter().map(|frame| format!("Frame: {}", frame.name(&self.run)));
         let objects = self.objects.full_names();
-        Names::new(commands.chain(plots).chain(objects).chain(self.run.events.mark_names()))
+        Names::new(
+            commands.chain(plots).chain(frames).chain(objects).chain(self.run.events.mark_names()),
+        )
     }
 
     /// Everything `text` finds; an epoch, a rate or a name to save under that is typed out comes first.
@@ -80,8 +89,11 @@ impl Show {
         found.extend(self.epoch_of(text).ok().map(Target::Epoch));
         let rate = after("rate").or(text.ends_with('x').then_some(text));
         found.extend(rate.and_then(format::parse_rate).map(Target::Rate));
+        let camera = after("camera").and_then(format::parse_camera).filter(|_| !places);
+        found.extend(camera.map(Target::Camera));
         let plots = BINDINGS.len();
-        let objects = plots + self.plots().count();
+        let frames = plots + self.plots().count();
+        let objects = frames + self.frames.len();
         let marks = objects + self.objects.rows.len();
         let mut workspaces = vec![];
         if !places {
@@ -95,7 +107,8 @@ impl Show {
         let known = self.found_by.find(text, if places { objects } else { 0 });
         let named = known.into_iter().map(|k| match k {
             k if k < plots => Target::Command(BINDINGS[k].command),
-            k if k < objects => Target::Plot(offered[k - plots]),
+            k if k < frames => Target::Plot(offered[k - plots]),
+            k if k < objects => Target::Frame(self.frames[k - frames]),
             k if k < marks => Target::Object(self.objects.rows[k - objects].object),
             k => Target::Mark(k - marks),
         });
@@ -133,6 +146,14 @@ impl Show {
                 (self.run.events.name(mark.event, mark.edge), elapsed(mark.at))
             }
             Target::Epoch(at) => (format!("Go to {}", format::utc(at)), elapsed(at)),
+            Target::Frame(frame) => {
+                (format!("Frame: {}", frame.name(&self.run)), "viewport".into())
+            }
+            Target::Camera([yaw, pitch, distance]) => {
+                let [yaw, pitch] = [yaw, pitch].map(f64::to_degrees);
+                let from = format::distance(distance);
+                (format!("Look from yaw {yaw}\u{b0}, pitch {pitch}\u{b0}, {from}"), "camera".into())
+            }
             Target::Rate(rate) => {
                 (format!("Set the rate to {}", format::rate(rate)), "rate".into())
             }

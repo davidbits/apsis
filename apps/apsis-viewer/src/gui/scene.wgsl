@@ -42,18 +42,18 @@ struct BodyOut {
 }
 
 // One for each piece: its anchor, m from the eye, with its first vertex's turn from the cursor, rad; and its colour,
-// whose w is 0 when it is not to be drawn, 1 as it is, 2 to fade over a revolution before the cursor.
-struct Piece { offset: vec4f, color: vec4f };
+// whose w is its opacity, or 2 to fade over a revolution before the cursor; and in style.x half its width, px.
+struct Piece { offset: vec4f, color: vec4f, style: vec4f };
 @group(0) @binding(3) var<storage, read> pieces: array<Piece>;
 // `track::PIECE`: the last vertex of a piece starts no chord.
 const PIECE: u32 = 129u;
-const HALF_WIDTH: f32 = 0.9;
 const REVOLUTION: f32 = 6.2831853;
 
 struct LineOut {
     @builtin(position) clip: vec4f,
     @location(0) @interpolate(linear) across: f32,
     @location(1) @interpolate(linear) color: vec4f,
+    @location(2) @interpolate(flat) half_width: f32,
 };
 
 @vertex fn line_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32, @location(0) a: vec4f, @location(1) b: vec4f) -> LineOut {
@@ -63,7 +63,7 @@ struct LineOut {
     let turn = piece.offset.w + vec2f(a.w, b.w);
     let faded = piece.color.a == 0.0 || piece.color.a == 2.0 && turn.y < -REVOLUTION;
     if i % PIECE == PIECE - 1u || faded || max(ca.w, cb.w) <= 0.1 {
-        return LineOut(vec4f(0.0, 0.0, 0.0, 1.0), 0.0, vec4f());
+        return LineOut(vec4f(0.0, 0.0, 0.0, 1.0), 0.0, vec4f(), 0.0);
     }
     // Cut at the near plane.
     let cut = (0.1 - ca.w) / (cb.w - ca.w);
@@ -72,17 +72,17 @@ struct LineOut {
     let d = (cb.xy / cb.w - ca.xy / ca.w) * view.size.xy;
     let along = select(vec2f(1.0, 0.0), d / length(d), length(d) > 1e-6);
     let side = f32(v & 1u) * 2.0 - 1.0;
-    let reach = side * (HALF_WIDTH + 1.0);
+    let reach = side * (piece.style.x + 1.0);
     let far = v == 2u || v >= 4u;
     let c = select(ca, cb, far);
     let left = clamp(1.0 + select(turn.x, turn.y, far) / REVOLUTION, 0.0, 1.0);
-    let alpha = select(1.0, left * left, piece.color.a == 2.0);
+    let alpha = select(piece.color.a, left * left, piece.color.a == 2.0);
     let shift = 2.0 * reach * vec2f(-along.y, along.x) / view.size.xy;
-    return LineOut(vec4f(c.xy + shift * c.w, c.zw), reach, vec4f(piece.color.rgb, alpha));
+    return LineOut(vec4f(c.xy + shift * c.w, c.zw), reach, vec4f(piece.color.rgb, alpha), piece.style.x);
 }
 
 @fragment fn line_fragment(in: LineOut) -> @location(0) vec4f {
-    return vec4f(in.color.rgb, in.color.a * clamp(HALF_WIDTH + 0.5 - abs(in.across), 0.0, 1.0));
+    return vec4f(in.color.rgb, in.color.a * clamp(in.half_width + 0.5 - abs(in.across), 0.0, 1.0));
 }
 
 // The finished viewport, pixel for pixel, into the interface's own pass.

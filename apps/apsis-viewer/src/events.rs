@@ -85,6 +85,8 @@ pub struct Event {
     pub when: When,
     /// Whether it took effect: a maneuver or a burn does not without a thruster.
     pub done: bool,
+    /// A maneuver's change of velocity, m/s, or a burn's force, N, as planned, and the axes of either.
+    pub push: Option<(Vector3<f64>, Axes)>,
 }
 
 /// The part of an event that is at a [`Mark`].
@@ -265,7 +267,7 @@ impl Events {
                 };
                 let event = |(when, places)| {
                     let (what, when) = (what.clone(), When::Between(when));
-                    (Event { kind, craft, what, when, done: true }, places)
+                    (Event { kind, craft, what, when, done: true, push: None }, places)
                 };
                 let events = stretches.into_iter().map(event).collect();
                 let of = format!("{detector} {}", names[craft]);
@@ -296,7 +298,7 @@ impl Events {
             let own = prediction.violations.iter().filter(|v| v.constraint == k).map(|v| {
                 let what = format!("{}, worst margin {}", term.name, margin(&term.kind, v.worst));
                 let when = When::Between([v.start, v.end]);
-                (Event { kind: KIND, craft, what, when, done: true }, [None; 2])
+                (Event { kind: KIND, craft, what, when, done: true, push: None }, [None; 2])
             });
             let note = match prediction.least.get(k) {
                 Some(Some((least, _))) => {
@@ -431,7 +433,7 @@ impl<'a> Craft<'a> {
     }
 
     fn event(&self, kind: Kind, what: String, when: When) -> Event {
-        Event { kind, craft: self.id, what, when, done: true }
+        Event { kind, craft: self.id, what, when, done: true, push: None }
     }
 
     /// An instant that has no effect if there is a reason `why`; the files do not say.
@@ -451,7 +453,8 @@ impl<'a> Craft<'a> {
             let (kind, what) = match *event {
                 Scheduled::Maneuver(_, m) => {
                     let what = format!("{:.3} m/s {}", m.delta_v.norm(), axes(m.axes));
-                    return Some(self.tried(Kind::Maneuver, &what, m.epoch, self.skipped(m.epoch)));
+                    let tried = self.tried(Kind::Maneuver, &what, m.epoch, self.skipped(m.epoch));
+                    return Some(Event { push: Some((m.delta_v, m.axes)), ..tried });
                 }
                 Scheduled::Burn(..) => return None,
                 Scheduled::Command(_, _, mode) => {
@@ -517,7 +520,9 @@ impl<'a> Craft<'a> {
             let end = self.failed.map_or(stop, |failed| stop.min(failed)).min(self.plan.end);
             flown.push((burn, end));
             let what = format!("{what} (flown, and its end: {DERIVED})");
-            self.event(Kind::Burn, what, When::Between([Some(burn.start), Some(end)]))
+            let push = Some((burn.thrust.force, burn.thrust.axes));
+            let when = When::Between([Some(burn.start), Some(end)]);
+            Event { push, ..self.event(Kind::Burn, what, when) }
         };
         burns.map(event).collect()
     }

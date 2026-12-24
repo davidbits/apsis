@@ -1,7 +1,9 @@
 //! The renderer of the space viewport on the interface's own device (ADR 0058): the central body and the
 //! trajectories into a texture of their own, with depth and four samples a pixel, then that into egui's pass.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Weak};
 
 use eframe::egui_wgpu::{CallbackResources, CallbackTrait, Renderer, ScreenDescriptor};
 use eframe::{egui, wgpu};
@@ -9,7 +11,8 @@ use nalgebra::{Matrix4, Vector3};
 use wgpu::util::DeviceExt as _;
 
 use crate::body::{Body, Pose};
-use crate::track::{self, Lines, PIECE, Track};
+use crate::frame::Frame;
+use crate::track::{self, Lines, PIECE, Seen, Track};
 use crate::view::{Eye, to_render};
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -22,8 +25,10 @@ const SEGMENTS: [u32; 2] = [512, 256];
 /// Bytes of a line's vertex: its place and its turn.
 const VERTEX: u64 = 16;
 
-/// An anchor with its turn, and a colour, as `Piece` in the shader.
-type PieceData = [[f32; 4]; 2];
+/// An anchor with its turn, a colour and half a width, as `Piece` in the shader.
+type PieceData = [[f32; 4]; 3];
+/// Half the width of a trajectory, px.
+const TRACK: f32 = 0.9;
 
 /// What outlives a frame, kept with egui's renderer.
 struct Painter {
@@ -33,11 +38,56 @@ struct Painter {
     sampler: wgpu::Sampler,
     map: wgpu::TextureView,
     globe: wgpu::Buffer,
-    tracks: wgpu::Buffer,
+    /// The vertices of each frame's tracks, as long as a viewport shows them.
+    tracks: HashMap<Frame, (Weak<Seen>, wgpu::Buffer)>,
     /// Whether the interface's pass takes linear colours.
     linear: bool,
-    /// The viewport as drawn last, to be copied.
-    finished: Option<wgpu::BindGroup>,
+    /// Each viewport as drawn last, to be copied.
+    finished: HashMap<usize, wgpu::BindGroup>,
+}
+
+impl Painter {
+    /// Keeps the vertices of `seen`, and of no other that no viewport shows any more.
+    fn keep(&mut self, device: &wgpu::Device, seen: &Arc<Seen>) {
+        self.tracks.retain(|_, (seen, _)| seen.strong_count() > 0);
+        self.tracks.entry(seen.frame).or_insert_with(|| {
+            let vertices: Vec<_> = seen.tracks.iter().flat_map(Track::vertices).collect();
+            let vertices = bytemuck::cast_slice(&vertices);
+            (Arc::downgrade(seen), buffer(device, vertices, wgpu::BufferUsages::VERTEX))
+        });
+    }
+}
+
+/// A line that is not a trajectory.
+pub struct Stroke {
+    /// Along it, m from the eye.
+    pub points: Vec<Vector3<f64>>,
+    pub color: egui::Color32,
+    /// Half of it, px.
+    pub half_width: f32,
+}
+
+/// Vertices with their pieces, made for one frame.
+#[derive(Default)]
+struct Own {
+    vertices: Vec<[f32; 4]>,
+    pieces: Vec<PieceData>,
+}
+
+impl Own {
+    fn new(strokes: &[Stroke]) -> Self {
+        let mut own = Self::default();
+        for Stroke { points, color, half_width } in strokes.iter().filter(|s| s.points.len() > 1) {
+            let color = egui::Rgba::from(*color).to_array();
+            let last = points.len() - 1;
+            for first in (0..last).step_by(PIECE - 1) {
+                let vertices = (0..PIECE).map(|i| track::point(&points[last.min(first + i)], 0.0));
+                own.vertices.extend(vertices);
+                own.pieces.push([[0.0; 4], color, [*half_width, 0.0, 0.0, 0.0]]);
+            }
+        }
+        own
+    }
 }
 
 /// The pieces of a set of vertices, drawn twice: their whole length dim, then what is past as a trail that fades away
@@ -49,6 +99,9 @@ struct Pieces {
 
 /// One frame of the viewport.
 pub struct Shot {
+    /// Of the viewport.
+    viewport: usize,
+    seen: Arc<Seen>,
     size: [u32; 2],
     /// `View` in the shader.
     view: Vec<[f32; 4]>,
@@ -61,6 +114,9 @@ pub struct Shot {
     /// Of the vertices near the eye.
     near: Vec<[f32; 4]>,
     near_pieces: Pieces,
+    /// Lines under the trajectories, and over them.
+    under: Own,
+    over: Own,
 }
 
 /// A spacecraft's dim colour, and that of its trail: a `w` of 2 is for the shader to fade.
@@ -70,16 +126,19 @@ fn line_colors(color: egui::Color32) -> [[f32; 4]; 2] {
 }
 
 impl Shot {
-    /// The frame `eye` sees; `colors` are the spacecraft's, by id.
+    /// What `eye` sees of `seen` in this viewport; `colors` are the spacecraft's, by id, and `strokes` the lines under
+    /// the trajectories and over them.
     pub fn new(
+        (viewport, seen): (usize, Arc<Seen>),
         eye: &Eye,
-        body: &Body,
-        pose: &Pose,
+        (body, pose): (&Body, &Pose),
         lines: &Lines,
         colors: &[egui::Color32],
+        [under, over]: [&[Stroke]; 2],
     ) -> Self {
+        const STYLE: [f32; 4] = [TRACK, 0.0, 0.0, 0.0];
         let radii = body.radii.unwrap_or_default();
-        let model = Matrix4::new_translation(&-eye.position)
+        let model = Matrix4::new_translation(&(pose.centre - eye.position))
             * pose.attitude.unwrap_or_default().to_homogeneous()
             * Matrix4::new_nonuniform_scaling(&radii);
         let four = |v: Vector3<f64>, w: bool| {
@@ -98,7 +157,7 @@ impl Shot {
             let [dim, trail] = line_colors(*color);
             for (anchor, turn) in anchors.iter().zip(turns) {
                 let anchor = anchor.map(|anchor| track::point(&anchor, *turn));
-                let piece = |color| anchor.map_or([[0.0; 4]; 2], |anchor| [anchor, color]);
+                let piece = |color| anchor.map_or([[0.0; 4]; 3], |anchor| [anchor, color, STYLE]);
                 whole.dim.push(piece(dim));
                 whole.trail.push(piece(trail));
             }
@@ -110,13 +169,16 @@ impl Shot {
             for first in (0..last).step_by(PIECE - 1) {
                 let vertices = (0..PIECE).map(|i| last.min(first + i));
                 near.extend(vertices.map(|i| track::point(&strip.points[i], strip.turns[i])));
-                near_pieces.dim.push([[0.0; 4], dim]);
-                near_pieces.trail.push([[0.0; 4], if strip.past { trail } else { [0.0; 4] }]);
+                near_pieces.dim.push([[0.0; 4], dim, STYLE]);
+                let trail = if strip.past { trail } else { [0.0; 4] };
+                near_pieces.trail.push([[0.0; 4], trail, STYLE]);
             }
         }
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "whole pixels")]
         let size = eye.size.map(|x| x as u32);
         Self {
+            viewport,
+            seen,
             size,
             view,
             globe: body.radii.is_some(),
@@ -125,6 +187,8 @@ impl Shot {
             split: lines.split,
             near,
             near_pieces,
+            under: Own::new(under),
+            over: Own::new(over),
         }
     }
 }
@@ -246,11 +310,11 @@ fn buffer(device: &wgpu::Device, contents: &[u8], usage: wgpu::BufferUsages) -> 
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
 }
 
-/// Prepares `renderer`, whose pass has colours in `format`, to draw [`Shot`]s of these tracks around this body.
+/// Prepares `renderer`, whose pass has colours in `format`, to draw [`Shot`]s around this body.
 pub fn install(
     renderer: &mut Renderer,
     (device, queue, format): (&wgpu::Device, &wgpu::Queue, wgpu::TextureFormat),
-    (tracks, radii, map): (&[Track], Option<Vector3<f64>>, Option<image::RgbaImage>),
+    (radii, map): (Option<Vector3<f64>>, Option<image::RgbaImage>),
 ) {
     let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
     let surface = Some(wgpu::VertexBufferLayout {
@@ -270,7 +334,6 @@ pub fn install(
     let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
     let white = || image::RgbaImage::from_pixel(1, 1, image::Rgba([u8::MAX; 4]));
     let globe = globe(&radii.unwrap_or(Vector3::repeat(1.0)));
-    let vertices: Vec<_> = tracks.iter().flat_map(Track::vertices).collect();
     renderer.callback_resources.insert(Painter {
         body: pipeline(device, &shader, ("body", COLOR, true), &[surface], None),
         line: pipeline(device, &shader, ("line", COLOR, true), &chord, blend),
@@ -285,9 +348,9 @@ pub fn install(
         }),
         map: upload(device, queue, map.unwrap_or_else(white)),
         globe: buffer(device, bytemuck::cast_slice(&globe), wgpu::BufferUsages::VERTEX),
-        tracks: buffer(device, bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
+        tracks: HashMap::new(),
         linear: format.is_srgb(),
-        finished: None,
+        finished: HashMap::new(),
     });
 }
 
@@ -320,9 +383,17 @@ impl Shot {
         if self.near.is_empty() {
             return;
         }
-        let near = buffer(device, bytemuck::cast_slice(&self.near), wgpu::BufferUsages::VERTEX);
+        let Some((_, tracks)) = painter.tracks.get(&self.seen.frame) else { return };
+        let vertices = |all: &[[f32; 4]]| {
+            buffer(device, bytemuck::cast_slice(all), wgpu::BufferUsages::VERTEX)
+        };
+        let [near, under, over] =
+            [&self.near, &self.under.vertices, &self.over.vertices].map(|all| vertices(all));
         pass.set_pipeline(&painter.line);
         let mut draw = |vertices: &wgpu::Buffer, pieces: &[PieceData], ranges: &[[usize; 2]]| {
+            if pieces.is_empty() {
+                return;
+            }
             let pieces = buffer(device, bytemuck::cast_slice(pieces), wgpu::BufferUsages::STORAGE);
             let entries =
                 [entry(0, view.as_entire_binding()), entry(3, pieces.as_entire_binding())];
@@ -335,12 +406,14 @@ impl Shot {
             }
         };
         let (whole, near_all) = (&self.whole, [[0, self.near_pieces.dim.len()]]);
-        draw(&painter.tracks, &whole.dim, &[[0, whole.dim.len()]]);
+        draw(&under, &self.under.pieces, &[[0, self.under.pieces.len()]]);
+        draw(tracks, &whole.dim, &[[0, whole.dim.len()]]);
         draw(&near, &self.near_pieces.dim, &near_all);
         let past = (0..whole.trail.len()).step_by(self.of_track);
         let past: Vec<_> = past.map(|first| [first, first + self.split]).collect();
-        draw(&painter.tracks, &whole.trail, &past);
+        draw(tracks, &whole.trail, &past);
         draw(&near, &self.near_pieces.trail, &near_all);
+        draw(&over, &self.over.pieces, &[[0, self.over.pieces.len()]]);
     }
 }
 
@@ -355,6 +428,7 @@ impl CallbackTrait for Shot {
     ) -> Vec<wgpu::CommandBuffer> {
         // Without `install` there is nothing to draw with.
         let Some(painter) = resources.get_mut::<Painter>() else { return vec![] };
+        painter.keep(device, &self.seen);
         let texture = |format, sample_count, usage, view_formats: &[_]| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("viewport"),
@@ -411,7 +485,8 @@ impl CallbackTrait for Shot {
             entry(0, wgpu::BindingResource::TextureView(&sampled)),
             entry(1, wgpu::BindingResource::Sampler(&painter.sampler)),
         ];
-        painter.finished = Some(bind(device, &painter.copy, &entries));
+        let finished = bind(device, &painter.copy, &entries);
+        painter.finished.insert(self.viewport, finished);
         vec![]
     }
 
@@ -422,8 +497,9 @@ impl CallbackTrait for Shot {
         resources: &CallbackResources,
     ) {
         let Some(painter) = resources.get::<Painter>() else { return };
+        let Some(finished) = painter.finished.get(&self.viewport) else { return };
         pass.set_pipeline(&painter.copy);
-        pass.set_bind_group(0, &painter.finished, &[]);
+        pass.set_bind_group(0, finished, &[]);
         pass.draw(0..3, 0..1);
     }
 }

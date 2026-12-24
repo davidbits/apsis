@@ -26,8 +26,11 @@ pub struct Body {
     sources: Vec<Arc<Ephemeris>>,
 }
 
-/// A body's axes and light at one epoch.
+/// A body's place, axes and light at one epoch, in a frame.
+#[derive(Clone, Debug)]
 pub struct Pose {
+    /// Its centre, m.
+    pub centre: Vector3<f64>,
     /// Body-fixed to frame; `None` when the engine has no axes for the body then.
     pub attitude: Option<UnitQuaternion<f64>>,
     /// Unit vector to the Sun in the frame; `None` when not known, and for the Sun.
@@ -76,19 +79,36 @@ impl Body {
     /// The body's axes and light at `at`.
     #[must_use]
     pub fn at(&self, at: Epoch) -> Pose {
+        let attitude =
+            self.fixed(at).map(|(fixed, _)| UnitQuaternion::from_rotation_matrix(&fixed));
+        let sun = self.sources.iter().find_map(|e| e.state(SUN, self.frame, at).ok());
+        let sun = sun.and_then(|s| s.position.try_normalize(0.0));
+        Pose { centre: Vector3::zeros(), attitude, sun }
+    }
+
+    /// From the body's own axes to the frame's, and how those axes turn against the frame, rad/s in the frame's axes;
+    /// `None` when the engine has no axes for the body then.
+    #[must_use]
+    pub fn fixed(&self, at: Epoch) -> Option<(Rotation3<f64>, Vector3<f64>)> {
         let from_j2000 = |orientation| {
             let found = self.sources.iter().find_map(|e| e.rotation(orientation, at).ok());
-            found.map(|(matrix, _)| Rotation3::from_matrix_unchecked(matrix))
+            found.map(|(matrix, rate)| (Rotation3::from_matrix_unchecked(matrix), rate))
         };
         // The engine has fixed axes for the Earth alone (ADR 0033).
-        let fixed = (self.frame.centre == EARTH)
-            .then(|| from_j2000(FrameId::EARTH_ITRF93.orientation))
-            .flatten();
-        let attitude = fixed
-            .zip(from_j2000(self.frame.orientation))
-            .map(|(fixed, frame)| UnitQuaternion::from_rotation_matrix(&(frame * fixed.inverse())));
-        let sun = self.sources.iter().find_map(|e| e.state(SUN, self.frame, at).ok());
-        Pose { attitude, sun: sun.and_then(|s| s.position.try_normalize(0.0)) }
+        let own = (self.frame.centre == EARTH).then_some(FrameId::EARTH_ITRF93.orientation)?;
+        let ((fixed, rate), (frame, slow)) =
+            (from_j2000(own)?, from_j2000(self.frame.orientation)?);
+        Some((frame * fixed.inverse(), frame * (rate - slow)))
+    }
+
+    /// Why there are no axes of its own.
+    #[must_use]
+    pub fn unfixed(&self) -> String {
+        if self.frame.centre == EARTH {
+            "the kernels at hand do not have the Earth's orientation over this run".to_owned()
+        } else {
+            format!("the engine publishes no orientation of {}", self.name)
+        }
     }
 
     /// What the picture of the body is made of and what is missing in it at `pose`, for the status strip.
@@ -110,14 +130,14 @@ impl Body {
         format!("{}: {}", self.name, parts.join("; "))
     }
 
-    /// Whether the body hides `point` from `eye`, both m about its centre.
+    /// Whether the body hides `point` from `eye`, all m in the frame of `pose`.
     #[must_use]
     pub fn hides(&self, pose: &Pose, eye: &Vector3<f64>, point: &Vector3<f64>) -> bool {
         let Some(radii) = self.radii else { return false };
         // In units of its semi-axes along its own axes the body is a unit sphere, and lines stay lines.
         let turn = pose.attitude.unwrap_or_default();
-        let [eye, point] =
-            [eye, point].map(|p| turn.inverse_transform_vector(p).component_div(&radii));
+        let [eye, point] = [eye, point]
+            .map(|p| turn.inverse_transform_vector(&(p - pose.centre)).component_div(&radii));
         let ray = point - eye;
         crate::view::pick_sphere(&eye, &ray.normalize(), &Vector3::zeros(), 1.0)
             .is_some_and(|hit| hit < ray.norm())
@@ -150,8 +170,11 @@ mod tests {
         }
         let tipped =
             UnitQuaternion::from_axis_angle(&Vector3::x_axis(), std::f64::consts::FRAC_PI_2);
-        let pose = Pose { attitude: Some(tipped), sun: None };
-        assert!(body.hides(&pose, &eye, &Vector3::new(-3.0, 0.0, 1.6)));
+        let mut pose = Pose { centre: Vector3::zeros(), attitude: Some(tipped), sun: None };
+        let over = Vector3::new(-3.0, 0.0, 1.6);
+        assert!(body.hides(&pose, &eye, &over));
+        pose.centre.y = 5.0;
+        assert!(!body.hides(&pose, &eye, &over));
     }
 
     #[test]
@@ -163,7 +186,10 @@ mod tests {
             "B: flat colour and 15\u{b0} graticule (none); orientation not computed, features are out of place; sunlight not computed, evenly lit"
         );
         body.radii = None;
-        assert_eq!(body.notes(&Pose { attitude: None, sun: None }), "B: size not known, not drawn");
+        assert_eq!(
+            body.notes(&body.at(Epoch::from_et_seconds(0.0))),
+            "B: size not known, not drawn"
+        );
     }
 
     #[test]
@@ -171,7 +197,7 @@ mod tests {
     fn at_noon_utc_of_the_june_solstice_the_sun_is_over_greenwich_and_the_tropic() {
         let body = Body::new(FrameId::EARTH_J2000, None);
         let at = apsis_core::time::parse_utc("2025-06-21T12:00:00Z").expect("valid");
-        let Pose { attitude: Some(attitude), sun: Some(sun) } = body.at(at) else {
+        let Pose { attitude: Some(attitude), sun: Some(sun), .. } = body.at(at) else {
             panic!("the kernels cover 2025")
         };
         let sun = attitude.inverse_transform_vector(&sun);

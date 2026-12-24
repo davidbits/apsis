@@ -5,6 +5,7 @@ pub mod command;
 pub mod cursor;
 pub mod events;
 pub mod format;
+pub mod frame;
 pub mod ground;
 #[cfg(feature = "gui")]
 pub mod gui;
@@ -12,6 +13,7 @@ pub mod inspect;
 pub mod interpolate;
 pub mod labels;
 pub mod objects;
+pub mod overlay;
 pub mod palette;
 pub mod plot;
 pub mod quantity;

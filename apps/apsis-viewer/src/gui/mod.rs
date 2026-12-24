@@ -1,7 +1,8 @@
-//! The viewer's window: the status strip and, tiled under it, the space viewport, the timeline and the panels (ADR 0059,
-//! steps 1 to 3).
+//! The viewer's window: the status strip and, tiled under it, the space viewports, the ground map, the timeline and the
+//! panels (ADR 0059, steps 1 to 4).
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use apsis_sim::world::SpacecraftConfig;
@@ -15,20 +16,23 @@ use nalgebra::Vector3;
 use crate::camera::{Camera, FOV, Focus};
 use crate::cursor::Playback;
 use crate::format;
-use crate::labels::Labels;
+use crate::frame::Frame;
 use crate::objects::{Object, Objects};
+use crate::overlay::Layers;
 use crate::palette::Names;
 use crate::quantity::Quantity;
 use crate::recording::Recording;
 use crate::timeline::{Row, Window};
-use crate::track::{self, Track};
+use crate::track::{Seen, Track};
 use dock::{Dock, Pane};
 use keys::Command;
 use palette::{Palette, Target};
+use space::{Sight, View};
 
 mod dock;
 mod inspector;
 mod keys;
+mod map;
 mod palette;
 pub mod picture;
 mod plot;
@@ -54,6 +58,9 @@ const CRAFT: [Color32; 6] = [
 /// The plate behind a caution, and what a warning is drawn in.
 const CAUTION: Color32 = Color32::from_rgb(255, 190, 60);
 const WARNING: Color32 = Color32::from_rgb(255, 120, 105);
+
+/// Viewports at most (ADR 0059 item 1).
+const VIEWS: usize = 4;
 
 /// The colour of spacecraft `id`; past six they repeat, and the labels tell them apart.
 fn craft_color(id: usize) -> Color32 {
@@ -82,11 +89,15 @@ pub struct Aim {
 /// A run on show.
 struct Show {
     run: Recording,
-    tracks: Vec<Track>,
-    /// Of the farthest vertex from the frame's centre, m.
-    extent: f64,
+    /// The run in each frame that a viewport or the map shows.
+    seen: HashMap<Frame, Arc<Seen>>,
+    /// Those that can be chosen.
+    frames: Vec<Frame>,
     playback: Playback,
-    camera: Camera,
+    /// The viewports, open or not, and the one in use, which commands are for.
+    views: [View; VIEWS],
+    active: usize,
+    chart: map::Chart,
     /// The events by lane, and what of them the timeline shows.
     rows: Vec<Row>,
     window: Window,
@@ -96,7 +107,6 @@ struct Show {
     /// What the palette finds, and the palette while it is open.
     found_by: Names,
     palette: Option<Palette>,
-    labels: Labels<space::Name>,
     epoch: Field,
     rate: Field,
     /// Why the text typed last was refused.
@@ -143,9 +153,7 @@ impl App {
 
     /// An interface showing `run`, paused at `at`, or the nearer end of the run.
     #[must_use]
-    pub fn open(run: Recording, at: Epoch, aim: Aim) -> Self {
-        let tracks = track::tracks(&run);
-        let extent = tracks.iter().map(Track::extent).fold(0.0, f64::max);
+    pub fn open(run: Recording, at: Epoch, mut aim: Aim) -> Self {
         let mut playback = Playback::new(run.span());
         playback.seek(at);
         let (start, end) = run.span();
@@ -155,6 +163,9 @@ impl App {
             Some(Focus::Craft(id)) => id,
             _ => 0,
         };
+        let camera = Camera::towards(Focus::Body, &Vector3::x(), 0.0);
+        let layers = Layers { vectors: true, access: true, shadows: true };
+        let sight = Sight { frame: Frame::Inertial, camera, layers };
         let mut show = Show {
             dock: Dock::new(second_plot(&run)),
             selected: Object::Craft(craft),
@@ -174,34 +185,20 @@ impl App {
             lane: 0,
             scrolled: 0.0,
             found_by: Names::new::<&str>([]),
-            palette: aim.palette.map(|text| Palette::new(text, false)),
-            labels: Labels::default(),
-            camera: Camera::towards(Focus::Body, &Vector3::x(), 0.0),
+            palette: aim.palette.take().map(|text| Palette::new(text, false)),
+            views: [sight; VIEWS].map(View::new),
+            active: 0,
+            chart: map::Chart::default(),
+            seen: HashMap::new(),
+            frames: Frame::offered(&run).collect(),
             run,
-            tracks,
-            extent,
             playback,
             epoch: Field::default(),
             rate: Field::default(),
             refused: None,
         };
         show.found_by = show.names();
-        show.dock.fit(aim.width.unwrap_or(f32::INFINITY));
-        show.look_at(aim.focus.unwrap_or(Focus::Body));
-        let camera = &mut show.camera;
-        if let Some(distance) = aim.distance {
-            camera.distance = distance;
-        }
-        camera.orbit(
-            aim.yaw.map_or(0.0, |yaw| yaw - camera.yaw),
-            aim.pitch.map_or(0.0, |pitch| pitch - camera.pitch),
-        );
-        show.camera.zoom(1.0, show.radius());
-        if let Some(length) = aim.timeline {
-            let at = show.seconds(show.playback.at);
-            show.window.zoom(length / total, at);
-            show.window.pan(at - show.window.from - show.window.length / 2.0);
-        }
+        show.start(&aim);
         Self { show: Some(show) }
     }
 
@@ -225,9 +222,9 @@ impl App {
         renderer: &mut egui_wgpu::Renderer,
         gpu: (&wgpu::Device, &wgpu::Queue, wgpu::TextureFormat),
     ) -> Result<(), image::ImageError> {
-        let Some(Show { run, tracks, .. }) = &self.show else { return Ok(()) };
+        let Some(Show { run, .. }) = &self.show else { return Ok(()) };
         let map = run.body.map.as_deref().ok().map(render::decode).transpose()?;
-        render::install(renderer, gpu, (tracks, run.body.radii, map));
+        render::install(renderer, gpu, (run.body.radii, map));
         Ok(())
     }
 }
@@ -278,10 +275,36 @@ impl Show {
         let panels = egui::CentralPanel::default().frame(egui::Frame::new());
         asked.extend(panels.show(ui, |ui| self.panels(ui)).inner);
         self.curves.retain(|_, drawn| std::mem::take(&mut drawn.used));
+        // The next frame's, with those a viewport was just given.
+        let mut frames: Vec<_> = self.dock.views().map(|k| self.views[k].sight.frame).collect();
+        frames.extend(self.dock.shows(Pane::Map).then_some(Frame::Fixed));
+        self.seen.retain(|frame, _| frames.contains(frame));
         asked.extend(self.palette(ui.ctx()));
         for target in asked {
             self.go(target);
             ui.ctx().request_repaint();
+        }
+    }
+
+    /// Looks at the run as asked.
+    fn start(&mut self, aim: &Aim) {
+        self.dock.fit(aim.width.unwrap_or(f32::INFINITY));
+        self.look_at(aim.focus.unwrap_or(Focus::Body));
+        let radius = self.radius();
+        let camera = &mut self.views[0].sight.camera;
+        if let Some(distance) = aim.distance {
+            camera.distance = distance;
+        }
+        camera.orbit(
+            aim.yaw.map_or(0.0, |yaw| yaw - camera.yaw),
+            aim.pitch.map_or(0.0, |pitch| pitch - camera.pitch),
+        );
+        camera.zoom(1.0, radius);
+        if let Some(length) = aim.timeline {
+            let total = self.window.length;
+            let at = self.seconds(self.playback.at);
+            self.window.zoom(length / total, at);
+            self.window.pan(at - self.window.from - self.window.length / 2.0);
         }
     }
 
@@ -313,8 +336,21 @@ impl Show {
                 self.look_at(object.focus());
             }
             Target::Plot(quantity) => self.dock.plot(quantity),
-            Target::Workspace(name) => self.dock.open(&name),
-            Target::Save(name) => self.refused = self.dock.save(&name).err(),
+            Target::Workspace(name) => {
+                let views = self.dock.open(&name);
+                self.restore(&views);
+            }
+            Target::Save(name) => {
+                let views = self.views.iter().map(|view| view.sight).collect();
+                self.refused = self.dock.save(&name, views).err();
+            }
+            Target::Frame(frame) => self.look_in(frame),
+            Target::Camera([yaw, pitch, distance]) => {
+                let (radius, camera) = (self.radius(), self.camera());
+                camera.orbit(yaw - camera.yaw, pitch - camera.pitch);
+                camera.distance = distance;
+                camera.zoom(1.0, radius);
+            }
             Target::Focus(focus) => self.look_at(focus),
             Target::Mark(k) => {
                 let mark = self.run.events.marks[k];
@@ -356,6 +392,7 @@ impl Show {
             Command::Whole => self.window.zoom(f64::INFINITY, 0.0),
             Command::Objects => self.dock.toggle(Pane::Objects),
             Command::Inspector => self.dock.toggle(Pane::Inspector),
+            Command::Map => self.dock.toggle(Pane::Map),
             Command::GoTo => self.palette = Some(Palette::new(String::new(), true)),
             Command::Palette => {
                 self.palette = match self.palette {
@@ -363,11 +400,45 @@ impl Show {
                     None => Some(Palette::new(String::new(), false)),
                 }
             }
-            Command::Follow => self.look_at(match self.camera.focus {
+            command => self.obey_view(command),
+        }
+    }
+
+    /// A command for the viewport in use.
+    fn obey_view(&mut self, command: Command) {
+        let sight = &mut self.views[self.active].sight;
+        let focus = sight.camera.focus;
+        let layers = &mut sight.layers;
+        match command {
+            Command::Follow => self.look_at(match focus {
                 Focus::Body => Focus::Craft(0),
                 Focus::Craft(id) if id + 1 < self.run.names.len() => Focus::Craft(id + 1),
                 Focus::Craft(_) => Focus::Body,
             }),
+            Command::Vectors => layers.vectors = !layers.vectors,
+            Command::Access => layers.access = !layers.access,
+            Command::Shadows => layers.shadows = !layers.shadows,
+            Command::Viewport => match self.dock.viewport(self.active) {
+                Some(k) => {
+                    self.views[k] = View::new(*sight);
+                    self.active = k;
+                }
+                None => self.refused = Some(format!("no more than {VIEWS} viewports")),
+            },
+            Command::CloseViewport if self.active == 0 => {
+                self.refused = Some("the first viewport stays".to_owned());
+            }
+            Command::CloseViewport => {
+                self.dock.close(self.active);
+                self.active = 0;
+            }
+            Command::NextViewport => {
+                let views: Vec<_> = self.dock.views().collect();
+                let next = views.iter().find(|k| **k > self.active);
+                self.active = *next.unwrap_or(&views[0]);
+            }
+            Command::LookAtAll => self.look(Focus::Body, true),
+            _ => {}
         }
     }
 
@@ -376,35 +447,131 @@ impl Show {
         self.run.body.radii.map_or(0.0, |r| r.max())
     }
 
-    /// Puts the camera on `focus` from where it is well seen: a body with every track around it, from between the
-    /// first spacecraft and the Sun; a spacecraft from above and beside its orbit.
+    /// The run in `frame`.
+    fn seen(&mut self, frame: Frame) -> Arc<Seen> {
+        let new = || Arc::new(Seen::new(&self.run, frame));
+        Arc::clone(self.seen.entry(frame).or_insert_with(new))
+    }
+
+    /// The camera of the viewport in use.
+    fn camera(&mut self) -> &mut Camera {
+        &mut self.views[self.active].sight.camera
+    }
+
     fn look_at(&mut self, focus: Focus) {
-        let at = self.playback.at;
+        self.look(focus, false);
+    }
+
+    /// Puts the camera of the viewport in use on `focus` from where it is well seen: the central body with the trajectory
+    /// of the spacecraft selected around it, or `all`, from between it and the Sun; a spacecraft from above and beside
+    /// its orbit, with all others around it when the frame is its own.
+    fn look(&mut self, focus: Focus, all: bool) {
+        let (at, radius) = (self.playback.at, self.radius());
+        let frame = self.views[self.active].sight.frame;
+        let seen = self.seen(frame);
         let craft = self.run.at(at);
+        let axes = frame.axes(&self.run, at, &craft);
+        let body = self.run.body.at(at);
         let of = |id: usize| {
             let unit = |v: Vector3<f64>| v.try_normalize(0.0).unwrap_or_default();
             let (up, normal) =
                 (unit(craft[id].position), craft[id].position.cross(&craft[id].velocity));
             (up, unit(normal))
         };
+        let widest = seen.tracks.iter().map(Track::extent).fold(0.0, f64::max);
+        let whole = |reach: f64| reach * 1.1 / (FOV / 2.0).sin();
         let (direction, distance) = match focus {
             Focus::Body => {
-                let (up, normal) = of(0);
-                let sun = self.run.body.at(at).sun.unwrap_or_default();
-                let reach = self.extent.max(self.radius()) * 1.1;
-                (up + sun + normal * 0.5, reach / (FOV / 2.0).sin())
+                let (up, normal) = of(self.craft);
+                let reach = if all { widest } else { seen.tracks[self.craft].extent() };
+                let off = axes.point(&body.centre).norm();
+                let direction = up + body.sun.unwrap_or_default() + normal * 0.5;
+                (direction, whole(reach.max(radius) + off))
             }
             Focus::Craft(id) => {
                 let (up, normal) = of(id);
-                (up + normal, craft[id].position.norm() * 0.1)
+                let near = craft[id].position.norm() * 0.1;
+                let alone = frame != Frame::Rtn(id) || widest == 0.0;
+                (up + normal, if alone { near } else { whole(widest) })
             }
         };
-        self.camera = Camera::towards(focus, &direction, distance);
-        self.camera.zoom(1.0, self.radius());
+        let mut camera = Camera::towards(focus, &axes.direction(&direction), distance);
+        camera.zoom(1.0, radius);
+        *self.camera() = camera;
     }
 
-    fn focus_name(&self) -> &str {
-        self.name_of(self.camera.focus)
+    /// Shows the viewport in use in `frame`: from the same side as before, but for the frame of a spacecraft, which is
+    /// then looked at, or left.
+    fn look_in(&mut self, frame: Frame) {
+        let sight = &mut self.views[self.active].sight;
+        let before = std::mem::replace(&mut sight.frame, frame);
+        let focus = sight.camera.focus;
+        match (before, frame) {
+            _ if before == frame => {}
+            (_, Frame::Rtn(id)) => self.look_at(Focus::Craft(id)),
+            (Frame::Rtn(_), _) => self.look_at(focus),
+            _ => {
+                let at = self.playback.at;
+                let world = self.run.at(at);
+                let [old, new] = [before, frame].map(|f| f.axes(&self.run, at, &world));
+                let camera = self.camera();
+                let direction = new.direction(&old.undirection(&camera.direction()));
+                *camera = Camera::towards(focus, &direction, camera.distance);
+            }
+        }
+    }
+
+    /// Looks at the run as a workspace of the user's kept it, as far as this run has what was looked at.
+    fn restore(&mut self, sights: &[Sight]) {
+        for (view, sight) in self.views.iter_mut().zip(sights) {
+            view.sight = *sight;
+            if !self.frames.contains(&sight.frame) {
+                view.sight.frame = Frame::Inertial;
+            }
+            if matches!(sight.camera.focus, Focus::Craft(id) if id >= self.run.names.len()) {
+                view.sight.camera.focus = Focus::Body;
+            }
+        }
+        self.active = 0;
+    }
+
+    /// Viewport `k`'s frame and what is drawn over it, to be chosen; returns what is, for the viewport then in use.
+    fn view_bar(&mut self, ui: &mut egui::Ui, k: usize) -> Option<Target> {
+        let Sight { frame, layers, .. } = self.views[k].sight;
+        let mut asked = None;
+        let stays = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        MenuButton::new("Show").config(stays).ui(ui, |ui| {
+            for (on, name, command) in [
+                (layers.vectors, "Vectors of the selection", Command::Vectors),
+                (layers.access, "Lines of sight of the selection", Command::Access),
+                (layers.shadows, "Shadow arcs", Command::Shadows),
+            ] {
+                if ui.selectable_label(on, name).clicked() {
+                    asked = Some(Target::Command(command));
+                }
+            }
+        });
+        ui.menu_button(format!("Frame: {}", frame.name(&self.run)), |ui| {
+            const ROW: f32 = 18.0;
+            ui.set_min_width(300.0);
+            if let Some(why) = Frame::Fixed.absent(&self.run) {
+                let text = format!("{}-fixed: {why}", self.run.body.name);
+                ui.label(RichText::new(text).color(DIM));
+            }
+            let area = egui::ScrollArea::vertical().max_height(420.0);
+            area.show_rows(ui, ROW, self.frames.len(), |ui, range| {
+                for other in &self.frames[range] {
+                    if ui.selectable_label(*other == frame, other.name(&self.run)).clicked() {
+                        asked = Some(Target::Frame(*other));
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if asked.is_some() {
+            self.active = k;
+        }
+        asked
     }
 
     fn name_of(&self, focus: Focus) -> &str {
@@ -469,11 +636,15 @@ impl Show {
             for (pane, name, key, command) in [
                 (Pane::Objects, "Objects", "O", Command::Objects),
                 (Pane::Inspector, "Inspector", "I", Command::Inspector),
+                (Pane::Map, "Ground map", "M", Command::Map),
             ] {
                 let item = egui::Button::selectable(self.dock.shows(pane), name);
                 if ui.add(item.shortcut_text(key)).clicked() {
                     asked = Some(Target::Command(command));
                 }
+            }
+            if ui.add(egui::Button::new("New viewport").shortcut_text("V")).clicked() {
+                asked = Some(Target::Command(Command::Viewport));
             }
             ui.menu_button(format!("New plot of {}", self.run.names[self.craft]), |ui| {
                 asked = self.quantities(ui, self.craft).map(Target::Plot).or(asked.take());

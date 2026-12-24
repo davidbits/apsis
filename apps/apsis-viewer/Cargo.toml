@@ -24,6 +24,12 @@ name = "panels"
 path = "tests/panels.rs"
 required-features = ["gui"]
 
+# Its viewports and its ground map.
+[[test]]
+name = "scenes"
+path = "tests/scenes.rs"
+required-features = ["gui"]
+
 [features]
 # The interface: every UI and 3D dependency and `src/gui/` (ADR 0058 item 3).
 gui = ["dep:anyhow", "dep:bytemuck", "dep:clap", "dep:eframe", "dep:egui_plot", "dep:egui_tiles", "dep:image", "dep:png", "dep:pollster", "dep:serde_json", "dep:thiserror"]

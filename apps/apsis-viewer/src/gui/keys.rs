@@ -1,5 +1,5 @@
 //! The commands and their keys: one table for the keyboard and for the palette (ADR 0059 item 6).
-use eframe::egui::{Context, Event, Key, Modifiers};
+use eframe::egui::{Context, Event, FocusDirection, Key, Modifiers};
 
 /// What a key, a button or the palette asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,6 +30,20 @@ pub enum Command {
     Objects,
     /// Shows or hides the inspector.
     Inspector,
+    /// Shows or hides the ground map.
+    Map,
+    /// Opens another viewport, like the one in use.
+    Viewport,
+    /// Closes the viewport in use.
+    CloseViewport,
+    /// Uses the next viewport.
+    NextViewport,
+    /// Shows or hides, in the viewport in use, the vectors, the lines of sight and the shadow arcs.
+    Vectors,
+    Access,
+    Shadows,
+    /// Every trajectory in the viewport in use.
+    LookAtAll,
     /// Opens the palette on objects and events.
     GoTo,
     /// Opens the palette on everything.
@@ -40,7 +54,8 @@ pub enum Command {
 pub struct Binding {
     pub command: Command,
     pub name: &'static str,
-    key: Key,
+    /// `None` for one that only the palette and the menus have.
+    key: Option<Key>,
     shift: bool,
     /// The key as its cap has it.
     pub shown: &'static str,
@@ -49,19 +64,23 @@ pub struct Binding {
 }
 
 const fn key(command: Command, name: &'static str, key: Key, shown: &'static str) -> Binding {
-    Binding { command, name, key, shift: false, shown, repeats: true }
+    Binding { command, name, key: Some(key), shift: false, shown, repeats: true }
 }
 
 const fn once(command: Command, name: &'static str, key: Key, shown: &'static str) -> Binding {
-    Binding { command, name, key, shift: false, shown, repeats: false }
+    Binding { command, name, key: Some(key), shift: false, shown, repeats: false }
 }
 
 const fn shift(command: Command, name: &'static str, key: Key, shown: &'static str) -> Binding {
-    Binding { command, name, key, shift: true, shown, repeats: true }
+    Binding { command, name, key: Some(key), shift: true, shown, repeats: true }
+}
+
+const fn keyless(command: Command, name: &'static str) -> Binding {
+    Binding { command, name, key: None, shift: false, shown: "", repeats: false }
 }
 
 /// Every command. The palette's own key is taken with Ctrl, also while text is typed.
-pub const BINDINGS: [Binding; 22] = [
+pub const BINDINGS: [Binding; 30] = [
     once(Command::PlayPause, "Play or pause", Key::Space, "Space"),
     once(Command::Reverse, "Reverse the direction of time", Key::J, "J"),
     key(Command::Faster(10.0), "Rate 10x faster", Key::L, "L"),
@@ -83,6 +102,14 @@ pub const BINDINGS: [Binding; 22] = [
     once(Command::Whole, "Timeline: whole run", Key::Num0, "0"),
     once(Command::Objects, "Show or hide the objects", Key::O, "O"),
     once(Command::Inspector, "Show or hide the inspector", Key::I, "I"),
+    once(Command::Map, "Show or hide the ground map", Key::M, "M"),
+    once(Command::Viewport, "New viewport", Key::V, "V"),
+    once(Command::NextViewport, "Next viewport", Key::Tab, "Tab"),
+    keyless(Command::CloseViewport, "Close the viewport"),
+    keyless(Command::LookAtAll, "Look at every trajectory"),
+    keyless(Command::Vectors, "Show or hide vectors"),
+    keyless(Command::Access, "Show or hide lines of sight"),
+    keyless(Command::Shadows, "Show or hide shadow arcs"),
     once(Command::Palette, "All commands, objects and events", Key::P, "Ctrl+P"),
 ];
 
@@ -90,7 +117,7 @@ pub const BINDINGS: [Binding; 22] = [
 fn of(key: Key, shift: bool, repeat: bool) -> Option<Command> {
     // On the key of plus, without Shift.
     let key = if key == Key::Equals { Key::Plus } else { key };
-    let own = BINDINGS.iter().filter(|b| b.key == key && b.command != Command::Palette);
+    let own = BINDINGS.iter().filter(|b| b.key == Some(key) && b.command != Command::Palette);
     let binding = own.min_by_key(|b| b.shift != shift)?;
     (binding.repeats || !repeat).then_some(binding.command)
 }
@@ -100,6 +127,10 @@ fn of(key: Key, shift: bool, repeat: bool) -> Option<Command> {
 pub fn pressed(ctx: &Context) -> Vec<Command> {
     let typing = ctx.text_edit_focused();
     let mut commands = vec![];
+    if !typing {
+        // Tab is the next viewport's, not the next button's.
+        ctx.memory_mut(|memory| memory.move_focus(FocusDirection::None));
+    }
     ctx.input_mut(|input| {
         if input.consume_key(Modifiers::COMMAND, Key::P) {
             commands.push(Command::Palette);
@@ -126,7 +157,8 @@ mod tests {
     fn no_two_commands_share_a_key_and_shift_matters_only_where_bound() {
         for (k, a) in BINDINGS.iter().enumerate() {
             assert!(
-                BINDINGS[..k].iter().all(|b| (a.key, a.shift) != (b.key, b.shift)),
+                a.key.is_none()
+                    || BINDINGS[..k].iter().all(|b| (a.key, a.shift) != (b.key, b.shift)),
                 "{}",
                 a.name
             );
