@@ -475,6 +475,33 @@ fn estimates_and_predictions_give_the_current_plan_then_a_newer_one() {
 }
 
 #[test]
+fn a_prediction_is_sent_when_it_is_finished_its_parts_as_one_message() {
+    let done = spawn(scenario(), File::create("/dev/null").expect("opens"));
+    drop(done.inputs);
+    done.thread.join().expect("no panic").expect("recorded");
+    let parts = done.prediction.borrow().clone();
+    assert!(parts.len() > 1);
+    let (mut session, _taken) = hand();
+    let (publish, published) = watch::channel(parts[..parts.len() - 1].into());
+    session.prediction = published;
+    let (rt, mut client) = connect(&session, vec![]);
+    let message = rt.block_on(async {
+        let mut stream = client.predictions(proto::Empty {}).await.expect("opens").into_inner();
+        // The unfinished one is taken first.
+        settle().await;
+        publish.send_replace(parts.clone());
+        stream.message().await.expect("streams").expect("one")
+    });
+    let want: Vec<_> = parts
+        .iter()
+        .flat_map(|p| &p.samples)
+        .flat_map(|w| w.spacecraft.iter().map(|c| wire::state(&c.orbit).expect("fits")))
+        .collect();
+    let got: Vec<_> = message.samples.into_iter().filter_map(|e| e.state).collect();
+    assert_eq!((got, message.stop.as_str()), (want, ""));
+}
+
+#[test]
 fn health_has_one_source_per_entry_in_order_with_every_counter() {
     let counts = Counts {
         lines: 4,

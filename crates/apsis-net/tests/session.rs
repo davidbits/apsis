@@ -458,3 +458,147 @@ fn a_session_ends_with_a_question_still_waiting() {
     let plan = session.estimate.borrow().clone();
     assert!(session.questions.send(Question { plan, edits: vec![], reply }).is_err());
 }
+
+#[test]
+fn the_parts_grow_with_the_run_and_joined_are_a_plain_run() {
+    // A ceiling the burn breaks and the equator crossings.
+    let watched = || {
+        let mut s = bounded(&[CEILING]);
+        s.detectors = vec![vec![Detector { id: 0, function: Box::new(Node) }]];
+        s
+    };
+    let parts = run_on(watched(), "parts", &[]).parts;
+    // ADR 0057: a day at 60 s is 174 parts.
+    assert_eq!(parts.len(), 174);
+    let s = watched();
+    let mut plain = Run::new(s.plan, &s.forces, &s.detectors, &s.pairs).expect("valid");
+    plain.constrain(&s.constraints).expect("accepted");
+    // A fork's samples follow its start.
+    plain.next_sample().expect("runs");
+    let (mut out, mut events, mut violations) = (0, vec![], vec![]);
+    for (k, part) in parts.iter().enumerate() {
+        let grain = (out / 32).clamp(1, 1024);
+        let n = part.samples.len();
+        assert!(if k + 1 < parts.len() { n == grain } else { n <= grain }, "part {k}: {n}");
+        let (mut own_events, mut own_violations) = (vec![], vec![]);
+        for sample in &part.samples {
+            assert_eq!(plain.next_sample().expect("runs"), Some(sample));
+            own_events.extend_from_slice(plain.events());
+            own_violations.extend_from_slice(plain.violations());
+        }
+        if part.stop.is_some() {
+            assert_eq!(plain.next_sample().expect("runs"), None);
+            own_events.extend_from_slice(plain.events());
+            own_violations.extend_from_slice(plain.violations());
+        }
+        assert_eq!((&part.events, &part.violations), (&own_events, &own_violations), "part {k}");
+        assert_eq!(part.least, plain.least(), "part {k}");
+        events.extend(own_events);
+        violations.extend(own_violations);
+        out += n;
+    }
+    assert!(!events.is_empty() && !violations.is_empty());
+    assert_eq!(parts.last().expect("parts").stop, Some(Ok(())));
+}
+
+#[test]
+fn a_part_holds_at_most_1024_samples() {
+    let mut s = scenario();
+    s.plan.output = 1 * Unit::Second;
+    let parts = run_on(s, "cap", &[]).parts;
+    let most = parts.iter().map(|p| p.samples.len()).max();
+    assert_eq!(most, Some(1024));
+}
+
+#[test]
+fn a_run_that_fails_mid_way_has_its_error_in_the_last_part_only() {
+    // A speed whose square overflows: the run cannot go on past the maneuver.
+    let epoch = scenario().plan.world.state().spacecraft[0].orbit.epoch + 5000 * Unit::Second;
+    let delta_v = [1e200, 0.0, 0.0].into();
+    let m = ImpulsiveManeuver { epoch, delta_v, axes: Axes::Inertial };
+    let wild = Input::Schedule(Event::Maneuver(SpacecraftId(0), m));
+    let done = run_on(bounded(&[CEILING]), "wild", &[wild]);
+    let (s, published) = (bounded(&[CEILING]), done.prediction.expect("published"));
+    let mut plain =
+        Run::new(done.estimate.0.clone(), &s.forces, &s.detectors, &s.pairs).expect("valid");
+    // A fork's samples follow its start.
+    plain.next_sample().expect("runs");
+    let (mut samples, mut events) = (vec![], vec![]);
+    let failed = loop {
+        match plain.next_sample() {
+            Ok(Some(w)) => samples.push(w.clone()),
+            Ok(None) => panic!("the run ends"),
+            Err(e) => break e,
+        }
+        events.extend_from_slice(plain.events());
+    };
+    assert_eq!(
+        (published.stop, published.samples, published.events),
+        (Some(Err(failed.to_string())), samples, events)
+    );
+    assert!(done.parts.len() > 1 && done.parts[0].least[0].is_some());
+    assert!(published.least.is_empty() && published.last.is_none());
+}
+
+/// Holds the run that evaluates it the 200th time since the last hold, until released.
+struct Gate(Mutex<(usize, Sender<()>, Receiver<()>)>);
+
+impl EventFunction for Gate {
+    fn value(&self, _: &Segment, _: f64, _: &Vector6<f64>) -> f64 {
+        let (count, held, released) = &mut *self.0.lock().expect("sole user");
+        *count += 1;
+        if *count == 200 {
+            *count = 0;
+            // Closed channels: the test is done with the gate.
+            let _ = held.send(());
+            let _ = released.recv();
+        }
+        1.0
+    }
+}
+
+#[test]
+fn estimates_faster_than_a_prediction_still_publish_each_plans_start() {
+    let (held, waiting) = channel();
+    let (release, released) = channel();
+    let mut s = scenario();
+    let function = Box::new(Gate(Mutex::new((0, held, released))));
+    s.detectors = vec![vec![Detector { id: 0, function }]];
+    let session = spawn(s, File::create("/dev/null").expect("opens"));
+    let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
+    let mut orbit = scenario().plan.world.state().spacecraft[0].orbit;
+    for _ in 0..3 {
+        waiting.recv().expect("held");
+        let parts = session.prediction.borrow().clone();
+        let plan = session.estimate.borrow().clone();
+        let first = parts.first().expect("a part before the run ends");
+        assert!(first.provenance.current(&origin(&scenario(), &plan.0)));
+        assert!(parts.iter().all(|p| p.stop.is_none() && !p.samples.is_empty()));
+        orbit.position.x += 1.0;
+        let given = EstimatedState { state: orbit, covariance, provenance: Provenance::Given };
+        let (reply, outcome) = oneshot::channel();
+        let input = Input::Estimate(SpacecraftId(0), given);
+        session.inputs.blocking_send((input, Some(reply))).expect("session runs");
+        outcome.blocking_recv().expect("answered").expect("accepted");
+        release.send(()).expect("held");
+    }
+    drop((waiting, release));
+    end(session).expect("the last plan's prediction is finished");
+}
+
+#[test]
+fn a_replayed_record_gives_the_same_predictions() {
+    let first = run("replayed", &inputs());
+    let frames: Vec<_> = recorded(&scenario(), &first.path).into_iter().map(|f| f.0).collect();
+    let again = run("replay", &frames);
+    assert_eq!(format!("{:?}", again.parts), format!("{:?}", first.parts));
+}
+
+#[test]
+fn a_session_gives_the_scenario_it_runs() {
+    let session = quiet();
+    let s = session.scenario.clone();
+    let digests = (digest(&s.plan, &s.physics).ok(), Some(session.estimate.borrow().1));
+    assert_eq!((&s.physics, digests.0), (&scenario().physics, digests.1));
+    end(session);
+}
