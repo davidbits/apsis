@@ -15,7 +15,7 @@ required-features = ["gui"]
 
 [features]
 # The interface: every UI and 3D dependency and `src/gui/` (ADR 0058 item 3).
-gui = ["dep:eframe"]
+gui = ["dep:eframe", "dep:png", "dep:pollster", "dep:thiserror"]
 
 [dependencies]
 apsis-core = { path = "../../crates/apsis-core" }
@@ -25,6 +25,9 @@ apsis-sim = { path = "../../crates/apsis-sim" }
 eframe = { workspace = true, optional = true }
 hifitime.workspace = true
 nalgebra.workspace = true
+png = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 tokio.workspace = true
 
 [dev-dependencies]

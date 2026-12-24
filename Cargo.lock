@@ -283,6 +283,9 @@ dependencies = [
  "eframe",
  "hifitime",
  "nalgebra",
+ "png",
+ "pollster",
+ "thiserror 2.0.21",
  "tokio",
 ]
 

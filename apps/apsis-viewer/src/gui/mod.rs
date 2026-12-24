@@ -1,6 +1,8 @@
 //! The viewer's window: the status strip, the timeline bar and the space viewport (ADR 0059, step 1).
 use eframe::egui;
 
+pub mod picture;
+
 /// The viewer's interface; no run can be loaded into it yet.
 #[derive(Default)]
 pub struct App {}
@@ -31,7 +33,11 @@ impl eframe::App for App {
 fn regions(ui: &mut egui::Ui) {
     egui::Panel::top("status").show(ui, |ui| ui.label("no run loaded: no epoch or rate"));
     egui::Panel::bottom("timeline").show(ui, |ui| ui.label("no run loaded: no time span"));
-    egui::CentralPanel::default().show(ui, |ui| ui.label("no run loaded: nothing to draw"));
+    // ADR 0059: dark grey panels, black space.
+    let space = egui::Frame::central_panel(ui.style()).fill(egui::Color32::BLACK);
+    egui::CentralPanel::default()
+        .frame(space)
+        .show(ui, |ui| ui.label("no run loaded: nothing to draw"));
 }
 
 /// Opens the native window, dark theme, and returns when it is closed.
