@@ -106,4 +106,18 @@ mod tests {
         let line = reduce(&ramp(9), &y, (2.0, 6.0), 1);
         assert_eq!(line, [[1.0, 8.0], [2.0, 1.0], [6.0, 5.0], [7.0, 6.0]]);
     }
+
+    #[test]
+    fn columns_are_counted_from_the_left_edge_of_the_range() {
+        let x: Vec<f64> = (10..=20).map(f64::from).collect();
+        let line = reduce(&x, &x, (10.0, 20.0), 2);
+        assert_eq!(line, [[10.0, 10.0], [14.0, 14.0], [15.0, 15.0], [20.0, 20.0]]);
+    }
+
+    #[test]
+    fn a_neighbour_outside_the_range_is_in_no_column() {
+        let x = [9.0, 15.0, 16.0, 17.0, 18.0, 19.0];
+        let line = reduce(&x, &x, (10.0, 20.0), 2);
+        assert_eq!(line, [[9.0, 9.0], [15.0, 15.0], [19.0, 19.0]]);
+    }
 }
