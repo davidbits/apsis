@@ -31,7 +31,7 @@ pub enum PictureError {
     File(#[from] std::io::Error),
 }
 
-/// One frame of `app` in the dark theme, `size` pixels at scale 1, as the bytes of a PNG file.
+/// The settled layout of `app` in the dark theme, `size` pixels at scale 1, as the bytes of a PNG file.
 pub fn render(app: &mut App, size @ [width, height]: [u32; 2]) -> Result<Vec<u8>, PictureError> {
     let instance = wgpu::Instance::default();
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
@@ -45,6 +45,21 @@ pub fn render(app: &mut App, size @ [width, height]: [u32; 2]) -> Result<Vec<u8>
     writer.write_image_data(&pixels)?;
     writer.finish()?;
     Ok(bytes)
+}
+
+/// The egui pass to draw, `size` pixels at scale 1, and its context.
+fn settle(app: &mut App, [width, height]: [u32; 2]) -> (egui::Context, egui::FullOutput) {
+    let ctx = egui::Context::default();
+    ctx.set_theme(egui::Theme::Dark);
+    let screen = egui::vec2(width as f32, height as f32);
+    let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+    let input = egui::RawInput { screen_rect: screen, ..Default::default() };
+    let mut window = eframe::Frame::_new_kittest();
+    let mut frame = || ctx.run_ui(input.clone(), |ui| eframe::App::ui(app, ui, &mut window));
+    // The first pass only sizes the panels; the second lays them out as a settled window does.
+    let mut output = frame();
+    output.append(frame());
+    (ctx, output)
 }
 
 /// The frame's sRGB RGBA bytes, row by row.
@@ -77,13 +92,7 @@ fn draw(
         mapped_at_creation: false,
     });
 
-    let ctx = egui::Context::default();
-    ctx.set_theme(egui::Theme::Dark);
-    let screen = egui::vec2(width as f32, height as f32);
-    let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
-    let input = egui::RawInput { screen_rect: screen, ..Default::default() };
-    let mut window = eframe::Frame::_new_kittest();
-    let mut output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut window));
+    let (ctx, mut output) = settle(app, size);
 
     let mut renderer = Renderer::new(device, texture.format(), RendererOptions::default());
     for (id, deltas) in &output.textures_delta.set {
@@ -145,6 +154,7 @@ mod tests {
         let (size, pixels) = picture()?;
         assert_eq!(size, SIZE);
         assert!(pixels.iter().any(|pixel| pixel != &pixels[0]));
+        assert!(pixels.iter().all(|pixel| pixel[3] == u8::MAX));
         Ok(())
     }
 
