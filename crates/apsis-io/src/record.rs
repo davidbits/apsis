@@ -1,11 +1,11 @@
 //! The files a run writes beside its `--out` path (ADR 0022, 0024, 0054): their names, writers and readers.
 
-use crate::{scenario::Scenario, trajectory};
+use crate::{scenario::Scenario, trajectory, trajectory::CONSTRAINTS_VERSION};
 use apsis_core::{frame::FrameId, subsystem::Mode, subsystem::SubsystemState};
 use apsis_sim::world::SpacecraftState as State;
 use apsis_sim::{constraint::Violation, run::StateEvent, subsystem::Change};
-use hifitime::Epoch;
-use std::{fs, fs::File, path::Path, path::PathBuf};
+use hifitime::{Duration, Epoch};
+use std::{fs, fs::File, io::BufRead, io::BufReader, path::Path, path::PathBuf};
 use trajectory::{TrajectoryError, write_constraints_csv};
 
 /// Why a run's file cannot be written or read.
@@ -114,6 +114,36 @@ pub fn encode_constraints(s: &Scenario, p: &Product) -> Result<[Vec<u8>; 2], Tra
 pub fn read_violations(s: &Scenario, path: &Path) -> Result<Vec<Violation>, RecordError> {
     let file = File::open(path).map_err(at(path))?;
     trajectory::read_violations_csv(file, &s.physics.constraints).map_err(at(path))
+}
+
+/// Reads a margins file: each constraint's least margin, in its unit, and its epoch, in the scenario's order.
+pub fn read_margins(s: &Scenario, path: &Path) -> Result<Vec<Option<(f64, Epoch)>>, RecordError> {
+    let terms = &s.physics.constraints;
+    let read = || -> Result<_, TrajectoryError> {
+        let mut input = BufReader::new(File::open(path)?);
+        let mut tag = String::new();
+        input.read_line(&mut tag)?;
+        if tag != format!("# apsis-margins {CONSTRAINTS_VERSION}\n") {
+            return Err(TrajectoryError::NotTrajectory);
+        }
+        let rows = csv::Reader::from_reader(input)
+            .deserialize::<(String, String, String, Option<f64>, Option<i64>, u64)>()
+            .collect::<Result<Vec<_>, _>>()?;
+        if rows.len() != terms.len() {
+            return Err(TrajectoryError::MarginsLength(rows.len(), terms.len()));
+        }
+        let epoch = |ns| Epoch::from_et_duration(Duration::from_truncated_nanoseconds(ns));
+        rows.into_iter()
+            .zip(terms)
+            .map(|((name, _, _, least, at, _), term)| {
+                if name != term.name {
+                    return Err(TrajectoryError::UnknownName(name));
+                }
+                Ok(least.zip(at.map(epoch)))
+            })
+            .collect()
+    };
+    read().map_err(at(path))
 }
 
 /// The mode changes file.

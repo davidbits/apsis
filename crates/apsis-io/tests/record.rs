@@ -4,8 +4,8 @@ use apsis_core::event::Shadow;
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{Mode, Quantity, Rule, SubsystemState, Subsystems};
 use apsis_io::record::{
-    Output, Product, RecordError, read_changes, read_events, read_subsystems, read_track,
-    read_violations, write_tracks,
+    Output, Product, RecordError, read_changes, read_events, read_margins, read_subsystems,
+    read_track, read_violations, write_tracks,
 };
 use apsis_io::scenario::{self, DetectorKind, DetectorTerm, Format, Scenario};
 use apsis_io::trajectory::TrajectoryError;
@@ -233,6 +233,15 @@ fn events_changes_and_violations_read_back_as_written() {
     assert_eq!(read_events(&s, &file("events.csv")).expect("reads"), p.events);
     assert_eq!(read_changes(&s, &file("changes.csv")).expect("reads"), p.changes);
     assert_eq!(read_violations(&s, &file("violations.csv")).expect("reads"), p.violations);
+}
+
+#[test]
+fn margins_read_back_as_written_with_and_without_a_least() {
+    let (s, out) = (full_scenario(), fresh("record_least", false));
+    let least = vec![None, Some((-1.5, at(8.0)))];
+    let p = Product { least: least.clone(), ..product(&s) };
+    write_tracks(&out, &s, &p).expect("writes");
+    assert_eq!(read_margins(&s, &out.path.with_extension("margins.csv")).expect("reads"), least);
 }
 
 #[test]
