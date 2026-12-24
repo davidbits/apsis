@@ -2,15 +2,17 @@
 //! `data/control_loop.py`. Bounds are the amendment's: D derived there, M measured on its prototype.
 
 use apsis_core::attitude::{Attitude, MassProperties};
-use apsis_core::control::Drive;
+use apsis_core::control::*;
+use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass, Segment};
 use apsis_core::frame::FrameId;
 use apsis_core::maneuver::{Axes, Thrust};
 use apsis_core::propagator::{
     Checkpoint, EventFunction, Integrator, Method, PropagationError as E, Propagator, RawAttitude,
 };
-use hifitime::Epoch;
+use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3, Vector6};
+use std::{env, path::Path, sync::Arc};
 
 const MU: f64 = 3.986004418e14;
 /// The segment epoch, ET s.
@@ -90,6 +92,10 @@ fn now(p: &Propagator) -> (f64, Attitude) {
     p.heading().expect("an attitude")
 }
 
+fn about_z(angle: f64) -> UnitQuaternion<f64> {
+    UnitQuaternion::from_axis_angle(&Vector3::z_axis(), angle)
+}
+
 /// The rows of `case` as [k, t, values..].
 fn reference(case: &str) -> Vec<Vec<f64>> {
     let rows = include_str!("data/control_loop.csv").lines();
@@ -98,6 +104,197 @@ fn reference(case: &str) -> Vec<Vec<f64>> {
     let rows: Vec<Vec<f64>> = rows.map(parse).collect();
     assert!(!rows.is_empty(), "no rows of {case}");
     rows
+}
+
+fn controller(inertia: Matrix3<f64>, control: Control) -> Controller {
+    let var = |n: &str| env::var(format!("APSIS_DATASET_{n}")).expect("run through the gate");
+    let (gm, pck) = (var("GM_DE440"), var("PCK00011"));
+    let ephemeris = Ephemeris::load(&[], Path::new(&gm), Path::new(&pck)).expect("kernels");
+    Controller::new(Arc::new(ephemeris), control, &mass(inertia)).expect("valid")
+}
+
+/// `Regulator` 0.05, 0.7, noiseless, without actuators; the sample period in ms.
+fn control(period: i64, target: Target) -> Control {
+    Control {
+        period: Duration::from_seconds(period as f64 / 1e3),
+        law: Law::Regulator { bandwidth: 0.05, damping: 0.7 },
+        target,
+        sensors: Sensors { attitude: 0.0, rate: 0.0, bias: Vector3::zeros(), seed: 0, stream: 0 },
+        wheels: vec![],
+        couples: vec![],
+        dump: None,
+    }
+}
+
+/// W3.
+fn wheels() -> Vec<Wheel> {
+    let axes = [Vector3::x(), Vector3::y(), Vector3::z()];
+    axes.map(|axis| Wheel { axis, inertia: 0.05, torque: 0.2, speed: 628.0 }).to_vec()
+}
+
+/// C6, d = +x, -x, +y, -y, +z, -z, 1 N m each.
+fn couples() -> Vec<Couple> {
+    let [x, y, z] = [Vector3::x(), Vector3::y(), Vector3::z()];
+    [(y, z), (z, y), (z, x), (x, z), (x, y), (y, x)]
+        .map(|(position, f)| Couple { position, force: f / 2.0, isp: 200.0, min_on: 0.02 })
+        .to_vec()
+}
+
+/// What the caller carries: the next sample's k, the command in force and the state at its sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hold {
+    next: u32,
+    command: Command,
+    state: ControlState,
+}
+
+/// Wheels at `h` N m s and 1 kg of couple propellant, before the first sample.
+fn hold(h: [f64; 3]) -> Hold {
+    let momentum = [h[0], h[1], h[2], 0.0, 0.0, 0.0];
+    let state = ControlState { momentum, propellant: 1.0, dumping: false };
+    Hold { next: 0, command: Command { torque: [0.0; 6], on: [0.0; 12] }, state }
+}
+
+/// The amendment's caller (item 1) over one segment.
+struct Flight<'a> {
+    controller: &'a Controller,
+    segment: Segment,
+    /// Sample period, ms.
+    period: i64,
+    noisy: bool,
+    p: Propagator<'a>,
+    hold: Hold,
+    /// Whether the attitude is at the orbit's time.
+    level: bool,
+}
+
+impl Flight<'_> {
+    fn at(&self, k: u32) -> f64 {
+        f64::from(k) * self.period as f64 / 1e3
+    }
+
+    fn sample(&mut self) {
+        let (t, truth) = now(&self.p);
+        if self.at(self.hold.next) > t {
+            return;
+        }
+        let y = if self.level { self.p.checkpoint().y } else { self.p.interpolate(t).expect("y") };
+        let k = f64::from(self.hold.next);
+        let z = std::array::from_fn(|i| {
+            let n = if self.noisy { 2f64.sqrt() } else { 0.0 };
+            n * (12.9898 * (6.0 * k + i as f64)).sin()
+        });
+        let at = Sample {
+            segment: &self.segment,
+            t,
+            y: &y,
+            truth: &truth,
+            mode: None,
+            z: &z,
+            out: 0,
+            held: self.hold.command,
+        };
+        self.hold.command = self.controller.command(&at, &mut self.hold.state).0;
+        self.hold.next += 1;
+    }
+
+    /// One `drive`, after the sample if one is due; the attitude's new time.
+    fn piece(&mut self) -> f64 {
+        self.sample();
+        let (from, k) = (now(&self.p).0, self.hold.next);
+        let (t_k, next) = (self.at(k - 1), self.at(k));
+        let d = self.controller.drive(t_k, &self.hold.command, &self.hold.state, from, next);
+        let [t, o] = self.p.drive(d).expect("piece");
+        assert!(t > from && t <= next, "piece from {from} to {t}, sample at {next}");
+        self.level = t.to_bits() == o.to_bits();
+        t
+    }
+
+    /// Flies to `t`, a sample time, and takes its sample; the truth there.
+    fn sample_at(&mut self, t: f64) -> Attitude {
+        while now(&self.p).0 < t {
+            self.piece();
+        }
+        assert_eq!(now(&self.p).0.to_bits(), t.to_bits(), "a piece ends on the sample");
+        self.sample();
+        now(&self.p).1
+    }
+}
+
+fn flight<'a>(
+    controller: &'a Controller,
+    segment: &Segment,
+    period: i64,
+    p: Propagator<'a>,
+    hold: Hold,
+) -> Flight<'a> {
+    Flight { controller, segment: *segment, period, noisy: false, p, hold, level: true }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn single_axis_slew_is_the_recurrence() {
+    let (i, forces) = (diag(100.0, 150.0, 200.0), orbit());
+    let start_of_slew = Epoch::from_et_seconds(T0 + 10.0);
+    let q = [UnitQuaternion::identity(), about_z(std::f64::consts::FRAC_PI_2)];
+    let target = Target::Slew(q, start_of_slew, Duration::from_seconds(90.0));
+    let c = controller(i, Control { wheels: wheels(), ..control(500, target) });
+    for thrust in both([1.0, 2.0, 3.0], 3e5) {
+        let s = segment(SUN, i, thrust);
+        let at = start(UnitQuaternion::identity(), Vector3::zeros());
+        let p = restore(&forces, &s, dop(1e-12), 210.0, &at);
+        let mut f = flight(&c, &s, 500, p, hold([0.0; 3]));
+        let mut worst = [0.0_f64; 3];
+        let rows = reference("slew");
+        assert_eq!(rows.len(), 401);
+        for r in rows {
+            let [t, theta, w, omega] = [r[1], r[2], r[3], r[4]];
+            let truth = f.sample_at(t);
+            let h = Vector3::from_column_slice(&f.hold.state.momentum[..3]);
+            let speed = h / 0.05 - truth.rate - Vector3::z() * omega;
+            let errors = [
+                truth.orientation.angle_to(&about_z(theta)),
+                (truth.rate - Vector3::z() * w).norm(),
+                speed.amax(),
+            ];
+            worst = std::array::from_fn(|n| worst[n].max(errors[n]));
+        }
+        // D: 401 sums, each rounded to eps / 2 of its largest value.
+        let within = worst[0] <= 1e-13 && worst[1] <= 1e-14 && worst[2] <= 1e-11;
+        assert!(within, "joint {}: rad, rad/s, wheel rad/s {worst:?}", thrust.is_some());
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn pulses_are_the_recurrence() {
+    let (i, forces) = (diag(100.0, 150.0, 200.0), orbit());
+    let target = Target::Inertial(UnitQuaternion::identity());
+    let c = controller(i, Control { couples: couples(), ..control(1000, target) });
+    for thrust in both([1.0, 2.0, 3.0], 3e5) {
+        let s = segment(SUN, i, thrust);
+        let p = restore(&forces, &s, dop(1e-12), 410.0, &start(about_z(0.1), Vector3::zeros()));
+        let mut f = flight(&c, &s, 1000, p, hold([0.0; 3]));
+        let mut worst = [0.0_f64; 3];
+        let rows = reference("pulses");
+        assert_eq!(rows.len(), 401);
+        for r in rows {
+            let [t, theta, w, pulse, propellant] = [r[1], r[2], r[3], r[4], r[5]];
+            let truth = f.sample_at(t);
+            let mut on = [0.0; 12];
+            on[if pulse > 0.0 { 4 } else { 5 }] = pulse.abs();
+            let on_error = f.hold.command.on.iter().zip(on).map(|(a, b)| (a - b).abs());
+            let errors = [
+                truth.orientation.angle_to(&about_z(theta)),
+                (truth.rate - Vector3::z() * w).norm(),
+                on_error.fold((f.hold.state.propellant - propellant).abs(), f64::max),
+            ];
+            worst = std::array::from_fn(|n| worst[n].max(errors[n]));
+        }
+        // M: 3.4e-14 rad, 1.1e-16 rad/s, s and kg.
+        let within = worst[0] <= 1e-12 && worst[1] <= 1e-14 && worst[2] <= 1e-14;
+        assert!(within, "joint {}: rad, rad/s, s or kg {worst:?}", thrust.is_some());
+    }
 }
 
 /// The gyrostat's loads over [`from`, `until`]: `H_w` = (20 + 0.02 t) z, U = 0.02 z, `L_c` = `couple` z.
