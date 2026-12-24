@@ -7,14 +7,18 @@
 
 use approx::assert_abs_diff_eq;
 use apsis_core::attitude::{Attitude, MassProperties};
-use apsis_core::control::{Control, ControlState, Couple, Dump, Law, Sensors, Target, Wheel};
+use apsis_core::control::{
+    Axis, Control, ControlState, Couple, Direction, Dump, Law, Sensors, Target, Wheel,
+};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::frame::FrameId;
-use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust, rtn_to_inertial};
+use apsis_core::maneuver::{Axes, FiniteBurn, G0, ImpulsiveManeuver, Thrust, rtn_to_inertial};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::state::CartesianState;
-use apsis_core::subsystem::{Environment, Failure, Sunlight};
+use apsis_core::subsystem::{
+    Battery, Environment, Failure, Mode, Quantity, Rule, SubsystemState, Subsystems, Sunlight,
+};
 use apsis_sim::branch::{Branch, predict};
 use apsis_sim::random::Draws;
 use apsis_sim::run::{Held, Plan, Run, RunError};
@@ -409,4 +413,120 @@ fn failed_couple() {
         assert_eq!(got[..out], base[..out], "{late} ns");
         assert_eq!(got[out..], vec![0.0; 9 - out], "{late} ns");
     }
+}
+
+/// The pointing errors at the samples, every 0.5 s for 6 s, of `p`'s one craft.
+fn errors(craft: Craft, events: Vec<Event>) -> Vec<f64> {
+    let p = plan(vec![craft], 6.0, Unit::Millisecond * 500, events);
+    holds(&p).iter().map(|h| h.1.error.expect("a target")).collect()
+}
+
+/// Wheels holding the array normal, body z, on the mode's pointing: radial in mode 0, transverse in mode 1. The load
+/// takes the 1000 J battery to 680 J at 3.2 s.
+fn moded(rules: Vec<Rule>) -> Craft {
+    let secondary = Axis { body: Vector3::x(), to: Direction::Frame(Vector3::z()) };
+    let target = Target::Mode(Vector3::z(), secondary);
+    let (mut config, mut state) = craft(Control { target, ..wheeled(0.2) }, about_z(), [0.0; 6]);
+    let mode = |pointing| Mode {
+        name: "m".into(),
+        load: 100.0,
+        data: 0.0,
+        pointing: Some(pointing),
+        thrust: true,
+        transmit: true,
+    };
+    config.subsystems = Some(Subsystems {
+        array: None,
+        battery: Some(Battery { capacity: 2000.0, charge: 1.0, discharge: 1.0 }),
+        storage: None,
+        thermal: None,
+        modes: vec![mode(Vector3::x()), mode(Vector3::y())],
+        rules,
+    });
+    state.subsystems =
+        Some(SubsystemState { mode: 0, energy: Some(1000.0), data: None, temperature: None });
+    (config, state)
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn mode_at_a_sample() {
+    // Sample 7 is at 3.5 s and takes the mode set at or before it: by a command there, not by one 1 ns later, and by a
+    // rule crossed at 3.2 s, inside the first orbit step, whose later samples must already know it.
+    let rule = Rule {
+        name: "low".into(),
+        quantity: Quantity::Energy,
+        level: 680.0,
+        rising: false,
+        mode: Some(1),
+    };
+    let base = errors(moded(vec![]), vec![]);
+    let command = |late: i64| vec![Event::Command(ID, at(3.5) + Unit::Nanosecond * late, 1)];
+    let cases = [
+        ("command on the sample", vec![], command(0), 7),
+        ("command 1 ns later", vec![], command(1), 8),
+        ("rule", vec![rule], vec![], 7),
+    ];
+    for (case, rules, events, first) in cases {
+        let got = errors(moded(rules), events);
+        assert_eq!(got[..first], base[..first], "{case}");
+        assert!((got[first] - base[first]).abs() > 1e-3, "{case}: {got:?} {base:?}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_sample_sees_the_impulse_at_its_epoch() {
+    // Item 3's order at one epoch: 1000 m/s out of the plane at 3.5 s turns the RTN axes 0.13 rad about the radius, and
+    // sample 7 sees them turned; 1 ns later it does not. 1e-9 rad is the rounding of an orbit step cut at the impulse.
+    let i = 51.6_f64.to_radians();
+    let delta_v = 1000.0 * Vector3::new(0.0, -i.sin(), i.cos());
+    let craft = || craft(wheeled(0.2), off_rtn(), H0);
+    let base = errors(craft(), vec![]);
+    for (late, first) in [(0, 7), (1, 8)] {
+        let epoch = at(3.5) + Unit::Nanosecond * late;
+        let m = ImpulsiveManeuver { epoch, delta_v, axes: Axes::Inertial };
+        let got = errors(craft(), vec![Event::Maneuver(ID, m)]);
+        assert_abs_diff_eq!(got[..first], base[..first], epsilon = 1e-9);
+        assert!((got[first] - base[first]).abs() > 1e-3, "{late} ns: {got:?} {base:?}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn pulse_across_a_segment() {
+    // At rest, 0.1 rad about z: tau = -2 wn^2 I_f (0, 0, sin 0.05), so only couple 5 (-z) reaches `min_on`, for
+    // 2 x 0.05^2 x 200 sin 0.05 = 0.049979169 s. An impulse in the middle of that pulse ends the segment; the pulse goes on.
+    let pulse = Unit::Nanosecond * 49_979_169;
+    let end = |events| {
+        let craft = craft(thrusters(), about_z(), [0.0; 6]);
+        let got = holds(&plan(vec![craft], 0.1, pulse, events));
+        let mut on = [0.0; 12];
+        on[5] = 0.049_979_169;
+        assert_eq!(got[0].1.command.on, on);
+        let s = got[1].0;
+        (s.attitude.expect("attitude").rate, s.orbit.velocity)
+    };
+    let (w, v) = end(vec![]);
+    let (w_cut, v_cut) = end(vec![impulse(0.025)]);
+    assert_abs_diff_eq!((v_cut - v).norm(), 1.0, epsilon = 0.1);
+    assert_abs_diff_eq!(w_cut, w, epsilon = 1e-14);
+    // The couple's 1 N m about -z for the whole pulse; the gravity gradient's 1.9e-4 N m adds at most 1e-7 rad/s.
+    let kick = inertia().try_inverse().expect("invertible") * -Vector3::z() * 0.049_979_169;
+    assert_abs_diff_eq!(w, kick, epsilon = 2e-7);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn propellant() {
+    // Each couple burns 2 |F| / (Isp g0) = 1 N / (200 s x 9.80665 m/s^2) kg/s while on; the sample at k has paid for its
+    // own pulses. 1e-12 kg is item 4's bound.
+    let craft = craft(thrusters(), about_z(), [0.0; 6]);
+    let got = holds(&plan(vec![craft], 100.0, Unit::Second * 1, vec![]));
+    let mut used = 0.0;
+    for (s, held) in &got {
+        used += held.command.on.iter().sum::<f64>() / (200.0 * G0);
+        assert_abs_diff_eq!(s.control.expect("controlled").propellant, 1.0 - used, epsilon = 1e-12);
+    }
+    assert!(got.len() == 101 && used > 5e-5, "{used}");
 }
