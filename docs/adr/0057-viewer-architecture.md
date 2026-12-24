@@ -295,3 +295,243 @@ engine (not merged): `/home/davidyoung/claude-scratch/apsis-T-0398/`, `repo/prot
      holds over a `Command` (item 1's tie; its order is the reverse today). Without outcomes a maneuver is taken out
      as if applied and its row reads "not computed": exact without subsystems, else off by at most dv h/8 in that
      interval. Margins and power are evaluated at recorded rows, never at an interpolated state.
+
+## Amendment: the live session
+2026-12-25, T-0400. The rule of "the run's files" holds: what needs the run is published, what is a function of a
+published row is evaluated by an engine function. *Measured* is by a patched copy of the engine at 5e8628ec (T-0394, the
+controller in the run), not merged: `/home/davidyoung/claude-scratch/apsis-T-0400/`, `repo/` (its probes in
+`repo/proto`), output in `runs/`. It replaces or keeps what was left of item 6:
+
+| | Now |
+|---|---|
+| E1, E2, E4 | merged, kept |
+| E3 `Question`, merged, and V7 | replaced by drafts (item 3): a `Question` predicts the whole plan before it answers; nothing uses it |
+| E5 the wire | kept, as task S4; `Failure`s are on the wire already |
+| E6 predictions in parts | replaced by item 1, for every prediction and not only long ones |
+| C1 `apsis viewer` | kept, after V8 |
+
+1. **Predictions as they grow.** The session publishes a prediction as the list of its parts so far, on the channel that
+   held the finished one.
+   ```rust
+   // apsis_net::session
+   pub type Parts = Arc<[Arc<Prediction>]>;                  // in order; empty before the first
+   pub struct Prediction { /* as now: what this part adds; `least`: of the run up to the part's end */
+       pub stop: Option<Result<(), RunError>> }              // Some in the last part only; `last` too
+   pub struct Session { /* inputs, estimate, thread */ pub prediction: watch::Receiver<Parts>,
+       pub drafts: Drafts, pub scenario: Arc<Scenario> }     // items 3 and 4; `questions` goes
+   ```
+   - **Grain**: a part closes when it holds 1/32 of the samples already out, at least 1 and at most 1024. So the first
+     sample is out at once, a reader lacks at most 3 % of what is computed (or 1024 samples), a day at 60 s is 174
+     parts, and where parts end is a function of the plan. Cost: an input to its whole prediction, 100 each, median 2.7
+     ms against 2.3 in one answer on `leo-24h` (2.1 and 2.1 in another run), 205 against 199 on `leo-campaign`: under
+     the runs' own spread. Never finer than a sample: an output step of 600 s shows ten points a revolution.
+   - Each value holds all parts, so a reader that misses versions misses nothing, and "latest wins" stays.
+   - A run's files are one part, so `Shown::prediction` is a `Parts` for both sources.
+   - **Why not only finished ones**: with an estimate each second and a controller at 0.1 s, 0 of 8 predictions finished
+     before the next estimate cancelled them: today such a session publishes nothing, ever. In parts, each showed its
+     first 3.8 to 4.9 h.
+   - **Stale.** An accepted input makes the prediction of the older plan *outdated*. The viewer keeps it, with its plan,
+     beside the parts of the new one. At a cursor epoch it shows one world: the new prediction's if it has got there,
+     else the outdated one's, marked so. No plot, difference or margin joins the two. An outdated prediction raises no
+     alert. An alert it raised stays, marked outdated, until the new prediction has passed its epoch or ended: else each
+     estimate would clear and raise them all. A least margin of an unfinished prediction reads "to <epoch>".
+   - Rejected: a wall-clock grain: a part each frame is 225 000 parts an hour, the list copied for each. The samples in
+     one growing vector: copied at each publication, or a lock the viewer can hold against the predictor. A channel of
+     parts: one reader only, or a slow one fills it. A second channel beside the finished prediction: two answers to one
+     question.
+2. **An event replaced in one input.**
+   ```rust
+   // apsis_sim::twin; Clone, Debug, Default, PartialEq, serde
+   pub struct Edit { pub remove: Vec<Event>, pub add: Vec<Event> }   // removals first, each the first equal event
+   impl Edit { pub fn inverse(&self) -> Self; }                      // `add` removed, `remove` added
+   pub enum Input { /* Estimate, Schedule, Cancel, Observe, */ Edit(Edit) }
+   ```
+   - One input, one frame of the record, one plan: whole or refused. Every epoch is in (start, end], as for `Cancel`. It
+     is also refused if the plan after it does not run (what `Twin::fork` refuses). `Schedule` lacks that check: a
+     second, overlapping burn is accepted, no prediction ever comes, and every later estimate is refused as
+     `InvalidPlan` (measured). `Schedule` and `Cancel` stay as they are, or an old record would fold to other digests;
+     the viewer sends only `Edit`.
+   - `Edit` is the last variant, so older records read and keep their bytes (measured: the pinned record's digest) and
+     `VERSION` stays; an older program refuses a record with an edit as `Corrupt`. `Input` is no longer `Copy`.
+   - Rejected: `Replace(Event, Event)`: a draft that moves two burns would still pass through a plan that is neither.
+     Schedule first, then cancel (item 1 of this ADR's Decision): between the two the plan has both burns. An
+     `Input::Batch(Vec<Input>)`: estimates in it have no meaning as one edit.
+3. **Drafts.** A draft is one `Edit` against the current plan, held by a handle.
+   ```rust
+   // apsis_net::session
+   #[derive(Clone)] pub struct Drafts(/* private */);
+   impl Drafts { pub fn open(&self) -> Draft; }
+   pub struct Draft { /* private */ pub drafted: watch::Receiver<Option<Arc<Drafted>>> }
+   impl Draft { pub fn set(&self, edit: Edit); }                     // the whole edit; replaces the one before
+   pub struct Drafted { pub edit: Edit, pub on: Arc<(Plan, [u8; 32])>, // the edit it answers, the plan it is applied to
+       pub plan: Arc<Plan>, pub outcome: Result<Parts, RunError> }     // the edited plan, for `world_at`; Err: refused
+   // apsis_sim::branch
+   impl Branch<'_> { pub fn edit(&mut self, e: &Edit) -> Result<(), BranchError>; // whole or not at all
+       pub fn without_covariance(&mut self);                           // the orbits keep their bits (ADR 0036)
+       pub fn plan(&self) -> &Plan; }
+   ```
+   - **Identity** is the handle; dropping it discards the draft. Several handles are drafts kept side by side. Undo
+     inside a draft is `set` with an earlier value: the viewer keeps the stack, so it has no limit. Rejected: ids in a
+     map of the session: two clients can collide, and a draft whose client died needs a rule to expire.
+   - **Prediction.** Each draft has its own scoped thread. The predictor sets the constraints once, at its start, and
+     keeps a `Branch` at the end of each part, tallies included: `constrain` again on a draft would clear them, and lose
+     a violation under way at the fork. The draft takes the last one before its earliest epoch, runs it to the last
+     sample before that epoch, keeps that fork while plan and epoch stay, applies the edit and grows as item 1. So it
+     starts at the edit, not at the plan's start, and a newer `set` ends it after the sample under way. If the plan
+     itself does not run, the fork is `Twin::fork` of the edited one. `provenance` gives the fork and the epoch the
+     change begins; before the fork the plan's samples hold.
+   - **No covariance.** It costs four times the time (item 6) and moves no bit of the orbit. A draft shows no sigma; the
+     committed plan does.
+   - **Commit** is `Input::Edit(edit)` on `inputs`. On `Ok` the viewer drops the handle, on `Err` the draft stays with
+     the reason. Measured on eleven cases: the committed plan's samples after the fork have the draft's bits (orbit,
+     levels, wheels). In the two with limits so have `least` and the violations, one of them begun before the fork. A
+     draft is refused by the same `Twin::apply`, so what it shows can be committed unless the plan has moved since.
+   - **Undo of a commit** is `Input::Edit(edit.inverse())`, a new input: it gives back the plan's digest (measured)
+     unless events share an epoch, whose order may differ. It is refused once an epoch is at or before the plan's start.
+   - **The estimate moves**: the twin tells every draft, which is then predicted again on the new plan (one revolution
+     22 to 62 ms after the estimate was sent, 3 to 37 of it the twin's own; two drafts, `leo-campaign` without
+     covariance). Once an epoch of the edit is past, or an event it removes has gone or been cut short, it is refused
+     (`Outside`, `NoSuchEvent`): the viewer keeps its last prediction, outdated, with that reason, and the user changes
+     or drops it. Rejected: dropping the past half of an edit: the user would commit something not shown. Freezing a
+     draft on its old plan: it would compare with a plan nobody flies.
+   - **What a draft cannot change**: anything outside the schedule (a mass, a constraint, a station). That is a new
+     scenario file, as ADR 0059 item 4 has it. An estimate is a fact and has no draft.
+   - **Over the service**: `rpc Draft(stream Edit) returns (stream Drafted)`. The call is the handle: ending it discards
+     the draft. Every value the client needs to open it again is in its own `Edit`.
+     ```proto
+     message Edit { repeated Event remove = 1; repeated Event add = 2; } // Input: Edit edit = 5
+     message Drafted { Edit edit = 1; bytes on = 2; string refused = 3; Prediction grown = 4; } // on: digest
+     // Prediction + uint64 first = 9; bool ended = 10;  first: its first sample's index; 0 replaces the one before
+     ```
+     `Predictions` streams the same way: a message holds the parts this client has not had, as one `Prediction`. A late
+     client gets what there is in one message, as today. Rejected: one unary call an edit: no growth, and a cancelled
+     one is known only by its deadline.
+4. **Margins, alerts, changes, the environment.**
+   - *Margins and power*: `constraint::margin` and `subsystem::power` (R4) on published samples, off the frame's thread,
+     as a part arrives. Nothing new is published. `least` holds the least between samples.
+   - *The environment*: `Session::scenario`, an `Arc` of the scenario the session runs. It is shared already (every
+     thread borrows it), so this is one line in `spawn`; read from outside while the session ran, it gave its
+     environments (measured). `Scene` becomes that `Arc` for both sources (R7's `Scene::environment` goes), and
+     `Live::open` clones nothing before `spawn`. Rejected: building a second `Environment` from `Physics`: a second copy
+     of `scenario.rs`'s `build`. `power` in each sample: every prediction pays 4 to 7 us a row for a plot that is mostly
+     closed. A remote viewer loads the scenario file itself.
+   - *Changes* are in `Prediction` (E2) and so in each part; on the wire with S4. `outcomes` come with R6.
+   - *Alerts* are the viewer's, from what is published: a `Violation` in a part, or `least[k] < 0` while the run that
+     breaks it is still open. NOW is the start of the latest plan, the last accepted estimate's epoch: no wall clock.
+     Violations that ended before NOW or hold it are warnings, later ones cautions. Two predictions' violations of one
+     constraint that overlap in time are one alert, so an acknowledged one stays so. What an older prediction had before
+     NOW is kept, cut there, as `past` is. Rejected: alerts as a session's stream: acknowledging is one user's state.
+   - **Limit found.** A limit on a duration counts from the plan's start, and every accepted estimate is a new start. On
+     `leo-power`'s orbit the gap of 15.3 h that a session predicts at first is 14.9, 11.9, 7.9 and 3.9 h after 1, 4, 8
+     and 12 hourly estimates: a violation of `at_most_s = 43200` disappears though nothing changed. Bands are not
+     affected. Until the twin carries its tallies (open question 1) the viewer writes "counted since <plan start>"
+     beside such a limit and does not clear its alert when only the start has moved.
+5. **A campaign's spread along time.**
+   ```rust
+   // apsis_sim::campaign
+   pub struct Spread { /* the nominal samples; per sample and craft, sum d and sum d d^T, d = branch - nominal */ }
+   impl Spread { pub fn new(nominal: Vec<WorldState>) -> Self; pub fn add(&mut self, branch: &[Vector6<f64>]);
+       pub fn at(&self, sample: usize, id: SpacecraftId) -> Option<(Vector6<f64>, Matrix6<f64>)>; } // mean - nominal,
+   // covariance over n - 1; None under 2 branches
+   pub fn record_each(run: Run<'_>, events: &[(SpacecraftId, u32)], each: impl FnMut(&WorldState))
+       -> Result<Vec<f64>, RunError>;                         // `record` becomes this with an empty `each`
+   ```
+   - The caller runs `predict` in chunks and adds each chunk's tracks in branch order. Measured, 200 branches of
+     `leo-campaign`, 1440 samples: the same bits on 1, 8 and 16 threads and with chunks of 24 and 64; the last sample
+     within 1.1e-15 of `summarize`'s covariance; 484 kB of sums and 4.4 MB a chunk of 64, whatever the number of
+     branches; adding costs 5 ms of 4 to 59 s. d is taken from the nominal, so the sums are of the spread's size, not
+     the orbit's.
+   - `apsis monte-carlo` writes `<stem>.spread.csv`, version 1: `et_ns,spacecraft,dx_m,..,dvz_m_s,c11,..,c66`, the
+     covariance as `covariance.csv` has it. The viewer turns it into RTN and draws `mean +- 3 sigma`, labelled "sample
+     covariance of n": an along-track spread bends, and the mean's offset from the nominal shows it.
+   - Rejected: quantiles along time: they need every branch's every sample (0.7 GB for 1e4 a day). A file per branch:
+     one future is run again from (seed, k) in 0.3 s. Merging partial sums per thread: the bits would depend on the
+     threads.
+6. **The spike.** The 21 ms are not a measurement: `docs/benchmarks.md`, "Prediction", has 324 ms for a day of
+   `leo-campaign` without covariance (60 s output, load 42 to 78), so 2.7e5 times real time, and 5.6e3 s / 2.7e5 is 21
+   ms. Measured here: the delta-v of the plan's own maneuver is changed (2 h into the plan, 6 h in `leo-24h`), up to the
+   samples of one revolution (5553 to 5929 s) past it in the caller's hands. Release build, Ryzen 9 5900XT, one core a
+   draft, DOP853 at 1e-12, load average 16 to 31 on 32 threads, 60 edits a row (12 in the last; `Question` at most 30).
+   Medians, in ms; in brackets the least.
+
+   | Case (60 s output) | `Question`, as the engine is: whole plan | A fork at the edit, no session | Draft: first part | Draft: revolution | The same over gRPC, loopback |
+   |---|---|---|---|---|---|
+   | `leo-24h`: point mass | 1.7 | 0.11 | 0.02 | 0.21 [0.18] | 0.36 [0.26] |
+   | `leo-power`, 6 h: point mass, subsystems | 18 | 4.9 | 0.9 | 5.5 [5.3] | 6.2 [5.4] |
+   | `leo-campaign`, no covariance | 183 | 13.2 | 0.5 | **13.1 [12.1]** | **13.9 [12.4]** |
+   | the same, the plan with its covariance | 752 | 52 with it | 0.7 | 13.1 [12.4] | 15.5 [12.6] |
+   | `s1c-twin`: 40 x 40, NRLMSISE-00, covariance | 2364 | 183 with it, 28 without | 1.1 | 29.7 [27.3] | 29.1 [26.9] |
+   | `leo-power`, three wheels, controller at 1 s | 93 | 24.2 | 1.4 | 23.8 [23.6] | 25.4 [23.8] |
+   | `leo-campaign`, no covariance, wheels at 1 s | 516 | 32.5 | 0.8 | 32.9 [30.8] | 33.6 [31.2] |
+   | the same, wheels at 0.1 s | 3071 | 203 | 4.1 | 378 [291] | 300 [251] |
+
+   - **So**: at the profile the figure came from a revolution takes 13 ms, not 21, and a viewer that reads once a frame
+     has it in the next one (median 16.7 ms at 60 Hz). As the engine is, the same edit takes 183 to 752 ms: `Question`
+     starts at the plan's start and answers at its end. The service adds 0.1 to 2 ms.
+   - **How firm**: every core is shared, and other work moves the figures. `leo-campaign` again, four times at load 26
+     to 53: medians 12.6 to 22 ms in process, 12.9 to 24 over gRPC. At 60 Hz the 95th percentile is one frame in the
+     table's runs and two to four in the pair at load 26. The row at 0.1 s: 222 [196] and 601 [207] in the run before.
+     The brackets are the engine's own cost.
+   - **It depends on** the forces (radiation pressure is 60 % of the 13 ms, by its shadow edges; without it 5.2; point
+     mass and 8 x 8 field alone 1.3), the covariance (x 4), the controller (19 ms a revolution at 1 s, 190 at 0.1 s,
+     whatever the forces), and hardly on the output step (10 s 13.7, 1 s 15.7). A tolerance of 1e-9 gives 8.3 ms and 3
+     cm of error.
+   - **Over a frame** are the 40 x 40 profile and every controlled craft. What keeps the picture moving is item 1: the
+     first part is there in 0.02 to 4 ms and the rest follows, half a revolution a frame at 1 s. What would bring them
+     under 16.7 ms: for the forces, a cheaper ephemeris read (75 % of `leo-campaign`'s instructions in
+     `docs/benchmarks.md`, 29 points of them epochs built inside `anise`), its own ADR, not needed for step 6; for a
+     controller at 1 s, half the cost of a `drive` piece; at 0.1 s nothing known. Rejected: a looser tolerance or fewer
+     forces while dragging: the draft would not have the bits, nor the violations, of what is committed. ADR 0059's B,
+     the linear preview, stays rejected: it is not needed.
+7. **Tasks.** TA test-author, NE numerics-engineer, IM implementer, BU builder; Rust lines, estimated, in brackets.
+
+   | Task | Crate, files owned | Agent | After |
+   |---|---|---|---|
+   | S1 parts, `Session::scenario` | `apsis-net`: `src/{session,wire,service}.rs`, `tests/{session,service}.rs`; `apsis-viewer`: `src/{source,recording,events}.rs`, `tests/{source,files}.rs` (200) | IM | |
+   | S2 `Edit`, `Input::Edit`, `Branch::edit`, `without_covariance` | `apsis-sim`: `src/{twin,branch}.rs`, `tests/{twin,branch}.rs`; what copied an `Input`: `apsis-io` `tests/session.rs`, `apsis-net` `tests/{session,service,ingest}.rs`, `apsis-cli` `tests/session.rs`, `apsis-viewer` `src/command.rs` (180) | IM | S1 |
+   | S3t tests of drafts | `apsis-net`: `tests/draft.rs` (200) | TA | S2 |
+   | S3 drafts; `Question` goes; tests = S3t | `apsis-net`: `src/{session,lib}.rs`, `tests/session.rs`, the `Session` literals of `tests/service.rs` (220) | NE | S3t |
+   | S4 the wire: `Input.edit`, `Draft`, growth, and E5: propellant, attitude, levels, wheels, changes, outcomes, `last`, a plan's events | `apsis-net`: `proto/apsis.proto`, `src/{wire,service}.rs`, `tests/{service,proto}.rs` (300) | IM | S3, R6 |
+   | S5t tests of the spread | `apsis-sim`: `tests/spread.rs`, `tests/data/spread_*` (150) | TA | L9 |
+   | S5 `Spread`, `record_each`; tests = S5t | `apsis-sim`: `src/campaign.rs` (90) | NE | S5t |
+   | S6 `spread.csv` | `apsis-io`: `src/campaign.rs`, `tests/campaign.rs`; `apsis-cli`: `src/lib.rs`, `tests/monte_carlo.rs` (120) | IM | S5, R5 |
+   | V8 step 5, a live window | `apsis-viewer`: all | BU, surface | S1 |
+   | V9 step 5, margins and power as series, outcomes | `apsis-viewer`: all | BU, surface | V8, R7 |
+   | V10 step 6 by typed values | `apsis-viewer`: all | BU, surface | V8, S3 |
+   | V11 step 6 by handles | `apsis-viewer`: all | BU, surface | V10 |
+
+   - Pairs, tests then model: S3t-S3, S5t-S5; a pair lands together. S1 is first and waits for nothing. S1 and S2 are no
+     physical model: their tests are in the task. Until S4 the service sends a prediction when it is finished, its parts
+     as one message, so a remote client still gets none under fast estimates.
+   - **What unblocks the viewer.** *S1 alone*: V8 has the live session, predictions as they grow, outdated ones, the
+     margin board from `least`, alerts, subsystem changes. *R4 and R6, through R7*: margins and power as plots, burns as
+     flown. *S2 and S3*: V10, with the plan beside the draft on the board, commit and undo; V11 needs no more engine.
+     *S4*: nothing of steps 5 and 6 in process; it opens mode (iii). *S5, S6*: step 7.
+   - **Shared files.** No S task edits `run.rs`, `schedule.rs` or `apsis-core` (the prototype's diff has neither):
+     T-0401, R2, R4, L9, L11 and ADR 0051 task 5 keep their queue, and S1, S2 and S3 run beside it. Where they do meet:
+
+     | File | Functions | Order |
+     |---|---|---|
+     | `session.rs` | S1 replaces `drain` and `predict` by one `grow`; R6 adds a line to that loop and a field; S3 replaces `answer`, `Question` and `End`, and edits `serve`, `post` and `spawn` | S1, R6 when R2 is in, S3; R6 and S3 in either order |
+     | `wire.rs` | S1 `prediction`; R6 the test's literal; S4 the rest, an arm of `input` with it. L12 is merged | S1, R6, S4 |
+     | `branch.rs` | S2 adds three functions; L9 edits `restart`, `configure`, `displace` | either; not at once |
+     | `twin.rs` | S2 `Input` and `apply`; the couples' pulses charged twice (`docs/plan.md`) and open question 1 `cut`, `restart` | S2 first |
+     | `campaign.rs` | L9 `apply`; S5 `record` and new items | L9, S5 |
+     | `apsis-cli` `lib.rs` | R5, L15, S6, C1 | R5, then any |
+     | the viewer's `source.rs` | S1, R6 (a literal), then V8 and R7 | S1, then one at a time |
+
+   - S1's tests: the parts joined are the samples, events, violations and changes of a plain `Run`, bit for bit; where
+     they end; `least` of a part; a reader that looks once at the end; an error mid-way; the last part alone has `stop`.
+     S2's: `Edit` equals the plan written so; refused whole, for each reason, the plan unchanged; an unrunnable plan;
+     `inverse`; an old record's bytes. S3t: the draft's samples are the committed plan's (covariance, constraints,
+     subsystems, a controller, an edit on a sample, between two, before the first part is out); a newer `set` wins; an
+     estimate before and after the edit; two drafts; a dropped handle and the session's end stop the threads; the record
+     is that of a session without drafts. S5t: a linear two-body campaign against Phi P Phi^T at every sample, within
+     the Wishart bounds of ADR 0039; `summarize` at the end; 1 and 8 threads.
+
+**Open questions.** (1) Should the twin carry its duration tallies across an estimate? Recommended: yes, a core pair on
+`twin.rs` and `run.rs` after R4: `cut` folds the constraints to t without closing them and the new plan starts from
+those tallies; `Daily` then needs its first window's start, which is the plan's today. (2) Should `Schedule` refuse a
+plan that does not run? Kept, for old records; gRPC clients can still send it. (3) A remote viewer cannot tell that its
+scenario file is the session's: S4 could send the digest of the starting plan. (4) Not measured: the viewer drawing
+while it reads, more than two drafts at once, the memory of a fork per part, the service from a second machine.
