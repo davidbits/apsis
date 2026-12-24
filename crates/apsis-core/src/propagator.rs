@@ -69,6 +69,17 @@ pub enum Method {
     },
 }
 
+impl Method {
+    /// The step after one cut to a drive's end, `before` proposed ahead of the cut and `after` by the cut step: the
+    /// configured one if fixed, as `restore` sets it, else the longer, so a short piece does not shorten the next.
+    fn kept(self, before: f64, after: f64) -> f64 {
+        match self {
+            Self::Rk4 { step } => step,
+            Self::Dopri5 { .. } | Self::Dop853 { .. } => before.abs().max(after.abs()),
+        }
+    }
+}
+
 /// Integrator configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Integrator {
@@ -585,7 +596,8 @@ const EDGE_MARGIN: f64 = 1e-3;
 const CARRY: f64 = 1e-6;
 
 /// A driven piece shorter than this, s, takes a new stepper: the crate's keeps its last step through `init` and
-/// refuses one under 1e-14 of it, as from an edge an ulp before a sample to the sample. For steps up to 1e5 s.
+/// refuses one under 1e-14 of it, as from an edge an ulp before a sample to the sample. For steps up to 1e5 s, so
+/// a joint piece may also be cut this close after its start.
 const TINY: f64 = 1e-9;
 
 impl<'a> Propagator<'a> {
@@ -692,11 +704,11 @@ impl<'a> Propagator<'a> {
     /// there, and counts once against `max_steps`; the next step takes the size the discarded one proposed.
     /// A step ending 1 us to 1 ms before an edge is retaken once to it, and a step whose start has one within
     /// 1 us ahead starts the method afresh on its far side, so no stage samples the far side of a time edge
-    /// beyond 1 ms of the segment's start and end. A state edge is cut in time only: a stage's predicted
-    /// state can still cross it. What remains costs one step's b12 h |da|, up to 2e-8 m/s at 300 km: a state
-    /// edge in any step, an edge within 1 ms of the segment's start or end, and an edge after an aimed step
-    /// the method rejected (ADR 0028, 0034). A driven segment steps unloaded, and not while its attitude is
-    /// behind the orbit.
+    /// beyond 1 ms of the segment's start and end, or after the end of a joint segment's [`Propagator::drive`]. A
+    /// state edge is cut in time only: a stage's predicted state can still cross it. What remains costs one
+    /// step's b12 h |da|, up to 2e-8 m/s at 300 km: a state edge in any step, an edge within 1 ms of those three
+    /// times, and an edge after an aimed step the method rejected (ADR 0028, 0034). A driven segment steps
+    /// unloaded, and not while its attitude is behind the orbit.
     #[expect(clippy::float_cmp, reason = "landing on dt is a bit-exact condition")]
     pub fn step(&mut self) -> Res<bool> {
         if self.behind.is_some() {
@@ -719,7 +731,8 @@ impl<'a> Propagator<'a> {
     /// and returns the times the attitude and the orbit have reached (ADR 0053, "Amendment: the loop"). Level, a
     /// split segment first takes the orbit's whole step, as `step`; its attitude then goes to `d.until` or the
     /// step's end, whichever is first, and the next call goes on from there. A joint segment takes one step of
-    /// both, cut at `d.until`. At the segment's end nothing is done.
+    /// both, cut at `d.until` and, as `step`'s, at an edge, there however soon after `d.start`. At the segment's end
+    /// nothing is done.
     pub fn drive(&mut self, d: Drive) -> Res<[f64; 2]> {
         let Some((t, _)) = self.heading() else { return Err(E::InvalidConfig) };
         // `start` is the last step's, or where the segment was restored: past `end` only on the way back.
@@ -806,8 +819,7 @@ impl<'a> Propagator<'a> {
                 }
                 (self.at.t, self.at.h) = match (last, next) {
                     (false, _) => (t1, h1),
-                    // Cut to a drive's end, so `turn`'s rule: a short piece does not shorten the next.
-                    (true, None) if limit < self.end => (limit, h1.max(h)),
+                    (true, None) if limit < self.end => (limit, self.config.kept(h, h1)),
                     (true, None) => (limit, h1),
                     (true, Some(h)) => (t1, h),
                 };
@@ -845,10 +857,12 @@ impl<'a> Propagator<'a> {
     }
 
     /// The last near-side time of the first sign change of a force's edge in the last step from `t0`,
-    /// `EDGE_MARGIN` or more on, by the step's end and `EDGE_MARGIN` or more before the segment's end.
+    /// `EDGE_MARGIN` or more on, by the step's end and `EDGE_MARGIN` or more before the segment's end. A joint
+    /// piece starts where its drive does, not where a step was aimed clear of the edge, so it cuts from `TINY` on.
     fn edge(&mut self, t0: f64) -> Res<Option<f64>> {
         let (forces, end, mut roots) = (self.rhs.forces, self.end, Vec::new());
-        let span = EDGE_MARGIN..=(self.at.t - t0).abs();
+        let margin = if self.rhs.drive.is_some() { TINY } else { EDGE_MARGIN };
+        let span = margin..=(self.at.t - t0).abs();
         for g in forces.iter().flat_map(|f| f.edges()) {
             let cuts = |r: &(f64, f64, bool)| {
                 span.contains(&(r.1 - t0).abs()) && (end - r.1).abs() >= EDGE_MARGIN
@@ -959,10 +973,10 @@ impl<'a> Propagator<'a> {
 
     /// Steps the attitude across the last step from where it is to the end of `drive` or of the step, whichever is
     /// first, its last sub-step cut onto that; the next step starts with the larger of the step proposed before
-    /// the cut and after it.
+    /// the cut and after it, or in a drive with [`Method::kept`]'s.
     #[expect(clippy::float_cmp, reason = "an accepted step moves t")]
     fn turn(&mut self, drive: Option<Drive>) -> Res<()> {
-        let (behind, end) = (self.behind, self.at.t);
+        let (behind, end, config) = (self.behind, self.at.t, self.config);
         let mut x = behind.map_or(*self.start, |t| Checkpoint { t, ..*self.at });
         let to = drive.map_or(end, |d| d.until.min(end));
         if behind.is_none() {
@@ -974,7 +988,7 @@ impl<'a> Propagator<'a> {
             let mut h = spin.init(rhs, &x, to, asked)?;
             // `init` cuts the step to the piece: passed on, a pulse's last nanosecond would set every later step.
             if drive.is_some() {
-                h = h.max(asked.abs());
+                h = config.kept(asked, h);
             }
             if behind.is_none() {
                 subs.clear();
@@ -991,7 +1005,10 @@ impl<'a> Propagator<'a> {
                     subs.push(from);
                     x.t = t;
                     if last {
-                        let h = h1.abs().max(h.abs()).copysign(h);
+                        let h = match drive {
+                            Some(_) => config.kept(h, h1),
+                            None => h1.abs().max(h.abs()).copysign(h),
+                        };
                         at.attitude = x.attitude.map(|a| RawAttitude { h, ..a });
                         return Ok(());
                     }
