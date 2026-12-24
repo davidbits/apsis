@@ -1,7 +1,14 @@
 //! `record`'s margin and violation-start columns (ADR 0054) against Kepler and the run's own reports.
 use apsis_core::state::CartesianState as State;
 use apsis_core::{access::*, ephemeris::Ephemeris, force::*, frame::*, maneuver::*, propagator::*};
-use apsis_sim::{campaign::*, constraint::*, optimise::Element, run::*, schedule::*, world::*};
+use apsis_sim::{
+    campaign::*,
+    constraint::*,
+    optimise::Element,
+    run::*,
+    schedule::{Event, Schedule},
+    world::*,
+};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Vector3, Vector6};
 use std::{env, f64::consts::PI, path::Path, sync::Arc, sync::LazyLock};
