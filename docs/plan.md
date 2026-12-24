@@ -531,6 +531,23 @@ extended-precision reference on the pinned DE440 kernel.
 
 ## In progress
 
+**Two tracks (user, 2026-12-24: "start working on the interface now", beside Phase 6, "like a proper
+little engineering team").**
+- **Engine track**: the rest of Phase 6, in the order below (margin, attitude control in the run, launch,
+  milestone ADR 0055).
+- **Interface track**: Phase 7. Decisions first, two architect tasks, each owning only its ADR: T-0354
+  (ADR 0057, viewer architecture: the boundary to the engine, time, determinism, modes, requests to the
+  engine side) and T-0355 (ADR 0058, the rendering stack: pins, `f64` precision and `big_space`, the cost
+  in the gate, headless testing, assets). Read and accept both, then scaffold `apps/apsis-viewer` (the
+  first task owns the root `Cargo.toml` lines ADR 0058 gives).
+- **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
+  one open task owns a path. The interface consumes what the engine publishes (samples, events,
+  predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
+  ADR 0057's list, which the lead turns into an engine-side contract and schedules between Phase 6 tasks
+  on the same file; an engine change to a published type names the viewer among the files it owns or
+  breaks. A worker never edits the other track's paths: it reports BLOCKED with the request.
+- Priority when both want the same file or the machine: rule 6, the engine first.
+
 **State (2026-12-24).** No task is open: `tasks/` is empty and there is no worktree but `main`'s. ADR 0052
 T1 to T4 are merged. Batch check done at a42d5b1. Open (dispatched 2026-12-24), owned paths disjoint:
 T-0352 (test-author) + T-0353 (numerics-engineer, stub committed): ADR 0054 T13 + T14, `Quantity::Margin`
@@ -2082,18 +2099,20 @@ wide. Phase 5 is complete (2026-12-16).
 
 ### Phase 6 - Vehicle dynamics and launch
 
-- [ ] Six-degree-of-freedom dynamics with quaternion attitude. Reference: Basilisk; torque-free motion and
+- [x] Six-degree-of-freedom dynamics with quaternion attitude. Reference: Basilisk; torque-free motion and
       momentum conservation.
 - [ ] Attitude control: reaction wheels and thrusters, actuator limits, sensor noise, control laws.
-- [ ] Subsystems with configurable fidelity: power generation and battery, thermal, communications, data
+      (The controller is merged and validated; not yet in the run or the scenario file.)
+- [x] Subsystems with configurable fidelity: power generation and battery, thermal, communications, data
       storage, flight-software modes, failures.
-- [ ] Mode changes and commands as scheduled mission events, with the flight-software modes above (moved
+- [x] Mode changes and commands as scheduled mission events, with the flight-software modes above (moved
       from Phase 2).
 - [ ] Constraint evaluation: power, access, thermal and orbital limits.
+      (In the run, files, CLI, campaign and session: done. Left: the margin as an optimiser quantity.)
 - [ ] Launch vehicles on the same entity model: stages, engines, propellant, changing mass and inertia.
 - [ ] Ascent: thrust curves and throttle, drag, guidance programs, staging, fairing separation, payload
       deployment, all as scheduled events. Reference: a published ascent trajectory.
-- [ ] Maneuver and mission-plan optimisation.
+- [x] Maneuver and mission-plan optimisation.
 
 **Milestone:** a launch-to-orbit-to-operations mission simulates end to end.
 
