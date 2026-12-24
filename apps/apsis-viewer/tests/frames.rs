@@ -10,13 +10,14 @@ use apsis_core::maneuver::rtn_to_inertial;
 use apsis_core::state::CartesianState;
 use apsis_io::dataset;
 use apsis_io::scenario::DetectorKind;
+use apsis_viewer::camera::{Camera, Focus};
 use apsis_viewer::events::When;
 use apsis_viewer::frame::Frame;
 use apsis_viewer::ground::{footprint, unrolled};
 use apsis_viewer::objects::Object;
 use apsis_viewer::overlay::{Now, Vector, umbras};
 use apsis_viewer::recording::Recording;
-use apsis_viewer::track::Seen;
+use apsis_viewer::track::{self, Seen};
 use common::{crowded, equipped, recorded, recording};
 use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
@@ -131,6 +132,25 @@ fn a_shadow_arc_is_the_recorded_umbra_and_no_more() {
     assert_eq!(seconds.len(), 2, "{seconds:?}");
     for (shown, truth) in seconds.iter().flatten().zip([30.0, 64.5, 107.5, 120.0]) {
         assert_abs_diff_eq!(*shown, truth, epsilon = 1e-6);
+    }
+}
+
+#[test]
+fn the_ends_kept_for_a_shadow_arc_are_the_runs_own_places() {
+    let run = crowded("frames_arc");
+    let camera = Camera::towards(Focus::Body, &Vector3::x(), 2e7);
+    let eye = camera.eye(&Vector3::zeros(), (&Vector3::zeros(), 6.4e6), [1600.0, 900.0]);
+    for frame in [Frame::Inertial, Frame::Rtn(0)] {
+        let seen = Seen::new(&run, frame);
+        // The first is recorded whole, the second is cut.
+        for ends in umbras(&run, 0, [0.0, 120.0].map(|s| after(&run, s))) {
+            let arc = track::arc(&run, &seen, &eye, 0, ends);
+            let shown = [arc[0], arc[arc.len() - 1]].map(|p| p + eye.position);
+            for (shown, at) in shown.iter().zip(ends) {
+                let truth = frame.drawn(&run, at)[0].position;
+                assert_abs_diff_eq!(*shown, truth, epsilon = 1e-7);
+            }
+        }
     }
 }
 

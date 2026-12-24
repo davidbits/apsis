@@ -4,6 +4,7 @@
 //!
 //! All tracks of a run have their vertices at the same epochs, so piece `k` is the same time of each.
 
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 
 use hifitime::Epoch;
@@ -11,6 +12,7 @@ use nalgebra::Vector3;
 
 use crate::frame::Frame;
 use crate::interpolate::Drawn;
+use crate::overlay::umbras;
 use crate::recording::Recording;
 use crate::view::{Eye, rebuild, to_render};
 
@@ -56,6 +58,9 @@ pub struct Seen {
     pub tracks: Vec<Track>,
     /// Where each of the run's marks is, m.
     pub marks: Vec<Vector3<f64>>,
+    /// Every spacecraft, by id, where a stretch in umbra begins or ends: they are many, and the run takes too long for
+    /// all of them in each picture.
+    edges: HashMap<(usize, Epoch), Drawn>,
 }
 
 impl Seen {
@@ -69,7 +74,11 @@ impl Seen {
             Frame::Rtn(_) => frame.axes(run, mark.at, &run.at(mark.at)).point(&mark.place),
         };
         let marks = run.events.marks.iter().map(place).collect();
-        Self { frame, tracks: tracks(run, frame), marks }
+        let (start, end) = run.span();
+        let ends = |id| umbras(run, id, [start, end]).into_iter().flatten().map(move |at| (id, at));
+        let edges = (0..run.names.len()).flat_map(ends);
+        let edges = edges.map(|(id, at)| ((id, at), frame.drawn(run, at).swap_remove(id)));
+        Self { frame, tracks: tracks(run, frame), marks, edges: edges.collect() }
     }
 }
 
@@ -278,14 +287,18 @@ fn refine(
 #[must_use]
 pub fn arc(
     run: &Recording,
-    Seen { frame, tracks, .. }: &Seen,
+    Seen { frame, tracks, edges, .. }: &Seen,
     eye: &Eye,
     craft: usize,
     [from, to]: [Epoch; 2],
 ) -> Vec<Vector3<f64>> {
     let track = &tracks[craft];
     let end = |at| {
-        let Drawn { position, velocity, .. } = frame.drawn(run, at)[craft];
+        let known = edges.get(&(craft, at)).map(|d| (d.position, d.velocity));
+        let (position, velocity) = known.unwrap_or_else(|| {
+            let drawn = &frame.drawn(run, at)[craft];
+            (drawn.position, drawn.velocity)
+        });
         Vertex { at, position, velocity, turned: track.turned(at) }
     };
     let first = track.vertices.partition_point(|v| v.at <= from);
