@@ -1,0 +1,20 @@
+title = "Pin the viewer's two body textures in the dataset manifest"
+agent = "mechanic"
+owns = ["crates/apsis-io/datasets.toml"]
+max_lines = 0
+goal = """
+ADR 0058 item 5 and task T4. Add two entries to `crates/apsis-io/datasets.toml`, in the form and field
+order of the entries already there (ADR 0007: `url`, `version`, `retrieved`, `sha256`, `size_bytes`,
+`licence`; read the file and ADR 0007 first, and omit `valid_from` and `valid_to` as images have none).
+The names, URLs, sizes and SHA-256 values are in the table of ADR 0058 item 5 (`blue_marble` and
+`moon_color`, both under `https://assets.science.nasa.gov/content/dam/science/`); the licence text for
+both is the sentence quoted there; `retrieved` is 2026-12-24; for `version` use what the file name
+states (the Blue Marble Next Generation December 2004 composite, "200412"; the CGI Moon Kit colour map
+"lroc_color_2k") in the style the other entries use. Then run `cargo xtask fetch`: it must download
+both and accept their hashes and sizes. If a hash or size differs from the ADR's, change nothing and
+report the values you got: do not pin what you downloaded. Change no other file.
+"""
+accept = [
+  "cargo xtask fetch downloads both files and verifies them against the manifest",
+  "the manifest's own tests pass under cargo xtask verify",
+]
