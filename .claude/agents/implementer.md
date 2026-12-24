@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implements a well-specified feature inside one crate, with its unit tests. Not for novel numerical methods.
+description: Implements a well-specified feature inside one crate, with its unit tests, and mechanical changes (scaffolding, manifests, renames, fixtures). Not for novel numerical methods or the viewer's interface.
 model: sonnet
 effort: medium
 tools: Read, Edit, Write, Grep, Glob, Bash

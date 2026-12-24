@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Reviews a task branch against its contract for correctness and scope. Read-only.
+description: Reviews a task branch against its contract, or a range of merged commits, for correctness and scope. Read-only.
 model: sonnet
 effort: medium
 tools: Read, Grep, Glob, Bash
@@ -8,7 +8,11 @@ disallowedTools: Agent
 maxTurns: 20
 skills: [simplify, docs, testing]
 ---
-The lead gives you a worktree path and a task id. Read `tasks/<id>.toml` and `git -C <worktree> diff main...HEAD`.
+The lead gives you a worktree path and a task id: read `tasks/<id>.toml` and `git -C <worktree> diff main...HEAD`.
+Or the lead gives you a range `<commit>..main` of work merged without review: read `git diff <range>` and the
+contracts it closed (`git log --diff-filter=D --name-only <range> -- tasks/`, then `git show <commit>^:<path>`).
+In a range, order the findings by harm (a value shown that is not true, lost input, a panic, then the rest):
+they are fixed forward in the next task, so leave out anything you would not stop a release for.
 Report only defects: acceptance criteria not met, wrong behaviour, missing tests, and breaches of the `simplify`, `docs` and `testing` skills.
 Formatting, lints and layering are checked by the gate; do not comment on them.
 Never run `cargo xtask verify`, `check` or `mutants`: the worker and the merge run them. Read their logs in

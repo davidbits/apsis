@@ -32,7 +32,11 @@ A test exists to fail when behaviour is wrong. Before keeping one, name the bug 
 - Table-driven cases over copy-pasted tests. The `simplify` skill applies to tests too.
 - Floating-point comparison through `approx` with an explicit relative tolerance.
 - Deterministic: fixed seeds, no wall clock, no network, no dependence on test order.
-- Run `cargo xtask mutants` before reporting `DONE` on any task that adds logic. A missed mutant is a bug no
+- Test what the reviewer otherwise sends back: the entry production uses, not only a helper beneath it; every
+  error arm; each step of an operation with more than one; a cut, short or missing input; and every value shown
+  to a user is true or says it was not read.
+- Core tier only (a surface task never runs it): run `cargo xtask mutants` before reporting `DONE` on any task
+  that adds logic. A missed mutant is a bug no
   test would catch: add the missing assertion, or say in your report why the mutant is equivalent.
   Run it on the whole branch once, and report the commit it tested. After a later change, run
   `cargo xtask mutants <that commit>`: it mutates only what changed since.

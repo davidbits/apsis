@@ -5,29 +5,41 @@ description: Format and rules for tasks/<id>.toml, the contract a worker carries
 # Task contract
 
 One file per task at `tasks/<id>.toml`, committed to `main` before dispatch. The worker's branch is `task/<id>`.
+A contract states the result and the decisions already made. It does not design the code: no function
+bodies in prose, no list of fields, no line budget guessed before the work is understood.
 
 ```toml
-title = "Add Kepler two-body propagator"
-agent = "implementer"
-owns = ["crates/apsis-astro/src/kepler.rs", "crates/apsis-astro/src/lib.rs"]
-max_lines = 150
+title = "A finished run's trajectory around its body, with play, rate, scrub and camera"
+agent = "builder"
+tier = "surface"
+owns = ["apps/apsis-viewer/**", "Cargo.toml", "Cargo.lock"]
 goal = """
-What to build and why, in a few sentences. Name the types and functions that must exist
-and the files to read first. State every decision already made, with the ADR number.
+The result, as a user or a caller meets it, in a few sentences. Then: the decisions already made, each with
+its ADR and item; what exists to build on (paths); what is out of scope. Anything the lead knows that the
+worker cannot find in the repo.
 """
 accept = [
-  "propagate(state, dt) matches the Vallado example 2-4 to 1e-9 relative",
-  "property test: energy and angular momentum are conserved over 100 orbits",
+  "`apsis-viewer scenarios/leo-24h.toml --out <run> --picture p.png` shows the orbit around the Earth",
+  "test through the interface: Space pauses, a drag on the timeline moves the epoch shown",
 ]
 ```
 
-- `id` is `T-` plus four digits, increasing. `owns` are globs relative to the repo root; `*` crosses directories.
-- `owns` and `max_lines` are enforced by the write hook, at every commit and by `cargo xtask verify`; the rest is
-  the worker's brief.
-- `max_lines` counts Rust lines added by the whole branch. Set it tight: estimate, then do not pad.
-- One task is one reviewable change in one crate. If `goal` needs the word "and" twice, split it.
-- `accept` items are observable: a test, a command output, a number with a tolerance. Never "works correctly".
-- A contract that implements a model never owns the reference tests or fixtures it must pass; those belong to
+- `id` is `T-` plus four digits, increasing. `owns` are globs relative to the repo root; `*` crosses
+  directories. Own the crate (`apps/apsis-viewer/**`, `crates/apsis-io/**`), or the modules when two open tasks
+  share a crate. `owns` is enforced by the write hook, at every commit and by `cargo xtask verify`.
+- `tier = "surface"`: the viewer (`apps/apsis-viewer/`), documents and new lines in the root `Cargo.toml`.
+  Quick gate, no mutation testing, no review before the merge, one visible step per task (600 to 1000 Rust
+  lines is normal), accepted on tests and pictures. `verify` refuses a surface branch that changes anything else.
+  Everything else is core, the default: physics, numerics, determinism, state carried across a fork, a
+  resume or a checkpoint, wire and file formats, the CLI, the engine's API.
+- `max_lines` is optional and rarely worth setting: `verify` prints the Rust lines a branch adds and the worker
+  reports them. Set it only to keep a mechanical task from growing; when set it is a hard stop.
+- `accept` items are observable: a test, a command output, a picture of a named thing, a number with a
+  tolerance. Never "works correctly". For surface work include the paths a reviewer would ask for: the entry
+  production uses, each error shown to the user, input that is cut or missing.
+- A dependency a task adds: the contract gives the exact `[workspace.dependencies]` line (the ADR's pin) and the
+  task owns the root `Cargo.toml` and `Cargo.lock`. One open task at a time owns them.
+- Core, a physical model: its contract never owns the reference tests or fixtures it must pass; those belong to
   the `test-author` task before it. The model contract names that task with `tests = "<id>"`: its branch is
   stacked on `task/<tests>`, and the pair merges together.
 - Such a pair comes with a stub, committed with the contracts: `tasks/<model id>.stub/<repo path>` holds the
