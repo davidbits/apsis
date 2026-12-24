@@ -144,8 +144,18 @@ pub fn verify(dir: &Path, no_gate: bool) -> Result<()> {
     }
     match model_of(dir, id)? {
         None => {
+            // The stop hook and the merge ask again for a commit the worker has just proven: a gate that
+            // passed here, with the same data tests, proves the same (docs/research/dev-cpu.md, change 1).
+            let stamp = log_dir(dir).join("verified");
+            let state =
+                format!("{} data={}", git(dir, &["rev-parse", "HEAD"])?, check::data_env().1);
+            if fs::read_to_string(&stamp).is_ok_and(|s| s == state) {
+                println!("ok   gate: passed already at {state}");
+                return Ok(());
+            }
             let crates = affected(&git(dir, &["diff", "--name-only", "main...HEAD"])?);
-            check::run(dir, crates.as_deref(), crates.is_some(), true)
+            check::run(dir, crates.as_deref(), crates.is_some(), true)?;
+            Ok(fs::write(stamp, state)?)
         }
         Some(model) => {
             check::run(dir, None, false, false)?;
@@ -197,7 +207,17 @@ pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
     // A mutant of a loop bound can allocate without end: T-0315's exhausted the host's memory three times with
     // tests side by side, so each process gets 6 GB of address space and the tests of one mutant run in turn.
     let capped = ["NEXTEST_TEST_THREADS=1", "RUST_TEST_THREADS=1", "prlimit", "--as=6144000000"];
-    let mutants = ["cargo", "mutants", "--no-shuffle", "--jobs", "4", "--timeout-multiplier", "6"];
+    let mutants = [
+        "cargo",
+        "mutants",
+        "--no-shuffle",
+        "--jobs",
+        "2",
+        "--jobserver-tasks",
+        "8",
+        "--timeout-multiplier",
+        "6",
+    ];
     let mutants = [&capped[..], &mutants, &["--in-diff", &diff, "--output", &output]].concat();
     // The first failure kills the tests still running: waiting for a slow one turned caught mutants into timeouts.
     let ignored: &[&str] = if all {
