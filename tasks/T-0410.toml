@@ -1,6 +1,6 @@
 title = "Test the outcome a run publishes for each maneuver and burn"
 agent = "test-author"
-owns = ["crates/apsis-sim/tests/outcomes.rs", "crates/apsis-sim/tests/data/outcomes*"]
+owns = ["crates/apsis-sim/tests/outcomes.rs", "crates/apsis-sim/tests/data/outcomes*", "crates/apsis-sim/tests/violated.rs"]
 goal = """
 ADR 0057, "Amendment: the run's files", task R1: read the whole amendment, above all item 1 (what an
 `Outcome` is, when the run decides it, each `Fate`, the order of `Run::outcomes()`, the rule at a boundary
@@ -24,9 +24,12 @@ the run now orders every epoch in ET: `schedule::et`, T-0401). Rows, one behavio
   from each sample the outcomes still to come are the same as uninterrupted, bit for bit;
 - the samples of a run are the same bits whether `outcomes()` is read or not; `flown` is true for the first
   five fates and no other.
+`tests/violated.rs` is yours for one line only: its glob import of `schedule::*` (line 4) collides with
+`campaign::Outcome` once `schedule::Outcome` exists; name what it imports from `schedule` instead. The
+type keeps the ADR's name.
 Say in the report every place where the amendment did not decide what you had to assume.
 """
 accept = [
   "the rows above in crates/apsis-sim/tests/outcomes.rs, each named for its behaviour, expected values by hand with the arithmetic in a comment",
-  "no file under src/ and no existing test file is changed; cargo xtask verify passes (it lints the tests against the stub; T-0411 runs them)",
+  "no file under src/ is changed, and no existing test file but the import line of tests/violated.rs; cargo xtask verify passes (it lints the tests against the stub; T-0411 runs them)",
 ]
