@@ -1,0 +1,40 @@
+title = "Viewer commands: user actions as inputs to the session"
+agent = "implementer"
+owns = ["apps/apsis-viewer/src/command.rs", "apps/apsis-viewer/tests/command.rs"]
+max_lines = 220
+goal = """
+ADR 0057 item 1 (the command table and the two sentences under it) and item 3, task V5. Read ADR 0057
+whole, `apps/apsis-viewer/src/source.rs` (`Live::submit`, merged), `apsis_sim::twin::Input` and
+`apsis_sim::schedule::Event`. In `apps/apsis-viewer/src/command.rs` (keep its `//!` line), plain types
+with no UI type: the only way the viewer changes a mission is an `Input` with a reply.
+    pub enum Command { Add(Event), Delete(Event), Edit { old: Event, new: Event } }
+    pub enum State { Waiting, Done([u8; 32]), Refused(RunError), NotSent, Closed }
+    pub struct Submitted { /* private */ }
+    impl Command { pub fn submit(self, live: &Live) -> Submitted; }
+    impl Submitted { pub fn step(&mut self, live: &Live) -> &State; pub fn command(&self) -> &Command; }
+    pub fn pick(at: Epoch) -> Epoch;
+Decided, do exactly this: `Add` is `Input::Schedule`, `Delete` is `Input::Cancel`. `Edit` schedules the
+new event first and, only on its `Ok` reply, cancels the old one, so a refusal loses nothing; its
+`Done` carries the digest of the reply to the cancel. `step` is called once a frame and never blocks
+(`try_recv` on the reply, `try_send` through `Live::submit`). When the channel is full the state is
+`NotSent` and the command is kept: the next `step` tries again, for the first input and for an edit's
+cancel alike. A refusal is `Refused` with the engine's `RunError`, final. A reply channel closed
+without an answer (the session ended) is `Closed`, final. `pick` rounds an epoch picked with the
+cursor to the whole second (ADR 0057 item 3: it is data in the record), half away from zero on the
+seconds since the hifitime reference, exact for an epoch already on a second.
+This file and `interpolate.rs` are the only ones in the viewer that match on `Event` (item 5).
+Tests, one behaviour each, six, headless on a shipped scenario as `tests/source.rs` does, in
+`apps/apsis-viewer/tests/command.rs`, except where a test must control the channel, which goes in a
+`#[cfg(test)] mod tests` in `command.rs` (as `source.rs` does for its stale test): an added maneuver
+is in the next plan and `Done` carries its digest; a deleted one is gone; an edit replaces it in two
+inputs and the plan never lacks both; a picked epoch is on the second and already-whole epochs are
+unchanged; a full channel gives `NotSent`, keeps the command, and a later `step` sends it; a refused
+edit (the new event outside the plan) is `Refused` and the old event is still in the plan. No
+sleep-based timing in assertions: poll with a bound. Follow the `docs`, `simplify` and `testing`
+skills.
+"""
+accept = [
+  "the six tests pass under cargo xtask check -p apsis-viewer",
+  "cargo xtask mutants: no missed mutant in command.rs, or each one explained",
+  "cargo xtask verify passes",
+]
