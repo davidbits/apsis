@@ -33,9 +33,11 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Last batch check: whole gate ok at dacf57c (2026-12-24, 1533 tests, none skipped), with the new tooling.
   No batch review was run with it: T-0376, T-0379 to T-0381 and the lead's tooling commits since 2fef7b8
   are unread by a reviewer.
-- No task is open. `tasks/` is empty. (T-0383, the interface's step 1 as one surface task, was dispatched by
-  the lead without being asked and stopped at the user's word with nothing committed; its contract is in
-  history at ace0fcf if wanted. **The lead starts no build task until the user says to.**)
+- Open (dispatched 2026-12-24 on the user's "continue with the plan"): **T-0384** (builder, surface), the
+  interface's step 1, the first real agent through the new loop; **T-0385** (architect, surface), "Amendment:
+  the loop" of ADR 0053. Of ADR 0053's own tasks T1 to T3 are merged and T4 to T12 are not: "the controller in
+  the run" is its T9, behind T4 (`apsis-core` `tests/control_loop.rs`) and T5 (`Propagator::drive`), and the ADR
+  gave `drive` one line, too little to write reference tests first. Reversible: the amendment may be replaced.
 
 ## Next
 
@@ -54,9 +56,9 @@ Interface, in ADR 0059's build order (item 8), one surface task per step, each e
 
 Engine, one at a time on `apsis-sim` `run.rs`:
 
-1. ADR 0053 T4: the attitude controller in the run, then its remaining tasks to T12 (T9 on `wire.rs`, T11
-   the scenario). Each of T4 and T11 needs a refusal test that a control without `mass_properties` never
-   reaches `command`.
+1. ADR 0053 after T-0385: the task list of its "Amendment: the loop" (the tests of the loop, then
+   `Propagator::drive`, then the run, the scenario and the files). The run and the scenario each need a refusal
+   test that a control without `mass_properties` never reaches `command`.
 2. ADR 0051 task 5: launch in the run (`run.rs` must drop rising `Impact` roots), then its remaining tasks.
 3. ADR 0055, to be written: the Phase 6 milestone, a launch-to-orbit-to-operations mission end to end.
 
