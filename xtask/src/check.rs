@@ -33,6 +33,43 @@ fn gui(
     }
 }
 
+/// The gate's steps in order, each with its command line; `data` and `all` are [`data_env`]'s.
+fn steps(
+    packages: Option<&[String]>,
+    dependents: bool,
+    data: &[String],
+    all: bool,
+) -> [(&'static str, Vec<String>); 9] {
+    let named: Vec<&str> =
+        packages.unwrap_or_default().iter().flat_map(|p| ["--package", p.as_str()]).collect();
+    let scope = if packages.is_some() { named } else { vec!["--workspace"] };
+    let filter = packages.unwrap_or_default().iter().map(|p| format!("rdeps(={p})"));
+    let filter = filter.collect::<Vec<_>>().join(" + ");
+    let tests = if dependents { vec!["--workspace", "-E", &filter] } else { scope.clone() };
+    // `check -p` may name a crate without a library (xtask), which has no doctests to select.
+    let docs = if dependents { scope.clone() } else { vec!["--workspace"] };
+    let (lint, gui) = gui(packages, dependents);
+    let ignored: &[&str] = if all { &["--run-ignored", "all"] } else { &[] };
+    let data: Vec<&str> = data.iter().map(String::as_str).collect();
+    let nextest = ["cargo", "nextest", "run", "--no-tests=pass"];
+    let doc = ["env", "RUSTDOCFLAGS=-D warnings", "cargo", "doc", "--no-deps"];
+    let line = |parts: &[&[&str]]| parts.concat().into_iter().map(str::to_owned).collect();
+    [
+        ("fmt", line(&[&["cargo", "fmt", "--all", "--check"]])),
+        ("typos", line(&[&["typos"]])),
+        ("markers", line(&[&["sh", "-c", "! git grep -nE 'TODO|FIXME|XXX' -- '*.rs' ':!xtask'"]])),
+        (
+            "clippy",
+            line(&[&["cargo", "clippy", "--all-targets"], &scope, lint, &["--", "-D", "warnings"]]),
+        ),
+        ("test", line(&[&["env"], &data, &nextest, &tests, gui, ignored])),
+        ("doctest", line(&[&["cargo", "test", "--doc"], &docs, gui])),
+        ("doc", line(&[&doc, &docs, gui])),
+        ("deny", line(&[&["cargo", "deny", "check"]])),
+        ("shear", line(&[&["cargo", "shear"]])),
+    ]
+}
+
 /// Runs the gate; with `compiles` false, only the steps a branch of not yet compilable tests can pass.
 ///
 /// `packages` limits clippy, doctests and docs to those crates, and the tests to them or, with `dependents`,
@@ -43,60 +80,21 @@ pub fn run(
     dependents: bool,
     compiles: bool,
 ) -> Result<()> {
-    let named: Vec<&str> =
-        packages.unwrap_or_default().iter().flat_map(|p| ["--package", p.as_str()]).collect();
-    let scope = if packages.is_some() { named } else { vec!["--workspace"] };
-    let filter = packages.unwrap_or_default().iter().map(|p| format!("rdeps(={p})"));
-    let filter = filter.collect::<Vec<_>>().join(" + ");
-    let tests = if dependents { vec!["--workspace", "-E", &filter] } else { scope.clone() };
-    // `check -p` may name a crate without a library (xtask), which has no doctests to select.
-    let docs = if dependents { scope.clone() } else { vec!["--workspace"] };
-    let (lint, gui) = gui(packages, dependents);
     let (data, all) = data_env();
-    let ignored: &[&str] = if all { &["--run-ignored", "all"] } else { &[] };
-    let data: Vec<&str> = data.iter().map(String::as_str).collect();
-    let steps: [(&str, Vec<&str>); 9] = [
-        ("fmt", vec!["cargo", "fmt", "--all", "--check"]),
-        ("typos", vec!["typos"]),
-        ("markers", vec!["sh", "-c", "! git grep -nE 'TODO|FIXME|XXX' -- '*.rs' ':!xtask'"]),
-        (
-            "clippy",
-            [&["cargo", "clippy", "--all-targets"], &scope[..], lint, &["--", "-D", "warnings"]]
-                .concat(),
-        ),
-        (
-            "test",
-            [
-                &["env"],
-                &data[..],
-                &["cargo", "nextest", "run", "--no-tests=pass"],
-                &tests[..],
-                gui,
-                ignored,
-            ]
-            .concat(),
-        ),
-        ("doctest", [&["cargo", "test", "--doc"], &docs[..], gui].concat()),
-        (
-            "doc",
-            [&["env", "RUSTDOCFLAGS=-D warnings", "cargo", "doc", "--no-deps"], &docs[..], gui]
-                .concat(),
-        ),
-        ("deny", vec!["cargo", "deny", "check"]),
-        ("shear", vec!["cargo", "shear"]),
-    ];
     let nothing = packages.is_some_and(<[String]>::is_empty);
     fs::create_dir_all(log_dir(root))?;
     arch::check(root)?;
     println!("ok   arch");
-    for (i, (name, argv)) in
-        steps.into_iter().enumerate().take(if compiles { usize::MAX } else { TEXT_STEPS })
+    for (i, (name, argv)) in steps(packages, dependents, &data, all)
+        .into_iter()
+        .enumerate()
+        .take(if compiles { usize::MAX } else { TEXT_STEPS })
     {
         if nothing && (TEXT_STEPS..TEXT_STEPS + COMPILE_STEPS).contains(&i) {
             println!("skip {name}: no crate changed");
             continue;
         }
-        step(root, name, &argv)?;
+        step(root, name, &argv.iter().map(String::as_str).collect::<Vec<_>>())?;
         println!("ok   {name}");
     }
     Ok(())
@@ -141,31 +139,17 @@ pub fn step(root: &Path, name: &str, argv: &[&str]) -> Result<()> {
     bail!("FAIL {name} (full log: {})\n{tail}", log.display())
 }
 
-/// Builds the viewer and opens it in the hidden workspace `special:apsis` (the user's rule for every window:
-/// never shown, never focused, closed after); fails if no window opens or one opens anywhere else.
+/// Builds the viewer and opens it as `xtask/viewer.sh` does: only in a hidden workspace, never focused,
+/// closed afterwards (the user's rule for every window).
 pub fn viewer(root: &Path, args: &[String]) -> Result<()> {
     step(
         root,
         "viewer-build",
         &[&["cargo", "build", "--package", "apsis-viewer"], &GUI[..]].concat(),
     )?;
-    let (dir, bin) = (log_dir(root), root.join("target/debug/apsis-viewer"));
-    let (script, log) = (dir.join("viewer.sh"), dir.join("viewer-app.log"));
-    let run =
-        format!("#!/bin/sh\nexec {} {} > {} 2>&1\n", bin.display(), args.join(" "), log.display());
-    fs::write(&script, run)?;
-    // Hyprland with a Lua configuration takes the workspace rule in this form only (spike C).
-    let exec = format!(
-        "hyprctl dispatch 'hl.dsp.exec_cmd(\"sh {}\", {{ workspace = \"special:apsis silent\" }})'",
-        script.display()
-    );
-    // Half a second apart, for 30 s: the first workspace seen decides.
-    let seen = "for i in $(seq 60); do \
-        w=$(hyprctl clients -j | jq -r '.[] | select(.class == \"apsis-viewer\") | .workspace.name'); \
-        [ -n \"$w\" ] && break; sleep 0.5; done; pkill -x apsis-viewer; echo \"window: ${w:-none}\"; \
-        [ \"$w\" = special:apsis ]";
-    step(root, "viewer", &["sh", "-c", &format!("{exec} && {seen}")])?;
-    println!("ok   viewer: opened in special:apsis and closed ({})", log.display());
+    let args = args.iter().map(String::as_str);
+    step(root, "viewer", &["sh", "xtask/viewer.sh"].into_iter().chain(args).collect::<Vec<_>>())?;
+    println!("ok   viewer: opened hidden, not focused, closed (target/xtask/viewer-app.log)");
     Ok(())
 }
 
@@ -173,32 +157,45 @@ pub fn viewer(root: &Path, args: &[String]) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn of(
-        packages: &[&str],
-        dependents: bool,
-    ) -> (&'static [&'static str], &'static [&'static str]) {
-        let packages: Vec<String> = packages.iter().map(|&p| p.to_owned()).collect();
-        gui(Some(&packages), dependents)
+    /// The command lines of clippy, test, doctest and doc.
+    fn compile(packages: Option<&[&str]>, dependents: bool) -> [String; 4] {
+        let packages: Option<Vec<String>> =
+            packages.map(|p| p.iter().map(|&p| p.to_owned()).collect());
+        let all = steps(packages.as_deref(), dependents, &[], false);
+        [3, 4, 5, 6].map(|i| all[i].1.join(" "))
     }
 
     #[test]
-    fn gui_is_built_by_every_step_for_the_workspace_and_for_the_viewer() {
-        let every: (&[&str], &[&str]) = (&GUI, &GUI);
-        assert_eq!(gui(None, false), every);
-        assert_eq!(of(&["apsis-viewer"], false), every);
-        assert_eq!(of(&["apsis-core", "apsis-viewer"], true), every);
+    fn every_compile_step_builds_the_interface_for_the_workspace_and_for_the_viewer() {
+        let cases: [(Option<&[&str]>, bool); 3] = [
+            (None, false),
+            (Some(&["apsis-viewer"]), false),
+            (Some(&["apsis-core", "apsis-viewer"]), true),
+        ];
+        for (packages, dependents) in cases {
+            for line in compile(packages, dependents) {
+                assert_eq!(line.matches("--features apsis-viewer/gui").count(), 1, "{line}");
+            }
+        }
     }
 
     #[test]
-    fn gui_is_linted_alone_when_a_branch_changed_a_crate_below_the_viewer() {
-        assert_eq!(of(&["apsis-cli", "apsis-core"], true), (&VIEWER[..], &[][..]));
+    fn clippy_alone_takes_the_viewer_when_a_branch_changed_a_crate_below_it() {
+        let [clippy, rest @ ..] = compile(Some(&["apsis-cli", "apsis-core"]), true);
+        let viewer =
+            "--package apsis-core --package apsis-viewer --features apsis-viewer/gui -- -D";
+        assert!(clippy.ends_with(&format!("{viewer} warnings")), "{clippy}");
+        assert!(rest.iter().all(|line| !line.contains("apsis-viewer")), "{rest:?}");
     }
 
     #[test]
-    fn gui_is_left_out_for_the_cli_alone_for_no_crate_and_for_a_named_check() {
-        let none: (&[&str], &[&str]) = (&[], &[]);
-        assert_eq!(of(&["apsis-cli"], true), none);
-        assert_eq!(of(&[], true), none);
-        assert_eq!(of(&["apsis-core"], false), none);
+    fn no_step_builds_the_interface_for_the_cli_alone_for_no_crate_or_for_a_named_check() {
+        let cases: [(&[&str], bool); 3] =
+            [(&["apsis-cli"], true), (&[], true), (&["apsis-core"], false)];
+        for (packages, dependents) in cases {
+            for line in compile(Some(packages), dependents) {
+                assert!(!line.contains("apsis-viewer"), "{line}");
+            }
+        }
     }
 }

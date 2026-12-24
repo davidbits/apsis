@@ -77,7 +77,12 @@ fn lint_against_stub(dir: &Path, model: &str) -> Result<()> {
     let lint = check::step(
         dir,
         "clippy",
-        &["cargo", "clippy", "--all-targets", "--workspace", "--", "-D", "warnings"],
+        &[
+            &["cargo", "clippy", "--all-targets", "--workspace"],
+            &check::GUI[..],
+            &["--", "-D", "warnings"],
+        ]
+        .concat(),
     );
     for file in overlaid.iter().copied().chain(["Cargo.lock"]) {
         if git(dir, &["checkout", "HEAD", "--", file]).is_err() {
@@ -200,9 +205,18 @@ pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
     } else {
         &[]
     };
-    // The interface is behind a feature that is off by default (ADR 0058 item 3).
-    let gui: &[&str] =
-        if changes.contains("apps/apsis-viewer/src/gui/") { &check::GUI } else { &[] };
+    // The interface is behind a feature that is off by default (ADR 0058 item 3). cargo-mutants tests each
+    // mutant with its own crate alone, and cargo refuses the feature without the viewer.
+    let mut files = changes.lines().filter_map(|l| l.strip_prefix("+++ b/"));
+    let gui: &[&str] = if files.clone().any(|f| f.starts_with("apps/apsis-viewer/src/gui/")) {
+        ensure!(
+            files.all(|f| f.starts_with("apps/apsis-viewer/")),
+            "FAIL mutants: the branch changes the viewer's interface and another crate; mutate them apart."
+        );
+        &check::GUI
+    } else {
+        &[]
+    };
     check::step(dir, "mutants", &[&["env"], &data[..], &mutants, gui, ignored].concat())?;
     // The counts are the evidence a worker reports: `N mutants tested: ... caught, ... unviable`.
     let log = fs::read_to_string(out.join("mutants.log"))?;
