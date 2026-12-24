@@ -480,8 +480,10 @@ impl Controller {
         let wheels = k.wheels.iter().zip(s.momentum.iter().zip(&c.torque));
         let momentum = wheels.clone().map(|(w, (h, u))| w.axis * (h + u * dt)).sum();
         let torque = wheels.map(|(w, (_, u))| w.axis * *u).sum();
-        let lit = k.couples.iter().zip(&c.on).filter(|(_, on)| **on > dt).map(|(j, _)| moment(j));
-        Drive { start: from, until, momentum, torque, couples: lit.sum(), spin: self.spin }
+        // The sum that cuts: `from - t_k` can round below `on` at the cut.
+        let lit = k.couples.iter().zip(&c.on).filter(|(_, on)| t_k + **on > from);
+        let couples = lit.map(|(j, _)| moment(j)).sum();
+        Drive { start: from, until, momentum, torque, couples, spin: self.spin }
     }
 }
 

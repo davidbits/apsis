@@ -769,6 +769,27 @@ fn drive() {
     }
 }
 
+// d = 2 r x F = x, 1 N m, on from 18 to 18.025831106 s. In f64 that cut less 18 rounds below 0.025831106, so the piece
+// after it is dark only if t_k + on_j decides. 1 ns before the cut the couple is still lit: no tolerance.
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_pulse_ends_at_its_cut() {
+    let c = Control { couples: pairs(), ..base() };
+    let k = Controller::new(ephemeris(&[]), c.clone(), &mass(&c.wheels)).expect("valid");
+    let command = Command { torque: [0.0; 6], on: pad(&[0.025831106]) };
+    let state = ControlState { momentum: [0.0; 6], propellant: 1.0, dumping: false };
+    let piece = |from| k.drive(18.0, &command, &state, from, 19.0);
+    let first = piece(18.0);
+    let mut t = Rows::default();
+    for (case, d, until, l) in [
+        ("pulse", first, 18.025831106, 1.0),
+        ("1 ns left", piece(18.025831105), 18.025831106, 1.0),
+        ("after the cut", piece(first.until), 19.0, 0.0),
+    ] {
+        t.row(TOL, case, &[&[d.until][..], d.couples.as_slice()].concat(), &[until, l, 0.0, 0.0]);
+    }
+}
+
 // r x v = 0 (y = 0) leaves no target only where the RTN axes are needed: `Rtn`(1) gives error NaN and tau 0; `Inertial`
 // keeps its target. With q = Rx(0.2), w = (0.01, 0.02, 0), h = 0: dq_1..3 = (sin 0.1, 0, 0), dw = w, J' w = (1, 4, 0),
 // w x J' w = (0, 0, 0.02), tau = (-2 sin 0.1 - 0.1, -0.4, 0.02), u = -tau, error 0.2.
