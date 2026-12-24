@@ -1,7 +1,7 @@
 title = "Questions to a session: a fork beside the plan"
 agent = "implementer"
-owns = ["crates/apsis-net/src/session.rs", "crates/apsis-net/tests/session.rs"]
-max_lines = 190
+owns = ["crates/apsis-net/src/session.rs", "crates/apsis-net/tests/session.rs", "crates/apsis-net/tests/service.rs"]
+max_lines = 265
 goal = """
 ADR 0057 item 6, engine request E3 (its code block and the paragraph under the table), for BRIEF 11's
 forks and ADR 0059 item 4's drafts: "what happens if this maneuver is ten minutes later" computed
@@ -29,6 +29,12 @@ questions sent before the first is taken only the newest is answered and the old
 closed; a dropped reply receiver abandons the fork (the next question is answered; no assertion on
 timing); the session ends and joins with a question still waiting. No sleep-based timing in
 assertions. Follow the `docs`, `simplify` and `testing` skills.
+
+Decided after your BLOCKED report (2026-12-24): the task owns `crates/apsis-net/tests/service.rs` for
+the one `Session` literal (line 180: the new field, nothing else there); `max_lines` is 265. Amend the
+fix into your commit so it passes the gate on its own. The private `End` guard stands (the thread must
+end when the session does, whoever still holds `questions`): document it in one line. The missed
+mutant (`||` to `&&` in `answer`) goes in your report as explained; the reviewer judges it.
 """
 accept = [
   "the six tests pass; every existing test of apsis-net and its dependents passes unchanged",
