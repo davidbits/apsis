@@ -238,6 +238,14 @@ impl Quantity {
         let (name, config) = (&run.names[id], &run.config()[id]);
         let has = |there: bool, what: &str| (!there).then(|| format!("{name} has no {what}"));
         let own = config.subsystems.as_ref();
+        // A part added to the scenario after the run is in no row of its files.
+        let lacks = |held: bool| {
+            let what = self.name(run);
+            (!held).then(|| {
+                format!("the files hold no {what} of {name}: was it added to the scenario after the run?")
+            })
+        };
+        let held = &run.held[id];
         let why = match self {
             Self::Altitude if run.body.radii.is_none() => {
                 Some(format!("the size of {} is not known", run.body.name))
@@ -252,10 +260,15 @@ impl Quantity {
             {
                 Some(format!("{} has no gravitational parameter", run.body.name))
             }
-            Self::Energy => has(own.is_some_and(|s| s.battery.is_some()), "battery"),
-            Self::Data => has(own.is_some_and(|s| s.storage.is_some()), "data store"),
-            Self::Temperature => has(own.is_some_and(|s| s.thermal.is_some()), "thermal node"),
-            Self::Rate(_) => has(config.mass_properties.is_some(), "attitude"),
+            Self::Energy => has(own.is_some_and(|s| s.battery.is_some()), "battery")
+                .or_else(|| lacks(held.energy)),
+            Self::Data => has(own.is_some_and(|s| s.storage.is_some()), "data store")
+                .or_else(|| lacks(held.data)),
+            Self::Temperature => has(own.is_some_and(|s| s.thermal.is_some()), "thermal node")
+                .or_else(|| lacks(held.temperature)),
+            Self::Rate(_) => {
+                has(config.mass_properties.is_some(), "attitude").or_else(|| lacks(held.attitude))
+            }
             Self::Range(other) if other == id => Some(format!("{name} is the spacecraft itself")),
             Self::Range(other) if other >= run.names.len() => {
                 Some("no such spacecraft in this run".to_owned())
@@ -273,10 +286,20 @@ impl Quantity {
         if let Self::Range(id) = self { Some(id) } else { None }
     }
 
+    /// Its value, SI, for spacecraft `id` when all are as in `world`, or why there is none.
+    pub fn value(self, run: &Recording, id: usize, world: &[Drawn]) -> Result<f64, String> {
+        if let Some(why) = self.absent(run, id) {
+            return Err(why);
+        }
+        let value = self.of(run, id, &world[id], self.other().map(|other| &world[other]));
+        // Such as the node of a fall along the radius.
+        let defined = (!value.is_nan()).then_some(value);
+        defined.ok_or_else(|| "not computed: it is not defined in this state".to_owned())
+    }
+
     /// Its value, SI, for spacecraft `id` as drawn, with [`Quantity::other`] as drawn; NaN where it is
-    /// [`Quantity::absent`].
-    #[must_use]
-    pub fn of(self, run: &Recording, id: usize, own: &Drawn, other: Option<&Drawn>) -> f64 {
+    /// [`Quantity::absent`] or not defined.
+    fn of(self, run: &Recording, id: usize, own: &Drawn, other: Option<&Drawn>) -> f64 {
         let element = |of: fn(KeplerianElements) -> f64| {
             let (position, velocity) = (own.position, own.velocity);
             // The conversion reads neither the epoch nor the frame.
@@ -319,10 +342,11 @@ impl Quantity {
             let other = self.other().map(|other| run.recorded(k, other));
             self.of(run, id, &run.recorded(k, id), other.as_ref()) / self.unit().per
         };
-        Ok(Curve {
-            x: run.epochs().map(|at| (at - start).to_seconds()).collect(),
-            y: (0..run.states()).map(y).collect(),
-        })
+        let y: Vec<_> = (0..run.states()).map(y).collect();
+        if y.iter().all(|y| y.is_nan()) {
+            return Err("not computed: it is not defined in any state".to_owned());
+        }
+        Ok(Curve { x: run.epochs().map(|at| (at - start).to_seconds()).collect(), y })
     }
 
     /// The constraints on it of spacecraft `id`: the name, the least and the greatest value allowed, SI.

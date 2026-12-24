@@ -30,7 +30,7 @@ pub(super) struct Drawn {
 /// How a series is drawn.
 struct Look<'a> {
     color: Color32,
-    /// Seconds from the run's start and, in the unit shown, the value then.
+    /// Seconds from the run's start and, in the unit shown, the value then, NaN without one.
     cursor: [f64; 2],
     /// In the unit shown: the least and the greatest value allowed.
     limits: &'a [[f64; 2]],
@@ -41,7 +41,8 @@ struct Look<'a> {
 
 /// The values from the bottom to the top of a plot of `line`, with room over and under it.
 fn scale(line: &[[f64; 2]], look: &Look) -> [f64; 2] {
-    let [low, high] = Curve::extremes(line).unwrap_or([look.cursor[1]; 2]);
+    let now = Some(look.cursor[1]).filter(|y| y.is_finite()).unwrap_or_default();
+    let [low, high] = Curve::extremes(line).unwrap_or([now; 2]);
     let (middle, half) = (f64::midpoint(low, high), (high - low) / 2.0);
     let half = (half * 1.15).max(look.least);
     [middle - half, middle + half]
@@ -265,15 +266,13 @@ impl Show {
     ) -> egui::Response {
         let (run, at, quantity) = (&self.run, self.playback.at, plot.quantity);
         let unit = quantity.unit();
-        let world = run.at(at);
-        let other = quantity.other().map(|other| &world[other]);
-        let value = quantity.of(run, craft, &world[craft], other);
+        let value = quantity.value(run, craft, &run.at(at));
         let limits = quantity.limits(run, craft);
         let shown: Vec<_> = limits.iter().map(|l| [l.1 / unit.per, l.2 / unit.per]).collect();
         let samples = line.len().saturating_sub(1).max(1) as f64;
         let look = Look {
             color: craft_color(craft),
-            cursor: [self.seconds(at), value / unit.per],
+            cursor: [self.seconds(at), value.as_ref().map_or(f64::NAN, |value| value / unit.per)],
             limits: &shown,
             #[expect(
                 clippy::cast_possible_truncation,
@@ -297,7 +296,8 @@ impl Show {
         ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let mut row = |text: RichText| ui.add(egui::Label::new(text).truncate());
-            row(RichText::new(unit.with(value)).monospace().color(Color32::WHITE));
+            let now = value.map_or_else(|why| why, |value| unit.with(value));
+            row(RichText::new(now).monospace().color(Color32::WHITE));
             row(RichText::new(match run.sample(at) {
                 Some(_) => "as recorded",
                 None => "interpolated",

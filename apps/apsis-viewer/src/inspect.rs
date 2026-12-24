@@ -133,13 +133,9 @@ fn force(term: &ForceTerm) -> String {
 impl Now<'_> {
     fn quantity(&self, id: usize, quantity: Quantity) -> Field {
         let run = self.run;
-        let value = quantity.absent(run, id).map_or_else(
-            || {
-                let other = quantity.other().map(|other| &self.world[other]);
-                Value::Number(quantity.of(run, id, &self.world[id], other), quantity.unit())
-            },
-            Value::Text,
-        );
+        let value = quantity
+            .value(run, id, self.world)
+            .map_or_else(Value::Text, |x| Value::Number(x, quantity.unit()));
         let plot = matches!(value, Value::Number(..)).then_some(quantity);
         Field { name: quantity.name(run), value, plot }
     }
@@ -310,13 +306,14 @@ impl Now<'_> {
     }
 
     fn attitude(&self, id: usize) -> Section {
-        let mut fields: Vec<_> = match self.world[id].attitude {
+        let why = Quantity::Rate(Axis::X).absent(self.run, id);
+        let mut fields: Vec<_> = match self.world[id].attitude.filter(|_| why.is_none()) {
             Some(q) => ["x", "y", "z", "w"]
                 .into_iter()
                 .zip(q.coords.iter())
                 .map(|(name, x)| number(&format!("quaternion {name}"), *x, quantity::RATIO))
                 .collect(),
-            None => vec![],
+            None => why.map(|why| text("quaternion", why)).into_iter().collect(),
         };
         fields.extend(Axis::ALL.map(|axis| self.quantity(id, Quantity::Rate(axis))));
         Section { title: "ATTITUDE, BODY TO FRAME", fields }

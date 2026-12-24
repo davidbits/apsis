@@ -5,13 +5,41 @@ use std::sync::Arc;
 use apsis_core::frame::FrameId;
 use apsis_io::record::{self, Output, RecordError};
 use apsis_io::scenario::{Physics, Scenario};
-use apsis_sim::{run::Plan, world::SpacecraftConfig, world::WorldState};
+use apsis_sim::run::Plan;
+use apsis_sim::world::{SpacecraftConfig, SpacecraftState, WorldState};
 use hifitime::Epoch;
 
 use crate::body::Body;
 use crate::events::Events;
 use crate::interpolate::{Drawn, world_at};
 use crate::source;
+
+/// What every recorded row of a spacecraft holds after the plan's start, whose state is the scenario's.
+#[expect(clippy::struct_excessive_bools, reason = "each is of its own column")]
+pub struct Held {
+    /// Energy in the battery.
+    pub energy: bool,
+    /// Data in the store.
+    pub data: bool,
+    /// Of the thermal node.
+    pub temperature: bool,
+    /// Attitude and body rate.
+    pub attitude: bool,
+}
+
+impl Held {
+    fn by(samples: &[WorldState], id: usize) -> Self {
+        let every = |has: fn(&SpacecraftState) -> bool| {
+            samples.iter().all(|world| has(&world.spacecraft[id]))
+        };
+        Self {
+            energy: every(|s| s.subsystems.is_some_and(|z| z.energy.is_some())),
+            data: every(|s| s.subsystems.is_some_and(|z| z.data.is_some())),
+            temperature: every(|s| s.subsystems.is_some_and(|z| z.temperature.is_some())),
+            attitude: every(|s| s.attitude.is_some()),
+        }
+    }
+}
 
 /// A finished run's states, with the central body they go around.
 pub struct Recording {
@@ -31,6 +59,8 @@ pub struct Recording {
     pub mu: Option<f64>,
     /// What `apsis run --out` was given.
     pub file: String,
+    /// What the rows of each spacecraft hold, by id.
+    pub held: Vec<Held>,
     plan: Arc<(Plan, [u8; 32])>,
     /// Every state after the plan's start, an end off the output grid included.
     samples: Vec<WorldState>,
@@ -53,7 +83,8 @@ impl Recording {
         let body = Body::new(frame, scene.ephemeris);
         let (physics, mu, plan) = (scene.physics, scene.mu, shown.plan);
         let file = out.path.display().to_string();
-        Ok(Self { name, names, frame, body, events, physics, mu, file, plan, samples })
+        let held = (0..names.len()).map(|id| Held::by(&samples, id)).collect();
+        Ok(Self { name, names, frame, body, events, physics, mu, file, held, plan, samples })
     }
 
     /// The epochs of the states, in order, the plan's start first.

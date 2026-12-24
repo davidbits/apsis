@@ -4,9 +4,13 @@ mod common;
 
 use apsis_viewer::inspect::{Section, Value, inspect};
 use apsis_viewer::objects::{Object, Objects, Part};
-use apsis_viewer::quantity::Quantity;
-use common::equipped;
+use apsis_viewer::quantity::{Axis, Quantity};
+use apsis_viewer::recording::Recording;
+use common::{edited_later, equipped, recorded};
 use hifitime::Unit;
+
+/// With an attitude.
+const TUMBLE: &str = include_str!("../../../scenarios/leo-tumble.toml");
 
 /// The number of the field `name`, SI.
 fn number(sections: &[Section], name: &str) -> f64 {
@@ -101,6 +105,85 @@ fn stations_and_parts_read_as_configured_and_at_the_epoch() {
         for field in sections.iter().flat_map(|s| &s.fields) {
             let shown = field.value.shown().0;
             assert!(!shown.is_empty() && !shown.contains("NaN"), "{}: {field:?}", row.name);
+        }
+    }
+}
+
+#[test]
+fn a_solar_array_and_a_thermal_node_read_as_configured_and_at_the_epoch() {
+    let run = equipped("inspect_node");
+    let at = run.span().0 + 60.0 * Unit::Second;
+    let read = |part| inspect(&run, Object::Part(0, part), at, &run.at(at));
+    let array = read(Part::Array);
+    assert_eq!((number(&array, "area"), number(&array, "efficiency")), (1.5, 0.3));
+    assert_eq!(words(&array, "power"), "not computed: the files hold only levels");
+    let node = read(Part::Thermal);
+    for (name, value) in [
+        ("temperature", 289.99),
+        ("heat capacity", 5e4),
+        ("absorptance", 0.25),
+        ("emissivity", 0.8),
+        ("sunlit area", 1.25),
+        ("radiating area", 4.0),
+    ] {
+        assert_eq!(number(&node, name), value, "{name}");
+    }
+}
+
+#[test]
+fn a_part_added_after_the_run_says_that_the_files_lack_it() {
+    let lacking = "was it added to the scenario after the run?";
+    let run = edited_later("inspect_later");
+    for (quantity, what) in
+        [(Quantity::Temperature, "temperature"), (Quantity::Rate(Axis::Y), "body rate y")]
+    {
+        let why = format!("not computed: the files hold no {what} of leo: {lacking}");
+        assert_eq!(quantity.curve(&run, 0).err(), Some(why));
+    }
+    let start = run.span().0;
+    let attitude = inspect(&run, Object::Part(0, Part::Attitude), start, &run.at(start));
+    assert!(words(&attitude, "quaternion").contains(lacking));
+}
+
+/// Runs with every part, with parts that their files lack, and with an attitude.
+fn every_kind(name: &str) -> [Recording; 3] {
+    let of = |kind: &str| format!("{name}_{kind}");
+    [equipped(&of("all")), edited_later(&of("later")), recorded(TUMBLE, &of("tumble"))]
+}
+
+#[test]
+fn every_quantity_has_a_number_or_a_reason_at_every_epoch() {
+    for run in every_kind("inspect_quantities") {
+        let craft = 0..run.names.len();
+        let all: Vec<_> = craft
+            .flat_map(|id| Quantity::all(&run, id).into_iter().map(move |q| (id, q)))
+            .collect();
+        for at in [0.0, 30.0, 60.0, 1e9] {
+            let world = run.at(run.span().0 + at * Unit::Second);
+            for (id, quantity) in &all {
+                let told = match quantity.value(&run, *id, &world) {
+                    Ok(value) => value.is_finite(),
+                    Err(why) => why.starts_with("not computed: "),
+                };
+                assert!(told, "{quantity:?} at {at} s");
+            }
+        }
+        for curve in all.iter().filter_map(|(id, quantity)| quantity.curve(&run, *id).ok()) {
+            assert!(curve.y.iter().all(|y| y.is_finite()));
+        }
+    }
+}
+
+#[test]
+fn no_field_of_any_object_shows_nan() {
+    for run in every_kind("inspect_fields") {
+        for at in [0.0, 30.0, 60.0, 1e9].map(|at| run.span().0 + at * Unit::Second) {
+            let world = run.at(at);
+            let objects = Objects::new(&run).rows;
+            let sections = objects.iter().flat_map(|row| inspect(&run, row.object, at, &world));
+            for field in sections.flat_map(|section| section.fields) {
+                assert!(!field.value.shown().0.contains("NaN"), "{field:?}");
+            }
         }
     }
 }

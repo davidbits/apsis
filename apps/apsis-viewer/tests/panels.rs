@@ -5,7 +5,7 @@ mod common;
 mod window;
 
 use apsis_viewer::gui::App;
-use common::{cost::cost, equipped, stations};
+use common::{cost::cost, edited_later, equipped, stations};
 use eframe::egui::{
     Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, Role, Shape,
     accesskit::Toggled, vec2,
@@ -301,6 +301,24 @@ fn named_workspaces_are_kept_in_their_file_and_a_bad_file_is_left_as_it_is() {
 }
 
 #[test]
+fn a_part_added_after_the_run_is_a_reason_in_the_inspector_and_the_plot() {
+    let mut window = showing(edited_later("panels_later"), 30.0);
+    window.set_size(vec2(1600.0, 2400.0));
+    for text in ["thermal node of leo", "plot temperature", "plot body rate x"] {
+        window.state_mut().perform(text).expect("known");
+    }
+    window.run_steps(3);
+    let why = "not computed: the files hold no temperature of leo: was it added to the scenario";
+    assert_eq!(window.get_all_by_label_contains(why).count(), 2);
+    window.get_by_label_contains("body rate x: not computed: the files hold no body rate x of leo");
+    let texts = window.output().shapes.iter().filter_map(|s| match &s.shape {
+        Shape::Text(text) => Some(text.galley.text()),
+        _ => None,
+    });
+    assert!(texts.clone().count() > 50 && texts.clone().all(|text| !text.contains("NaN")));
+}
+
+#[test]
 fn the_menus_open_a_workspace_and_choose_what_is_plotted() {
     let mut window = showing(equipped("panels_menus"), 0.0);
     window.state_mut().perform("plot altitude").expect("known");
@@ -311,7 +329,6 @@ fn the_menus_open_a_workspace_and_choose_what_is_plotted() {
         window.run_steps(2);
     };
     hit(&mut window, "Quantity");
-    window.get_by_label("temperature: not computed: leo has no thermal node");
     hit(&mut window, "speed");
     window.get_by_label("PLOT speed of leo, m/s");
     // It stays on its spacecraft when another is selected.
@@ -323,6 +340,9 @@ fn the_menus_open_a_workspace_and_choose_what_is_plotted() {
     window.get_by_label("stay on leo").click();
     window.run_steps(2);
     window.get_by_label("PLOT speed of chaser, m/s");
+    hit(&mut window, "Quantity");
+    window.get_by_label("temperature: not computed: chaser has no thermal node");
+    press(&mut window, Modifiers::NONE, Key::Escape);
     hit(&mut window, "Workspace: Flight, changed");
     hit(&mut window, "Plots");
     window.get_by_label("Workspace: Plots");
