@@ -195,14 +195,11 @@ pub fn optimise(
     let mut x = p.variables.iter().map(guess).collect::<Result<Vec<_>, _>>()?;
     let band = |(i, c): (usize, &Condition)| {
         let Quantity::Margin(k) = c.quantity else { return None };
-        Some(match fork.constraints.get(k) {
-            Some(&Constraint { spacecraft, limit: Limit::Band(level, min, max) })
-                if spacecraft == c.spacecraft =>
-            {
-                Ok(Constraint { spacecraft, limit: Limit::Band(level, min, max) })
-            }
-            _ => Err(OptimiseError::NoMargin(i)),
-        })
+        let own = fork.constraints.get(k).filter(|b| b.spacecraft == c.spacecraft);
+        let Some(&Limit::Band(level, min, max)) = own.map(|b| &b.limit) else {
+            return Some(Err(OptimiseError::NoMargin(i)));
+        };
+        Some(Ok(Constraint { spacecraft: c.spacecraft, limit: Limit::Band(level, min, max) }))
     };
     let bands = p.conditions.iter().enumerate().filter_map(band).collect::<Result<Vec<_>, _>>()?;
     let mut search = Search { p, mu, s, fork, bands: &bands, threads, cancel, evaluations: 0 };
@@ -252,12 +249,7 @@ fn delta_v(events: &[Event], w: &World) -> f64 {
 
 /// What `c` reads of `w`, or takes from `least`, the least margins of the [`Quantity::Margin`] conditions in order; NaN
 /// for a spacecraft or component that does not exist, an element without `mu` or a margin that is NaN throughout.
-fn value(
-    c: &Condition,
-    w: &WorldState,
-    mu: Option<f64>,
-    least: &mut impl Iterator<Item = Option<(f64, Epoch)>>,
-) -> f64 {
+fn value(c: &Condition, w: &WorldState, mu: Option<f64>, least: &mut Margins) -> f64 {
     let orbit = |id: SpacecraftId| w.spacecraft.get(id.0 as usize).map(|s| s.orbit);
     let less = |id| orbit(c.spacecraft).zip(orbit(id)).map(|(a, b)| a.to_vector() - b.to_vector());
     match c.quantity {
@@ -357,6 +349,16 @@ fn spent(d: &Col, g: &Col, cost: f64) -> bool {
     gain >= -least && (gain <= least || d.amax() <= 1e-6)
 }
 
+/// The difference step of `v` at `x`, in its unit: see [`Search::jacobian`].
+fn signed_step(v: &Variable, x: f64) -> f64 {
+    let h = match v.control {
+        Control::DeltaV(..) => 1e-3,
+        Control::Pointing(..) => 1e-4,
+        _ => 0.1,
+    };
+    if x + h > v.max && x - h >= v.min { -h } else { h }
+}
+
 /// Whether a margin's row of `other`, by the opposite steps, is off that of `jac` by more than 1e-2 of its norm: 1.2 or
 /// more where a tie passed for a minimum, at most 7.5e-3 at a smooth one (ADR 0054, the margin's item 8).
 fn apart(p: &Problem, jac: &Mat, other: &Mat) -> bool {
@@ -391,6 +393,7 @@ fn checked(r: Result<Vec<f64>, RunError>) -> Result<Vec<f64>, OptimiseError> {
 
 type Mat = DMatrix<f64>;
 type Col = DVector<f64>;
+type Margins = std::vec::IntoIter<Option<(f64, Epoch)>>;
 
 struct Search<'a> {
     p: &'a Problem,
@@ -508,23 +511,14 @@ impl<'a> Search<'a> {
     }
 
     /// The forward-difference Jacobian at `x`, with the `values` there, as n + 1 branches; h is 1e-3 m/s, 1e-4 or
-    /// 0.1 s, and -h where x + h would pass the max and x - h not the min (ADR 0052); `side` -1 takes each step the
-    /// opposite way, out of the box or not.
+    /// 0.1 s, and -h where x + h would pass the max and x - h not the min (ADR 0052).
     fn jacobian(
         &mut self,
         x: &[f64],
         values: &mut Vec<f64>,
-        side: f64,
     ) -> Result<Option<DMatrix<f64>>, OptimiseError> {
-        let h = |j: usize| {
-            let v = &self.p.variables[j];
-            let h = match v.control {
-                Control::DeltaV(..) => 1e-3,
-                Control::Pointing(..) => 1e-4,
-                _ => 0.1,
-            };
-            side * if x[j] + h > v.max && x[j] - h >= v.min { -h } else { h }
-        };
+        let p = self.p;
+        let h = |j: usize| signed_step(&p.variables[j], x[j]);
         let xs: Vec<_> = (0..=x.len())
             .map(|k| (0..x.len()).map(|j| x[j] + if j + 1 == k { h(j) } else { 0.0 }).collect())
             .collect();
@@ -537,12 +531,29 @@ impl<'a> Search<'a> {
         Ok(Some(d))
     }
 
+    /// `Converged` at a minimum `x` if the opposite steps that stay in the box give the margins' rows of `jac` again: one
+    /// that mixes tied minima by column can make a step look spent (ADR 0054). A step that cannot run confirms nothing.
+    fn confirmed(&mut self, x: &[f64], values: &[f64], jac: &Mat) -> Status {
+        let (p, vars) = (self.p, &self.p.variables);
+        let h = |j: usize| signed_step(&vars[j], x[j]);
+        let back = |j: usize, k: usize| x[k] - if k == j { h(j) } else { 0.0 };
+        let inside = |&j: &usize| (vars[j].min..=vars[j].max).contains(&back(j, j));
+        let free: Vec<_> = (0..x.len()).filter(inside).collect();
+        let xs: Vec<_> = free.iter().map(|&j| (0..x.len()).map(|k| back(j, k)).collect()).collect();
+        let Some(out) = self.batch(&xs) else { return self.stopped() };
+        let same = out.into_iter().map(checked).collect::<Result<Vec<_>, _>>().is_ok_and(|f| {
+            let slope = |i: usize, c: usize| (values[i] - f[c][i]) / h(free[c]);
+            !apart(p, &jac.select_columns(&free), &Mat::from_fn(values.len(), free.len(), slope))
+        });
+        if same { Status::Converged } else { Status::Stalled }
+    }
+
     /// Phase 1 (ADR 0052): damped least-norm Newton steps on the misses over their tolerances, a violated
     /// inequality held at its bound, each trial clamped to the box.
     fn newton(&mut self, x: &mut Vec<f64>, values: &mut Vec<f64>) -> Result<Status, OptimiseError> {
         let p = self.p;
         loop {
-            let Some(jac) = self.jacobian(x, values, 1.0)? else { return Ok(self.stopped()) };
+            let Some(jac) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
             let r = scaled(p, values);
             if violated(p, values).is_empty() {
                 return Ok(Status::Converged);
@@ -583,22 +594,14 @@ impl<'a> Search<'a> {
     /// Phase 2 (ADR 0052): feasible reduced-gradient SQP on the delta-v, from an `x` that meets the conditions.
     fn sqp(&mut self, x: &mut Vec<f64>, values: &mut Vec<f64>) -> Result<Status, OptimiseError> {
         let mut b = DMatrix::identity(x.len(), x.len());
-        let Some(mut jac) = self.jacobian(x, values, 1.0)? else { return Ok(self.stopped()) };
+        let Some(mut jac) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
         let mut g = self.gradient(x)?;
         loop {
             let (d, l, least) = self.direction(&floored(&b), &g, &jac, x, values);
             let cost = self.cost(x)?;
             if least && spent(&d, &g, cost) {
-                if self.bands.is_empty() {
-                    return Ok(Status::Converged);
-                }
-                // A row that mixes two tied minima by column can make a step look spent. An opposite step that cannot
-                // run, as out of the box, shows no minimum either.
-                return Ok(match self.jacobian(x, values, -1.0) {
-                    Ok(None) => self.stopped(),
-                    Ok(Some(other)) if !apart(self.p, &jac, &other) => Status::Converged,
-                    _ => Status::Stalled,
-                });
+                let tied = !self.bands.is_empty();
+                return Ok(if tied { self.confirmed(x, values, &jac) } else { Status::Converged });
             }
             let [y, v] = match self.lower(x, cost, &d, &jac) {
                 Ok(taken) => taken,
@@ -606,7 +609,7 @@ impl<'a> Search<'a> {
             };
             let s = DVector::from_fn(x.len(), |k, _| y[k] - x[k]);
             (*x, *values) = (y, v);
-            let Some(jac1) = self.jacobian(x, values, 1.0)? else { return Ok(self.stopped()) };
+            let Some(jac1) = self.jacobian(x, values)? else { return Ok(self.stopped()) };
             let g1 = self.gradient(x)?;
             b = bfgs(b, &s, &(&g1 - g), &(&jac1 - jac), &l);
             (jac, g) = (jac1, g1);
@@ -799,7 +802,7 @@ mod tests {
             problem(20_000.0, &controls, &[0, 1, 2, 3, 4, 5].map(|k| (k, Bound::Equal(0.0))), 100);
         let mut search = search(&p, &s, &fork);
         let (x, h) = ([10.0, 20.0, 5.0, 0.0], [1e-2, 1e-2, 1e-2, 1e-3]);
-        let forward = search.jacobian(&x, &mut vec![], 1.0).unwrap().unwrap();
+        let forward = search.jacobian(&x, &mut vec![]).unwrap().unwrap();
         let xs: Vec<_> = (0..8)
             .map(|k| {
                 let mut y = x.to_vec();
@@ -831,7 +834,7 @@ mod tests {
         let (mut x, mut values) = (vec![-0.3], vec![]);
         assert_eq!(search.newton(&mut x, &mut values), Ok(Status::Converged));
         let y = x[0] - 5e-4;
-        let forward = search.jacobian(&[y], &mut values, 1.0).unwrap().unwrap()[(0, 0)];
+        let forward = search.jacobian(&[y], &mut values).unwrap().unwrap()[(0, 0)];
         let f = search.batch(&[vec![y + 1e-3], vec![y - 1e-3]]).unwrap();
         let [a, b] = [&f[0], &f[1]].map(|r| r.as_ref().unwrap()[0]);
         assert_relative_eq!(forward, (a - b + TAU) / 2e-3, max_relative = 1e-5);
@@ -1200,24 +1203,23 @@ mod tests {
         assert_eq!(violated(&p, &[1.5, 1.75, 0.5, 0.25]), [1, 3]);
     }
 
-    fn constraint(limit: Limit) -> Constraint {
-        Constraint { spacecraft: SpacecraftId(0), limit }
+    /// A floor 6900 km from the centre, a gap of no station, which a run refuses, and i in [0.2, 3] rad.
+    fn watched() -> [Constraint; 3] {
+        let floor = Limit::Band(Level::Altitude(6e6), 9e5, f64::INFINITY);
+        let tilt = Limit::Band(Level::Element(Element::Inclination, 3.986004418e14), 0.2, 3.0);
+        [floor, Limit::LongestGap(vec![], 60.0), tilt]
+            .map(|limit| Constraint { spacecraft: SpacecraftId(0), limit })
     }
 
     // Under the circular speed at 7000 km: perigee 2a - 7000 km (vis-viva), half of the 5828 s period on, to ADR 0054's
     // 1e-5 m; i is 0.5 rad throughout. Each condition reads its own place, past the gap and beside a non-margin.
     #[test]
     fn margins_named_out_of_order_are_each_read_by_their_own_condition() {
-        let floor = constraint(Limit::Band(Level::Altitude(6e6), 9e5, f64::INFINITY));
-        let gap = constraint(Limit::LongestGap(vec![], 60.0));
-        let mu = 3.986004418e14;
-        let tilt = constraint(Limit::Band(Level::Element(Element::Inclination, mu), 0.2, 3.0));
-        let cs = [floor, gap, tilt];
-        let (s, mut fork) = fork(vec![]);
+        let (cs, mu, (s, mut fork)) = (watched(), 3.986004418e14, fork(vec![]));
         fork.constrain(&cs);
         let mut p = problem(6000.0, &[], &[(0, Bound::AtLeast(0.0)); 3], 1);
-        let read =
-            [Quantity::Margin(2), Quantity::Element(Element::SemiMajorAxis), Quantity::Margin(0)];
+        let axis = Quantity::Element(Element::SemiMajorAxis);
+        let read = [Quantity::Margin(2), axis, Quantity::Margin(0)];
         p.conditions.iter_mut().zip(read).for_each(|(c, q)| c.quantity = q);
         let sol = optimise(&p, Some(mu), &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
         let a = 1.0 / (2.0 / 7e6 - 7546.0_f64.powi(2) / mu);
@@ -1225,52 +1227,58 @@ mod tests {
         assert_relative_eq!(sol.unwrap().values[..], want[..], epsilon = 1e-5, max_relative = 0.0);
     }
 
-    // A run refuses a gap of no station, so the search succeeds only if it leaves the fork's constraints out.
-    #[test]
-    fn a_problem_without_a_margin_constrains_nothing() {
-        let gap = [constraint(Limit::LongestGap(vec![], 60.0))];
-        let (s, mut fork) = fork(vec![]);
-        fork.constrain(&gap);
-        assert!(fork.clone().start().is_err());
-        let p = problem(600.0, &[], &[(0, Bound::AtLeast(0.0))], 1);
-        let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
-        assert_eq!(sol.map(|s| s.status), Ok(Status::Converged));
-    }
-
-    // Rows of norm 500: off by 5 is 1e-2 of it. A state's row may differ, and a margin nothing moves is 0 both ways.
+    // Rows of norm 500: off by 5 is 1e-2 of it. A state's row may differ.
     #[test]
     fn a_margins_row_is_apart_past_1e_2_of_its_norm() {
-        let mut p = problem(1.0, &[], &[(0, Bound::Equal(0.0)); 3], 0);
-        (p.conditions[1].quantity, p.conditions[2].quantity) =
-            (Quantity::Margin(0), Quantity::Margin(1));
-        let jac = |a, b| Mat::from_row_slice(3, 2, &[a, 0.0, 300.0, b, 0.0, 0.0]);
+        let mut p = problem(1.0, &[], &[(0, Bound::Equal(0.0)); 2], 0);
+        p.conditions[1].quantity = Quantity::Margin(0);
+        let j = |a, b| Mat::from_row_slice(2, 2, &[a, 0.0, 300.0, b]);
         let off = [(1.0, 405.0), (9.0, 400.0), (1.0, 406.0), (1.0, 394.0)];
-        let got = off.map(|(a, b)| apart(&p, &jac(1.0, 400.0), &jac(a, b)));
+        let got = off.map(|(a, b)| apart(&p, &j(1.0, 400.0), &j(a, b)));
         assert_eq!(got, [false, false, true, true]);
     }
 
-    // An impulse of 0 is the least at once: 2 runs for the targeting's Jacobian, 2 for the descent's and, for a
-    // margin, 2 for the opposite one. Targeting alone claims no minimum. An epoch at the end of the branch cannot be
-    // stepped the opposite way, later.
+    /// Status and runs of a search over `free` controls and their boxes at impulses of 0 by the node and at the epoch.
+    /// 0 is the least at once: n + 1 runs for the targeting's Jacobian, as many for the descent's, then the check's.
+    fn check(free: &[(Control, f64, f64)], q: Quantity, delta_v: bool, most: u64) -> (Status, u64) {
+        let events = vec![maneuver(0.05, [0.0; 3]), maneuver(600.0, [0.0; 3])];
+        let (cs, (s, mut fork)) = (watched(), fork(events));
+        fork.constrain(&cs);
+        assert!(fork.clone().start().is_err());
+        let mut p = problem(600.0, &[], &[(0, Bound::AtLeast(0.0))], most);
+        p.variables = free.iter().map(|v| Variable { control: v.0, min: v.1, max: v.2 }).collect();
+        (p.conditions[0].quantity, p.delta_v) = (q, delta_v);
+        let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
+        sol.map(|s| (s.status, s.evaluations)).unwrap()
+    }
+
+    // A run refuses the fork's constraints, so the search succeeds only if it leaves them out; it checks no minimum.
     #[test]
-    fn a_minimum_over_a_margin_is_checked_within_the_budget_by_the_opposite_step() {
-        let (s, mut fork) = fork(vec![maneuver(600.0, [0.0; 3])]);
-        let floor = [constraint(Limit::Band(Level::Altitude(6e6), 0.0, f64::INFINITY))];
-        fork.constrain(&floor);
-        let (dv, epoch) = (Control::DeltaV(0, 0), Control::Epoch(0));
-        let (x, margin) = (Quantity::State(0), Quantity::Margin(0));
-        for (control, quantity, delta_v, most, want) in [
-            (dv, x, true, 9, (Status::Converged, 4)),
-            (dv, margin, true, 6, (Status::Converged, 6)),
-            (dv, margin, true, 5, (Status::Budget, 4)),
-            (dv, margin, false, 9, (Status::Converged, 2)),
-            (epoch, margin, true, 9, (Status::Stalled, 6)),
-        ] {
-            let mut p = problem(600.0, &[control], &[(0, Bound::AtLeast(0.0))], most);
-            (p.conditions[0].quantity, p.delta_v, p.variables[0].max) = (quantity, delta_v, 0.0);
-            let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
-            assert_eq!(sol.map(|s| (s.status, s.evaluations)), Ok(want), "{quantity:?} {most}");
-        }
+    fn a_problem_without_a_margin_constrains_nothing() {
+        let got = check(&[(Control::DeltaV(1, 0), -1.0, 1.0)], Quantity::State(0), true, 9);
+        assert_eq!(got, (Status::Converged, 4));
+    }
+
+    // Targeting alone claims no minimum. A step to before the fork, in the box, is refused and confirms nothing.
+    #[test]
+    fn a_minimum_over_a_margin_is_confirmed_within_the_budget() {
+        let of = |c, delta_v, most| check(&[(c, -1.0, 1.0)], Quantity::Margin(2), delta_v, most);
+        assert_eq!(of(Control::DeltaV(1, 0), true, 5), (Status::Converged, 5));
+        assert_eq!(of(Control::DeltaV(1, 0), true, 4), (Status::Budget, 4));
+        assert_eq!(of(Control::DeltaV(1, 0), false, 9), (Status::Converged, 2));
+        assert_eq!(of(Control::Epoch(0), true, 9), (Status::Stalled, 5));
+    }
+
+    // +z at the node raises i, +y lowers it: the least i, the coast's too, has a kink at 0 in both. An impulse at the
+    // epoch moves no margin and can be no later. The runs past 6, or 4, are the steps back in the box.
+    #[test]
+    fn a_variable_on_its_edge_is_not_stepped_out_and_does_not_decide_the_status() {
+        let of = |free: &[_]| check(free, Quantity::Margin(2), true, 9);
+        let (z, still) = (Control::DeltaV(0, 2), (Control::DeltaV(1, 0), -1.0, 1.0));
+        assert_eq!(of(&[(z, 0.0, 1.0), still]), (Status::Converged, 7));
+        assert_eq!(of(&[(z, -1.0, 1.0), still]), (Status::Stalled, 8));
+        assert_eq!(of(&[(z, 0.0, 1.0), (Control::DeltaV(0, 1), -1.0, 1.0)]), (Status::Stalled, 7));
+        assert_eq!(of(&[(Control::Epoch(1), -1.0, 0.0)]), (Status::Converged, 4));
     }
 
     // Pulling a sample of a cancelled run is an error, finishing it is not.
@@ -1278,9 +1286,8 @@ mod tests {
     fn an_evaluation_pulls_samples_only_for_a_margin() {
         let (s, fork) = fork(vec![]);
         let p = problem(600.0, &[], &[(0, Bound::AtLeast(0.0))], 1);
-        let floor = [constraint(Limit::Band(Level::Altitude(6e6), 0.0, f64::INFINITY))];
-        let cancelled = AtomicBool::new(true);
-        for (bands, want) in [(&[][..], Ok(1)), (&floor, Err(RunError::Cancelled))] {
+        let (cs, cancelled) = (watched(), AtomicBool::new(true));
+        for (bands, want) in [(&[][..], Ok(1)), (&cs[..1], Err(RunError::Cancelled))] {
             let mut run = fork.clone().start().unwrap();
             run.cancel_on(&cancelled);
             let got = Search { bands, ..search(&p, &s, &fork) }.read(run);
