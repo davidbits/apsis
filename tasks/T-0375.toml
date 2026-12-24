@@ -1,0 +1,37 @@
+title = "Questions to a session: a fork beside the plan"
+agent = "implementer"
+owns = ["crates/apsis-net/src/session.rs", "crates/apsis-net/tests/session.rs"]
+max_lines = 190
+goal = """
+ADR 0057 item 6, engine request E3 (its code block and the paragraph under the table), for BRIEF 11's
+forks and ADR 0059 item 4's drafts: "what happens if this maneuver is ten minutes later" computed
+beside the plan, without touching the plan or the session's record. Read ADR 0057 items 1, 3 and 6,
+ADR 0040, and `crates/apsis-net/src/session.rs` whole (the twin thread, the predictor thread scoped on
+it, how a `Prediction` is drained and how a newer fork cancels an older one).
+Exactly this API, in `apsis_net::session`:
+    pub struct Question { pub plan: Arc<(Plan, [u8; 32])>, pub edits: Vec<Input>,
+        pub reply: oneshot::Sender<Result<Prediction, RunError>> }
+and `Session` gains `pub questions: std::sync::mpsc::Sender<Question>`.
+A third thread, scoped on the scenario as the predictor is: it takes the newest `Question` waiting
+(older ones are dropped unanswered: their receivers see the channel closed), folds `edits` in order
+through a `Twin::new` of `question.plan`'s plan, and if every edit is accepted drains the fork exactly
+as the predictor drains one (the same function: do not write the loop twice) and replies with the
+`Prediction`; the first refused edit replies with its `RunError` and nothing is drained. Between
+samples it checks `reply.is_closed()` and for a newer question, and abandons the fork in either case,
+so a dragged handle costs one fork. The twin thread, the plan, the published `watch` values and the
+recorder never see a question: a session's record is the same bytes with and without questions.
+When the session ends the thread ends and is joined with the others.
+Tests, one behaviour each, six, in `crates/apsis-net/tests/session.rs`: the answer equals the
+prediction of a session whose plan was edited so by real inputs (samples, events, violations, least,
+changes, last); the record is byte-identical with questions asked during the session and the published
+plan and prediction never change because of one; a refused edit is answered with its error; of two
+questions sent before the first is taken only the newest is answered and the older receiver is
+closed; a dropped reply receiver abandons the fork (the next question is answered; no assertion on
+timing); the session ends and joins with a question still waiting. No sleep-based timing in
+assertions. Follow the `docs`, `simplify` and `testing` skills.
+"""
+accept = [
+  "the six tests pass; every existing test of apsis-net and its dependents passes unchanged",
+  "cargo xtask mutants: no missed mutant in the changed lines, or each one explained",
+  "cargo xtask verify passes",
+]

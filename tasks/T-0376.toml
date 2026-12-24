@@ -1,0 +1,24 @@
+title = "One reader and writer of a run's files, in apsis-io"
+agent = "implementer"
+owns = ["crates/apsis-io/src/record.rs", "crates/apsis-io/src/lib.rs", "crates/apsis-io/tests/record.rs", "apps/apsis-cli/src/lib.rs"]
+max_lines = 120
+goal = """
+ADR 0057 item 6, engine request E4, for the viewer's second mode (a finished run's files, item 4 ii).
+Today `apps/apsis-cli/src/lib.rs` alone knows which files a run writes and how: the viewer, in the
+same layer as the CLI, cannot use it. Read ADR 0057 items 4 and 6 and `apps/apsis-cli/src/lib.rs`:
+`Product`, the file names, `write_tracks` and the functions that read those files back.
+Move them, unchanged, to a new module `crates/apsis-io/src/record.rs` (declared in `lib.rs` as
+`pub mod record;`, with a `//!` line), public, and have `apps/apsis-cli/src/lib.rs` use them from
+there: a move, not a redesign. Every file `apsis run` and the other commands write keeps its bytes,
+and every existing test of `apps/apsis-cli` passes unchanged. Moved lines do not count as written
+twice if `git` sees them as moved; if the move alone exceeds `max_lines`, stop and report the count.
+If something to move depends on a type only the CLI has, leave that part in the CLI and say so.
+Tests in `crates/apsis-io/tests/record.rs`, one behaviour each, four: tracks written and read back
+equal what was written (CSV); the same for the binary form; a missing file is the error that names it;
+an unknown spacecraft name is refused. Follow the `docs`, `simplify` and `testing` skills.
+"""
+accept = [
+  "the four tests pass; every existing test of apps/apsis-cli and apsis-io passes unchanged",
+  "the bytes of the files apsis run writes are unchanged (an existing or new test pins them)",
+  "cargo xtask verify passes",
+]
