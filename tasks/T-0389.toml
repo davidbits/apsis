@@ -1,0 +1,48 @@
+title = "A run's events on the timeline, stepping between them, and go-to by name"
+agent = "builder"
+tier = "surface"
+owns = ["apps/apsis-viewer/**", "Cargo.toml", "Cargo.lock"]
+goal = """
+ADR 0059 item 8, build step 2, whole (read the ADR in full: the timeline, the scene labels and markers, the
+command palette and key map, and what "not computed" means). On step 1 (T-0384, merged: `src/gui/`, the
+tests `tests/gui.rs` and `tests/track.rs`, the pictures' arguments), a finished run now shows what happened in
+it: every event the run's files carry (maneuvers, burns and their ends, eclipse entries and exits, station
+passes, mode changes, commands, failures, constraint violations: whatever `source::files` can read for the
+run) as instants and intervals on the timeline, legible from the whole run down to 1 s, with zoom and pan of
+the timeline; keys that step the cursor to the previous and next event; markers in the scene where an event
+has a place on the trajectory; labels that do not overlap or flicker; and a command palette that lists every
+command with its key and every object and event by name, filters as one types, and goes to what is chosen
+(the cursor to an event's epoch, the focus to an object: step 1 left `G` for this).
+
+Decided already: ADRs 0057, 0058 (with its amendment) and 0059. The viewer shows what the engine computed
+and never integrates or locates events itself. An event kind the run's files do not carry is shown as "not
+computed" where its row would be, never as an empty row, and is listed in your report as a request to the
+engine: you never edit `crates/`.
+
+Found in step 1's pictures, to fix here:
+- The track is bright behind the cursor and dim ahead, so after one revolution the ring is all bright and the
+  direction of travel no longer shows; on a shared ring (`geo-pair` after a day) the last craft's line
+  covers the other's. Make the direction and both craft legible at any epoch (ADR 0059's four line styles and
+  "split at the cursor" are the frame).
+- With a narrow window the strip and the key hints wrap into a second line that pushes the viewport
+  (`leo-nodata.png` at 1100 px): the hints belong to the palette now; the strip must stay one line and cut
+  with an ellipsis and a hover text.
+- The Moon's terminator is drawn although its orientation is not computed: keep the light (the Sun's direction
+  is computed) and keep the strip's note.
+
+Yours to decide: the modules, the timeline's lanes and their order, colours and glyphs within ADR 0059, the
+palette's matching. `egui_tiles` is still not needed unless a second panel appears. A dependency first used
+here goes into the root `[workspace.dependencies]` pinned with `=`, only by adding lines. Make runs with the
+CLI under `/home/davidyoung/claude-scratch/apsis-T-0389/`; pick scenarios in `scenarios/` that have burns,
+eclipses, stations and constraints so every lane has something in it. Out of scope: the tree, the inspector,
+plots, docking (step 3); live sessions; editing.
+"""
+accept = [
+  "picture of a run with burns and eclipses, whole span: each kind in its lane, intervals as bars, instants as ticks, the cursor on an event and the strip naming that event",
+  "picture of the same run with the timeline zoomed to about 10 minutes around an event: ticks and labels at that scale, nothing overlapping",
+  "picture of the palette open with a typed fragment, the matches listed with their keys; a test through the interface chooses an event and the epoch shown is that event's, chooses a craft and the focus is that craft",
+  "tests through the interface: next and previous event land exactly on event epochs and stop at the run's ends; timeline zoom and pan keep the cursor's epoch; a kind absent from the files reads `not computed`",
+  "picture of `geo-pair` after more than one revolution: both craft and the direction of travel can be told; picture at 1100 px wide: strip in one line",
+  "a run with 1e5 instants and 1e3 intervals (made by a test, not a file in the repo) lays out and filters within the frame budget the test states and measures",
+  "the same arguments give the same picture bytes twice; `cargo xtask verify` passes; the report gives each picture's path and the engine requests, if any",
+]
