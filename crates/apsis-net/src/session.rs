@@ -212,27 +212,23 @@ fn drain<'a>(
 /// Answers the newest question waiting until `ended`, abandoning a fork that is superseded or no longer awaited.
 fn answer(s: &Scenario, questions: &Receiver<Question>, ended: &AtomicBool) {
     let mut next = None;
-    while let Ok(first) = next.take().map_or_else(|| questions.recv(), Ok) {
+    while let Some(first) = next.take().or_else(|| questions.recv().ok()) {
         let Question { plan, edits, reply } = questions.try_iter().last().unwrap_or(first);
         if ended.load(Relaxed) {
             break;
         }
         let mut twin = twin(s, plan.0.clone());
         let fork = edits.iter().try_for_each(|edit| twin.apply(edit)).and_then(|()| twin.fork());
-        match fork {
-            Err(refused) => {
-                let _ = reply.send(Err(refused));
-            }
-            Ok(fork) => {
-                let cancel = AtomicBool::new(false);
-                let drained = drain(fork, &s.constraints, &cancel, || {
-                    next = questions.try_iter().last().or_else(|| next.take());
-                    cancel.store(next.is_some() || reply.is_closed(), Relaxed);
-                });
-                if let Some(drained) = drained {
-                    let _ = reply.send(Ok(drained));
-                }
-            }
+        let answered = fork.map(|fork| {
+            let cancel = AtomicBool::new(false);
+            drain(fork, &s.constraints, &cancel, || {
+                next = questions.try_iter().last().or_else(|| next.take());
+                cancel.store(next.is_some() || reply.is_closed(), Relaxed);
+            })
+        });
+        // `None`: the fork was abandoned.
+        if let Some(answered) = answered.transpose() {
+            let _ = reply.send(answered);
         }
     }
 }
