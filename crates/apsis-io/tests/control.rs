@@ -11,10 +11,11 @@ use apsis_core::control::{
 use apsis_core::frame::Geodetic;
 use apsis_core::subsystem::Failure;
 use apsis_core::time::parse_utc;
-use apsis_io::scenario::{Format, Scenario, parse, rewrite};
+use apsis_io::scenario::{Format, Scenario, ScenarioError, parse, rewrite};
 use apsis_sim::optimise::{Solution, Status};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::Event;
+use apsis_sim::snapshot::digest;
 use apsis_sim::world::{SpacecraftId, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
@@ -433,6 +434,293 @@ fn rewrite_keeps_every_control_key_and_the_plan() {
         };
         assert!(keys(&text)[0].is_object());
         assert_eq!(keys(&new), keys(&text), "{new}");
+        let load = |t: &str| parse(t, format).expect("loads");
+        assert_same_plan(&load(&new), &load(&text));
+    }
+}
+
+/// `text` is `Invalid` at `key`, or at something inside it.
+#[track_caller]
+fn refused(case: &str, text: &str, key: &str) {
+    let error = parse(text, Format::Toml).err().unwrap_or_else(|| panic!("{case}: accepted"));
+    let ScenarioError::Invalid { key: got, .. } = &error else { panic!("{case}: {error}") };
+    let inside = got.strip_prefix(key).is_some_and(|r| r.is_empty() || r.starts_with(['.', '[']));
+    assert!(inside, "{case}: refused at {got}, not {key}");
+}
+
+/// Each row: its case, one edit of `base`, the key refused under `spacecraft[0].control`.
+fn each_refused(base: &str, rows: &[(&str, &str, &str, &str)]) {
+    ok(base);
+    for &(case, from, to, key) in rows {
+        let key = format!("spacecraft[0].control.{key}");
+        refused(case, &edited(base, &[(from, to)]), &key);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_law_or_sensor_number_that_is_not_finite_or_of_the_wrong_sign_is_refused_at_its_key() {
+    #[rustfmt::skip]
+    each_refused(&full(), &[
+        ("no period", "period_s = 0.5", "period_s = 0.0", "law.period_s"),
+        ("negative period", "period_s = 0.5", "period_s = -0.5", "law.period_s"),
+        ("period nan", "period_s = 0.5", "period_s = nan", "law.period_s"),
+        ("no bandwidth", "bandwidth_rad_s = 0.05", "bandwidth_rad_s = 0.0", "law.regulator.bandwidth_rad_s"),
+        ("bandwidth nan", "bandwidth_rad_s = 0.05", "bandwidth_rad_s = nan", "law.regulator.bandwidth_rad_s"),
+        ("negative damping", "damping = 0.7", "damping = -0.7", "law.regulator.damping"),
+        ("no damper gain", REGULATOR, "damper = { gain_s = 0.0 }", "law.damper.gain_s"),
+        ("negative attitude noise", "attitude_deg = 0.001", "attitude_deg = -0.001", "sensors.attitude_deg"),
+        ("infinite attitude noise", "attitude_deg = 0.001", "attitude_deg = inf", "sensors.attitude_deg"),
+        ("negative rate noise", "rate_deg_s = 1e-4", "rate_deg_s = -1e-4", "sensors.rate_deg_s"),
+        ("bias nan", "[0.01, -0.02, 0.03]", "[0.01, nan, 0.03]", "sensors.bias_deg_s"),
+    ]);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn an_actuator_number_that_is_not_finite_of_the_wrong_sign_or_over_its_limit_is_refused() {
+    let wheel = "speed_rpm = 6000, speed0_rpm = 0";
+    #[rustfmt::skip]
+    each_refused(&full(), &[
+        ("no wheel inertia", "inertia_kg_m2 = 0.05", "inertia_kg_m2 = 0.0", "wheels[0].inertia_kg_m2"),
+        ("negative torque", "torque_n_m = 0.2", "torque_n_m = -0.2", "wheels[0].torque_n_m"),
+        ("no speed limit", "speed_rpm = 6000", "speed_rpm = 0", "wheels[0].speed_rpm"),
+        ("speed0 over the limit", wheel, "speed_rpm = 6000, speed0_rpm = 6001", "wheels[0].speed0_rpm"),
+        ("speed0 under minus the limit", wheel, "speed_rpm = 6000, speed0_rpm = -6001", "wheels[0].speed0_rpm"),
+        ("speed0 nan", wheel, "speed_rpm = 6000, speed0_rpm = nan", "wheels[0].speed0_rpm"),
+        ("wheel axis nan", "axis = [1.0, 0.0, 0.0]", "axis = [nan, 0.0, 0.0]", "wheels[0].axis"),
+        ("position nan", "position_m = [0.5, 0.0, 0.0]", "position_m = [nan, 0.0, 0.0]", "couples[0].position_m"),
+        ("infinite force", "force_n = [0.0, 1.0, 0.0]", "force_n = [0.0, inf, 0.0]", "couples[0].force_n"),
+        ("no isp", "isp_s = 220.0", "isp_s = 0.0", "couples[0].isp_s"),
+        ("negative min_on", "min_on_ms = 20", "min_on_ms = -1", "couples[0].min_on_ms"),
+        ("negative propellant", "rcs_propellant_kg = 5.0", "rcs_propellant_kg = -1.0", "rcs_propellant_kg"),
+        ("propellant nan", "rcs_propellant_kg = 5.0", "rcs_propellant_kg = nan", "rcs_propellant_kg"),
+        ("no dump gain", "gain_s = 0.01", "gain_s = 0.0", "dump.gain_s"),
+    ]);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_bandwidth_over_half_a_radian_a_period_and_unordered_dump_levels_are_refused() {
+    let levels = "above = 0.8, below = 0.2";
+    #[rustfmt::skip]
+    each_refused(&full(), &[
+        ("0.5005 rad a period", "bandwidth_rad_s = 0.05", "bandwidth_rad_s = 1.001", "law"),
+        ("below zero", levels, "above = 0.8, below = 0.0", "dump"),
+        ("below equals above", levels, "above = 0.8, below = 0.8", "dump"),
+        ("below over above", levels, "above = 0.2, below = 0.8", "dump"),
+        ("above over 1", levels, "above = 1.1, below = 0.2", "dump"),
+        ("above nan", levels, "above = nan, below = 0.2", "dump"),
+    ]);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn an_axis_off_unit_a_quaternion_off_unit_and_parallel_align_axes_are_refused() {
+    let align = |a: &str, b: &str| format!("target = {{ align = [[{a}], [{b}]] }}");
+    let (x, z) = ("[1.0, 0.0, 0.0], \"sun\"", "[0.0, 0.0, 1.0], \"sun\"");
+    #[rustfmt::skip]
+    let targets = [
+        ("body axis", align("[1.000000002, 0.0, 0.0], \"sun\"", z)),
+        ("frame direction", align(x, "[0.0, 0.0, 1.0], [0.0, 0.000000002, 1.000000002]")),
+        ("rtn direction", align(x, "[0.0, 0.0, 1.0], { rtn = [0.0, 0.0, 0.999999998] }")),
+        ("axes 1e-7 apart", align(x, "[1.0, 1e-7, 0.0], \"sun\"")),
+        ("rtn quaternion", "target = { rtn = [0.0, 0.0, 0.0, 1.000002] }".to_owned()),
+        ("inertial quaternion", "target = { inertial = [0.0, 0.0, 0.0, 0.999998] }".to_owned()),
+        ("quaternion nan", "target = { inertial = [nan, 0.0, 0.0, 1.0] }".to_owned()),
+        ("slew's second end", "target = { slew = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.000002], \"2025-03-20T00:01:00Z\", 90.0] }".to_owned()),
+    ];
+    for (case, target) in targets {
+        each_refused(&full(), &[(case, RTN, &target, "target")]);
+    }
+    let axis = ("wheel", "axis = [1.0, 0.0, 0.0]", "axis = [1.000000002, 0.0, 0.0]");
+    each_refused(&full(), &[(axis.0, axis.1, axis.2, "wheels[0].axis")]);
+}
+
+/// The `wheels` or `couples` list of [`full`] with its first `n` lines, taken round again if `n` exceeds them.
+fn listed(key: &str, n: usize) -> String {
+    let text = full();
+    let body = text.split_once(&format!("{key} = [\n")).expect("list").1;
+    let lines: Vec<_> = body.split_once("\n]").expect("end").0.lines().collect();
+    let new: Vec<_> = lines.iter().cycle().take(n).copied().collect();
+    edited(&text, &[(&lines.join("\n"), &new.join("\n"))])
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_seventh_wheel_a_thirteenth_couple_and_no_actuator_are_refused() {
+    ok(&listed("wheels", 6));
+    ok(&listed("couples", 12));
+    refused("7 wheels", &listed("wheels", 7), "spacecraft[0].control.wheels");
+    refused("13 couples", &listed("couples", 13), "spacecraft[0].control.couples");
+    let (head, _) =
+        full().split_once("wheels = [").map(|(a, b)| (a.to_owned(), b.len())).expect("wheels");
+    let none = format!("{head}rcs_propellant_kg = 0.0\n");
+    refused("no actuator", &none, "spacecraft[0].control");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn actuators_spanning_under_three_axes_are_refused() {
+    let z = "axis = [0.0, 0.0, 1.0]";
+    let coplanar = edited(&wheeled(), &[(z, "axis = [0.6, 0.8, 0.0]")]);
+    refused("three wheels in a plane", &coplanar, "spacecraft[0].control");
+    let line = wheeled().lines().find(|l| l.contains(z)).expect("the z wheel").to_owned();
+    refused("two wheels", &edited(&wheeled(), &[(&line, "")]), "spacecraft[0].control");
+    // The first two couples turn about z and -z only.
+    let (head, _) =
+        wheeled().split_once("wheels = [").map(|(h, t)| (h.to_owned(), t.len())).expect("wheels");
+    let couples: Vec<_> = THRUSTERS.lines().take(3).collect();
+    let flat = format!("{head}rcs_propellant_kg = 1.0\n{}\n]\n", couples.join("\n"));
+    refused("couples about one axis", &flat, "spacecraft[0].control");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_wheel_holding_more_than_the_dry_inertia_is_refused() {
+    // I_dry,x is 100 kg m^2.
+    let heavy = ("inertia_kg_m2 = 0.05", "inertia_kg_m2 = 101.0");
+    refused("I - S", &edited(&wheeled(), &[heavy]), "spacecraft[0].control");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_dump_without_both_wheels_and_couples_is_refused() {
+    let dump = "dump = { above = 0.8, below = 0.2, gain_s = 0.01 }\n";
+    refused("no couples", &format!("{}{dump}", wheeled()), "spacecraft[0].control.dump");
+    let (head, tail) =
+        full().split_once("wheels = [").map(|(a, b)| (a.to_owned(), b.to_owned())).expect("wheels");
+    let couples = tail.split_once("\n]\n").expect("end").1;
+    refused("no wheels", &format!("{head}{couples}"), "spacecraft[0].control.dump");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_slew_outside_the_run_is_refused() {
+    let slew = |start: &str, s: &str| {
+        let q = "[0.0, 0.0, 0.0, 1.0], [0.0, 0.6, 0.0, 0.8]";
+        format!("target = {{ slew = [{q}, \"{start}\", {s}] }}")
+    };
+    // The run is 00:00:00 to 00:10:00.
+    ok(&edited(&wheeled(), &[(RTN, &slew("2025-03-20T00:00:00Z", "599.0"))]));
+    #[rustfmt::skip]
+    let rows = [
+        ("starts before", slew("2025-03-19T23:59:59Z", "90.0")),
+        ("ends after", slew("2025-03-20T00:09:00Z", "61.0")),
+        ("starts after", slew("2025-03-20T00:10:01Z", "90.0")),
+        ("no duration", slew("2025-03-20T00:01:00Z", "0.0")),
+        ("duration nan", slew("2025-03-20T00:01:00Z", "nan")),
+    ];
+    for (case, target) in rows {
+        each_refused(&wheeled(), &[(case, RTN, &target, "target")]);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_station_the_scenario_lacks_is_refused() {
+    let lacking = "target = { align = [[[1.0, 0.0, 0.0], { station = \"rome\" }], [[0.0, 0.0, 1.0], \"sun\"]] }";
+    each_refused(&wheeled(), &[("rome", RTN, lacking, "target")]);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn mode_without_the_arrays_body_normal_is_refused() {
+    let bare = edited(&pointed(), &[(", normal_body = [0.0, 0.0, 1.0]", "")]);
+    refused("an array without it", &bare, "spacecraft[0].control.target");
+    let mode = "target = { mode = [[1.0, 0.0, 0.0], \"sun\"] }";
+    let none = edited(&wheeled(), &[(RTN, mode)]);
+    refused("no subsystems", &none, "spacecraft[0].control.target");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_control_without_inertia_and_attitude_is_refused() {
+    let inertia = "inertia_kg_m2 = [[100.0, 0.0, 0.0], [0.0, 150.0, 0.0], [0.0, 0.0, 200.0]]\n";
+    let attitude =
+        "attitude = { quaternion = [0.0, 0.0, 0.0, 1.0], rate_deg_s = [0.0, 0.0, 0.0] }\n";
+    let neither = edited(&wheeled(), &[(inertia, ""), (attitude, "")]);
+    refused("neither", &neither, "spacecraft[0].control");
+}
+
+// The controller reads the ephemeris: without one the run would refuse the plan with no key.
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_control_without_an_ephemeris_is_refused() {
+    let kernels = "ephemeris = { kernels = [\"de440s\", \"earth_bpc\"], gm = \"gm_de440\", pck = \"pck00011\" }";
+    let edits = [(kernels, ""), ("naif_id = 399 }", "naif_id = 399, mu_m3_s2 = 3.986004418e14 }")];
+    ok(&edited(&format!("{HEAD}{CRAFT}"), &edits));
+    refused("no ephemeris", &edited(&wheeled(), &edits), "spacecraft[0].control");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_failure_of_an_actuator_the_craft_lacks_is_refused() {
+    let entry = |keys: &str| format!("{{ epoch_utc = \"2025-03-20T00:01:00Z\", {keys} }}");
+    let key = |k: &str| format!("spacecraft[0].failures[0]{k}");
+    ok(&failing(&full(), &entry("wheel = 0")));
+    refused("wheel 3 of 3", &failing(&full(), &entry("wheel = 3")), &key(".wheel"));
+    refused("couple 6 of 6", &failing(&full(), &entry("couple = 6")), &key(".couple"));
+    refused("no couples", &failing(&wheeled(), &entry("couple = 0")), &key(".couple"));
+    let subsystems = "[spacecraft.subsystems]\nmodes = [{ name = \"n\" }]\n";
+    let uncontrolled = format!("{HEAD}{CRAFT}failures = [{}]\n{subsystems}", entry("wheel = 0"));
+    refused("no control", &uncontrolled, &key(".wheel"));
+    refused("two in one entry", &failing(&full(), &entry("wheel = 0, couple = 0")), &key(""));
+}
+
+// "Amendment: the loop", item 3: the two actuator failures are the only acts without subsystems.
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_controlled_craft_without_subsystems_takes_no_other_act() {
+    let thruster = "{ epoch_utc = \"2025-03-20T00:01:00Z\", off = \"thruster\" }";
+    refused("a part's failure", &failing(&wheeled(), thruster), "spacecraft[0].failures");
+    let command =
+        "commands = [{ epoch_utc = \"2025-03-20T00:01:00Z\", mode = \"n\" }]\n[spacecraft.control]";
+    let commanded = edited(&wheeled(), &[("[spacecraft.control]", command)]);
+    refused("a command", &commanded, "spacecraft[0].commands");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn values_at_their_limits_load() {
+    let wheel = "speed_rpm = 6000, speed0_rpm = 0";
+    #[rustfmt::skip]
+    let edits = [
+        ("bandwidth_rad_s = 0.05", "bandwidth_rad_s = 1.0"),
+        ("attitude_deg = 0.001", "attitude_deg = 0.0"),
+        ("rate_deg_s = 1e-4", "rate_deg_s = 0.0"),
+        ("min_on_ms = 20", "min_on_ms = 0"),
+        ("rcs_propellant_kg = 5.0", "rcs_propellant_kg = 0.0"),
+        ("above = 0.8", "above = 1.0"),
+        (wheel, "speed_rpm = 6000, speed0_rpm = -6000"),
+        ("axis = [0.0, 1.0, 0.0]", "axis = [0.0, 1.0000000005, 0.0]"),
+        (RTN, "target = { rtn = [0.0, 0.0, 0.0, 1.0000005] }"),
+    ];
+    ok(&edited(&full(), &edits));
+    let near = "target = { align = [[[1.0, 0.0, 0.0], \"sun\"], [[1.0, 1e-5, 0.0], \"sun\"]] }";
+    ok(&edited(&wheeled(), &[(RTN, near)]));
+}
+
+// SHA-256 of `snapshot::digest(plan, physics)` of leo-24h.toml, as `scenario.rs` pins it.
+const LEO_DIGEST: [u8; 32] = [
+    191, 184, 45, 28, 199, 115, 127, 51, 180, 102, 137, 82, 61, 34, 203, 39, 62, 132, 130, 65, 20,
+    5, 51, 145, 8, 185, 43, 23, 209, 205, 37, 141,
+];
+
+#[test]
+fn a_scenario_without_a_control_keeps_its_digest_and_gets_none() {
+    let s = ok(include_str!("../../../scenarios/leo-24h.toml"));
+    assert_eq!(digest(&s.plan, &s.physics).expect("serialises"), LEO_DIGEST);
+    assert_eq!(s.plan.world.config()[0].control, None);
+    assert_eq!(s.plan.world.state().spacecraft[0].control, None);
+    assert!(s.environment.is_empty());
+}
+
+#[test]
+fn rewrite_adds_no_control_to_a_scenario_without_one() {
+    for (text, format) in formats(include_str!("data/optimise.toml")) {
+        let new = rewritten(&text, format);
+        assert!(!new.contains("[spacecraft.control") && !new.contains("\"control\":"), "{new}");
         let load = |t: &str| parse(t, format).expect("loads");
         assert_same_plan(&load(&new), &load(&text));
     }
