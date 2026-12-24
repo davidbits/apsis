@@ -1,0 +1,29 @@
+title = "Viewer cursor: the epoch on show and its rate"
+agent = "implementer"
+owns = ["apps/apsis-viewer/src/cursor.rs", "apps/apsis-viewer/Cargo.toml", "Cargo.lock"]
+max_lines = 80
+goal = """
+ADR 0057 item 2, task V2. The viewer never paces the engine: it moves a cursor over a finished
+prediction. In `apps/apsis-viewer/src/cursor.rs` (keep its `//!` line), exactly:
+    pub struct Cursor { pub at: Epoch, pub rate: f64 }  // hifitime::Epoch; simulated seconds per wall
+                                                        // second, 0 paused, negative reverse
+    impl Cursor {
+        pub fn advance(&mut self, wall: std::time::Duration, span: (Epoch, Epoch));
+        pub fn seek(&mut self, to: Epoch, span: (Epoch, Epoch));
+    }
+`advance`: `at` moves by `rate * wall` seconds and is then clamped to `span` (first, last; first <= last
+is the caller's promise). `seek`: `at` becomes `to` clamped to `span`. Neither changes `rate`: at an end
+the cursor waits there, and reversing leaves it at once. Derive `Clone, Copy, Debug, PartialEq`. The
+rate ranges from 0.1 to 1e7 in magnitude (ADR 0059 item 2) and a frame is about 1/60 s.
+Add to `apps/apsis-viewer/Cargo.toml` a `[dependencies]` table with `hifitime.workspace = true` only
+(commit the regenerated `Cargo.lock` with it). No UI type, no other dependency.
+Unit tests in the same file, one behaviour each, six: advances by rate times wall (1000x over 16 ms is
+16 s, exact to the nanosecond); paused does not move; a negative rate moves back; stops at the last
+epoch and at the first, rate unchanged; seek inside the span lands there; seek outside is clamped.
+Follow the `docs`, `simplify` and `testing` skills.
+"""
+accept = [
+  "the six unit tests pass under cargo xtask check -p apsis-viewer",
+  "cargo xtask mutants: no missed mutant in cursor.rs",
+  "cargo xtask verify passes",
+]
