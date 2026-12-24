@@ -1,9 +1,11 @@
-//! ADR 0037 tests.
+//! ADR 0037 tests, and ADR 0053's `sensor_noise`.
 
 use apsis_sim::random::Draws;
+use apsis_sim::world::SpacecraftId;
 use nalgebra::{Cholesky, Matrix6, Vector6};
 use rand_chacha::ChaCha20Rng;
 use rand_core::{Rng, SeedableRng};
+use std::f64::consts::TAU;
 
 /// Parses hex into `u64`s of 16 digits each.
 fn words(hex: &str) -> Vec<u64> {
@@ -114,4 +116,100 @@ fn multivariate_draw_is_pinned() {
              4021778c_80948a73 4026bb9e_289f3d55",
         )
     );
+}
+
+fn sensor_bits((seed, stream, id, k): (u64, u64, u32, u64)) -> Vec<u64> {
+    Draws::sensor(seed, stream, SpacecraftId(id), k).map(f64::to_bits).to_vec()
+}
+
+fn sensor_samples() -> Vec<[f64; 6]> {
+    (0..100_000).map(|k| Draws::sensor(2026, 0, SpacecraftId(0), k)).collect()
+}
+
+#[test]
+fn sensor_components_pass_kolmogorov_smirnov() {
+    let samples = sensor_samples();
+    let n = samples.len() as f64;
+    for c in 0..6 {
+        let mut x: Vec<f64> = samples.iter().map(|z| z[c]).collect();
+        x.sort_by(f64::total_cmp);
+        let dmax = x.iter().enumerate().fold(0.0, |m, (i, v)| {
+            let phi = libm::erfc(-v / 2f64.sqrt()) / 2.0;
+            f64::max(m, f64::max(phi - i as f64 / n, (i + 1) as f64 / n - phi))
+        });
+        // Kolmogorov critical value at alpha 0.001.
+        assert!(n.sqrt() * dmax < 1.949, "component {c}");
+    }
+}
+
+#[test]
+fn sensor_means_are_zero() {
+    let samples = sensor_samples();
+    let n = samples.len() as f64;
+    for c in 0..6 {
+        let mean = samples.iter().map(|z| z[c]).sum::<f64>() / n;
+        assert!(mean.abs() < 5.0 / n.sqrt(), "component {c}: {mean}");
+    }
+}
+
+// Computed apart from this crate: ChaCha20 (RFC 8439) and Box-Muller in Python.
+#[test]
+fn sensor_draws_are_pinned() {
+    let first = "bffa3894_8ffcdd76 3fffd0af_edc6d470 bfbaf0de_e537c91a bfec95ed_519e7285 \
+                 3fe66d28_46197330 3fecf2fe_521ff39c";
+    let last = "c001c35b_330444ad bfb761a0_1a2389a3 bfd8e8b_a58129b42 3fcc96d0_0206a638 \
+                bfc052fb_85bdac5d bfcbacf1_9cfb3147";
+    assert_eq!(sensor_bits((2026, 0, 0, 0)), words(first));
+    assert_eq!(sensor_bits((7, 3, 4094, (1 << 51) - 1)), words(last));
+}
+
+#[test]
+fn sensor_neighbours_draw_differently() {
+    let base = sensor_bits((2026, 5, 1, 9));
+    for near in [(2026, 5, 1, 10), (2026, 5, 2, 9), (2026, 6, 1, 9)] {
+        assert!(sensor_bits(near).iter().zip(&base).all(|(a, b)| a != b), "{near:?}");
+    }
+}
+
+// Stream + 1 is another nonce, so another keystream; k + 1 and id + 1 start 32 and 2^56 words on.
+#[test]
+fn sensor_sample_stays_within_its_32_word_block() {
+    for (stream, id, k) in [(5, 1, 9), (5, 1, 10), (5, 2, 9), (6, 1, 9)] {
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&2026_u64.to_le_bytes());
+        let mut rng = ChaCha20Rng::from_seed(key);
+        rng.set_stream(stream);
+        let start = (u128::from(id) + 1) * (1 << 56) + 32 * u128::from(k);
+        rng.set_word_pos(start);
+        let mut uniform = || (rng.next_u64() >> 11) as f64 * (f64::EPSILON / 2.0);
+        let z: Vec<u64> = (0..6)
+            .map(|_| (-2.0 * libm::log(1.0 - uniform())).sqrt() * libm::cos(TAU * uniform()))
+            .map(f64::to_bits)
+            .collect();
+        assert_eq!(sensor_bits((2026, stream, id, k)), z);
+        assert!(rng.get_word_pos() - start <= 32);
+    }
+}
+
+#[test]
+fn sensor_bits_do_not_depend_on_call_order_or_thread() {
+    let calls: Vec<_> = (0..64).map(|i| (2026, i % 3, (i % 5) as u32, i / 2)).collect();
+    let forward: Vec<_> = calls.iter().map(|&c| sensor_bits(c)).collect();
+    let mut backward = std::thread::scope(|s| {
+        s.spawn(|| calls.iter().rev().map(|&c| sensor_bits(c)).collect::<Vec<_>>())
+            .join()
+            .expect("thread")
+    });
+    backward.reverse();
+    assert_eq!(forward, backward);
+}
+
+#[test]
+fn sensor_past_the_craft_limit_reads_the_branch_draws() {
+    let mut d = Draws::branch(2026, 3);
+    let own: Vec<_> = (0..6).map(|_| d.normal().to_bits()).collect();
+    assert_eq!(sensor_bits((2026, 3, 4095, 0)), own);
+    // 2^88 + 32 (2^64 - 1) is 2^68 - 32 modulo the period: the last sample inside the limits.
+    let last = sensor_bits((2026, 3, 4094, (1 << 51) - 1));
+    assert_eq!(sensor_bits((2026, 3, u32::MAX, u64::MAX)), last);
 }
