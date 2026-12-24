@@ -343,6 +343,13 @@ fn an_impulse_after_a_thruster_failure_in_its_interval_is_not_taken_out() {
 
 #[test]
 #[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn an_impulse_after_a_thruster_failure_in_an_earlier_interval_is_not_taken_out() {
+    // At 550.5 s: a sample lies between the failure and the impulse, and carries no health.
+    skips(|t| Event::Failure(SpacecraftId(0), t - 60 * Unit::Second, Failure::Thruster), 0);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
 fn an_impulse_after_a_command_to_a_mode_without_thrust_is_not_taken_out() {
     // Mode 1, `safe`, has `thrust = false`.
     skips(|t| Event::Command(SpacecraftId(0), t, 1), 1);
