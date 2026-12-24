@@ -5,14 +5,17 @@ use apsis_core::filter::{Measurement, Observation};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_core::{force::Segment, propagator::EventFunction};
 use apsis_io::{scenario::*, session::*};
-use apsis_net::session::{CAPACITY, Prediction, spawn};
+use apsis_net::session::{CAPACITY, Prediction, Question, Session, spawn};
 use apsis_sim::constraint::{Constraint, Level, Limit};
 use apsis_sim::optimise::Element;
 use apsis_sim::snapshot::SnapshotError;
 use apsis_sim::{branch::*, run::*, schedule::Event, snapshot::digest, twin::*, world::*};
 use hifitime::Unit;
 use nalgebra::{Matrix6, Vector6};
-use std::{fs::File, sync::Arc};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::task::{Context, Wake, Waker};
+use std::{fs::File, future::Future, pin::Pin, sync::Arc, sync::Mutex};
+use tokio::sync::oneshot;
 
 fn scenario() -> Scenario {
     parse(include_str!("../../../scenarios/leo-24h.toml"), Format::Toml).expect("valid")
@@ -297,4 +300,133 @@ fn dropping_every_sender_ends_the_thread_ok() {
 fn a_record_that_cannot_be_written_ends_the_session_with_its_error() {
     let session = spawn(scenario(), File::create("/dev/full").expect("opens"));
     assert!(matches!(session.thread.join(), Ok(Err(SnapshotError::Io(_)))));
+}
+
+type Answer = oneshot::Receiver<Result<Prediction, RunError>>;
+
+fn ask(session: &Session, edits: &[Input]) -> Answer {
+    let (reply, answer) = oneshot::channel();
+    let plan = session.estimate.borrow().clone();
+    let question = Question { plan, edits: edits.to_vec(), reply };
+    session.questions.send(question).expect("session runs");
+    answer
+}
+
+/// Ends the session and returns its last prediction.
+fn end(session: Session) -> Option<Arc<Prediction>> {
+    drop(session.inputs);
+    session.thread.join().expect("no panic").expect("recorded");
+    session.prediction.borrow().clone()
+}
+
+fn quiet() -> Session {
+    spawn(scenario(), File::create("/dev/null").expect("opens"))
+}
+
+/// Holds the thread that answers a question inside its reply, until released.
+struct Hold(Sender<()>, Mutex<Receiver<()>>);
+
+impl Wake for Hold {
+    fn wake(self: Arc<Self>) {
+        self.0.send(()).expect("the test waits");
+        self.1.lock().expect("sole user").recv().expect("released");
+    }
+}
+
+/// Asks a question and waits until the question thread is held replying to it; send to release.
+fn hold(session: &Session) -> (Sender<()>, Answer) {
+    let (held, waiting) = channel();
+    let (release, released) = channel();
+    let waker = Waker::from(Arc::new(Hold(held, Mutex::new(released))));
+    // The waker is registered before the question is sent; a refused edit is answered without a fork.
+    let (reply, mut answer) = oneshot::channel();
+    assert!(Pin::new(&mut answer).poll(&mut Context::from_waker(&waker)).is_pending());
+    let plan = session.estimate.borrow().clone();
+    let edits = vec![inputs()[1], inputs()[1]];
+    session.questions.send(Question { plan, edits, reply }).expect("session runs");
+    waiting.recv().expect("held");
+    (release, answer)
+}
+
+#[test]
+fn a_question_is_answered_as_the_plan_edited_by_inputs_would_predict() {
+    // A ceiling the burn breaks, a detector that fires, and an end off the output grid.
+    let watched = || {
+        let mut s = bounded(&[CEILING]);
+        s.plan.end -= 30 * Unit::Second;
+        s.detectors = vec![vec![Detector { id: 0, function: Box::new(Node) }]];
+        s
+    };
+    let edits = [maneuver(5000)];
+    let session = spawn(watched(), File::create("/dev/null").expect("opens"));
+    let answer = ask(&session, &edits).blocking_recv().expect("answered").expect("accepted");
+    end(session);
+    let want = run_on(watched(), "asked", &edits).prediction.expect("published");
+    assert!(!want.events.is_empty() && !want.violations.is_empty() && want.last.is_some());
+    assert_eq!(answer.provenance, want.provenance);
+    assert_eq!((&answer.samples, &answer.events), (&want.samples, &want.events));
+    assert_eq!((&answer.violations, &answer.least), (&want.violations, &want.least));
+    assert_eq!((&answer.changes, &answer.last), (&want.changes, &want.last));
+    assert_eq!(answer.stop, Ok(()));
+}
+
+#[test]
+fn questions_change_neither_the_record_nor_what_is_published() {
+    let path = format!("{}/../../target/net-questions.rec", env!("CARGO_MANIFEST_DIR"));
+    let session = spawn(scenario(), File::create(&path).expect("creates"));
+    for input in inputs() {
+        let (reply, outcome) = oneshot::channel();
+        session.inputs.blocking_send((input, Some(reply))).expect("session runs");
+        let _ = outcome.blocking_recv().expect("answered");
+        ask(&session, &[maneuver(6000)]).blocking_recv().expect("answered").expect("accepted");
+    }
+    let estimate = session.estimate.clone();
+    let published = end(session).expect("published");
+    let plain = run("unasked", &inputs());
+    assert_eq!(std::fs::read(path).expect("reads"), std::fs::read(plain.path).expect("reads"));
+    assert_eq!(estimate.borrow().1, plain.estimate.1);
+    assert_eq!(published.samples, plain.prediction.expect("published").samples);
+}
+
+#[test]
+fn a_refused_edit_is_answered_with_its_error() {
+    let session = quiet();
+    // The second removal of the filed burn finds none.
+    let answer = ask(&session, &[inputs()[1], inputs()[1], maneuver(5000)]);
+    let refused = answer.blocking_recv().expect("answered").err();
+    assert_eq!(refused, Some(RunError::Branch(BranchError::NoSuchEvent)));
+    end(session);
+}
+
+#[test]
+fn of_two_waiting_questions_only_the_newest_is_answered() {
+    let session = quiet();
+    let (release, _held) = hold(&session);
+    let older = ask(&session, &[]);
+    let newest = ask(&session, &[]);
+    release.send(()).expect("held");
+    assert!(newest.blocking_recv().expect("answered").is_ok());
+    assert!(older.blocking_recv().is_err());
+    end(session);
+}
+
+#[test]
+fn a_dropped_reply_receiver_does_not_stop_the_next_answer() {
+    let session = quiet();
+    drop(ask(&session, &[]));
+    assert!(ask(&session, &[]).blocking_recv().expect("answered").is_ok());
+    end(session);
+}
+
+#[test]
+fn a_session_ends_with_a_question_still_waiting() {
+    let session = quiet();
+    let (release, _held) = hold(&session);
+    let _waiting = ask(&session, &[]);
+    drop(session.inputs);
+    release.send(()).expect("held");
+    session.thread.join().expect("no panic").expect("recorded");
+    let (reply, _) = oneshot::channel();
+    let plan = session.estimate.borrow().clone();
+    assert!(session.questions.send(Question { plan, edits: vec![], reply }).is_err());
 }

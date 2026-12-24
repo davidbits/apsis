@@ -177,7 +177,10 @@ fn hand() -> (Session, mpsc::Receiver<(Input, Option<Reply>)>) {
     let estimate = watch::channel(Arc::new((s.plan, first))).1;
     let prediction = watch::channel(None).1;
     let thread = std::thread::spawn(|| Ok(()));
-    (Session { inputs, estimate, prediction, thread }, taken)
+    (
+        Session { inputs, estimate, prediction, questions: std::sync::mpsc::channel().0, thread },
+        taken,
+    )
 }
 
 /// Ends the server and the client, then the session, and reads what it recorded.
