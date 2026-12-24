@@ -1,7 +1,7 @@
 title = "Viewer source: a live session's plan and prediction"
 agent = "implementer"
 owns = ["apps/apsis-viewer/src/source.rs", "apps/apsis-viewer/tests/source.rs", "apps/apsis-viewer/Cargo.toml", "Cargo.lock"]
-max_lines = 250
+max_lines = 280
 goal = """
 ADR 0057 items 1, 2 and 4 (mode i), task V3. Read ADR 0057 whole, `crates/apsis-net/src/session.rs`
 (`spawn`, `Session`, `Prediction`, `Reply`, `CAPACITY`) and how `apps/apsis-cli` starts a session for
@@ -27,6 +27,17 @@ accepted input the old prediction is `stale` and then the new one is current, `p
 checks `past` is empty; a prediction whose `stop` is an error is shown with it; an accepted input's
 reply is the new digest; a refused one's is its `RunError` and the plan is unchanged. `close` joins the
 twin in every test. Follow the `docs`, `simplify` and `testing` skills.
+
+Fix round (2026-12-24), review finding: the stale test depends on timing (a descheduled test thread or
+a fast predictor lets `poll` take the new prediction first, and `assert!(shown.stale)` fails). Replace
+it by a unit test in a `#[cfg(test)] mod tests` at the bottom of `src/source.rs`, which can reach the
+private `session`, and control what `poll` sees: poll until the first prediction is current and keep
+it; swap `live.session.prediction` for a `watch` receiver of your own that holds that old prediction;
+submit the input and wait for its reply; `poll`; assert stale, the prediction still the old one,
+`predicted.1` the first plan's digest; put the real receiver back; poll until current; assert the new
+provenance and `predicted.1 == plan.1`. A shipped one-day scenario is then enough. Remove the timing
+test from `tests/source.rs`; the other tests stay. The review found no defect in how `poll` holds its
+`watch::Ref`s. Mutants on the change, then verify.
 """
 accept = [
   "the seven tests pass under cargo xtask check -p apsis-viewer",
