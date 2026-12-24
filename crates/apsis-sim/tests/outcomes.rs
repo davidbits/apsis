@@ -4,6 +4,15 @@
 //! Expected epochs are by hand, whole nanoseconds of ET after [`T0`], and compared exactly: a scheduled epoch is one,
 //! and a depletion is floored to one (ADR 0016). The call that publishes is the first whose point, k * 60 s or the
 //! plan's end, reaches the outcome's end.
+//!
+//! Item 1 does not say the following; the tests assume it:
+//! - a burn that starts at the plan's end is `Open`, its start and end there;
+//! - `outcomes()` is empty before the first call and after one that returned `None`;
+//! - outcomes of one spacecraft with one end come in schedule order;
+//! - a change of mode does not end a burn (ADR 0050, item 6), and a failure at a burn's stop leaves it `Completed`.
+//!
+//! Not asserted: whether `Empty`, `Failed` or `Mode` names a burn to which two apply, `Empty` being one, and the order
+//! of an `Open` burn and a maneuver of its spacecraft at the plan's end.
 
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass};
