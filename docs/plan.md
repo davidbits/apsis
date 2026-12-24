@@ -31,7 +31,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0395 merge (d59d426b; 2026-12-24, 1656 tests, none skipped), with
-  its batch review. Merges since: 0.
+  its batch review. Merges since: 1 (T-0398, an ADR).
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
@@ -96,8 +96,13 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
      the strip and leave the file; keep the hard error for `--workspaces`.
   5. `gui/dock.rs:228-236`: `O` or `I` hides a panel that is behind a tab instead of bringing it forward.
   7. `inspect.rs:335,364`: no test of the `Part::Array` and `Part::Thermal` arms, nor of a failed save.
-- The earlier batch review's finding 2 (the viewer derives burn ends and flown flags) is T-0398's subject:
-  the architect's "Amendment: the run's files" of ADR 0057, running.
+- **ADR 0057 has "Amendment: the run's files"** (T-0398, merged): outcomes of maneuvers and burns and the
+  plan's digest in a new `<stem>.outcomes.csv`; `covariance.csv` from `run` too; margins and power as engine
+  functions on recorded rows, in no file (accepted; columns stay the fallback if a reader outside Rust needs
+  them); tasks R1 to R7, after T-0394 and T-0396. It found a viewer defect on `main`: a command and a rule
+  firing at one epoch show the wrong mode and a skipped maneuver as flown (R7 fixes it). L15 must also own
+  `apsis-io` `record.rs`. Open from it: how a live session gives the viewer its `Environment` for power.
+  Prototype: `<scratch>/apsis-T-0398/` (keep: the ADR cites it).
 
 ## Next
 
