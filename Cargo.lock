@@ -221,9 +221,11 @@ dependencies = [
  "approx",
  "apsis-core",
  "apsis-io",
+ "apsis-net",
  "apsis-sim",
  "hifitime",
  "nalgebra",
+ "tokio",
 ]
 
 [[package]]

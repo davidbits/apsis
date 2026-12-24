@@ -1,1 +1,107 @@
 //! What the viewer shows and where it comes from (ADR 0057).
+
+use apsis_core::ephemeris::Ephemeris;
+use apsis_io::scenario::{Physics, Scenario};
+use apsis_net::session::{self, Prediction, Reply, Session};
+use apsis_sim::run::{Plan, RunError};
+use apsis_sim::snapshot::{SnapshotError, digest};
+use apsis_sim::{twin::Input, world::WorldState};
+use std::fs::File;
+use std::sync::Arc;
+use tokio::sync::{mpsc::error::TrySendError, oneshot};
+
+/// What a scenario holds that the session does not publish.
+pub struct Scene {
+    /// Forces, detectors, constraints and their names.
+    pub physics: Physics,
+    /// Gravitational parameter of the central body, m^3/s^2; `None` for a centre without one.
+    pub mu: Option<f64>,
+    /// Always `None`: a [`Scenario`] does not carry its ephemeris (ADR 0057, E1).
+    pub ephemeris: Option<Arc<Ephemeris>>,
+}
+
+/// What a frame draws.
+pub struct Shown {
+    /// The latest accepted plan and its digest.
+    pub plan: Arc<(Plan, [u8; 32])>,
+    /// The latest prediction taken; `None` before the first.
+    pub prediction: Option<Arc<Prediction>>,
+    /// The plan `prediction` was computed from.
+    pub predicted: Option<Arc<(Plan, [u8; 32])>>,
+    /// Samples before the start of `predicted`, as earlier predictions had them: not the truth.
+    pub past: Vec<WorldState>,
+    /// Whether `prediction` is of an older plan than `plan`.
+    pub stale: bool,
+}
+
+/// A session live in this process.
+pub struct Live {
+    session: Session,
+    /// As of the last [`Live::poll`].
+    pub shown: Shown,
+}
+
+impl Live {
+    /// Starts a session on `scenario`, recording to `record`.
+    ///
+    /// # Panics
+    /// If a plan does not serialise.
+    #[must_use]
+    pub fn open(scenario: Scenario, record: File) -> (Scene, Self) {
+        let scene = Scene { physics: scenario.physics.clone(), mu: scenario.mu, ephemeris: None };
+        let session = session::spawn(scenario, record);
+        let plan = session.estimate.borrow().clone();
+        let shown = Shown { plan, prediction: None, predicted: None, past: vec![], stale: false };
+        (scene, Self { session, shown })
+    }
+
+    /// Takes what the session has published; call once a frame. A prediction of an older plan than the latest
+    /// is not taken.
+    ///
+    /// # Panics
+    /// If a plan does not serialise.
+    pub fn poll(&mut self) {
+        // The prediction first: its plan was published before it, so the plan read next is never older.
+        // Each borrow ends with its statement: a held `Ref` blocks the twin.
+        let prediction = self.session.prediction.borrow().clone();
+        let shown = &mut self.shown;
+        shown.plan = self.session.estimate.borrow().clone();
+        // `Origin` digests the plan alone, not the published digest of plan and physics.
+        let plan = digest(&shown.plan.0, &()).expect("a plan serialises");
+        if let Some(new) = prediction.filter(|p| p.provenance.origin.plan == plan) {
+            if let Some(old) = &shown.prediction {
+                let start = shown.plan.0.world.state().spacecraft[0].orbit.epoch;
+                let before = |w: &&WorldState| w.spacecraft[0].orbit.epoch < start;
+                shown.past.extend(old.samples.iter().take_while(before).cloned());
+            }
+            shown.prediction = Some(new);
+            shown.predicted = Some(shown.plan.clone());
+        }
+        shown.stale = shown.prediction.as_ref().is_some_and(|p| p.provenance.origin.plan != plan);
+    }
+
+    /// Sends `input` without blocking; the receiver gets the new plan's digest, or why the input was refused.
+    #[expect(
+        clippy::result_large_err,
+        clippy::type_complexity,
+        reason = "ADR 0057's signature: the channel's own error hands the input back"
+    )]
+    pub fn submit(
+        &self,
+        input: Input,
+    ) -> Result<oneshot::Receiver<Result<[u8; 32], RunError>>, TrySendError<(Input, Option<Reply>)>>
+    {
+        let (reply, answer) = oneshot::channel();
+        self.session.inputs.try_send((input, Some(reply))).map(|()| answer)
+    }
+
+    /// Ends the inputs and waits for the twin.
+    ///
+    /// # Panics
+    /// If the twin thread panicked.
+    pub fn close(self) -> Result<(), SnapshotError> {
+        let Session { inputs, thread, .. } = self.session;
+        drop(inputs);
+        thread.join().expect("the twin thread does not panic")
+    }
+}
