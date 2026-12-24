@@ -64,7 +64,7 @@ pub(crate) struct Loop {
     /// Each lost actuator's bit, from its time after `start` on.
     lost: Vec<(Duration, u32)>,
     /// The hold at the current step's start, before a sample due there, and that of each sample since.
-    holds: Vec<Held>,
+    pub(crate) holds: Vec<Held>,
     /// The hold in force at the last output.
     pub(crate) shown: Option<Held>,
 }

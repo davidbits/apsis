@@ -1787,6 +1787,46 @@ mod tests {
 
     #[test]
     #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_step_starts_from_the_hold_before_the_sample_due_there() {
+        // A body-axes burn's steps end at the samples, 1 s apart: the output at 1 s takes sample 1 early, and the one at
+        // 1.5 s is in the step from there, which keeps sample 0's hold (its `next` is 1) and takes sample 1 again.
+        let ((f, e), mut plan) = (around(), controlled());
+        let (mut craft, mut state) = (plan.world.config()[0].clone(), plan.world.state().clone());
+        craft.integrator.method = Method::Rk4 { step: 10.0 };
+        state.spacecraft[0].propellant_mass = 1.0;
+        let start = state.spacecraft[0].orbit.epoch;
+        let thrust = Thrust { force: Vector3::x() * 1e-3, isp: 300.0, axes: Axes::Body };
+        let burn = FiniteBurn { start, duration: Unit::Second * 60, thrust };
+        plan.schedule = Schedule::new(vec![Event::Burn(SpacecraftId(0), burn)]);
+        plan.world = World::new([craft].into(), state).expect("the same parts");
+        plan.output = Unit::Millisecond * 500;
+        let mut run = Run::with_subsystems(plan, &f, &[], &[], &e, None).expect("valid plan");
+        (0..4).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
+        let at = run.checkpoint().spacecraft[0];
+        assert_eq!((at.step_start.t, at.control.map(|h| h.next)), (1.0, Some(1)));
+        let holds = &run.tracks[0].control.as_ref().expect("controlled").holds;
+        assert_eq!(holds.iter().map(|h| h.next).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_wheel_that_fails_twice_stays_failed() {
+        let ((f, e), mut plan) = (around(), controlled());
+        let id = SpacecraftId(0);
+        let start = plan.world.state().spacecraft[0].orbit.epoch;
+        let lost = |s: i64| Event::Failure(id, start + Unit::Second * s, Failure::Wheel(0));
+        plan.schedule = Schedule::new(vec![lost(10), lost(20)]);
+        let mut run = Run::with_subsystems(plan, &f, &[], &[], &e, None).expect("valid plan");
+        let mut torque = || {
+            run.next_sample().expect("propagates");
+            run.held(id).expect("controlled").command.torque[0]
+        };
+        assert!(torque() > 0.0, "it damps before");
+        assert_eq!(torque(), 0.0);
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
     fn a_controlled_craft_is_not_reconfigured() {
         // Until task L9 (ADR 0053): a restart at the fork would lose the hold in force.
         let ((f, e), id) = (around(), SpacecraftId(0));
