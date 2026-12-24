@@ -686,16 +686,21 @@ little engineering team").**
   an ADR as ADR 0056 did for the SVD. Then E2 then E3 in
   `apsis-net` `session.rs`, E4 and C1 on the CLI's `lib.rs`. Waiting on the user: guidance on the two spike
   screenshots, then the lead decides ADR 0058 item 1.
-- **PAUSED at the user's request (2026-12-24, second pause), agents stopped; nothing lost.** No build or
-  window running, `main` clean. T-0379 (V6 `source::files`): worker DONE (five tests, verify ok), its
-  **review was stopped before a verdict**: start it again with `Task T-0379. Worktree <path>.` and the five
-  points (honesty of `provenance`/`stop`/`last`/`least` read from files, `least` is empty only because
-  `apsis-io` has no margins reader; whether dropping the file's first row loses the run's first state; a
-  run cut short by `--hours` or an error; only 2 mutants for a five-file reader; `Live::open` still sets
-  `Scene::ephemeris` to `None` though `Scenario` carries one, so the two modes disagree). T-0380
-  (`gui/picture.rs`, `--picture`): in progress, 2 commits on `task/T-0380`, tree clean; resume the worker
-  or re-dispatch on the branch. After T-0380: a `cargo xtask` command that runs `--picture` (no window),
-  the lead looks at the picture and keeps it for the user.
+- **CPU load (2026-12-24), the user's request**: "investigate why your work and all of the work in apsis is
+  causing so much CPU load, and research rust practices to make CPU during development and testing as light
+  as possible". T-0381 (architect, `docs/research/dev-cpu.md`: measured causes, ranked changes with file
+  and lines; changes nothing). **Until it is in: one building worker at a time, one gate at a time; workers
+  run mutants once and verify once, at the end.** First look: 32 threads and no cap anywhere, the slice only
+  lowers priority, each worktree has its own `target/`, one task runs the gate many times (worker, mutants
+  at 4 jobs, verify, the stop hook's verify, the simplifier's verify, fix rounds, merge), `opt-level = 2`
+  in dev, 230 packages for the interface. Data point: the simplifier ran a whole verify on T-0380 to
+  remove one line.
+- **T-0379 merged (V6)**: `source::files(scenario, &Output) -> (Scene, Shown)`: a finished run's files
+  as a frame draws them; a cut run refused by name; an off-grid end in `last`; `least` read by the new
+  `apsis_io::record::read_margins`; `Live::open` now passes the scenario's ephemeris. Open: T-0380
+  (`gui/picture.rs`, `--picture`; fix round: `Rgba8Unorm` so the picture blends as the window does, the
+  window's clear colour, a third test; the lead saw `first.png`, three regions and their texts). Then the
+  lead adds a `cargo xtask` command running `--picture`, and runs `main.rs`'s three argument forms by hand.
 - **Gate ready for the interface (2026-12-24).** T-0377 merged (the viewer's empty `gui` feature). T1 done by
   the lead: `xtask/src/check.rs` `gui()` (every compile step takes `--features apsis-viewer/gui` when the
   viewer or the whole workspace is in scope; a branch that changed another crate than `apsis-cli` has clippy
@@ -1151,7 +1156,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: after T-0378 (2026-12-24), whole gate ok at 2fef7b8, the first with the interface built; batch review of T-0377 and the lead's tooling commits: CHANGES three times, all fixed at 74651e5; merges since: 1 (T-0376).** Reviewers and validators do not
+  **last batch check: after T-0378 (2026-12-24), whole gate ok at 2fef7b8, the first with the interface built; batch review of T-0377 and the lead's tooling commits: CHANGES three times, all fixed at 74651e5; merges since: 2 (T-0376, T-0379).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
