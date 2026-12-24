@@ -1,0 +1,62 @@
+title = "The viewer loads a finished run and plays its time"
+agent = "implementer"
+owns = ["Cargo.toml", "Cargo.lock", "apps/apsis-viewer/Cargo.toml", "apps/apsis-viewer/src/main.rs", "apps/apsis-viewer/src/gui/mod.rs", "apps/apsis-viewer/src/gui/time.rs"]
+max_lines = 330
+goal = """
+ADR 0059 item 8, build step 1, its time half: "a finished run's trajectory around its central body,
+with play, rate, scrub and camera". The window exists with three regions that say "no run loaded"
+(`apps/apsis-viewer/src/gui/mod.rs`), a run's files can be read (`apsis_viewer::source::files`), and
+the cursor is written (`apsis_viewer::cursor::Cursor`). This task joins them: a run on the command
+line, an epoch in the strip, a bar in the timeline, the keys that move time. No 3D: the space
+viewport says what it will draw. Read ADR 0059 items 1, 2, 5 (numbers, colour, type) and 6 (keys),
+ADR 0057 items 2 and 4, `gui/mod.rs`, `gui/picture.rs`, `main.rs`, `cursor.rs`, `source.rs`
+(`Scene`, `Shown`, `files`), `interpolate.rs` (`world_at`, `Drawn`), and how `apps/apsis-cli` loads a
+scenario from its TOML path.
+1. `main.rs`, with `clap` (derive, as `apps/apsis-cli` uses it; `clap = { workspace = true, optional =
+   true }` under the `gui` feature; no new package in `Cargo.lock`, or stop and report it):
+       apsis-viewer [<scenario.toml> --out <path> [--binary]] [--at <seconds>] [--picture <file.png> [--size <w> <h>]]
+   `<scenario.toml> --out <path>` are what `apsis run` took: the run's files are read with
+   `source::files`. `--at` puts the cursor that many seconds after the plan's start (default 0, refused
+   outside the run). `--picture` writes one picture and opens no window, as today, of the run if one
+   is given. A scenario or files that cannot be read: the error's message, exit 1. Usage errors are
+   clap's (exit 2). The picture's size default stays 1920 by 1080.
+2. `gui/mod.rs`: `App::new()` stays (no run). Add `pub fn with(scene: Scene, shown: Shown) -> Self` and
+   `pub fn seek(&mut self, seconds: f64)`. The app holds the run and a `Cursor` (rate 1, at the plan's
+   start). Each frame of a window moves the cursor by the wall time since the last frame times the rate
+   (`Cursor::advance`, clamped to the run's span, where it waits) and asks for a repaint while playing;
+   a picture moves nothing: `picture::render` must give the same bytes twice for the same app.
+3. New `gui/time.rs` (declared in `mod.rs`), the strip and the timeline bar with a run loaded:
+   - Strip: the cursor's epoch in UTC to the millisecond (`2025-06-01T14:10:03.250 UTC`), the elapsed
+     time since the plan's start (`T+ 01:02:03.250`), the rate (`1x`, `1e3x`, `-10x`, `paused`), and
+     "end of run" when the cursor waits at the last sample. Equal-width digits (egui's monospace for
+     the numbers), so a changing value does not shake.
+   - Timeline: one bar across its region for the whole run, the start and end epochs at its ends, a
+     marker at the cursor; pressing or dragging on the bar seeks (`Cursor::seek`) to that fraction.
+   - Keys, when no text is being typed (ADR 0059 item 6): Space play or pause; L and K rate times and
+     divided by 10 (with Shift, 2), within 0.1x to 1e7x; J reverses the sign of the rate; `,` and `.`
+     step to the previous and next sample and pause.
+   - Space viewport, until the 3D tasks: one line per spacecraft from `world_at` at the cursor, its
+     name and its distance from the scenario's centre in km with fixed decimals, under a first line
+     "3D view not built yet". With no run, the three "no run loaded" lines stay as they are.
+   Pure functions for the texts (`fn epoch(at) -> String`, `fn elapsed(seconds) -> String`,
+   `fn rate(rate, playing) -> String`) so they are tested without a frame.
+Tests, one behaviour each, in `gui/time.rs` (and `mod.rs` where they are about the app): the three
+text functions on fixed values including a negative rate and a paused one; a frame with a run shows
+the epoch of `--at` and each spacecraft's name; Space, L, K, Shift+L, J change the rate text as
+specified, bounded at both ends; `.` and `,` land exactly on sample epochs and pause; a press at
+the middle of the bar seeks to the middle of the run; at the end the strip says "end of run" and
+the cursor does not pass it; two renders of the same app are identical bytes. Build the run for the
+tests in memory as `apps/apsis-viewer/tests/files.rs` builds its fixture, or by `App::with` on a
+hand-built `Shown`: no dataset, no file. Use egui's input events on a `Context`, as `mod.rs`'s tests
+draw frames.
+You cannot run the binary: the lead does, with `cargo xtask viewer --picture ...`, on a run it makes.
+CPU: the user has asked for light use. While you write, `cargo xtask check -p apsis-viewer` only when
+you need it; mutants once and verify once, at the end; never two gate commands at a time. Logs in
+`/home/davidyoung/claude-scratch/apsis-T-0382/`. Report only when nothing of yours is still running.
+Follow the `docs`, `simplify` and `testing` skills.
+"""
+accept = [
+  "the tests pass under cargo xtask check -p apsis-viewer",
+  "Cargo.lock gains no package; cargo xtask verify passes",
+  "cargo xtask mutants: no missed mutant in gui/time.rs and gui/mod.rs, or each one explained; main.rs's are the lead's to run",
+]
