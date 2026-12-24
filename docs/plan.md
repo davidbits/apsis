@@ -616,6 +616,26 @@ little engineering team").**
   line); Solar System Scope textures (CC BY 4.0, attribution); every dataset still gets its `licence`
   field in ADR 0007's manifest. This does not change `deny.toml`: crate licences stay gated, and any
   line added to its allow list is decided with ADR 0058.
+- **T-0355 (merged 2026-12-24): ADR 0058, rendering stack, status proposed**, read by the lead. Accepted
+  whatever the stack: item 2 (camera-relative positions by hand, one `f64` to `f32` function in `view.rs`,
+  no `big_space`: 3.7e-4 px against 5.4e-2 px from 10 m; reversed infinite depth; trajectories in anchored
+  pieces), item 3 (workspace member, the interface behind a feature `gui`, off by default; `xtask` turns
+  it on by what a branch changed; `deny.toml` needs `[graph] all-features = true`), item 4 (tests without
+  a screen, no image comparison, a by-eye list in the merge report), item 5 (two NASA textures in
+  `datasets.toml`; flat colour and graticule when absent). **Open: item 1, the UI and 3D layer.** Bevy
+  (A) measured for pins, licences (needs `MIT-0` and a fonts exception), precision and build (cold build
+  2.7 times the CPU, 6 to 13 % per merge that leaves the viewer alone); not measured: frame time, plot
+  cost, pointer focus. **Spikes A and C open real windows on the user's desktop: asked the user when to
+  run them (2026-12-24); not dispatched.** Its tasks: T1 (lead's tooling: `xtask` and `deny.toml`, before
+  T5), T2 `view.rs`, T3 `plot.rs`, T4 datasets, T5 on wait for the stack.
+  Noted from it: `serde` 1.0.229 pinned on `main` is yanked (`cargo deny` warns; 1.0.230 is out): a
+  mechanic task on the root `Cargo.toml` when no other task owns it.
+- **T-0360 (merged 2026-12-24): the viewer's `Cursor`** (`advance`, `seek`, clamped to the span, rate kept
+  at an end); 6 unit tests, no missed mutant.
+- **Open on the viewer**: T-0361 + T-0362 (interpolation, tests then model, stub in `tasks/T-0362.stub/`;
+  T-0361 owns the crate's `Cargo.toml`), T-0363 (`plot.rs`: each pixel column's extremes; owns `lib.rs`).
+  Next, each waiting for a file: `view.rs` (ADR 0058 T2, after T-0363 for `lib.rs` and T-0362 for
+  `Cargo.toml`), datasets (T4), `source.rs` (V3), `command.rs` (V5), T1.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
@@ -1032,7 +1052,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at bffa46e (2026-12-24), whole gate ok (10 steps); nothing in the range skipped review (T-0347 was reviewed, its fix round as listed; T-0351, T-0354, T-0356, T-0358 are documents read by the lead); merges since: 2 (T-0359, T-0357).** Reviewers and validators do not
+  **last batch check: at bffa46e (2026-12-24), whole gate ok (10 steps); nothing in the range skipped review (T-0347 was reviewed, its fix round as listed; T-0351, T-0354, T-0356, T-0358 are documents read by the lead); merges since: 4 (T-0359, T-0357, T-0355, T-0360).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
