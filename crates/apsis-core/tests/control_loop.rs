@@ -756,6 +756,35 @@ fn edge_inside_a_hold() {
     }
 }
 
+// A last step of up to 1.01 steps, cut to end a piece or rounded so from a start off the grid, is not the length of
+// the steps after it: a restore takes them as configured. Holds of 2 s, one couple pulse of 1.008 s in the first.
+#[test]
+fn a_cut_does_not_change_a_fixed_step() {
+    let loads: fn(f64) -> Drive = |t| {
+        let lit = t < 1.008;
+        let until = if lit { 1.008 } else { 2.0 * ((t / 2.0).floor() + 1.0) };
+        Drive {
+            momentum: Vector3::new(1.0, 2.0, 3.0),
+            couples: if lit { Vector3::z() } else { Vector3::zeros() },
+            spin: Matrix3::identity() * 0.05,
+            ..idle(t, until)
+        }
+    };
+    let forces = earth();
+    let check = |step, thrust: Option<Thrust>, from, loads: fn(f64) -> Drive| {
+        let integrator = Integrator { method: Method::Rk4 { step }, max_steps: 100_000 };
+        let s = segment(FrameId::EARTH_J2000, full(), thrust);
+        let fly = |at: &Checkpoint| across(&forces, &s, at, integrator, loads);
+        let case = format!("RK4 {step} s, joint {}", thrust.is_some());
+        same_after(&fly(&Checkpoint { t: from, ..gyro_start() }), fly, &case);
+    };
+    for thrust in both([1.0, 2.0, 30.0], 300.0) {
+        check(1.0, thrust, 0.0, loads);
+    }
+    // Split, orbit steps whole: from 0.2 s, 31.7 to 32.2 is a step of 0.5000000000000036 s.
+    check(0.5, None, 0.2, |t| idle(t, 1e9));
+}
+
 // Item 1, "Joint segment": a piece that starts with a force's edge just ahead does not step across it. `step` cuts
 // such an edge (ADR 0028); the validator of T-0388 found it within 1e-10 m/s of arcs cut at the edge.
 #[test]
