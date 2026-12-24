@@ -2,7 +2,7 @@ title = "Read a constraint's margin in the optimiser"
 agent = "numerics-engineer"
 tests = "T-0352"
 owns = ["crates/apsis-sim/src/optimise.rs"]
-max_lines = 110
+max_lines = 170
 goal = """
 ADR 0054 task T14. Read ADR 0054's "Amendment: the margin as a quantity", items 1 to 4, in full: they fix
 the method. In `crates/apsis-sim/src/optimise.rs`, as the stub `tasks/T-0353.stub/` declares it:
@@ -16,6 +16,19 @@ reads the world and `least()`; the value is the least margin over (fork, epoch],
 finite (`NotFinite(i)` at x0 or in a Jacobian, a rejected trial elsewhere). The Jacobian's steps do not
 change. The tests are T-0352's `crates/apsis-sim/tests/margin.rs`: do not change them or their data;
 report a row you believe wrong.
+
+Fix round (2026-12-24), after the validation (INVALID). Read items 8 and 9 of the amendment. T-0352 gains
+rows first: when told, rebase onto `task/T-0352`. To do, nothing else:
+1. Item 8: with a `Margin` condition, before returning `Converged` take the Jacobian again with the
+   opposite step; a margin row differing from its first by more than 1e-2 of its norm ends `Stalled`; the
+   runs count as evaluations (`Budget` if they do not fit). Problems without a `Margin` take no extra run
+   and keep their bits. The validator's prototype is `/home/davidyoung/claude-scratch/apsis-T-0343-val/src5p`:
+   read it, do not copy what you have not understood. Unit tests: each side of the 1e-2, the evaluation
+   count with and without a `Margin`, `Budget` when the check does not fit.
+2. Item 9: without a `Margin` condition an evaluation ends by `finish` as on main (the validator measured
+   25 times the instructions at a 1 s output interval from pulling samples); pin it with a counting unit
+   test or state why it cannot be counted.
+3. `cargo xtask mutants` after the last source commit, then verify.
 """
 accept = [
   "every test of crates/apsis-sim/tests/margin.rs passes, unchanged",

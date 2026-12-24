@@ -1,7 +1,7 @@
 title = "Test a constraint's margin as an optimiser quantity"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/margin.rs", "crates/apsis-sim/tests/data/margin*"]
-max_lines = 320
+max_lines = 380
 goal = """
 ADR 0054 task T13. Read ADR 0054's "Amendment: the margin as a quantity" in full (items 1 to 7: it is the
 specification), the ADR's "Amendment: the tally" and "Notes after T-0340" for what a least margin is, and
@@ -29,6 +29,12 @@ building it the same way, not by editing that file). Rows, as item 7 counts them
 - 2 thread rows: 1 and 8 threads and a repeat give the same bits.
 The ADR measured only the reference rows; the tie, refusal, value and `Stalled` rows are derived, not
 run: if one cannot hold as the amendment states it, report it with your numbers instead of bending it.
+
+Fix round 2 (2026-12-24), after the validation of the model (INVALID: `Converged` above the optimum at a
+tie). Read item 8 of the amendment and `/home/davidyoung/claude-scratch/apsis-T-0343-val/margin_cases.md`.
+Add one row per case of that file, nothing else changed: the two tie plans (not `Converged` unless within
+1e-6 m/s of the optimum, as the file states the assertion) and the plan that must stay `Converged` at its
+optimum. Recompute each reference in `margin_reference.py`. Say which rows fail on the model at b3ffc88.
 """
 accept = [
   "the rows above, one behaviour each, named for it",

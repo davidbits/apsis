@@ -177,6 +177,16 @@ and 2.7 J there, from the restarted integration, not the cut.
      falling from rest on the x axis. [gap of no station, floor] at k = 1: the bits of [floor] at 0. `least()` of a
      hand-made branch: altitude, inclination, range, a fork past a lower perilune. `Stalled`: a floor broken before the
      maneuver; an inclination band broken, the impulse at the epoch.
+8. **A tie is not a minimum** (2026-12-24, from the validation of T-0353: of 2048 plans with a floor and a
+   ceiling in one band, both binding, 21 ended `Converged` 2.1e-4 to 9.0e-4 m/s above the unique minimum; one
+   column of the margin's row came from the floor, another from the ceiling, and the mixed row made the step look
+   spent). With a `Margin` condition, before `Converged` the Jacobian is taken once more with the opposite step
+   (x - h e_j for x + h e_j, and the reverse); if a margin row differs from its first by more than 1e-2 of its
+   norm the search ends `Stalled`. Those runs count as evaluations; if the budget cannot hold them: `Budget`. In
+   the validator's copy all 21 became `Stalled` and none of the other 622 `Converged` plans changed.
+9. **Cost.** Without a `Margin` an evaluation ends by `finish` as before (same bits, same cost). With one it pulls
+   every sample to the epoch: on a one-day span 1.01 times the instructions at a 3600 s output interval, 1.4 at
+   60 s, 3.4 at 10 s, 25 at 1 s. A scenario optimised over a margin should not sample finely; the help says so.
 7. **Tasks** (lines), tests first: T13 `apsis-sim/tests/margin.rs` 240, on T14's stub: 4 reference rows, 2 tie, 6
    refusal and place, 4 value, 2 `Stalled`, 2 thread. T14 `apsis-sim/src/optimise.rs` 80: items 1 to 3. T14b
    `apsis-io/src/scenario.rs`, `tests/scenario.rs`, `tests/data/optimise_refused.txt` 160: 5 refusals, 2 loads, 1
