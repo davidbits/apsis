@@ -686,6 +686,13 @@ little engineering team").**
   an ADR as ADR 0056 did for the SVD. Then E2 then E3 in
   `apsis-net` `session.rs`, E4 and C1 on the CLI's `lib.rs`. Waiting on the user: guidance on the two spike
   screenshots, then the lead decides ADR 0058 item 1.
+- **PAUSED FOR A RETROSPECTIVE (2026-12-24), at the user's request**: "This work is taking unnecessarily
+  long... the current agent types and loop is very inefficient... pause development and testing to do a
+  full thorough dev retrospective". `docs/research/retro-2026-12-24.md` has the record, the causes and
+  proposals A to H; **nothing in it is applied and no work is dispatched until the user decides.**
+  T-0382 (a run loaded, time played) was stopped early with nothing committed: its contract stays in
+  `tasks/`, to be rewritten under whatever method is chosen. The settings check below passed in the new
+  session; `cargo xtask viewer --picture <file>` exists (40b6f1a) and `main.rs`'s forms were run by hand.
 - **RESUME HERE (2026-12-24): the user restarted the session to load new settings. Nothing is running, no
   task is open, `main` is clean.** First, check the new session has them: `echo $XTASK_WRAP` names
   `background-apsis.slice` and `$SCCACHE_CACHE_SIZE` is `40G`; `systemctl --user show
