@@ -2,6 +2,7 @@
 use eframe::egui_wgpu::Callback;
 use eframe::{egui, emath::GuiRounding as _};
 use egui::{Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
+use hifitime::Unit;
 use nalgebra::Vector3;
 use std::collections::{HashMap, hash_map::Entry};
 
@@ -9,7 +10,9 @@ use super::render::Shot;
 use super::timeline::{event_color, glyph};
 use super::{Show, TEXT, craft_color};
 use crate::labels::{Area, PLATE, Wanted};
-use crate::{body::Pose, camera::Focus, format, interpolate::Drawn, track, view::Eye};
+use crate::objects::Object;
+use crate::view::{Eye, pick_sphere};
+use crate::{body::Pose, camera::Focus, format, interpolate::Drawn, track};
 
 /// Of the eye for one point the pointer is dragged, rad.
 const TURN: f64 = 0.005;
@@ -17,6 +20,13 @@ const TURN: f64 = 0.005;
 const ZOOM: f64 = 0.003;
 /// A body of a smaller radius on the screen, px, gets a marker.
 const SMALL: f64 = 3.0;
+
+/// How near to a marker a click is on it, points.
+const REACH: f64 = 14.0;
+/// This many events nearest to the cursor in time are named.
+const NAMED: usize = 3;
+/// From a spacecraft's marker to its arrowhead's middle, points.
+const HEAD: f32 = 17.0;
 
 /// Events nearer to each other than this share a marker, points.
 const CROWD: f32 = 7.0;
@@ -40,9 +50,34 @@ struct Named {
     color: Color32,
 }
 
+/// The marker of a spacecraft, `at` a place and on its way; a scenario gives it no shape.
+fn mark_craft(
+    painter: &egui::Painter,
+    (at, way): (Pos2, Option<egui::Vec2>),
+    color: Color32,
+    (selected, behind): (bool, bool),
+) {
+    painter.circle_stroke(at, 6.0, Stroke::new(3.5, Color32::BLACK));
+    painter.circle_stroke(at, 6.0, Stroke::new(1.5, color));
+    if selected {
+        let frame = Rect::from_center_size(at, vec2(17.0, 17.0));
+        let line = Stroke::new(1.0, Color32::WHITE);
+        painter.rect_stroke(frame, 0.0, line, egui::StrokeKind::Middle);
+    }
+    if let Some(along) = way {
+        let across = along.rot90();
+        let head = [along * 25.0, along * 10.0 + across * 5.0, along * 10.0 - across * 5.0];
+        let head = head.map(|corner| at + corner).to_vec();
+        painter.add(Shape::convex_polygon(head, color, Stroke::new(1.0, Color32::BLACK)));
+    }
+    if !behind {
+        painter.circle_filled(at, 2.5, Color32::WHITE);
+    }
+}
+
 impl Show {
     pub(super) fn space(&mut self, ui: &mut egui::Ui) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "space viewport"));
         // egui gives a drag to the widget it began on, and hovering to the one on top.
@@ -77,6 +112,31 @@ impl Show {
         let caption = self.caption(&painter, scale, &eye, &(eye.position - focus));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &caption));
         self.mark(&painter, scale, (&eye, &pose), &craft);
+        if let Some(pointer) = response.interact_pointer_pos().filter(|_| response.clicked()) {
+            let from = pointer - rect.min;
+            let pixel = [from.x, from.y].map(|x| f64::from(x) * scale);
+            self.pick(&eye, pixel, scale, &craft);
+        }
+    }
+
+    /// Selects what is drawn at `pixel`: the spacecraft whose marker is nearest, else the body.
+    fn pick(&mut self, eye: &Eye, pixel: [f64; 2], scale: f64, craft: &[Drawn]) {
+        let off = |p: &Vector3<f64>| {
+            let [x, y] = eye.project(p)?;
+            Some((x - pixel[0]).hypot(y - pixel[1])).filter(|off| *off <= REACH * scale)
+        };
+        let near = craft.iter().enumerate().filter_map(|(id, c)| Some((id, off(&c.position)?)));
+        let ray = eye.ray(pixel);
+        let on_body = || {
+            let centre = Vector3::zeros();
+            off(&centre).is_some()
+                || pick_sphere(&eye.position, &ray, &centre, self.radius()).is_some()
+        };
+        if let Some((id, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) {
+            self.select(Object::Craft(id));
+        } else if on_body() {
+            self.select(Object::Body);
+        }
     }
 
     /// Markers and names, of constant size.
@@ -94,48 +154,35 @@ impl Show {
             Some(rect.min + vec2(x, y)).filter(|at| rect.contains(*at))
         };
         let hidden = |p: &Vector3<f64>| run.body.hides(pose, &eye.position, p);
-        let mut names = vec![];
+        // Where each spacecraft's marker is and which way it goes, unless that is along the line of sight.
+        let places: Vec<_> = craft
+            .iter()
+            .map(|drawn| {
+                let at = place(&drawn.position)?;
+                let reach = (drawn.position - eye.position).norm() * 1e-3;
+                let ahead = drawn.position + drawn.velocity.normalize() * reach;
+                let way = place(&ahead).map(|to| to - at).filter(|way| way.length() > 0.2);
+                Some((at, way.map(egui::Vec2::normalized)))
+            })
+            .collect();
+        let marks = self.marks_in_sight(place, hidden);
+        let mut names = self.mark_events(painter, &marks, &places);
         // Markers that stay clear.
         let mut taken = vec![];
-        let mut clear = |at: Pos2| taken.push([at.x - 5.0, at.y - 5.0, at.x + 5.0, at.y + 5.0]);
-
-        for (k, at, count) in self.marks_in_sight(place, hidden) {
-            let mark = &run.events.marks[k];
-            let event = &run.events.all[mark.event];
-            painter.circle_filled(at, 7.0, Color32::from_black_alpha(170));
-            painter.add(glyph(event, mark.edge, at));
-            let mut text = run.events.name(mark.event, mark.edge);
-            if count > 1 {
-                text = format!("{text} and {} more", count - 1);
+        for (id, (drawn, place)) in craft.iter().zip(&places).enumerate() {
+            let Some((at, way)) = *place else { continue };
+            let selected = self.selected.craft() == Some(id);
+            for at in [Some(at), way.map(|way| at + way * HEAD)].into_iter().flatten() {
+                taken.push([at.x - 5.0, at.y - 5.0, at.x + 5.0, at.y + 5.0]);
             }
-            let here = mark.at == self.playback.at;
-            let (key, rank, color) = (Name::Mark(k), if here { 2 } else { 3 }, event_color(event));
-            names.push(Named { key, rank, at, text, color });
-        }
-        for (id, drawn) in craft.iter().enumerate() {
-            let Some(at) = place(&drawn.position) else { continue };
             let color = craft_color(id);
-            // A scenario gives a spacecraft no shape.
-            painter.circle_stroke(at, 6.0, Stroke::new(3.5, Color32::BLACK));
-            painter.circle_stroke(at, 6.0, Stroke::new(1.5, color));
-            clear(at);
-            // Which way it goes, unless that is along the line of sight.
-            let reach = (drawn.position - eye.position).norm() * 1e-3;
-            let ahead = drawn.position + drawn.velocity.normalize() * reach;
-            if let Some(way) = place(&ahead).map(|to| to - at).filter(|way| way.length() > 0.2) {
-                clear(at + way.normalized() * 17.0);
-                let (along, across) = (way.normalized(), way.normalized().rot90());
-                let head = [along * 25.0, along * 10.0 + across * 5.0, along * 10.0 - across * 5.0];
-                let head = head.map(|corner| at + corner).to_vec();
-                painter.add(Shape::convex_polygon(head, color, Stroke::new(1.0, Color32::BLACK)));
-            }
+            let behind = hidden(&drawn.position);
+            mark_craft(painter, (at, way), color, (selected, behind));
             let mut name = run.names[id].clone();
-            if hidden(&drawn.position) {
+            if behind {
                 name = format!("{name} (behind {})", run.body.name);
-            } else {
-                painter.circle_filled(at, 2.5, Color32::WHITE);
             }
-            let rank = u8::from(self.camera.focus != Focus::Craft(id));
+            let rank = u8::from(!selected && self.camera.focus != Focus::Craft(id));
             names.push(Named { key: Name::Craft(id), rank, at, text: name, color });
         }
         if self.radius() * eye.focal() < SMALL * scale * eye.position.norm()
@@ -147,6 +194,48 @@ impl Show {
         }
 
         self.write(painter, names, taken);
+    }
+
+    /// The markers of the events `marks`, but for one that would hide a spacecraft at `places` or be taken for its
+    /// arrowhead. Returns the names of those nearest to the cursor in time.
+    fn mark_events(
+        &self,
+        painter: &egui::Painter,
+        marks: &[(usize, Pos2, usize)],
+        places: &[Option<(Pos2, Option<egui::Vec2>)>],
+    ) -> Vec<Named> {
+        let (events, now) = (&self.run.events, self.playback.at);
+        let over = |at: Pos2| {
+            places.iter().flatten().any(|(craft, way)| {
+                at.distance(*craft) < 12.0
+                    || way.is_some_and(|way| at.distance(*craft + way * HEAD) < 13.0)
+            })
+        };
+        let mut nearest: Vec<_> = marks.iter().map(|(k, ..)| *k).collect();
+        nearest.sort_by_key(|k| (events.marks[*k].at - now).abs());
+        nearest.truncate(NAMED);
+        let mut names = vec![];
+        for &(k, at, count) in marks {
+            let mark = &events.marks[k];
+            let event = &events.all[mark.event];
+            let here = mark.at == now;
+            let clear = !over(at);
+            if clear {
+                painter.circle_filled(at, 7.0, Color32::from_black_alpha(170));
+                painter.add(glyph(event, mark.edge, at));
+            }
+            let named = here || clear && nearest.contains(&k);
+            if !named {
+                continue;
+            }
+            let mut text = events.name(mark.event, mark.edge);
+            if count > 1 {
+                text = format!("{text} and {} more", count - 1);
+            }
+            let (key, rank, color) = (Name::Mark(k), if here { 2 } else { 3 }, event_color(event));
+            names.push(Named { key, rank, at, text, color });
+        }
+        names
     }
 
     /// Writes the names that have room beside what is `taken`.
@@ -172,8 +261,8 @@ impl Show {
         }
     }
 
-    /// The events with a marker: those of the revolution before the cursor and of the one after it that are not hidden,
-    /// crowded ones as one, each with its place on the screen and its count.
+    /// The events with a marker: those in the timeline's window, no more than a revolution from the cursor, that are not
+    /// hidden, crowded ones as one, each with its place on the screen and its count.
     fn marks_in_sight(
         &self,
         place: impl Fn(&Vector3<f64>) -> Option<Pos2>,
@@ -181,8 +270,11 @@ impl Show {
     ) -> Vec<(usize, Pos2, usize)> {
         let (marks, now) = (&self.run.events.marks, self.playback.at);
         let near: Vec<_> = self.tracks.iter().map(|t| t.revolution(now)).collect();
-        let from = near.iter().map(|n| n[0]).min().unwrap_or(now);
-        let to = near.iter().map(|n| n[1]).max().unwrap_or(now);
+        let start = self.playback.span.0;
+        let [first, last] = [self.window.from, self.window.from + self.window.length]
+            .map(|s| start + s * Unit::Second);
+        let from = near.iter().map(|n| n[0]).min().unwrap_or(now).max(first);
+        let to = near.iter().map(|n| n[1]).max().unwrap_or(now).min(last);
         let first = marks.partition_point(|m| m.at < from);
         let mut cells = HashMap::<[i32; 2], usize>::new();
         let mut seen = Vec::<(usize, Pos2, usize)>::new();
@@ -223,20 +315,19 @@ impl Show {
     ) -> String {
         let distance = from.norm();
         let (rect, font) = (painter.clip_rect(), FontId::proportional(13.0));
-        let axes = match self.run.frame.orientation {
-            1 => "J2000 axes".to_owned(),
-            3000 => "Earth-fixed ITRF93 axes".to_owned(),
-            id => format!("axes of NAIF frame {id}"),
-        };
         let caption = format!(
-            "{}  |  {}-centred, {axes}  |  true scale  |  seen from {}, yaw {:.1}\u{b0}, pitch {:.1}\u{b0}",
+            "{}  |  selected: {}  |  {}-centred, {}  |  true scale  |  seen from {}, yaw {:.1}\u{b0}, pitch {:.1}\u{b0}",
             self.focus_name(),
+            self.objects.name(self.selected),
             self.run.body.name,
+            self.run.axes(),
             format::distance(distance),
             from.y.atan2(from.x).to_degrees(),
             (from.z / distance).asin().to_degrees()
         );
-        painter.text(rect.min + vec2(10.0, 8.0), Align2::LEFT_TOP, &caption, font.clone(), TEXT);
+        let mut job = egui::text::LayoutJob::simple_singleline(caption.clone(), font.clone(), TEXT);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 20.0);
+        painter.galley(rect.min + vec2(10.0, 8.0), painter.layout_job(job), TEXT);
 
         // A length across the view at the focus.
         let meters_per_point = distance / eye.focal() * scale;

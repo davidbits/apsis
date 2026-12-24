@@ -1,60 +1,23 @@
 //! The interface through its own entries: the frame with keys and pointer, no window and no GPU, and the binary.
 
 mod common;
+mod window;
 
-use apsis_viewer::gui::{Aim, App};
-use apsis_viewer::{format, recording::Recording};
-use common::{LEO, crowded, recorded, recording, run_files};
+use apsis_viewer::format;
+use apsis_viewer::gui::App;
+use common::{LEO, crowded, recorded, run_files};
 use eframe::egui::{
-    Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, Role,
-    TouchPhase, vec2,
+    Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Role, TouchPhase,
+    vec2,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use hifitime::Unit;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
-
-/// The interface on `leo-24h`, `at` seconds into it.
-fn window(name: &str, at: f64) -> Harness<'static, App> {
-    showing(recording(name), at)
-}
-
-/// The interface on `run`, `at` seconds into it.
-fn showing(run: Recording, at: f64) -> Harness<'static, App> {
-    let start = run.span().0;
-    let app = App::open(run, start + at * Unit::Second, Aim::default());
-    let mut window = Harness::builder()
-        .with_size(vec2(1600.0, 900.0))
-        .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
-    window.run_steps(2);
-    window
-}
-
-/// What the strip's field `name` shows.
-fn field(window: &Harness<App>, name: &str) -> String {
-    window.get_by_role_and_label(Role::TextInput, name).value().expect("a value")
-}
-
-fn press(window: &mut Harness<App>, modifiers: Modifiers, key: Key) {
-    window.key_press_modifiers(modifiers, key);
-    window.run_steps(2);
-}
-
-/// The viewport's caption, which tells where the camera is.
-fn caption(window: &Harness<App>) -> String {
-    let node = window.get_by_role(Role::Image);
-    node.accesskit_node().label().expect("captioned")
-}
-
-fn timeline(window: &Harness<App>) -> Rect {
-    window.get_by_role_and_label(Role::Slider, "timeline").rect()
-}
-
-fn button(window: &Harness<App>, pos: Pos2, button: PointerButton, pressed: bool) {
-    window.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
-}
+use window::{
+    ask, button, caption, field, press, showing, strip_says, timeline, type_over, window,
+};
 
 #[test]
 fn space_plays_and_pauses() {
@@ -118,7 +81,7 @@ fn a_drag_on_the_timeline_moves_the_epoch_shown() {
 #[test]
 fn the_step_keys_land_on_samples() {
     let mut window = window("gui_step", 3007.0);
-    window.get_by_label("interpolated");
+    assert!(strip_says(&window, "interpolated"));
     for (key, shown, sample) in [
         (Key::Period, "12:51:00.000", "sample 51"),
         (Key::Period, "12:52:00.000", "sample 52"),
@@ -127,7 +90,7 @@ fn the_step_keys_land_on_samples() {
     ] {
         press(&mut window, Modifiers::NONE, key);
         assert_eq!(field(&window, "UTC"), format!("2025-06-01 {shown}"));
-        window.get_by_label(sample);
+        assert!(strip_says(&window, sample));
     }
 }
 
@@ -185,16 +148,6 @@ fn f_follows_the_craft_and_goes_back_to_the_body() {
         press(&mut window, Modifiers::NONE, Key::F);
         assert!(caption(&window).starts_with(&format!("{name}  |")), "{}", caption(&window));
     }
-}
-
-/// Types `text` over the field `name`.
-fn type_over(window: &mut Harness<App>, name: &str, text: &str) {
-    window.get_by_role_and_label(Role::TextInput, name).click();
-    window.run_steps(2);
-    window.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    window.event(Event::Text(text.into()));
-    window.run_steps(2);
-    press(window, Modifiers::NONE, Key::Enter);
 }
 
 #[test]
@@ -260,12 +213,12 @@ fn the_event_keys_land_on_events_and_stop_at_the_ends_of_the_run() {
     for (epoch, says) in stops {
         press(&mut window, Modifiers::NONE, Key::CloseBracket);
         assert_eq!(field(&window, "UTC"), epoch);
-        window.get_by_label_contains(says);
+        assert!(strip_says(&window, says), "{says}");
     }
     for (epoch, says) in [stops[2], stops[1], maneuver, ("2025-06-01 12:00:00.000", "sample 0")] {
         press(&mut window, Modifiers::NONE, Key::OpenBracket);
         assert_eq!(field(&window, "UTC"), epoch);
-        window.get_by_label_contains(says);
+        assert!(strip_says(&window, says), "{says}");
     }
 }
 
@@ -370,13 +323,6 @@ fn a_kind_the_files_do_not_hold_reads_not_computed() {
     assert_eq!(window.get_all_by_label(subsystems).count(), 2);
 }
 
-/// Opens the palette by its key and types `text`.
-fn ask(window: &mut Harness<App>, text: &str) {
-    press(window, Modifiers::COMMAND, Key::P);
-    window.event(Event::Text(text.into()));
-    window.run_steps(2);
-}
-
 #[test]
 fn the_palette_goes_to_an_event_and_to_a_craft_by_name() {
     let mut window = showing(recorded(CONSTRAINTS, "gui_palette"), 0.0);
@@ -387,7 +333,7 @@ fn the_palette_goes_to_an_event_and_to_a_craft_by_name() {
     assert!(window.query_by_label("COMMANDS").is_none());
 
     ask(&mut window, "chaser");
-    window.get_by_label_contains("look at").click();
+    window.get_by_label_contains("select and look at").click();
     window.run_steps(2);
     assert!(caption(&window).starts_with("chaser  |"), "{}", caption(&window));
     assert_eq!(field(&window, "UTC"), "2025-06-01 13:00:00.000");
@@ -472,7 +418,10 @@ fn with_no_run_the_three_regions_say_so() {
 /// The binary, always with `--picture`, so that no window can open.
 fn viewer(picture: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_apsis-viewer"));
-    command.arg("--picture").arg(picture).args(["--size", "640", "360"]).args(args);
+    command.arg("--picture").arg(picture).args(args);
+    if !args.contains(&"--size") {
+        command.args(["--size", "640", "360"]);
+    }
     command.output().expect("starts")
 }
 
@@ -496,6 +445,13 @@ fn the_same_arguments_give_the_same_picture_and_another_camera_another() {
     };
     let first = picture("a.png", &[]);
     assert!(first == picture("b.png", &[]));
+    // Closed and opened, a panel leaves the layout it had.
+    let wide = ["--size", "1600", "900"];
+    let closed = ["--do", "show or hide the inspector"];
+    let flight = picture("f.png", &wide);
+    assert!(flight != picture("g.png", &[&wide[..], &closed].concat()));
+    assert!(flight == picture("h.png", &[&wide[..], &closed, &closed].concat()));
+    assert!(flight != picture("i.png", &[&wide[..], &["--do", "workspace plots"]].concat()));
     let near = ["--focus", "leo", "--distance", "2000", "--yaw", "-30", "--pitch", "20"];
     assert!(first != picture("c.png", &near));
     let asked = ["--event", "maneuver", "--timeline", "600", "--palette", "next"];
@@ -511,7 +467,7 @@ fn what_cannot_be_shown_ends_with_its_cause() {
     std::fs::write(&broken, "schema = 2\n").expect("writes");
     let absent = out.with_file_name("absent.csv");
     let shown = [LEO, "--out", run];
-    let cases: [(&[&str], &str); 10] = [
+    let cases: [(&[&str], &str); 12] = [
         (&["absent.toml", "--out", run], "cannot read the scenario absent.toml: "),
         (&[broken.to_str().expect("text"), "--out", run], "broken.toml: "),
         (&[LEO, "--out", absent.to_str().expect("text")], "absent.leo.csv: "),
@@ -527,6 +483,11 @@ fn what_cannot_be_shown_ends_with_its_cause() {
             &[&shown[..], &["--event", "eclipse"]].concat(),
             "--event eclipse: no such event from then on",
         ),
+        (
+            &[&shown[..], &["--workspaces", broken.to_str().expect("text")]].concat(),
+            "cannot read the workspaces ",
+        ),
+        (&[&shown[..], &["--do", "fly home"]].concat(), "--do fly home: "),
         (&[&shown[..], &["--focus", "geo"]].concat(), "--focus geo: the run has only leo"),
     ];
     for (args, cause) in cases {

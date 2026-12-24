@@ -33,7 +33,13 @@ struct Args {
     /// Open the palette on this text.
     #[arg(long, requires = "scenario")]
     palette: Option<String>,
-    /// Look at this spacecraft instead of the central body.
+    /// Do what the palette offers first for this text, such as "workspace plots" or "hide inspector"; repeatable, in order.
+    #[arg(long = "do", value_name = "TEXT", requires = "scenario")]
+    asked: Vec<String>,
+    /// Keep the named workspaces in this file; without it a window has one of the user's, and a picture none.
+    #[arg(long, value_name = "FILE", requires = "scenario")]
+    workspaces: Option<PathBuf>,
+    /// Select and look at this spacecraft instead of the central body.
     #[arg(long, requires = "scenario")]
     focus: Option<String>,
     /// From the eye to what it looks at, m.
@@ -117,6 +123,8 @@ fn open(args: &Args, file: &Path, out: &Output) -> Result<App> {
         pitch: args.pitch.map(f64::to_radians),
         timeline: args.timeline,
         palette: args.palette.clone(),
+        #[expect(clippy::cast_precision_loss, reason = "a width")]
+        width: args.picture.is_some().then_some(args.size[0] as f32),
     };
     let mut at = start + args.at * Unit::Second;
     if let Some(text) = &args.event {
@@ -127,5 +135,19 @@ fn open(args: &Args, file: &Path, out: &Output) -> Result<App> {
         at =
             marks[first.with_context(|| format!("--event {text}: no such event from then on"))?].at;
     }
-    Ok(App::open(run, at, aim))
+    let mut app = App::open(run, at, aim);
+    let own = args.picture.is_none().then(|| Some(home()?.join("apsis/viewer-workspaces.json")));
+    if let Some(file) = args.workspaces.clone().or(own.flatten()) {
+        app.keep(file).map_err(|why| anyhow!(why))?;
+    }
+    for text in &args.asked {
+        app.perform(text).map_err(|why| anyhow!("--do {text}: {why}"))?;
+    }
+    Ok(app)
+}
+
+/// Where the user's settings are, by the XDG base directory specification.
+fn home() -> Option<PathBuf> {
+    let set = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    set.or_else(|| Some(std::env::home_dir()?.join(".config")))
 }

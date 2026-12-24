@@ -1,8 +1,14 @@
-//! The viewer's window: the status strip, the timeline and the space viewport (ADR 0059, steps 1 and 2).
+//! The viewer's window: the status strip and, tiled under it, the space viewport, the timeline and the panels (ADR 0059,
+//! steps 1 to 3).
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 
+use apsis_sim::world::SpacecraftConfig;
 use eframe::{egui, egui_wgpu, wgpu};
+use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Color32, Key, RichText};
+use egui_tiles::TileId;
 use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
 
@@ -10,22 +16,31 @@ use crate::camera::{Camera, FOV, Focus};
 use crate::cursor::Playback;
 use crate::format;
 use crate::labels::Labels;
+use crate::objects::{Object, Objects};
 use crate::palette::Names;
+use crate::quantity::Quantity;
 use crate::recording::Recording;
 use crate::timeline::{Row, Window};
 use crate::track::{self, Track};
+use dock::{Dock, Pane};
 use keys::Command;
 use palette::{Palette, Target};
 
+mod dock;
+mod inspector;
 mod keys;
 mod palette;
 pub mod picture;
+mod plot;
 mod render;
 mod space;
 mod timeline;
+mod tree;
 
 /// At least 7:1 on the panels and on space (ADR 0059 item 5).
 const TEXT: Color32 = Color32::from_gray(200);
+/// For what is said about a value: 7:1 on the panels still.
+const DIM: Color32 = Color32::from_gray(165);
 /// Told apart by hue, and none is a red or an amber: those are warnings and cautions (ADR 0059 item 5).
 const CRAFT: [Color32; 6] = [
     Color32::from_rgb(90, 205, 255),
@@ -60,6 +75,8 @@ pub struct Aim {
     pub timeline: Option<f64>,
     /// The palette is open on this text.
     pub palette: Option<String>,
+    /// The window's width, points, for the layout; 1600 or more when absent.
+    pub width: Option<f32>,
 }
 
 /// A run on show.
@@ -84,6 +101,31 @@ struct Show {
     rate: Field,
     /// Why the text typed last was refused.
     refused: Option<String>,
+    dock: Dock,
+    /// What can be selected, what is, and the spacecraft selected last, which plots are of.
+    objects: Objects,
+    selected: Object,
+    craft: usize,
+    /// The tree's filter, the objects whose rows are folded away, and the rows on show; `None` before they are sought.
+    filter: String,
+    closed: HashSet<Object>,
+    rows_shown: Option<Vec<usize>>,
+    /// Whether the tree is to bring the selection into sight, and how far it is scrolled, points.
+    reveal: bool,
+    tree_top: f32,
+    /// The series on show, and the windows of the plots that do not follow the timeline.
+    curves: HashMap<(usize, Quantity), plot::Drawn>,
+    windows: HashMap<TileId, Window>,
+    /// The field that was typed into, and was not to be.
+    typed: Option<(Object, String)>,
+    /// The name to save the layout under.
+    naming: String,
+}
+
+/// What the workspace of plots shows beside the altitude: the battery, where there is one.
+fn second_plot(run: &Recording) -> Quantity {
+    let battery = |c: &SpacecraftConfig| c.subsystems.as_ref().is_some_and(|s| s.battery.is_some());
+    if run.config().iter().any(battery) { Quantity::Energy } else { Quantity::Speed }
 }
 
 /// The viewer's interface.
@@ -108,7 +150,25 @@ impl App {
         playback.seek(at);
         let (start, end) = run.span();
         let total = (end - start).to_seconds();
+        let objects = Objects::new(&run);
+        let craft = match aim.focus {
+            Some(Focus::Craft(id)) => id,
+            _ => 0,
+        };
         let mut show = Show {
+            dock: Dock::new(second_plot(&run)),
+            selected: Object::Craft(craft),
+            craft,
+            filter: String::new(),
+            closed: objects.closed(),
+            rows_shown: None,
+            reveal: true,
+            tree_top: 0.0,
+            curves: HashMap::new(),
+            windows: HashMap::new(),
+            typed: None,
+            naming: String::new(),
+            objects,
             rows: Row::of(&run.events, start, total),
             window: Window::new(total),
             lane: 0,
@@ -126,6 +186,7 @@ impl App {
             refused: None,
         };
         show.found_by = show.names();
+        show.dock.fit(aim.width.unwrap_or(f32::INFINITY));
         show.look_at(aim.focus.unwrap_or(Focus::Body));
         let camera = &mut show.camera;
         if let Some(distance) = aim.distance {
@@ -142,6 +203,19 @@ impl App {
             show.window.pan(at - show.window.from - show.window.length / 2.0);
         }
         Self { show: Some(show) }
+    }
+
+    /// Does what the palette offers first for `text`; refused when it offers nothing.
+    pub fn perform(&mut self, text: &str) -> Result<(), String> {
+        let show = self.show.as_mut().ok_or("no run loaded")?;
+        let target = show.find(text, false).into_iter().next();
+        show.go(target.ok_or_else(|| show.nothing(text))?);
+        show.refused.take().map_or(Ok(()), Err)
+    }
+
+    /// Keeps the named workspaces in `file`, and offers those that are in it.
+    pub fn keep(&mut self, file: PathBuf) -> Result<(), String> {
+        self.show.as_mut().map_or(Ok(()), |show| show.dock.keep(file))
     }
 
     /// Prepares `renderer`, egui's, to draw the run in a pass with colours in `format`; without it the viewport has
@@ -196,24 +270,57 @@ impl Show {
             ui.ctx().request_repaint();
         }
         if self.playback.at != before {
-            self.window.reveal(self.seconds(self.playback.at));
+            self.reveal_cursor();
         }
-        egui::Panel::top("status").show(ui, |ui| ui.horizontal(|ui| self.strip(ui)));
-        let asked = egui::Panel::bottom("timeline").show(ui, |ui| self.timeline(ui)).inner;
-        egui::CentralPanel::default()
-            .frame(space_frame(ui).inner_margin(0))
-            .show(ui, |ui| self.space(ui));
-        if let Some(target) = self.palette(ui.ctx()).or(asked.map(Target::Command)) {
+        let top =
+            egui::Panel::top("status").show(ui, |ui| ui.horizontal(|ui| self.strip(ui)).inner);
+        let mut asked = top.inner;
+        let panels = egui::CentralPanel::default().frame(egui::Frame::new());
+        asked.extend(panels.show(ui, |ui| self.panels(ui)).inner);
+        self.curves.retain(|_, drawn| std::mem::take(&mut drawn.used));
+        asked.extend(self.palette(ui.ctx()));
+        for target in asked {
             self.go(target);
             ui.ctx().request_repaint();
+        }
+    }
+
+    /// Brings the cursor into the sight of the timeline and of every plot.
+    fn reveal_cursor(&mut self) {
+        let at = self.seconds(self.playback.at);
+        self.window.reveal(at);
+        self.windows.values_mut().for_each(|window| window.reveal(at));
+    }
+
+    /// The one selection, of the tree, the scene, the timeline, the palette, the plots and the inspector.
+    fn select(&mut self, object: Object) {
+        self.selected = object;
+        self.craft = object.craft().unwrap_or(self.craft);
+        self.reveal = true;
+        if let Object::Part(id, _) = object
+            && self.closed.remove(&Object::Craft(id))
+        {
+            self.rows_shown = None;
         }
     }
 
     fn go(&mut self, target: Target) {
         match target {
             Target::Command(command) => self.obey(command),
+            Target::Select(object) => self.select(object),
+            Target::Object(object) => {
+                self.select(object);
+                self.look_at(object.focus());
+            }
+            Target::Plot(quantity) => self.dock.plot(quantity),
+            Target::Workspace(name) => self.dock.open(&name),
+            Target::Save(name) => self.refused = self.dock.save(&name).err(),
             Target::Focus(focus) => self.look_at(focus),
-            Target::Mark(k) => self.jump(self.run.events.marks[k].at),
+            Target::Mark(k) => {
+                let mark = self.run.events.marks[k];
+                self.select(Object::Craft(self.run.events.all[mark.event].craft));
+                self.jump(mark.at);
+            }
             Target::Epoch(at) => self.jump(at),
             Target::Rate(rate) => self.playback.ask(rate),
         }
@@ -223,7 +330,7 @@ impl Show {
     fn jump(&mut self, to: Epoch) {
         self.playback.playing = false;
         self.playback.seek(to);
-        self.window.reveal(self.seconds(self.playback.at));
+        self.reveal_cursor();
     }
 
     fn obey(&mut self, command: Command) {
@@ -247,6 +354,8 @@ impl Show {
             }
             Command::Pan(share) => self.window.pan(share * self.window.length),
             Command::Whole => self.window.zoom(f64::INFINITY, 0.0),
+            Command::Objects => self.dock.toggle(Pane::Objects),
+            Command::Inspector => self.dock.toggle(Pane::Inspector),
             Command::GoTo => self.palette = Some(Palette::new(String::new(), true)),
             Command::Palette => {
                 self.palette = match self.palette {
@@ -325,9 +434,59 @@ impl Show {
         }
     }
 
-    /// One line: what does not fit is cut and shown whole under the pointer.
-    fn strip(&mut self, ui: &mut egui::Ui) {
+    /// The menus of the workspaces and the panels; returns what is chosen in them.
+    fn menus(&mut self, ui: &mut egui::Ui) -> Option<Target> {
+        let mut asked = None;
+        let changed = if self.dock.changed() { ", changed" } else { "" };
+        let stays = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        // In a narrow window the state of the clock, further on, needs the room.
+        let title = if ui.ctx().content_rect().width() < 1200.0 { "" } else { "Workspace: " };
+        let name = format!("{title}{}{changed}", self.dock.current);
+        MenuButton::new(name).config(stays).ui(ui, |ui| {
+            for name in self.dock.names() {
+                if ui.selectable_label(name == self.dock.current, name).clicked() {
+                    asked = Some(Target::Workspace(name.to_owned()));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let label = ui.label("Save the layout as");
+                let edit = egui::TextEdit::singleline(&mut self.naming).desired_width(120.0);
+                let edit = ui.add(edit).labelled_by(label.id);
+                let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if ui.button("Save").clicked() || entered {
+                    asked = Some(Target::Save(std::mem::take(&mut self.naming)));
+                    ui.close();
+                }
+            });
+            if self.dock.own() && ui.button(format!("Delete {}", self.dock.current)).clicked() {
+                self.refused = self.dock.delete().err();
+                ui.close();
+            }
+        });
+        ui.menu_button("Panels", |ui| {
+            for (pane, name, key, command) in [
+                (Pane::Objects, "Objects", "O", Command::Objects),
+                (Pane::Inspector, "Inspector", "I", Command::Inspector),
+            ] {
+                let item = egui::Button::selectable(self.dock.shows(pane), name);
+                if ui.add(item.shortcut_text(key)).clicked() {
+                    asked = Some(Target::Command(command));
+                }
+            }
+            ui.menu_button(format!("New plot of {}", self.run.names[self.craft]), |ui| {
+                asked = self.quantities(ui, self.craft).map(Target::Plot).or(asked.take());
+            });
+        });
+        asked
+    }
+
+    /// One line: what does not fit is cut and shown whole under the pointer. Returns what its menus ask for.
+    fn strip(&mut self, ui: &mut egui::Ui) -> Vec<Target> {
         ui.strong(&self.run.name);
+        ui.separator();
+        let asked = self.menus(ui);
         ui.separator();
         ui.label("RECORDED");
         ui.separator();
@@ -370,6 +529,7 @@ impl Show {
         let notes = self.run.body.notes(&self.run.body.at(at));
         let text = here.chain([notes]).collect::<Vec<_>>().join("  |  ");
         ui.add(egui::Label::new(text).truncate());
+        asked.into_iter().collect()
     }
 }
 

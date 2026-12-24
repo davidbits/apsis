@@ -26,6 +26,10 @@ pub enum Command {
     Pan(f64),
     /// The timeline shows the whole run.
     Whole,
+    /// Shows or hides the object tree.
+    Objects,
+    /// Shows or hides the inspector.
+    Inspector,
     /// Opens the palette on objects and events.
     GoTo,
     /// Opens the palette on everything.
@@ -57,7 +61,7 @@ const fn shift(command: Command, name: &'static str, key: Key, shown: &'static s
 }
 
 /// Every command. The palette's own key is taken with Ctrl, also while text is typed.
-pub const BINDINGS: [Binding; 20] = [
+pub const BINDINGS: [Binding; 22] = [
     once(Command::PlayPause, "Play or pause", Key::Space, "Space"),
     once(Command::Reverse, "Reverse the direction of time", Key::J, "J"),
     key(Command::Faster(10.0), "Rate 10x faster", Key::L, "L"),
@@ -77,6 +81,8 @@ pub const BINDINGS: [Binding; 20] = [
     key(Command::Pan(-0.25), "Timeline: earlier", Key::ArrowLeft, "Left"),
     key(Command::Pan(0.25), "Timeline: later", Key::ArrowRight, "Right"),
     once(Command::Whole, "Timeline: whole run", Key::Num0, "0"),
+    once(Command::Objects, "Show or hide the objects", Key::O, "O"),
+    once(Command::Inspector, "Show or hide the inspector", Key::I, "I"),
     once(Command::Palette, "All commands, objects and events", Key::P, "Ctrl+P"),
 ];
 

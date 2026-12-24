@@ -4,17 +4,19 @@ use egui::{Align2, Color32, FontId, PointerButton, Rect, Sense, Shape, Stroke, p
 use hifitime::{Epoch, Unit};
 
 use super::keys::Command;
-use super::{Show, TEXT, WARNING, craft_color};
+use super::palette::Target;
+use super::{DIM, Show, TEXT, WARNING, craft_color};
 use crate::events::{Edge, Event, Kind, Lane, When};
 use crate::format;
-use crate::timeline::{Item, NARROW, hit};
+use crate::objects::Object;
+use crate::timeline::{Item, NARROW, Window, hit};
 
 /// A lane's height, the axis's, and the width of the lanes' names, points.
 const LANE: f32 = 18.0;
 const AXIS: f32 = 34.0;
-const NAMES: f32 = 190.0;
-/// Of the window's height, for the lanes at most: the scene keeps more than half of it.
-const SHARE: f32 = 0.3;
+pub(super) const NAMES: f32 = 210.0;
+/// Room for half a label at the right end, points.
+pub(super) const RIGHT: f32 = 40.0;
 /// Of the logarithm of the window's length for one point the wheel scrolls.
 const ZOOM: f64 = 0.004;
 
@@ -63,45 +65,62 @@ fn edge_near(event: &Event, at: Epoch) -> Option<Epoch> {
     }
 }
 
-impl Show {
-    /// Draws it, moves the cursor and the window by the pointer, and returns the command of a button pressed.
-    pub(super) fn timeline(&mut self, ui: &mut egui::Ui) -> Option<Command> {
-        let mut asked = None;
-        ui.horizontal(|ui| {
-            ui.strong("TIMELINE");
-            let play = if self.playback.playing { "Pause" } else { "Play" };
-            for (name, key, command) in [
-                ("Commands and keys", "Ctrl+P", Command::Palette),
-                (play, "Space", Command::PlayPause),
-                ("Previous event", "[", Command::EventBack),
-                ("Next event", "]", Command::EventOn),
-                ("Whole run", "0", Command::Whole),
-            ] {
-                if ui.add(egui::Button::new(name).shortcut_text(key)).clicked() {
-                    asked = Some(command);
-                }
-            }
-            ui.separator();
-            let whole = if self.window.is_whole() { ", the whole run" } else { "" };
-            let length = format::elapsed(self.window.length);
-            ui.add(egui::Label::new(format!("shows {length}{whole}")).truncate());
-        });
+/// The wheel over an axis in `plot` zooms its window about the pointer and the middle button pans it; neither moves the
+/// cursor.
+pub(super) fn navigate(ui: &egui::Ui, plot: Rect, response: &egui::Response, window: &mut Window) {
+    let width = f64::from(plot.width().max(1.0));
+    let pan = |by: f32| -f64::from(by) / width;
+    if response.dragged_by(PointerButton::Middle) {
+        window.pan(pan(response.drag_delta().x) * window.length);
+    }
+    if let Some(pointer) = response.hover_pos().filter(|_| response.contains_pointer()) {
+        let scrolled = ui.input(egui::InputState::smooth_scroll_delta);
+        if scrolled != egui::Vec2::ZERO {
+            let about = window.time(f64::from(pointer.x - plot.min.x), width);
+            window.zoom((-f64::from(scrolled.y) * ZOOM).exp(), about);
+            window.pan(pan(scrolled.x) * window.length);
+        }
+    }
+}
 
+impl Show {
+    /// The timeline's buttons, laid out from the right, and how much it shows; returns the command of one pressed.
+    pub(super) fn timeline_bar(&self, ui: &mut egui::Ui) -> Option<Target> {
+        let mut asked = None;
+        let play = if self.playback.playing { "Pause" } else { "Play" };
+        for (name, key, command) in [
+            ("Whole run", "0", Command::Whole),
+            ("Next event", "]", Command::EventOn),
+            ("Previous event", "[", Command::EventBack),
+            (play, "Space", Command::PlayPause),
+            ("Commands and keys", "Ctrl+P", Command::Palette),
+        ] {
+            if ui.add(egui::Button::new(name).shortcut_text(key)).clicked() {
+                asked = Some(Target::Command(command));
+            }
+        }
+        ui.separator();
+        let whole = if self.window.is_whole() { ", the whole run" } else { "" };
+        let length = format::elapsed(self.window.length);
+        ui.add(egui::Label::new(format!("shows {length}{whole}")).truncate());
+        asked
+    }
+
+    /// Draws it, and moves the cursor and the window by the pointer.
+    pub(super) fn timeline(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
         let lanes = self.run.events.lanes.len();
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a few rows")]
-        let fit = (ui.ctx().content_rect().height() * SHARE / LANE) as usize;
-        let shown = lanes.min(fit.max(1));
-        let height = LANE * shown as f32 + AXIS;
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        // Room for half a label at the right end.
+        let fit = ((rect.height() - AXIS) / LANE).max(1.0) as usize;
+        let shown = lanes.min(fit);
+        let rect = rect.with_max_y(rect.min.y + LANE * shown as f32 + AXIS);
         let plot = Rect::from_min_max(
             rect.min + vec2(NAMES.min(rect.width() * 0.4), 0.0),
-            rect.max - vec2(40.0, 0.0),
+            rect.max - vec2(RIGHT, 0.0),
         );
         let names = rect.with_max_x(plot.min.x);
         self.names_of_lanes(ui, names, shown);
-        self.plot(ui, plot, shown);
-        asked
+        self.lanes(ui, plot, shown);
     }
 
     /// The lanes' names, which scroll when there are more lanes than room.
@@ -117,10 +136,28 @@ impl Show {
         let first = self.scrolled.round() as usize;
         self.lane = first;
         let row = |k: usize| names.min + vec2(0.0, LANE * k as f32);
+        let mut chosen = None;
         for (k, lane) in lanes[self.lane..self.lane + shown].iter().enumerate() {
             let place = Rect::from_min_size(row(k), vec2(names.width() - 8.0, LANE));
             let name = format!("{} {}", lane.kind.name(), lane.of);
-            write(ui, place, egui::RichText::new(name.trim_end()));
+            let selected = match self.selected {
+                Object::Station(k) => lane.detector == Some(k),
+                object => object.craft().is_some() && object.craft() == lane.craft,
+            };
+            let color = if selected { Color32::WHITE } else { TEXT };
+            let name = egui::RichText::new(name.trim_end()).color(color);
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            let builder = egui::UiBuilder::new().max_rect(place).layout(layout);
+            let clicked = ui.scope_builder(builder, |ui| {
+                ui.spacing_mut().button_padding = vec2(4.0, 0.0);
+                ui.spacing_mut().interact_size.y = LANE - 2.0;
+                // Many lanes are of one spacecraft: a quiet plate.
+                ui.visuals_mut().selection.bg_fill = Color32::from_gray(62);
+                ui.add(egui::Button::selectable(selected, name).truncate()).clicked()
+            });
+            if clicked.inner {
+                chosen = lane.craft;
+            }
         }
         if hidden > 0 {
             let place = Rect::from_min_size(row(shown), vec2(names.width() - 8.0, LANE));
@@ -132,16 +169,19 @@ impl Show {
             );
             write(ui, place, text.into());
         }
+        if let Some(id) = chosen {
+            self.select(Object::Craft(id));
+        }
     }
 
     /// The lanes and the axis, `shown` lanes high, and the pointer on them.
-    fn plot(&mut self, ui: &mut egui::Ui, plot: Rect, shown: usize) {
+    fn lanes(&mut self, ui: &mut egui::Ui, plot: Rect, shown: usize) {
         let width = f64::from(plot.width().max(1.0));
         let response = ui.interact(plot, ui.scope_id().with("plot"), Sense::click_and_drag());
         response.widget_info(|| {
             egui::WidgetInfo::slider(true, self.seconds(self.playback.at), "timeline")
         });
-        self.move_window(ui, plot, &response);
+        navigate(ui, plot, &response, &mut self.window);
         let lanes = self.lane..self.lane + shown;
         let items: Vec<_> =
             self.rows[lanes.clone()].iter().map(|row| row.items(&self.window, width)).collect();
@@ -154,13 +194,23 @@ impl Show {
 
         let painter = ui.painter_at(plot.expand2(vec2(40.0, 0.0)).with_min_x(plot.min.x - 24.0));
         self.axis(&painter, plot, shown);
-        for (k, (lane, items)) in self.run.events.lanes[lanes].iter().zip(&items).enumerate() {
+        for (k, (lane, items)) in
+            self.run.events.lanes[lanes.clone()].iter().zip(&items).enumerate()
+        {
             let row = Rect::from_min_size(
                 plot.min + vec2(0.0, LANE * k as f32),
                 vec2(plot.width(), LANE),
             );
-            if lane.events.is_empty() {
-                let note = egui::RichText::new(&lane.note).color(Color32::from_gray(165)).italics();
+            let note = match (lane.events.len(), items.is_empty()) {
+                (0, _) => Some(lane.note.clone()),
+                (_, true) => {
+                    let [before, after] = self.rows[lanes.start + k].outside(&self.window);
+                    Some(format!("none here: {before} before, {after} after"))
+                }
+                _ => None,
+            };
+            if let Some(note) = note {
+                let note = egui::RichText::new(note).color(DIM).italics();
                 write(ui, row.with_min_x(row.min.x + 6.0), note);
             }
             let painter = painter.with_clip_rect(row.expand2(vec2(6.0, 0.0)));
@@ -181,35 +231,28 @@ impl Show {
         }
     }
 
-    /// The wheel zooms about the pointer and the middle button pans; neither moves the cursor.
-    fn move_window(&mut self, ui: &egui::Ui, plot: Rect, response: &egui::Response) {
-        let width = f64::from(plot.width().max(1.0));
-        let pan = |by: f32| -f64::from(by) / width;
-        if response.dragged_by(PointerButton::Middle) {
-            self.window.pan(pan(response.drag_delta().x) * self.window.length);
-        }
-        if let Some(pointer) = response.hover_pos().filter(|_| response.contains_pointer()) {
-            let scrolled = ui.input(egui::InputState::smooth_scroll_delta);
-            if scrolled != egui::Vec2::ZERO {
-                let about = self.window.time(f64::from(pointer.x - plot.min.x), width);
-                self.window.zoom((-f64::from(scrolled.y) * ZOOM).exp(), about);
-                self.window.pan(pan(scrolled.x) * self.window.length);
-            }
-        }
-    }
-
-    /// Moves the cursor to `pointer`; a click on an event is for its very epoch.
-    fn point(&mut self, plot: Rect, items: &[Vec<Item>], pointer: egui::Pos2, clicked: bool) {
+    /// The epoch at `x` of the screen on an axis in `plot` that shows `window`.
+    pub(super) fn epoch_under(&self, plot: Rect, window: &Window, x: f32) -> Epoch {
         let (start, end) = self.playback.span;
         let width = f64::from(plot.width().max(1.0));
-        let x = f64::from(pointer.x - plot.min.x).clamp(0.0, width);
+        let x = f64::from(x - plot.min.x).clamp(0.0, width);
         // The end itself, not the end as `f64` seconds.
-        let last = x >= width && self.window.ends();
-        let at = if last { end } else { start + self.window.time(x, width) * Unit::Second };
+        let last = x >= width && window.ends();
+        if last { end } else { start + window.time(x, width) * Unit::Second }
+    }
+
+    /// Moves the cursor to `pointer`; a click on an event is for its very epoch and selects its spacecraft.
+    fn point(&mut self, plot: Rect, items: &[Vec<Item>], pointer: egui::Pos2, clicked: bool) {
+        let width = f64::from(plot.width().max(1.0));
+        let x = f64::from(pointer.x - plot.min.x).clamp(0.0, width);
+        let at = self.epoch_under(plot, &self.window, pointer.x);
         let event = self.under(items, plot, pointer).filter(|_| clicked).map(|(event, _)| event);
         let exact = event.and_then(|event| edge_near(&self.run.events.all[event], at));
         let near = |at: &Epoch| (self.window.place(self.seconds(*at), width) - x).abs() <= NARROW;
         self.playback.seek(exact.filter(near).unwrap_or(at));
+        if let Some(event) = event {
+            self.select(Object::Craft(self.run.events.all[event].craft));
+        }
     }
 
     fn cursor(&self, painter: &egui::Painter, plot: Rect) {
@@ -293,6 +336,11 @@ impl Show {
                 let dark = Color32::from_gray(27).lerp_to_gamma(color, 0.35);
                 inside.rect(bar, 0.0, dark, Stroke::new(1.0, color), egui::StrokeKind::Inside);
                 let sight = bar.intersect(row);
+                // A burn says that it is not as recorded, in its bar or beside it.
+                if event.kind == Kind::Burn && sight.width() < 300.0 {
+                    text(sight.max.x + 4.0, room - 8.0, event.what.clone(), TEXT);
+                    return;
+                }
                 text(sight.min.x + 4.0, sight.width() - 7.0, event.what.clone(), Color32::WHITE);
             }
         }

@@ -21,7 +21,7 @@ required-features = ["gui"]
 
 [features]
 # The interface: every UI and 3D dependency and `src/gui/` (ADR 0058 item 3).
-gui = ["dep:anyhow", "dep:bytemuck", "dep:clap", "dep:eframe", "dep:image", "dep:png", "dep:pollster", "dep:thiserror"]
+gui = ["dep:anyhow", "dep:bytemuck", "dep:clap", "dep:eframe", "dep:egui_plot", "dep:egui_tiles", "dep:image", "dep:png", "dep:pollster", "dep:serde_json", "dep:thiserror"]
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
@@ -32,12 +32,15 @@ apsis-sim = { path = "../../crates/apsis-sim" }
 bytemuck = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 eframe = { workspace = true, optional = true }
+egui_plot = { workspace = true, optional = true }
+egui_tiles = { workspace = true, optional = true }
 hifitime.workspace = true
 image = { workspace = true, optional = true }
 nalgebra.workspace = true
 png = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tokio.workspace = true
 

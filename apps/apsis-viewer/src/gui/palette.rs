@@ -5,7 +5,7 @@ use hifitime::Epoch;
 
 use super::keys::{BINDINGS, Command};
 use super::{Show, TEXT};
-use crate::{camera::Focus, format, palette::Names};
+use crate::{camera::Focus, format, objects::Object, palette::Names, quantity::Quantity};
 
 /// Matches shown at a time, where the window is high enough for them.
 const ROWS: usize = 14;
@@ -15,9 +15,20 @@ const REST: f32 = 150.0;
 const WIDTH: f32 = 640.0;
 
 /// What a choice does.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     Command(Command),
+    /// Selects it.
+    Select(Object),
+    /// Selects it and looks at it.
+    Object(Object),
+    /// Opens a plot of it, of the spacecraft selected.
+    Plot(Quantity),
+    /// Opens the workspace of this name.
+    Workspace(String),
+    /// Saves the layout under this name.
+    Save(String),
+    /// Looks at it.
     Focus(Focus),
     /// To the mark of this place in the run's events.
     Mark(usize),
@@ -43,15 +54,22 @@ impl Palette {
 }
 
 impl Show {
-    /// The names of all targets: the commands', the objects', the marks'.
-    pub(super) fn names(&self) -> Names {
-        let commands = BINDINGS.iter().map(|b| b.name.to_owned());
-        let objects = std::iter::once(&self.run.body.name).chain(&self.run.names).cloned();
-        Names::new(commands.chain(objects).chain(self.run.events.mark_names()))
+    /// The quantities that the palette offers to plot.
+    fn plots(&self) -> impl Iterator<Item = Quantity> + use<> {
+        let several = if self.run.names.len() > 1 { self.run.names.len() } else { 0 };
+        Quantity::PLAIN.into_iter().chain((0..several).map(Quantity::Range))
     }
 
-    /// Everything `text` finds; an epoch or a rate typed out comes first.
-    fn find(&self, text: &str, places: bool) -> Vec<Target> {
+    /// The names of all targets: the commands', the plots', the objects', the marks'.
+    pub(super) fn names(&self) -> Names {
+        let commands = BINDINGS.iter().map(|b| b.name.to_owned());
+        let plots = self.plots().map(|quantity| format!("Plot {}", quantity.name(&self.run)));
+        let objects = self.objects.full_names();
+        Names::new(commands.chain(plots).chain(objects).chain(self.run.events.mark_names()))
+    }
+
+    /// Everything `text` finds; an epoch, a rate or a name to save under that is typed out comes first.
+    pub(super) fn find(&self, text: &str, places: bool) -> Vec<Target> {
         let text = text.trim();
         let after = |word| text.strip_prefix(word).filter(|rest: &&str| rest.starts_with(' '));
         let (text, places) = match ["goto", "go to"].into_iter().find_map(after) {
@@ -62,27 +80,53 @@ impl Show {
         found.extend(self.epoch_of(text).ok().map(Target::Epoch));
         let rate = after("rate").or(text.ends_with('x').then_some(text));
         found.extend(rate.and_then(format::parse_rate).map(Target::Rate));
-        let objects = BINDINGS.len();
-        let marks = objects + 1 + self.run.names.len();
-        found.extend(self.found_by.find(text, if places { objects } else { 0 }).into_iter().map(
-            |k| match k {
-                k if k < objects => Target::Command(BINDINGS[k].command),
-                k if k == objects => Target::Focus(Focus::Body),
-                k if k < marks => Target::Focus(Focus::Craft(k - objects - 1)),
-                k => Target::Mark(k - marks),
-            },
-        ));
+        let plots = BINDINGS.len();
+        let objects = plots + self.plots().count();
+        let marks = objects + self.objects.rows.len();
+        let mut workspaces = vec![];
+        if !places {
+            found.extend(after("save workspace").map(|name| Target::Save(name.trim().to_owned())));
+            let names: Vec<_> = self.dock.names().collect();
+            let known = Names::new(names.iter().map(|name| format!("Workspace: {name}")));
+            let of = |k: usize| Target::Workspace(names[k].to_owned());
+            workspaces.extend(known.find(text, 0).into_iter().map(of));
+        }
+        let offered: Vec<_> = self.plots().collect();
+        let known = self.found_by.find(text, if places { objects } else { 0 });
+        let named = known.into_iter().map(|k| match k {
+            k if k < plots => Target::Command(BINDINGS[k].command),
+            k if k < objects => Target::Plot(offered[k - plots]),
+            k if k < marks => Target::Object(self.objects.rows[k - objects].object),
+            k => Target::Mark(k - marks),
+        });
+        found.extend(named);
+        // After the commands when all are listed, else first: a few that match beside many events.
+        let place = if text.is_empty() && !places { plots } else { 0 };
+        found.splice(place..place, workspaces);
         found
     }
 
     /// A target's name, and its key or its epoch.
-    fn describe(&self, target: Target) -> (String, String) {
+    fn describe(&self, target: &Target) -> (String, String) {
         let elapsed = |at| format!("T+{}", format::elapsed(self.seconds(at)));
-        match target {
+        match *target {
             Target::Command(command) => {
                 let binding = BINDINGS.iter().find(|b| b.command == command);
                 binding.map_or_else(Default::default, |b| (b.name.into(), b.shown.into()))
             }
+            Target::Select(object) | Target::Object(object) => {
+                let selected = if object == self.selected { ", selected" } else { "" };
+                (self.objects.name(object), format!("select and look at{selected}"))
+            }
+            Target::Plot(quantity) => {
+                let name = &self.run.names[self.craft];
+                (format!("Plot {} of {name}", quantity.name(&self.run)), "new plot".into())
+            }
+            Target::Workspace(ref name) => {
+                let open = if *name == self.dock.current { "restore" } else { "open" };
+                (format!("Workspace: {name}"), open.into())
+            }
+            Target::Save(ref name) => (format!("Save the layout as {name}"), "workspace".into()),
             Target::Focus(focus) => (self.name_of(focus).to_owned(), "look at".into()),
             Target::Mark(k) => {
                 let mark = &self.run.events.marks[k];
@@ -119,7 +163,7 @@ impl Show {
             frame.show(ui, |ui| self.targets(ui, &mut palette, &mut found)).inner
         });
         if let Some(target) = entered.or(shown.inner).and_then(|k| found.get(k)) {
-            return Some(*target);
+            return Some(target.clone());
         }
         if !shown.response.clicked_elsewhere() {
             palette.found = Some(found);
@@ -141,7 +185,12 @@ impl Show {
         } else {
             ("COMMANDS", "a command, an object, an event, an epoch or a rate")
         };
-        let title = ui.strong(title);
+        let title = ui.horizontal(|ui| {
+            let title = ui.strong(title);
+            ui.label(format!("selected: {}", self.objects.name(self.selected)));
+            title
+        });
+        let title = title.inner;
         let edit = egui::TextEdit::singleline(&mut palette.text).hint_text(hint);
         let edit = ui.add(edit.desired_width(f32::INFINITY)).labelled_by(title.id);
         edit.request_focus();
@@ -156,7 +205,7 @@ impl Show {
         // Whole pages, so that the rows stay while the choice moves.
         let first = palette.chosen / rows * rows;
         for (k, target) in found.iter().enumerate().skip(first).take(rows) {
-            let (name, key) = self.describe(*target);
+            let (name, key) = self.describe(target);
             let row = egui::Button::selectable(k == palette.chosen, name)
                 .right_text(RichText::new(key).monospace())
                 .min_size(egui::vec2(ui.available_width(), 20.0))
@@ -176,7 +225,7 @@ impl Show {
         clicked
     }
 
-    fn nothing(&self, text: &str) -> String {
+    pub(super) fn nothing(&self, text: &str) -> String {
         match (format::parse_utc(text), self.epoch_of(text)) {
             (Some(_), Err(outside)) => outside,
             _ => format!("nothing in this run is called '{text}'"),
