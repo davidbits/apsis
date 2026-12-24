@@ -536,7 +536,9 @@ T1 to T4 are merged. Batch check done at a42d5b1. Open (dispatched 2026-12-24), 
 T-0347 (implementer: `apsis optimise`, ADR 0052 T5, with `scenarios/leo-rendezvous.toml`): reviewed
 (CHANGES: the temporary output file overwrote an existing file, the input itself if named
 `<stem>.partial.<ext>`; lead: the kernel path refusal before the search), fix round running; merge on its DONE
-(`pgrep -fa xtask` first). Then ADR 0054 T13, T14 (`optimise.rs` and `scenario.rs` are free).
+(`pgrep -fa xtask` first). T-0351 (architect, dispatched): ADR 0054 "Amendment: the margin as a quantity"
+(`Quantity::Margin` is three lines in the ADR); read and accept it, then write T13 (tests) and T14 (model)
+from its task list.
 - **T-0348 (merged 2026-12-24): ADR 0056, no SVD from nalgebra**, read and accepted as written. Cause:
   nalgebra's last 2 x 2 step cancels (open issues 1612, 1650; no release fixes it; 0.35.0 is the newest).
   **The controller on `main` is the worse site**: nalgebra's 3 x 3 path squares the Gram matrix's
