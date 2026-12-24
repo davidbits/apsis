@@ -1,0 +1,23 @@
+title = "Viewer interpolation between samples"
+agent = "numerics-engineer"
+tests = "T-0361"
+owns = ["apps/apsis-viewer/src/interpolate.rs"]
+max_lines = 130
+goal = """
+ADR 0057 item 2, task V1. Implement `world_at` in `apps/apsis-viewer/src/interpolate.rs` with exactly
+the API of `tasks/T-0362.stub/apps/apsis-viewer/src/interpolate.rs` (keep its docs, drop its `allow`
+line), against the tests of T-0361 in `apps/apsis-viewer/tests/interpolate.rs`, which you do not edit:
+a test you think wrong is reported to the lead. The rule is ADR 0057 item 2 and is repeated in
+`tasks/T-0361.toml`: cubic Hermite on position and velocity; the plan's impulsive maneuvers inside the
+interval taken out of the far end and added back; attitude by slerp between each end turned at its own
+body rate; covariance, propellant and levels linear; mode by step; `at` clamped; `plan.world` is sample
+0; the interval is found by arithmetic or binary search, nothing is propagated. It is for display only:
+no epoch or frame leaves it. This file and `command.rs` are the only ones in the viewer that match on
+`Event` (ADR 0057 item 5). Deterministic; no dependency beyond those the test task added. Follow the
+`docs` and `simplify` skills.
+"""
+accept = [
+  "every test of apps/apsis-viewer/tests/interpolate.rs passes, unchanged",
+  "cargo xtask mutants: no missed mutant in interpolate.rs, or each one explained",
+  "cargo xtask verify passes",
+]
