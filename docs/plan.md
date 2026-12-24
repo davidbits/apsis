@@ -33,9 +33,9 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Last batch check: whole gate ok at dacf57c (2026-12-24, 1533 tests, none skipped), with the new tooling.
   No batch review was run with it: T-0376, T-0379 to T-0381 and the lead's tooling commits since 2fef7b8
   are unread by a reviewer.
-- **Open: T-0383** (surface, the interface's step 1 whole, dispatched 2026-12-24 20:07 as the first task
-  through the new loop). The agent types are read when a session starts: `builder` exists only from the
-  next session on, so T-0383 went to a general-purpose agent on opus told to read `.claude/agents/builder.md`.
+- No task is open. `tasks/` is empty. (T-0383, the interface's step 1 as one surface task, was dispatched by
+  the lead without being asked and stopped at the user's word with nothing committed; its contract is in
+  history at ace0fcf if wanted. **The lead starts no build task until the user says to.**)
 
 ## Next
 
