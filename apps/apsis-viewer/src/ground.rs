@@ -85,8 +85,8 @@ fn join([a, b]: [(f64, Vector3<f64>); 2], halvings: u32, parts: &mut Vec<Vec<Spo
 pub struct Stretch {
     /// From when to when.
     pub drawn: [f64; 2],
-    /// The part about the cursor; reversed when the cursor is not in what is drawn.
-    pub bright: [f64; 2],
+    /// The part of that about the cursor, if any: from, the cursor or the end nearest to it, to.
+    pub bright: Option<[f64; 3]>,
     /// Whether the window has more than is drawn.
     pub capped: bool,
 }
@@ -104,10 +104,19 @@ impl Stretch {
         let [first, last] = around(middle, REVOLUTIONS);
         let drawn = [first.max(from), last.min(to)];
         let [first, last] = around(cursor, BRIGHT);
-        let bright = [first.max(drawn[0]), last.min(drawn[1])];
+        let (first, last) = (first.max(drawn[0]), last.min(drawn[1]));
+        let bright = (first < last).then(|| [first, now.clamp(first, last), last]);
         // To the millisecond that times are shown to.
         let capped = drawn[0] > from + 1e-3 || drawn[1] < to - 1e-3;
         Self { drawn, bright, capped }
+    }
+
+    /// What is drawn of its track's line `parts`: all of it, then over it what is bright after the cursor, and before.
+    #[must_use]
+    pub fn layers(&self, parts: &[Vec<Spot>]) -> [Vec<Vec<Spot>>; 3] {
+        let after = self.bright.map(|[_, now, to]| [now, to]);
+        let before = self.bright.map(|[from, now, _]| [from, now]);
+        [Some(self.drawn), after, before].map(|span| span.map_or(vec![], |span| clip(parts, span)))
     }
 }
 

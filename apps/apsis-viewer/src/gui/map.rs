@@ -14,7 +14,7 @@ use super::space::{self, Name, Named, REACH, SIGHT, STATIONS};
 use super::{DIM, Show, TEXT, craft_color, render};
 use crate::format;
 use crate::frame::Frame;
-use crate::ground::{REVOLUTIONS, Spot, Stretch, clip, footprint, terminator, unrolled};
+use crate::ground::{REVOLUTIONS, Spot, Stretch, footprint, terminator, unrolled};
 use crate::labels::Labels;
 use crate::objects::Object;
 use crate::overlay::Now;
@@ -143,7 +143,7 @@ impl Show {
             chart.texture = self.texture(ui);
         }
         self.ground(ui, &painter, place, chart.texture.as_ref());
-        self.ground_tracks(&painter, place, &chart.tracks, &stretches);
+        ground_tracks(&painter, place, &chart.tracks, &stretches);
         self.footprints(&painter, place, &craft);
         let spots = self.ground_marks(&painter, place, &craft, &mut chart.labels);
         self.chart = chart;
@@ -256,30 +256,6 @@ impl Show {
         );
     }
 
-    /// The `stretches` of the ground `tracks`, dim, and what is about the cursor bright, wider before it.
-    fn ground_tracks(
-        &self,
-        painter: &egui::Painter,
-        place: Place,
-        tracks: &[Vec<Vec<Spot>>],
-        stretches: &[Stretch],
-    ) {
-        let now = self.seconds(self.playback.at);
-        let line = |id: usize, span: [f64; 2], width: f32, strength: f32| {
-            let stroke = Stroke::new(width, craft_color(id).gamma_multiply(strength));
-            for part in clip(&tracks[id], span) {
-                place.line(painter, &part, stroke);
-            }
-        };
-        for (id, stretch) in stretches.iter().enumerate() {
-            line(id, stretch.drawn, 1.0, 0.5);
-        }
-        for (id, Stretch { bright: [from, to], .. }) in stretches.iter().enumerate() {
-            line(id, [now, *to], 1.2, 1.0);
-            line(id, [*from, now], 2.6, 1.0);
-        }
-    }
-
     /// Where the spacecraft selected last is seen from the stations.
     fn footprints(&self, painter: &egui::Painter, place: Place, craft: &[Vector3<f64>]) {
         let all: Vec<_> = self.stations().collect();
@@ -341,6 +317,24 @@ impl Show {
         let taken = spots.iter().map(|(_, at)| space::marker(*at)).collect();
         space::write(&painter.with_clip_rect(place.0), labels, names, taken);
         spots
+    }
+}
+
+/// Draws the `stretches` of the ground `tracks`, dim, and what is about the cursor bright, wider before it.
+fn ground_tracks(
+    painter: &egui::Painter,
+    place: Place,
+    tracks: &[Vec<Vec<Spot>>],
+    stretches: &[Stretch],
+) {
+    let all: Vec<_> = stretches.iter().zip(tracks).map(|(s, track)| s.layers(track)).collect();
+    for (layer, (width, strength)) in [(1.0, 0.5), (1.2, 1.0), (2.6, 1.0)].into_iter().enumerate() {
+        for (id, layers) in all.iter().enumerate() {
+            let stroke = Stroke::new(width, craft_color(id).gamma_multiply(strength));
+            for part in &layers[layer] {
+                place.line(painter, part, stroke);
+            }
+        }
     }
 }
 

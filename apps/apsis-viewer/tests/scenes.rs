@@ -3,12 +3,18 @@
 mod common;
 mod window;
 
+use apsis_core::frame::geodetic;
+use apsis_viewer::frame::Frame;
 use apsis_viewer::gui::App;
 use common::{equipped, recorded};
-use eframe::egui::epaint::ClippedShape;
-use eframe::egui::{Key, Modifiers, PointerButton, Rect, Role, Shape, vec2};
+use eframe::egui::epaint::{ClippedShape, ColorMode};
+use eframe::egui::{
+    Color32, Key, Modifiers, PointerButton, Pos2, Rect, Role, Shape, StrokeKind, vec2,
+};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use hifitime::Unit;
+use std::f64::consts::{PI, TAU};
 use std::path::Path;
 use window::{ask, button, caption, click, field, press, showing, type_over};
 
@@ -158,6 +164,79 @@ fn the_map_says_what_span_of_the_tracks_it_draws() {
     (0..5).for_each(|_| press(&mut window, Modifiers::NONE, Key::Plus));
     let near = map(&window);
     assert!(near.contains("tracks: the timeline's window, T+11:37:30 to T+12:22:30"), "{near}");
+}
+
+/// Where the map's chart is.
+fn chart(window: &Harness<App>) -> Rect {
+    let chart = window.output().shapes.iter().find_map(|s| match &s.shape {
+        Shape::Rect(r)
+            if r.stroke_kind == StrokeKind::Outside
+                && r.stroke.width > 0.0
+                && (r.rect.width() - 2.0 * r.rect.height()).abs() < 0.1 =>
+        {
+            Some(r.rect)
+        }
+        _ => None,
+    });
+    chart.expect("a chart")
+}
+
+/// The points of the lines in `color` on the map's chart, in the order they are painted.
+fn lines(window: &Harness<App>, color: Color32) -> Vec<Pos2> {
+    let chart = chart(window).expand(1.0);
+    let lines = window.output().shapes.iter().filter_map(|s| match &s.shape {
+        Shape::Path(p) if !p.closed && p.stroke.color == ColorMode::Solid(color) => Some(&p.points),
+        _ => None,
+    });
+    lines.flatten().copied().filter(|p| chart.contains(*p)).collect()
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn with_the_cursor_outside_the_timelines_window_the_map_draws_the_span_it_tells() {
+    const LEO: Color32 = Color32::from_rgb(90, 205, 255);
+    let run = recorded(STATIONS, "scenes_away");
+    let start = run.span().0;
+    // How far `p` is from where leo is at `t` seconds.
+    let off = |chart: Rect, p: Pos2, t: f64| {
+        let at = start + t * Unit::Second;
+        let world = run.at(at);
+        let place = geodetic(&Frame::Fixed.axes(&run, at, &world).point(&world[0].position));
+        let share = [place.longitude / TAU + 0.5, 0.5 - place.latitude / PI];
+        let [x, y] =
+            [0, 1].map(|i| f64::from(chart.min[i]) + share[i] * f64::from(chart.size()[i]));
+        (f64::from(p.x) - x).hypot(f64::from(p.y) - y)
+    };
+    let mut window = showing(recorded(STATIONS, "scenes_away_shown"), 0.0);
+    perform(&mut window, "workspace ground");
+    // Six hours, moved on by a quarter at a time.
+    (0..2).for_each(|_| press(&mut window, Modifiers::NONE, Key::Plus));
+    for (utc, moves, bright) in [
+        // An hour and a half after the cursor, then six hours.
+        ("2025-06-01 12:00:00", 1, false),
+        ("2025-06-01 12:00:00", 3, false),
+        // From 1000 s on when the cursor is brought into sight, then 2400 s after it.
+        ("2025-06-01 13:06:40", 1, true),
+    ] {
+        if !field(&window, "UTC").starts_with(utc) {
+            type_over(&mut window, "UTC", utc);
+        }
+        (0..moves).for_each(|_| press(&mut window, Modifiers::NONE, Key::ArrowRight));
+        let shown =
+            pictures(&window).into_iter().find(|(text, _)| text.starts_with("ground map: "));
+        let told = shown.expect("open").0;
+        let clock = |text: &str| {
+            text[..8].split(':').fold(0.0, |s, n| s * 60.0 + n.parse::<f64>().expect("a clock"))
+        };
+        let ends: Vec<_> = told.split("T+").skip(1).map(clock).collect();
+        let (chart, dim) = (chart(&window), lines(&window, LEO.gamma_multiply(0.5)));
+        for (p, t) in [(dim[0], ends[0]), (dim[dim.len() - 1], ends[1])] {
+            assert!(off(chart, p, t) < 1.0, "{p} at {t} s: {told}");
+        }
+        let lit = lines(&window, LEO);
+        assert_eq!(!lit.is_empty(), bright, "{lit:?}: {told}");
+        assert!(lit.first().is_none_or(|p| off(chart, *p, ends[0]) < 1.0), "{lit:?}: {told}");
+    }
 }
 
 /// In a small viewport the names crowd.

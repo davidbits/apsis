@@ -4,7 +4,7 @@ mod common;
 
 use apsis_viewer::camera::{Camera, Focus};
 use apsis_viewer::frame::Frame;
-use apsis_viewer::ground::Stretch;
+use apsis_viewer::ground::{Stretch, unrolled};
 use apsis_viewer::track::{self, CHORD, PIECE, Seen};
 use apsis_viewer::view::{Eye, to_render};
 use common::recording;
@@ -137,14 +137,40 @@ fn a_ground_track_is_drawn_in_the_window_and_two_revolutions_about_the_cursor_at
     let period = 5699.34;
     let hours = stretch([40_000.0, 47_200.0], 43_600.0);
     assert_eq!((hours.drawn, hours.capped), ([40_000.0, 47_200.0], false));
-    near(hours.bright, [43_600.0 - period / 2.0, 43_600.0 + period / 2.0]);
+    let [from, now, to] = hours.bright.expect("about the cursor");
+    near([from, to], [43_600.0 - period / 2.0, 43_600.0 + period / 2.0]);
+    assert_eq!(now, 43_600.0);
     let day = stretch([0.0, 86_400.0], 43_200.0);
     assert!(day.capped);
     near(day.drawn, [43_200.0 - 2.0 * period, 43_200.0 + 2.0 * period]);
     let begin = stretch([0.0, 86_400.0], 0.0);
-    assert_eq!((begin.drawn[0], begin.bright[0]), (0.0, 0.0));
-    // The timeline was moved off the cursor: from its nearer end, and none of it is about the cursor.
-    let away = stretch([40_000.0, 80_000.0], 0.0);
-    near(away.drawn, [40_000.0, 40_000.0 + 2.0 * period]);
-    assert!(away.bright[0] > away.bright[1]);
+    let bright = begin.bright.expect("about the cursor");
+    assert_eq!((begin.drawn[0], bright[..2].to_vec()), (0.0, vec![0.0, 0.0]));
+
+    // The timeline was moved off the cursor: from its nearer end, and bright only what of it is about the cursor.
+    let places = track.places().map(|(at, p)| ((at - start).to_seconds(), p));
+    let line = unrolled(places);
+    let half = period / 2.0;
+    let (first, last) = ([40_000.0, 40_000.0 + 2.0 * period], [80_000.0 - 2.0 * period, 80_000.0]);
+    for (at, drawn, after, before) in [
+        (0.0, first, None, None),
+        (38_000.0, first, Some([40_000.0, 38_000.0 + half]), None),
+        (82_000.0, last, None, Some([82_000.0 - half, 80_000.0])),
+        (86_000.0, last, None, None),
+    ] {
+        let away = stretch([40_000.0, 80_000.0], at);
+        let epochs = away.layers(&line).map(|parts| {
+            let spots = parts.iter().flatten().map(|s| s.at);
+            let ends = [spots.clone().reduce(f64::min)?, spots.reduce(f64::max)?];
+            Some(ends)
+        });
+        assert_eq!(epochs[0], Some(away.drawn), "at {at}");
+        for (shown, truth) in epochs.into_iter().zip([Some(drawn), after, before]) {
+            assert_eq!(shown.is_some(), truth.is_some(), "at {at}: {epochs:?}");
+            if let (Some(shown), Some(truth)) = (shown, truth) {
+                near(shown, truth);
+                assert!(shown[0] >= away.drawn[0] && shown[1] <= away.drawn[1], "{shown:?}");
+            }
+        }
+    }
 }
