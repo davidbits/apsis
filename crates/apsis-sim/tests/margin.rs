@@ -125,19 +125,25 @@ fn lift(x0: f64, axes: &[usize], bound: Bound, delta_v: bool) -> (Plan, Problem)
 #[test]
 fn margin_lifts_perilune() {
     let (reserve, t, rtn) = (d("reserve_m"), &[1][..], &[0, 1, 2][..]);
-    for (x0, axes, bound, want) in [
-        (0.0, t, Bound::Equal(0.0), "dv_floor"),
-        (0.0, t, Bound::Equal(reserve), "dv_reserve"),
-        (0.0, t, Bound::AtLeast(0.0), "dv_floor"),
-        (0.0, rtn, Bound::AtLeast(0.0), "dv_floor"),
-        (0.0, rtn, Bound::AtLeast(reserve), "dv_reserve"),
-        (20.0, rtn, Bound::AtLeast(reserve), "dv_reserve"),
-    ] {
-        let (plan, p) = lift(x0, axes, bound, matches!(bound, Bound::AtLeast(_)));
-        let s = solve(&plan, &[FLOOR_BAND], &p, 1).expect("evaluates");
-        let (got, want) = (s.delta_v, d(want));
-        assert_eq!(s.status, Status::Converged, "{bound:?} from {x0} on {axes:?}");
-        assert!((got - want).abs() <= 1e-6, "{got} against {want}: {bound:?} from {x0} {axes:?}");
+    let cases = [
+        (t, Bound::Equal(0.0), "dv_floor"),
+        (t, Bound::Equal(reserve), "dv_reserve"),
+        (t, Bound::AtLeast(0.0), "dv_floor"),
+        (t, Bound::AtLeast(reserve), "dv_reserve"),
+        (rtn, Bound::AtLeast(0.0), "dv_floor"),
+        (rtn, Bound::AtLeast(reserve), "dv_reserve"),
+    ];
+    for x0 in [0.0, 20.0] {
+        for (axes, bound, want) in cases {
+            let (plan, p) = lift(x0, axes, bound, matches!(bound, Bound::AtLeast(_)));
+            let s = solve(&plan, &[FLOOR_BAND], &p, 1).expect("evaluates");
+            let (got, want) = (s.delta_v, d(want));
+            assert_eq!(s.status, Status::Converged, "{bound:?} from {x0} on {axes:?}");
+            assert!(
+                (got - want).abs() <= 1e-6,
+                "{got} against {want}: {bound:?} from {x0} {axes:?}"
+            );
+        }
     }
 }
 
