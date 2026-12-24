@@ -31,7 +31,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0389 merge (59587a1d and its close commit; 2026-12-24, 1596 tests,
-  none skipped). Merges since: 1 (T-0391).
+  none skipped). Merges since: 2 (T-0391, T-0392); T-0392 (3781 Rust lines) is unread by a reviewer.
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
@@ -57,13 +57,31 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   snapshot `VERSION` 21 (the plan's digests were repinned with it). Until L7 `controlled()` in `run.rs`
   refuses a controlled craft; a resumed `Held` without a control is not refused yet (L7). The wire and the
   scenario writer needed no arm for the new failures.
-- Open: **T-0387** under **T-0388** (L2 and L3, `drive` and `heading`, numerics-engineer, running; `merge
-  T-0388` lands both; then `numerics-validator` and `reviewer`); **T-0393** (L6, test-author, running) under
-  **T-0394** (L7, the loop in the run; stub committed; dispatch after T-0388 merges and T-0393 is reviewed,
-  with its test branch rebased on `main` first: `start.sh` stacks on the test branch as it is); **T-0392**
-  (builder: interface step 3, with the batch review's three findings).
-- Queued, when their files are free: L12 (failures on the wire, `apsis-net`); the run's files recording each
-  scheduled event's outcome and the plan's digest (finding 2 below; `apsis-io`, and `run.rs` after T-0394).
+- **Interface step 3 is merged** (T-0392): object tree, inspector with units, plots on the timeline's cursor
+  and window, tiled panels and named workspaces (`$XDG_CONFIG_HOME/apsis/viewer-workspaces.json`), one
+  selection; `--do "<palette text>"`, `--workspaces <file>`. The batch review's items 1 and 3 are fixed and
+  item 2's values read "derived from the plan". Pictures: `<scratch>/apsis-T-0392/`. Engine requests from it
+  (the run's files lack them): covariance, constraint margins as series, array and battery power, wheel
+  momentum, burn ends and flown flags. Detaching a panel needs `show_viewport_immediate`, a drag-out
+  detector and the picture path drawing more than the root viewport: not built.
+- **T-0388 (L3) was twice INVALID at validation and is in its second fix round** (its worker and its validator
+  are resumable only in this session): (1) a cut lengthened RK4's fixed step, so restores ended on
+  other bits; (2) an edge just after a joint piece's start was stepped through; both fixed and confirmed;
+  (3) the fix's 1 ns margin let a state edge before the carried start count, and `drive` returned its own
+  start: fix sent (a root counts only after `t0`). Each has a reference row on task/T-0387 (17 tests).
+  After the fix: validator once more, then `merge T-0388`, then **amend ADR 0053's amendment, item 1 "Step
+  length"**: a fixed-step method keeps its configured step across a cut; a joint piece ends on an edge from
+  1 ns after its start; a plain `step` after a joint `drive` may cross an edge within 1 ms (not reachable
+  from the run: a controlled craft only calls `drive`, and L7 must keep it so). Then list the 6152-restore
+  test among those `quick` skips if it is among the slowest.
+- Open besides: **T-0393** (L6, 25 tests, reviewed, fix round done) under **T-0394** (L7; dispatch after
+  T-0388 merges, with task/T-0393 rebased on `main` first); **T-0395** (L12, failures on the wire);
+  **T-0396** (builder: interface step 4, frames, ground map, access, eclipses, vectors).
+- Queued: a task for the RK4 restore defect already on `main` (undriven split segment with an attitude and a
+  force edge: `init`'s shortened step is stored as `attitude.h`, `restore` resets it; 357 of 722 restores
+  differ; repro in `<scratch>/apsis-T-0388-val/crates/lab/src/bin/rk4.rs`; it changes pinned bits) once
+  `propagator.rs` is free; the run's files recording each scheduled event's outcome, the plan's digest and
+  the series the viewer asked for (after T-0394: an ADR 0057 amendment first, by the architect).
 - **Batch review of `2fef7b8..main` (at the T-0389 merge): CHANGES, three findings, all in the viewer**; items 1 and 3 and the label of item 2 are in T-0392:
   1. `source.rs:59-85`: a track's first row is never compared with the scenario's start (an edited scenario
      shows as `RECORDED`), and a track of one row panics in `track.rs:170` (`clamp(1, 0)`). Refuse both, with
@@ -81,8 +99,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 
 Interface, in ADR 0059's build order (item 8), one surface task per step, each ending in pictures:
 
-1. Step 3 (inspector, linked plots, workspaces; the first user of `egui_tiles` and `egui_plot`), after
-   T-0391 and with the batch review's findings. Then steps 4 to 8 of ADR 0059 item 8, as written there. Before steps 5 and 6: the
+1. Step 4 is T-0396. Then steps 5 to 8 of ADR 0059 item 8, as written there. Before steps 5 and 6: the
    engine requests of ADR 0059 (predictions readable as they grow, an event replaced in one input, drafts in a
    session and over the service, margins as series, a campaign's spread along time) as an amendment of ADR
    0057 and core tasks, and a spike confirming a LEO revolution's draft in about 21 ms.
