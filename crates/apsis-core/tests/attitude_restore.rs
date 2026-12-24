@@ -113,13 +113,12 @@ fn last(saves: &[Checkpoint]) -> (Checkpoint, RawAttitude) {
 }
 
 /// How the restores from every checkpoint of a run differ from it, `None` if each later checkpoint is equal.
-fn restores(from: Edge, method: Method) -> Option<String> {
-    let forces = edged(from);
-    let saves = fly(&forces, method, END, &start());
+fn restores(forces: &Forces, label: &str, method: Method) -> Option<String> {
+    let saves = fly(forces, method, END, &start());
     let want = last(&saves).1.q;
     let (mut differ, mut worst) = (0, 0.0_f64);
     for (i, at) in saves[..saves.len() - 1].iter().enumerate() {
-        let again = fly(&forces, method, END, at);
+        let again = fly(forces, method, END, at);
         if again != saves[i + 1..] {
             differ += 1;
             worst = worst.max((last(&again).1.q - want).norm());
@@ -127,12 +126,13 @@ fn restores(from: Edge, method: Method) -> Option<String> {
     }
     let of = saves.len() - 1;
     (differ > 0).then(|| {
-        format!("{from:?}, {method:?}: {differ} of {of} restores differ, end q by up to {worst:e}")
+        format!("{label}, {method:?}: {differ} of {of} restores differ, end q by up to {worst:e}")
     })
 }
 
 fn assert_restores(cases: impl IntoIterator<Item = (Edge, Method)>) {
-    let failed: Vec<String> = cases.into_iter().filter_map(|(e, m)| restores(e, m)).collect();
+    let differs = |(e, m)| restores(&edged(e), &format!("{e:?}"), m);
+    let failed: Vec<String> = cases.into_iter().filter_map(differs).collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
@@ -140,14 +140,12 @@ fn rk4(step: f64) -> Method {
     Method::Rk4 { step }
 }
 
-// The time edges are placed against both steps' grids, which end on multiples of the step. A cut leaving 99 % or
-// more of a step, or ending on the grid, is made good by the next whole step: those two rows hold without a fix.
-
 #[test]
 fn rk4_restores_across_a_time_edge_inside_a_step() {
     assert_restores([(Edge::Time(23.0), rk4(10.0)), (Edge::Time(23.4), rk4(1.0))]);
 }
 
+/// A cut that leaves 99 % or more of a step is made good by the next whole step.
 #[test]
 fn rk4_restores_across_a_time_edge_on_a_steps_start() {
     assert_restores([10.0, 1.0].map(|h| (Edge::Time(20.0), rk4(h))));
@@ -159,6 +157,7 @@ fn rk4_restores_across_a_time_edge_just_after_a_steps_start() {
     assert_restores([10.0, 1.0].map(|h| (Edge::Time(20.002), rk4(h))));
 }
 
+/// A cut that leaves 99 % or more of a step is made good by the next whole step.
 #[test]
 fn rk4_restores_across_a_time_edge_1_ms_before_a_steps_end() {
     assert_restores([10.0, 1.0].map(|h| (Edge::Time(29.999), rk4(h))));
@@ -232,13 +231,8 @@ fn rk4_without_an_edge_keeps_its_bits() {
 
 #[test]
 fn rk4_without_an_edge_restores() {
-    let forces = coast();
     for step in [10.0, 1.0] {
-        let saves = fly(&forces, rk4(step), END, &start());
-        for (i, at) in saves[..saves.len() - 1].iter().enumerate() {
-            let again = fly(&forces, rk4(step), END, at);
-            assert_eq!(again, saves[i + 1..], "step {step}, restored at {}", at.t);
-        }
+        assert_eq!(restores(&coast(), "no edge", rk4(step)), None);
     }
 }
 
