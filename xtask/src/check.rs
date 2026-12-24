@@ -14,6 +14,24 @@ const TAIL_LINES: usize = 40;
 const TEXT_STEPS: usize = 3;
 /// The steps after them that compile crates: clippy, test, doctest, doc.
 const COMPILE_STEPS: usize = 4;
+/// Builds the viewer's interface, which is off by default (ADR 0058 item 3).
+pub const GUI: [&str; 2] = ["--features", "apsis-viewer/gui"];
+const VIEWER: [&str; 4] = ["--package", "apsis-viewer", GUI[0], GUI[1]];
+
+/// What clippy, then every other compile step, adds for the viewer's interface (ADR 0058 item 3): every step
+/// has it when the viewer or the whole workspace is in scope; clippy alone also takes the viewer with it
+/// when a branch changed a crate the viewer may use, so an API change that breaks the interface cannot merge.
+fn gui(
+    packages: Option<&[String]>,
+    dependents: bool,
+) -> (&'static [&'static str], &'static [&'static str]) {
+    match packages {
+        Some(p) if !p.iter().any(|p| p == VIEWER[1]) => {
+            (if dependents && p.iter().any(|p| p != "apsis-cli") { &VIEWER } else { &[] }, &[])
+        }
+        _ => (&GUI, &GUI),
+    }
+}
 
 /// Runs the gate; with `compiles` false, only the steps a branch of not yet compilable tests can pass.
 ///
@@ -33,6 +51,7 @@ pub fn run(
     let tests = if dependents { vec!["--workspace", "-E", &filter] } else { scope.clone() };
     // `check -p` may name a crate without a library (xtask), which has no doctests to select.
     let docs = if dependents { scope.clone() } else { vec!["--workspace"] };
+    let (lint, gui) = gui(packages, dependents);
     let (data, all) = data_env();
     let ignored: &[&str] = if all { &["--run-ignored", "all"] } else { &[] };
     let data: Vec<&str> = data.iter().map(String::as_str).collect();
@@ -42,7 +61,8 @@ pub fn run(
         ("markers", vec!["sh", "-c", "! git grep -nE 'TODO|FIXME|XXX' -- '*.rs' ':!xtask'"]),
         (
             "clippy",
-            [&["cargo", "clippy", "--all-targets"], &scope[..], &["--", "-D", "warnings"]].concat(),
+            [&["cargo", "clippy", "--all-targets"], &scope[..], lint, &["--", "-D", "warnings"]]
+                .concat(),
         ),
         (
             "test",
@@ -51,14 +71,16 @@ pub fn run(
                 &data[..],
                 &["cargo", "nextest", "run", "--no-tests=pass"],
                 &tests[..],
+                gui,
                 ignored,
             ]
             .concat(),
         ),
-        ("doctest", [&["cargo", "test", "--doc"], &docs[..]].concat()),
+        ("doctest", [&["cargo", "test", "--doc"], &docs[..], gui].concat()),
         (
             "doc",
-            [&["env", "RUSTDOCFLAGS=-D warnings", "cargo", "doc", "--no-deps"], &docs[..]].concat(),
+            [&["env", "RUSTDOCFLAGS=-D warnings", "cargo", "doc", "--no-deps"], &docs[..], gui]
+                .concat(),
         ),
         ("deny", vec!["cargo", "deny", "check"]),
         ("shear", vec!["cargo", "shear"]),
@@ -117,4 +139,38 @@ pub fn step(root: &Path, name: &str, argv: &[&str]) -> Result<()> {
     let lines: Vec<&str> = text.lines().collect();
     let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
     bail!("FAIL {name} (full log: {})\n{tail}", log.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(
+        packages: &[&str],
+        dependents: bool,
+    ) -> (&'static [&'static str], &'static [&'static str]) {
+        let packages: Vec<String> = packages.iter().map(|&p| p.to_owned()).collect();
+        gui(Some(&packages), dependents)
+    }
+
+    #[test]
+    fn gui_is_built_by_every_step_for_the_workspace_and_for_the_viewer() {
+        let every: (&[&str], &[&str]) = (&GUI, &GUI);
+        assert_eq!(gui(None, false), every);
+        assert_eq!(of(&["apsis-viewer"], false), every);
+        assert_eq!(of(&["apsis-core", "apsis-viewer"], true), every);
+    }
+
+    #[test]
+    fn gui_is_linted_alone_when_a_branch_changed_a_crate_below_the_viewer() {
+        assert_eq!(of(&["apsis-cli", "apsis-core"], true), (&VIEWER[..], &[][..]));
+    }
+
+    #[test]
+    fn gui_is_left_out_for_the_cli_alone_for_no_crate_and_for_a_named_check() {
+        let none: (&[&str], &[&str]) = (&[], &[]);
+        assert_eq!(of(&["apsis-cli"], true), none);
+        assert_eq!(of(&[], true), none);
+        assert_eq!(of(&["apsis-core"], false), none);
+    }
 }

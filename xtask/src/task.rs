@@ -200,7 +200,10 @@ pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
     } else {
         &[]
     };
-    check::step(dir, "mutants", &[&["env"], &data[..], &mutants, ignored].concat())?;
+    // The interface is behind a feature that is off by default (ADR 0058 item 3).
+    let gui: &[&str] =
+        if changes.contains("apps/apsis-viewer/src/gui/") { &check::GUI } else { &[] };
+    check::step(dir, "mutants", &[&["env"], &data[..], &mutants, gui, ignored].concat())?;
     // The counts are the evidence a worker reports: `N mutants tested: ... caught, ... unviable`.
     let log = fs::read_to_string(out.join("mutants.log"))?;
     println!("{}", log.lines().last().unwrap_or_default());

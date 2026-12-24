@@ -1,3 +1,7 @@
+# Optional crates count: without this the viewer's interface is not seen (ADR 0058 item 3).
+[graph]
+all-features = true
+
 [licenses]
 allow = [
     "MIT",
@@ -9,7 +13,10 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "MPL-2.0",
+    "BSL-1.0",
 ]
+# egui's default fonts (ADR 0058, amendment).
+exceptions = [{ allow = ["OFL-1.1", "Ubuntu-font-1.0"], crate = "epaint_default_fonts" }]
 
 [bans]
 multiple-versions = "allow"
