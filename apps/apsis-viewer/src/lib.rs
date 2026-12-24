@@ -2,4 +2,5 @@
 pub mod command;
 pub mod cursor;
 pub mod interpolate;
+pub mod plot;
 pub mod source;
