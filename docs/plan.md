@@ -533,12 +533,10 @@ extended-precision reference on the pinned DE440 kernel.
 
 **State (2026-12-24).** No task is open: `tasks/` is empty and there is no worktree but `main`'s. ADR 0052
 T1 to T4 are merged. Batch check done at a42d5b1. Open (dispatched 2026-12-24), owned paths disjoint:
-T-0346 (merged on the gate: the batch review's duplicate, test only); T-0347 (implementer, running:
-`apsis optimise`, ADR 0052 T5, with `scenarios/leo-rendezvous.toml`; then reviewer, merge); T-0348 (merged:
-ADR 0056 below); T-0349 (numerics-engineer: ADR 0056 T1, `optimise.rs` `step`) and T-0350
-(numerics-engineer: ADR 0056 T2, `control.rs` `pinv`), each then reviewer and numerics-validator. After
-both: the lead adds ADR 0056 T3 to `clippy.toml` (`disallowed-methods` for `svd` and `pseudo_inverse`) and
-marks ADRs 0052 and 0053 amended. ADR 0054 T13, T14 wait for T-0349 (`optimise.rs`).
+T-0347 (implementer: `apsis optimise`, ADR 0052 T5, with `scenarios/leo-rendezvous.toml`): reviewed
+(CHANGES: the temporary output file overwrote an existing file, the input itself if named
+`<stem>.partial.<ext>`; lead: the kernel path refusal before the search), fix round running; merge on its DONE
+(`pgrep -fa xtask` first). Then ADR 0054 T13, T14 (`optimise.rs` and `scenario.rs` are free).
 - **T-0348 (merged 2026-12-24): ADR 0056, no SVD from nalgebra**, read and accepted as written. Cause:
   nalgebra's last 2 x 2 step cancels (open issues 1612, 1650; no release fixes it; 0.35.0 is the newest).
   **The controller on `main` is the worse site**: nalgebra's 3 x 3 path squares the Gram matrix's
@@ -550,6 +548,21 @@ marks ADRs 0052 and 0053 amended. ADR 0054 T13, T14 wait for T-0349 (`optimise.r
   `Stalled` after 12 runs instead of a panic. Rule: one function per crate calls a library decomposition,
   with a unit test asserting the solution on a rank-deficient and a badly scaled matrix. The prototype
   under `<scratch>/apsis-T-0348/` must stay for the ADR's reproduction steps.
+- T-0349 (merged 2026-12-24, VALID): **targeting's step by eigenvalues** (ADR 0056 T1): `step` is the SQP's
+  `solve` on K = [0 J; J^T 0]. Validator: about 3500 Jacobians against exact and 50-digit answers, errors
+  at conditioning level; all 26 540 plans converge as before, x moved by at most 3.1e-8 a component (1.4e-6
+  on the nonlinear set); still no `Converged` over 1e-5 m/s above the exact optimum; nothing free and a
+  missed condition ends `Stalled` after 12 runs (600 plans, `main` panicked). 26 of 56 reference solves keep
+  their bits; no test changed. Nonlinear `Converged` 173 to 171, runs +1.9 %.
+- T-0350 (merged 2026-12-24, VALID): **the controller's pseudo-inverse by eigenvalues** (ADR 0056 T2).
+  The defect was real through the public API: thruster couples of moments 1, 1e-4 and 2e-4 N m, pulses
+  exactly (0.5, 0.4, 0.3) s, `main` gave (0.500, 0.397, 0.239). Validator: 894 random controllers through
+  `command` against 50-digit `mpmath`: none over 1e-6 relative (before: 13, three over 1e-3, worst 0.17 s
+  of a 1 s period). Existing rows unedited. Lesson: the controller's validation (T-0293) perturbed every
+  check of `new` but drew no random valid configurations through `command`; a validator starts with
+  hundreds of random valid inputs against an independent reference for every model, not only for runs.
+- Lead (ADR 0056 T3): `clippy.toml` bans `nalgebra::Matrix::svd` and `pseudo_inverse`; ADRs 0052 and 0053
+  carry an "Amended by ADR 0056" line.
 - A worker from an earlier session cannot be resumed unless its agent still answers a message: its work is
   on its branch. Remove the old worktree, amend the contract on `main` with a "Fix round", rebase the
   branch, dispatch a fresh worker told to `git switch` the branch (done for T-0342 and T-0344).
@@ -909,7 +922,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at a42d5b1 (2026-12-24), whole gate ok, batch review of the fix rounds of T-0344 and T-0345: CHANGES, one test-only duplicate (T-0346); merges since: 2 (T-0346, T-0348).** Reviewers and validators do not
+  **last batch check: at a42d5b1 (2026-12-24), whole gate ok, batch review of the fix rounds of T-0344 and T-0345: CHANGES, one test-only duplicate (T-0346); merges since: 4 (T-0346, T-0348, T-0350, T-0349).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as

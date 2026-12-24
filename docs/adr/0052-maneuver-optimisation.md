@@ -2,6 +2,7 @@
 
 Status: accepted
 Date: 2026-12-17
+Amended by ADR 0056 (2026-12-24): phase 1's step and the restoration use the eigen solver of item 6, not nalgebra's SVD.
 
 ## Decision
 New `apsis_sim::optimise`, no crate. Closed list: **targeting** (`delta_v: false`, `Equal` only, conditions <=

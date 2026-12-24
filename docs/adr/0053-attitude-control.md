@@ -2,6 +2,7 @@
 
 Status: accepted
 Date: 2026-12-17
+Amended by ADR 0056 (2026-12-24): X^+ is taken by `symmetric_eigen` of the Gram matrix, not nalgebra's `pseudo_inverse`.
 
 ## Decision
 **Sampled**: at t_k = start + k T (exact ns), held over [t_k, t_k+1); samples and pulse ends cut ADR 0049's attitude
