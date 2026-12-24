@@ -33,22 +33,27 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Last batch check: whole gate ok at dacf57c (2026-12-24, 1533 tests, none skipped), with the new tooling.
   No batch review was run with it: T-0376, T-0379 to T-0381 and the lead's tooling commits since 2fef7b8
   are unread by a reviewer.
-- Open (dispatched 2026-12-24 on the user's "continue with the plan"): **T-0384** (builder, surface), the
-  interface's step 1, the first real agent through the new loop; **T-0385** (architect, surface), "Amendment:
-  the loop" of ADR 0053. Of ADR 0053's own tasks T1 to T3 are merged and T4 to T12 are not: "the controller in
-  the run" is its T9, behind T4 (`apsis-core` `tests/control_loop.rs`) and T5 (`Propagator::drive`), and the ADR
-  gave `drive` one line, too little to write reference tests first. Reversible: the amendment may be replaced.
+- **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
+  `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
+  `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
+  `bytemuck`, `egui_kittest`, `image`; `egui_tiles` not yet (one viewport). Not run: the real window, frame
+  time, runs near 1e6 samples. Pictures: `<scratch>/apsis-T-0384/`.
+- **ADR 0053 has "Amendment: the loop"** (T-0385): `Propagator::drive` and `heading`, the run's order at one
+  epoch, `Held`, the tests, and tasks L1 to L15 replacing T4 to T12. Accepted with it: an undriven segment keeps
+  its bits but costs 0.06 to 0.30 % more instructions; a controlled day costs 0.34 s at 1 Hz (3.4 times the
+  ADR's first estimate); a twin's update restarts the sample index at 0. Prototype: `<scratch>/apsis-T-0385/`
+  (keep: the ADR cites it); `bsk` 2.12.2 runs in `<scratch>/apsis-T-0265/bsk/venv` (keep).
+- Open: **T-0386** (L1, numerics-engineer: a couple stayed lit after its cut, a defect on `main` in
+  `Controller::drive`), **T-0387** (L2, test-author: `control_loop.rs`) with **T-0388** (L3, `drive` and
+  `heading`, stub committed; dispatch after T-0386 merges and T-0387 is reviewed; `merge T-0388` lands both),
+  **T-0389** (builder: interface step 2, events, stepping, go-to by name).
+- Merges since the last batch check: 2 (T-0384, T-0385). T-0384 is unread by a reviewer.
 
 ## Next
 
 Interface, in ADR 0059's build order (item 8), one surface task per step, each ending in pictures:
 
-1. A finished run's trajectory around its central body, with play, rate, scrub and camera (ADR 0058 T6 to T9):
-   a run from the command line through `source::files`, the body (two NASA textures are pinned; flat colour
-   and graticule without them), the trajectory line, the camera, the status strip and timeline with real
-   values. The first user of `wgpu` directly, `egui_tiles`, `egui_plot` or `egui_kittest` adds the pin
-   (ADR 0058's amendment has the lines).
-2. Steps 2 to 8 of ADR 0059 item 8, as written there. Before steps 5 and 6: the engine requests of ADR 0059
+1. Step 2 is T-0389. Then steps 3 to 8 of ADR 0059 item 8, as written there. Before steps 5 and 6: the engine requests of ADR 0059
    (predictions readable as they grow, an event replaced in one input, drafts in a session and over the
    service, margins as series, a campaign's spread along time) as an amendment of ADR 0057 and core tasks,
    and a spike confirming a LEO revolution's draft in about 21 ms.
@@ -56,8 +61,9 @@ Interface, in ADR 0059's build order (item 8), one surface task per step, each e
 
 Engine, one at a time on `apsis-sim` `run.rs`:
 
-1. ADR 0053 after T-0385: the task list of its "Amendment: the loop" (the tests of the loop, then
-   `Propagator::drive`, then the run, the scenario and the files). The run and the scenario each need a refusal
+1. ADR 0053's "Amendment: the loop", item 5: after T-0386 to T-0388, L4 (the types, about 35 files across
+   `apsis-core`, `apsis-sim` and the viewer's `interpolate.rs`: only while no builder owns the viewer, or
+   give the builder's contract the exception) and L5 (`Draws::sensor`) side by side, then L6 to L15. The run and the scenario each need a refusal
    test that a control without `mass_properties` never reaches `command`.
 2. ADR 0051 task 5: launch in the run (`run.rs` must drop rising `Impact` roots), then its remaining tasks.
 3. ADR 0055, to be written: the Phase 6 milestone, a launch-to-orbit-to-operations mission end to end.

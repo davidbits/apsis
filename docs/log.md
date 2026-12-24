@@ -2236,3 +2236,17 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   its log before the directory existed; a full stamp did not satisfy a quick one (one stamp per level now);
   `stop.py`'s `busy` matches any process in the worktree whose command line contains "cargo", the tester's
   own shell included.
+
+## 2026-12-24: T-0384 (interface step 1) and T-0385 (ADR 0053, the loop)
+
+- T-0384: one surface task of 2411 Rust lines went from contract to merge on tests and seven pictures, with no
+  fix round. Seen in the pictures and sent forward to T-0389: the track's direction is lost after one
+  revolution, the strip wraps under 1100 px, the Moon has no computed orientation.
+- The plan's "ADR 0053 T4: the controller in the run" was a wrong label kept across sessions: the ADR's T4 was a
+  test file and the run was T9, behind an unbuilt `Propagator::drive` that the ADR gave one line. Lesson: before
+  a contract cites an ADR task by number, have a scout list which of the ADR's tasks are merged.
+- T-0385's prototype found a defect in merged, validated code: `Controller::drive` compared on_j with
+  `from` - t_k, which rounds below on_j after the cut in half of random pulses, so a couple stayed lit to the end
+  of the hold. T-0293's validation drove single holds and never a piece that starts at a cut. Lesson: a
+  function that takes spans is tested on spans that start where an earlier one ended.
+
