@@ -36,9 +36,11 @@ enum Cli {
         since: Option<String>,
     },
     /// Build the viewer with its interface and open its window in a hidden Hyprland workspace, where it
-    /// never shows and never takes focus; report where it opened, then close it.
+    /// never shows and never takes focus; report where it opened, then close it. With `--picture <file.png>
+    /// [<width> <height>]` first, write a picture of the interface instead: no window at all.
     Viewer {
         /// Arguments for the viewer.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
     /// Rebase a task branch (and the test task it is stacked on) onto main, verify, fast-forward, clean up.

@@ -140,16 +140,23 @@ pub fn step(root: &Path, name: &str, argv: &[&str]) -> Result<()> {
 }
 
 /// Builds the viewer and opens it as `xtask/viewer.sh` does: only in a hidden workspace, never focused,
-/// closed afterwards (the user's rule for every window).
+/// closed afterwards (the user's rule for every window). A picture needs no window, so the viewer runs as it is.
 pub fn viewer(root: &Path, args: &[String]) -> Result<()> {
     step(
         root,
         "viewer-build",
         &[&["cargo", "build", "--package", "apsis-viewer"], &GUI[..]].concat(),
     )?;
-    let args = args.iter().map(String::as_str);
-    step(root, "viewer", &["sh", "xtask/viewer.sh"].into_iter().chain(args).collect::<Vec<_>>())?;
-    println!("ok   viewer: opened hidden, not focused, closed (target/xtask/viewer-app.log)");
+    let picture = args.first().is_some_and(|a| a == "--picture");
+    let run: &[&str] =
+        if picture { &["target/debug/apsis-viewer"] } else { &["sh", "xtask/viewer.sh"] };
+    let argv: Vec<&str> = run.iter().copied().chain(args.iter().map(String::as_str)).collect();
+    step(root, "viewer", &argv)?;
+    if picture {
+        println!("ok   viewer: picture written, no window");
+    } else {
+        println!("ok   viewer: opened hidden, not focused, closed (target/xtask/viewer-app.log)");
+    }
     Ok(())
 }
 
