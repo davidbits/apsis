@@ -2250,3 +2250,19 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   of the hold. T-0293's validation drove single holds and never a piece that starts at a cut. Lesson: a
   function that takes spans is tested on spans that start where an earlier one ended.
 
+## 2026-12-24: T-0387 and T-0388 (`Propagator::drive`), T-0391, T-0392, T-0397
+
+- T-0388 passed its 13 reference tests and a review, and validation refused it twice: a fixed step lengthened
+  by a cut (restores on other bits), an edge stepped through just after a piece's start, then, from the fix, a
+  stalled `drive` before a state edge. All three were invisible because every RK4 case used a step longer than
+  the hold and every edge was a time edge. Lessons for contracts: reference tests of a stepper cover a fixed
+  step both longer and shorter than every cut interval, and edges of both kinds (time and state) just before
+  and just after a cut. A prototype that passes its own measurements shares the ADR's blind spots: the
+  validator's random plans against `main` and against restores found what neither had.
+- A fix round that changes a rule, not a line, goes back to the validator: the second defect's fix made the
+  third.
+- T-0392 (3781 Rust lines, one surface task) merged a test file that compiles only with the `gui` feature;
+  the merge gate builds the viewer with it, a dependent's gate without. Check added in `arch`.
+- The test author's throwaway loop (T-0393) found a missing refusal (NaN in a resumed hold) before the model
+  existed: letting a test author build a disposable model is worth its tokens for a loop with carried state.
+

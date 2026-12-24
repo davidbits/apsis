@@ -31,7 +31,8 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0389 merge (59587a1d and its close commit; 2026-12-24, 1596 tests,
-  none skipped). Merges since: 2 (T-0391, T-0392); T-0392 (3781 Rust lines) is unread by a reviewer.
+  none skipped). Merges since: 4 (T-0391, T-0392, T-0397, T-0388 with T-0387); T-0392 (3781 Rust
+  lines) and T-0397 are unread by a reviewer. The batch check is due at the next merge.
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
@@ -64,19 +65,18 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   (the run's files lack them): covariance, constraint margins as series, array and battery power, wheel
   momentum, burn ends and flown flags. Detaching a panel needs `show_viewport_immediate`, a drag-out
   detector and the picture path drawing more than the root viewport: not built.
-- **T-0388 (L3) was twice INVALID at validation and is in its second fix round** (its worker and its validator
-  are resumable only in this session): (1) a cut lengthened RK4's fixed step, so restores ended on
-  other bits; (2) an edge just after a joint piece's start was stepped through; both fixed and confirmed;
-  (3) the fix's 1 ns margin let a state edge before the carried start count, and `drive` returned its own
-  start: fix sent (a root counts only after `t0`). Each has a reference row on task/T-0387 (17 tests).
-  After the fix: validator once more, then `merge T-0388`, then **amend ADR 0053's amendment, item 1 "Step
-  length"**: a fixed-step method keeps its configured step across a cut; a joint piece ends on an edge from
-  1 ns after its start; a plain `step` after a joint `drive` may cross an edge within 1 ms (not reachable
-  from the run: a controlled craft only calls `drive`, and L7 must keep it so). Then list the 6152-restore
-  test among those `quick` skips if it is among the slowest.
-- Open besides: **T-0393** (L6, 25 tests, reviewed, fix round done) under **T-0394** (L7; dispatch after
-  T-0388 merges, with task/T-0393 rebased on `main` first); **T-0395** (L12, failures on the wire);
-  **T-0396** (builder: interface step 4, frames, ground map, access, eclipses, vectors).
+- **L2 and L3 are merged** (T-0387, T-0388): `Propagator::drive` and `heading`, 17 reference tests in
+  `apsis-core` `tests/control_loop.rs`. Validation refused it twice before VALID; what was built differs from
+  the amendment's item 1 and is recorded in the ADR under "As built" (fixed step kept across a cut, edges cut
+  from 1 ns, roots only ahead of a carried start). `restores_keep_a_fixed_step_shorter_than_the_hold` makes
+  6152 restores: put it among the tests `quick` skips if it is among the slowest.
+- A gate hole was closed (`arch` now refuses a viewer test that uses the interface without
+  `required-features = ["gui"]`): T-0392 merged such a file, and every core gate that builds the viewer as a
+  dependent failed until T-0397.
+- Open: **T-0393** (L6, 25 tests, reviewed, rebased on `main`) under **T-0394** (L7, the loop in the run,
+  numerics-engineer, running; `merge T-0394` lands both; then `numerics-validator` and `reviewer`);
+  **T-0395** (L12, failures on the wire: done but for a verify on the mended `main`; 35 lines, merges on the
+  gate); **T-0396** (builder: interface step 4, frames, ground map, access, eclipses, vectors).
 - Queued: a task for the RK4 restore defect already on `main` (undriven split segment with an attitude and a
   force edge: `init`'s shortened step is stored as `attitude.h`, `restore` resets it; 357 of 722 restores
   differ; repro in `<scratch>/apsis-T-0388-val/crates/lab/src/bin/rk4.rs`; it changes pinned bits) once

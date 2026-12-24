@@ -346,6 +346,23 @@ build, DOP853 1e-12. A *piece* is one `drive` call; a *hold* is [t_k, t_k+1). t 
      not 0. The test is t_k + on_j > `from`, the sum the cut itself uses; that case is the regression row. Rejected: a
      tolerance, which would drop a 1 ns remainder.
 
+**As built** (T-0387, T-0388; 2026-12-24), where it differs from item 1. Validation refused the rule "a cut keeps the
+larger of the lengths proposed before and after it" twice, and the prototype shared both defects.
+- *Step length.* A fixed-step method (RK4) takes its configured step again after a cut to a drive's end; only DOPRI5
+  and DOP853 keep the larger length. Else a last step of up to 1.01 h became the step of every later piece while
+  `restore` returned to the configured one: 5254 of 6150 restores of a joint RK4 0.1 s run ended on other bits.
+- *Edges.* A joint piece ends on any force's edge from 1 ns after its start (item 1 implied `step`'s 1 ms); one
+  within 1 us ahead is still carried across. Stepped through, RK4 lost h |da| / 6 (0.17 m/s at 1 s for 1 m/s^2).
+  After a carry a root counts only ahead of the carried start, or a state edge found again behind it made `drive`
+  return its own start.
+- *A piece under 1 ns* takes a new stepper: the crate refuses a step under 1e-14 of its last one.
+- *Left.* A plain `step` after a joint `drive` can cross an edge within 1 ms of that drive's end (a restore cannot
+  know a drive came before). The run cannot reach it: a controlled craft only calls `drive`, and L7 keeps it so.
+  A state edge can still cost a fixed step d |da| / 6 when a stage's predicted state crosses it, driven or not
+  (ADR 0028; 3.0e-4 m/s at worst in 2400 undriven runs on `main`).
+- *Cost*, a segment never driven: bits unchanged; instructions + 0.004 % (`branch_24h`), + 0.06 % (tumble),
+  + 0.27 % (point mass alone). Validator's programs: `/home/davidyoung/claude-scratch/apsis-T-0388-val/`.
+
 **Limits.** A twin's update restarts the run at its estimate, so there k is 0, the grid takes that epoch's phase and the
 noise sequence begins again; h, propellant and `dumping` go on. The step budget `max_steps` counts joint steps cut at
 samples: a body-axes burn needs at least one a hold.
