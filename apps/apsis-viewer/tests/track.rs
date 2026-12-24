@@ -4,6 +4,7 @@ mod common;
 
 use apsis_viewer::camera::{Camera, Focus};
 use apsis_viewer::frame::Frame;
+use apsis_viewer::ground::Stretch;
 use apsis_viewer::track::{self, CHORD, PIECE, Seen};
 use apsis_viewer::view::{Eye, to_render};
 use common::recording;
@@ -118,4 +119,32 @@ fn a_revolution_is_a_period_and_the_turns_are_counted_from_the_cursor() {
     let begin = -std::f64::consts::TAU * 3000.0 / period;
     // Within the orbit's eccentricity, 0.01, twice over.
     assert!((lines.turns[0][0] - begin).abs() < 0.04, "{}", lines.turns[0][0]);
+}
+
+#[test]
+fn a_ground_track_is_drawn_in_the_window_and_two_revolutions_about_the_cursor_at_most() {
+    let run = recording("track_stretch");
+    let start = run.span().0;
+    let track = &Seen::new(&run, Frame::Inertial).tracks[0];
+    let stretch =
+        |window: [f64; 2], at: f64| Stretch::new(track, start, window, start + at * Unit::Second);
+    let near = |shown: [f64; 2], truth: [f64; 2]| {
+        // The orbit is not quite a circle, and the vertices are half a degree apart.
+        let off = shown.iter().zip(truth).map(|(a, b)| (a - b).abs());
+        assert!(off.fold(0.0, f64::max) < 30.0, "{shown:?} {truth:?}");
+    };
+    // By vis-viva after the scenario's 10 m/s along track, six hours from periapsis.
+    let period = 5699.34;
+    let hours = stretch([40_000.0, 47_200.0], 43_600.0);
+    assert_eq!((hours.drawn, hours.capped), ([40_000.0, 47_200.0], false));
+    near(hours.bright, [43_600.0 - period / 2.0, 43_600.0 + period / 2.0]);
+    let day = stretch([0.0, 86_400.0], 43_200.0);
+    assert!(day.capped);
+    near(day.drawn, [43_200.0 - 2.0 * period, 43_200.0 + 2.0 * period]);
+    let begin = stretch([0.0, 86_400.0], 0.0);
+    assert_eq!((begin.drawn[0], begin.bright[0]), (0.0, 0.0));
+    // The timeline was moved off the cursor: from its nearer end, and none of it is about the cursor.
+    let away = stretch([40_000.0, 80_000.0], 0.0);
+    near(away.drawn, [40_000.0, 40_000.0 + 2.0 * period]);
+    assert!(away.bright[0] > away.bright[1]);
 }

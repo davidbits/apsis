@@ -12,24 +12,26 @@ use nalgebra::Vector3;
 
 use super::space::{self, Name, Named, REACH, SIGHT, STATIONS};
 use super::{DIM, Show, TEXT, craft_color, render};
+use crate::format;
 use crate::frame::Frame;
-use crate::ground::{Spot, footprint, terminator, unrolled};
+use crate::ground::{REVOLUTIONS, Spot, Stretch, clip, footprint, terminator, unrolled};
 use crate::labels::Labels;
 use crate::objects::Object;
 use crate::overlay::Now;
 use crate::quantity::KM;
-use crate::track::{Seen, Track};
+use crate::track::Track;
 
 /// Of the chart as a texture: what every device can hold.
 const TEXTURE: [u32; 2] = [2048, 1024];
 /// Night columns.
 const COLUMNS: u32 = 180;
-/// Of the caption on one line, points, and how high a line is.
-const CAPTION: [f32; 2] = [1300.0, 16.0];
-/// Around the chart, points: beside the caption over it and for the degrees beside and under it.
+/// Of the caption's lines, the most.
+const ROWS: usize = 8;
+/// Around the chart, points: over it, for the degrees at its left and under it, and at its right.
 const TOP: f32 = 12.0;
 const SIDE: f32 = 40.0;
 const FOOT: f32 = 20.0;
+const END: f32 = 14.0;
 
 /// What the ground map keeps from frame to frame.
 #[derive(Default)]
@@ -107,17 +109,33 @@ impl Show {
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
             return;
         }
-        let rows =
-            (1..5).find(|rows| *rows as f32 * (rect.width() - 20.0) >= CAPTION[0]).unwrap_or(5);
-        let over = vec2(SIDE, TOP + rows as f32 * CAPTION[1]);
-        let place = Place::new(Rect::from_min_max(rect.min + over, rect.max - vec2(14.0, FOOT)));
+        let seen = self.seen(Frame::Fixed);
+        let world = self.run.at(self.playback.at);
+        let now = Now::new(&self.run, Frame::Fixed, self.playback.at, &world);
+        let craft: Vec<_> = world.iter().map(|d| now.axes.point(&d.position)).collect();
+        let (start, at) = (self.playback.span.0, self.playback.at);
+        let window = [self.window.from, self.window.from + self.window.length];
+        let stretches = seen.tracks.iter().map(|track| Stretch::new(track, start, window, at));
+        let stretches: Vec<_> = stretches.collect();
+        let text = self.about_map(&craft, &stretches);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Image, true, format!("ground map: {text}"))
+        });
+        // Under the caption, or beside it in a low panel, where the caption's lines would take most of the height.
+        let beside = rect.max.x - 2.0 * (rect.height() - TOP - FOOT) - SIDE - END;
+        let min = if rect.width() > 4.0 * rect.height() {
+            space::caption(&painter.with_clip_rect(rect.with_max_x(beside)), text, ROWS);
+            pos2(beside + SIDE, rect.min.y + TOP)
+        } else {
+            pos2(rect.min.x + SIDE, space::caption(&painter, text, ROWS).max.y + TOP)
+        };
+        let room = Rect::from_min_max(min, rect.max - vec2(END, FOOT));
+        let place = Place::new(room);
         if !place.0.is_positive() {
             return;
         }
         let mut chart = std::mem::take(&mut self.chart);
-        let seen = self.seen(Frame::Fixed);
         if chart.tracks.is_empty() {
-            let start = self.playback.span.0;
             let along = |track: &Track| {
                 unrolled(track.places().map(|(at, p)| ((at - start).to_seconds(), p)))
             };
@@ -125,25 +143,8 @@ impl Show {
             chart.texture = self.texture(ui);
         }
         self.ground(ui, &painter, place, chart.texture.as_ref());
-        let world = self.run.at(self.playback.at);
-        let now = Now::new(&self.run, Frame::Fixed, self.playback.at, &world);
-        let craft: Vec<_> = world.iter().map(|d| now.axes.point(&d.position)).collect();
-        self.ground_tracks(&painter, place, (&seen, &chart.tracks), &craft);
-        let footprints = self.footprints(&painter, place, &craft);
-
-        let below = geodetic(&craft[self.craft]);
-        let name = &self.run.names[self.craft];
-        let text = format!(
-            "{name} over {}, {} up  |  ground map of {}, equirectangular, WGS 84 geodetic  |  {footprints}  |  dark: \
-             the Sun's centre is under the horizon",
-            coordinates([below.longitude, below.latitude]),
-            KM.with(below.height),
-            self.run.body.name,
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Image, true, format!("ground map: {text}"))
-        });
-        space::caption(&painter, text, rows);
+        self.ground_tracks(&painter, place, &chart.tracks, &stretches);
+        self.footprints(&painter, place, &craft);
         let spots = self.ground_marks(&painter, place, &craft, &mut chart.labels);
         self.chart = chart;
         if let Some(pointer) = response.interact_pointer_pos().filter(|_| response.clicked()) {
@@ -155,6 +156,39 @@ impl Show {
                 self.select(object);
             }
         }
+    }
+
+    /// What the map shows, with the spacecraft at `craft`, and `stretches` of their tracks.
+    fn about_map(&self, craft: &[Vector3<f64>], stretches: &[Stretch]) -> String {
+        let below = geodetic(&craft[self.craft]);
+        let name = &self.run.names[self.craft];
+        let least = if self.window.length < 60.0 { 0.0 } else { 1.0 };
+        let [from, to] =
+            stretches[self.craft].drawn.map(|at| format!("T+{}", format::clock(at, least)));
+        let tracks = if stretches.iter().any(|s| s.capped) {
+            let most = 2.0 * REVOLUTIONS;
+            format!(
+                "tracks: at most {most} revolutions of the timeline's window, {name} from {from} to {to}"
+            )
+        } else {
+            let whole = if self.window.is_whole() { "whole run" } else { "timeline's window" };
+            format!("tracks: the {whole}, {from} to {to}")
+        };
+        let stations = self.stations().count();
+        let masks = if stations == 0 {
+            "no stations in the scenario".to_owned()
+        } else {
+            let which = if stations <= STATIONS { "stations'" } else { "selected station's" };
+            format!("{which} masks at the height of {name}, bright in contact")
+        };
+        format!(
+            "{name} over {}, {} up  |  {tracks}, bright within half a revolution of the cursor, wider before it  |  \
+             ground map of {}, equirectangular, WGS 84 geodetic  |  {masks}  |  dark: the Sun's centre is under the \
+             horizon",
+            coordinates([below.longitude, below.latitude]),
+            KM.with(below.height),
+            self.run.body.name,
+        )
     }
 
     /// The body's colour map.
@@ -222,43 +256,33 @@ impl Show {
         );
     }
 
-    /// The whole ground tracks dim, and the last revolution up to the spacecraft, whose places are `craft`, bright.
+    /// The `stretches` of the ground `tracks`, dim, and what is about the cursor bright, wider before it.
     fn ground_tracks(
         &self,
         painter: &egui::Painter,
         place: Place,
-        (seen, tracks): (&Seen, &[Vec<Vec<Spot>>]),
-        craft: &[Vector3<f64>],
+        tracks: &[Vec<Vec<Spot>>],
+        stretches: &[Stretch],
     ) {
-        for (id, parts) in tracks.iter().enumerate() {
-            let stroke = Stroke::new(1.0, craft_color(id).gamma_multiply(0.5));
-            for part in parts {
-                place.line(painter, part, stroke);
-            }
-        }
-        for (id, parts) in tracks.iter().enumerate() {
-            let now = self.seconds(self.playback.at);
-            let from = self.seconds(seen.tracks[id].revolution(self.playback.at)[0]);
-            let stroke = Stroke::new(2.0, craft_color(id));
-            for part in parts {
-                let first = part.partition_point(|s| s.at < from);
-                let last = part.partition_point(|s| s.at <= now).max(first);
-                place.line(painter, &part[first..last], stroke);
-            }
-            // From the last vertex to the spacecraft.
-            let before = seen.tracks[id].before(self.playback.at);
-            for part in unrolled([(0.0, before), (1.0, craft[id])]) {
+        let now = self.seconds(self.playback.at);
+        let line = |id: usize, span: [f64; 2], width: f32, strength: f32| {
+            let stroke = Stroke::new(width, craft_color(id).gamma_multiply(strength));
+            for part in clip(&tracks[id], span) {
                 place.line(painter, &part, stroke);
             }
+        };
+        for (id, stretch) in stretches.iter().enumerate() {
+            line(id, stretch.drawn, 1.0, 0.5);
+        }
+        for (id, Stretch { bright: [from, to], .. }) in stretches.iter().enumerate() {
+            line(id, [now, *to], 1.2, 1.0);
+            line(id, [*from, now], 2.6, 1.0);
         }
     }
 
-    /// Where the spacecraft selected last is seen from the stations; says whose height they are for.
-    fn footprints(&self, painter: &egui::Painter, place: Place, craft: &[Vector3<f64>]) -> String {
+    /// Where the spacecraft selected last is seen from the stations.
+    fn footprints(&self, painter: &egui::Painter, place: Place, craft: &[Vector3<f64>]) {
         let all: Vec<_> = self.stations().collect();
-        if all.is_empty() {
-            return "no stations in the scenario".to_owned();
-        }
         let few = all.len() <= STATIONS;
         let height = geodetic(&craft[self.craft]).height;
         for (k, _, station) in all.iter().filter(|s| few || self.selected == Object::Station(s.0)) {
@@ -279,8 +303,6 @@ impl Show {
                 place.line(painter, &part, stroke);
             }
         }
-        let which = if few { "stations'" } else { "selected station's" };
-        format!("{which} masks at the height of {}, bright in contact", self.run.names[self.craft])
     }
 
     /// The markers and names of the stations and of what is under each spacecraft; returns where they are.
@@ -295,16 +317,6 @@ impl Show {
         let mut names = vec![];
         let stations: Vec<_> = self.stations().collect();
         let few = stations.len() <= STATIONS;
-        for (k, name, station) in stations {
-            let selected = self.selected == Object::Station(k);
-            if few || selected {
-                let at = place.at([station.location.longitude, station.location.latitude]);
-                space::mark_station(painter, at, selected);
-                spots.push((Object::Station(k), at));
-                let (key, text) = (Name::Station(k), name.to_owned());
-                names.push(Named { key, rank: 1, at, text, color: SIGHT });
-            }
-        }
         for (id, position) in craft.iter().enumerate() {
             let below = geodetic(position);
             let at = place.at([below.longitude, below.latitude]);
@@ -315,8 +327,18 @@ impl Show {
             let (key, text) = (Name::Craft(id), self.run.names[id].clone());
             names.push(Named { key, rank: u8::from(!selected), at, text, color });
         }
-        let taken = spots.iter().map(|(_, p)| [p.x - 5.0, p.y - 5.0, p.x + 5.0, p.y + 5.0]);
-        let taken = taken.collect();
+        // Over the spacecraft's rings, which are larger.
+        for (k, name, station) in stations {
+            let selected = self.selected == Object::Station(k);
+            if few || selected {
+                let at = place.at([station.location.longitude, station.location.latitude]);
+                space::mark_station(painter, at, selected);
+                spots.push((Object::Station(k), at));
+                let (key, text) = (Name::Station(k), name.to_owned());
+                names.push(Named { key, rank: 1, at, text, color: SIGHT });
+            }
+        }
+        let taken = spots.iter().map(|(_, at)| space::marker(*at)).collect();
         space::write(&painter.with_clip_rect(place.0), labels, names, taken);
         spots
     }

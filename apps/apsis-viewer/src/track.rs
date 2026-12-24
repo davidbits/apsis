@@ -202,12 +202,6 @@ impl Track {
         self.vertices.iter().map(|v| (v.at, v.position))
     }
 
-    /// The place, m, of the last vertex up to `at`.
-    #[must_use]
-    pub fn before(&self, at: Epoch) -> Vector3<f64> {
-        self.vertices[self.vertices.partition_point(|v| v.at <= at).max(1) - 1].position
-    }
-
     fn part(&self, piece: &Piece) -> &[Vertex] {
         &self.vertices[piece.first..self.vertices.len().min(piece.first + PIECE)]
     }
@@ -234,9 +228,15 @@ impl Track {
     /// The epochs a revolution before `at` and one after, or the run's ends.
     #[must_use]
     pub fn revolution(&self, at: Epoch) -> [Epoch; 2] {
-        let turned = self.turned(at);
-        let from = self.vertices.partition_point(|v| v.turned < turned - TAU);
-        let to = self.vertices.partition_point(|v| v.turned <= turned + TAU);
+        self.around(at, 1.0)
+    }
+
+    /// The epochs this many `revolutions` before `at` and after it, or the run's ends.
+    #[must_use]
+    pub fn around(&self, at: Epoch, revolutions: f64) -> [Epoch; 2] {
+        let (turned, reach) = (self.turned(at), revolutions * TAU);
+        let from = self.vertices.partition_point(|v| v.turned < turned - reach);
+        let to = self.vertices.partition_point(|v| v.turned <= turned + reach);
         [self.vertices[from].at, self.vertices[to - 1].at]
     }
 

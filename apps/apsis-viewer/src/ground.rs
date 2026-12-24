@@ -5,7 +5,15 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use apsis_core::access::Station;
 use apsis_core::frame::{Geodetic, geodetic};
+use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
+
+use crate::track::Track;
+
+/// Revolutions of a ground track that are drawn on each side of the cursor at most: a day in LEO is a mesh.
+pub const REVOLUTIONS: f64 = 2.0;
+/// Those on each side of the cursor that are bright.
+const BRIGHT: f64 = 0.5;
 
 /// The longest step in longitude between two points of a line, but for one through a pole, rad.
 const STEP: f64 = 5.0 * PI / 180.0;
@@ -70,6 +78,60 @@ fn join([a, b]: [(f64, Vector3<f64>); 2], halvings: u32, parts: &mut Vec<Vec<Spo
         parts.push(vec![Spot { at, place: back }]);
     }
     parts.last_mut().expect("begun").push(q);
+}
+
+/// What is drawn of a ground track, seconds from the run's start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    /// From when to when.
+    pub drawn: [f64; 2],
+    /// The part about the cursor; reversed when the cursor is not in what is drawn.
+    pub bright: [f64; 2],
+    /// Whether the window has more than is drawn.
+    pub capped: bool,
+}
+
+impl Stretch {
+    /// Of `track` in a `window` of a run from `start`, about `cursor` or the window's end nearest to it.
+    #[must_use]
+    pub fn new(track: &Track, start: Epoch, [from, to]: [f64; 2], cursor: Epoch) -> Self {
+        let around = |at: Epoch, revolutions: f64| {
+            track.around(at, revolutions).map(|at| (at - start).to_seconds())
+        };
+        let now = (cursor - start).to_seconds();
+        let inside = now >= from && now <= to;
+        let middle = if inside { cursor } else { start + now.clamp(from, to) * Unit::Second };
+        let [first, last] = around(middle, REVOLUTIONS);
+        let drawn = [first.max(from), last.min(to)];
+        let [first, last] = around(cursor, BRIGHT);
+        let bright = [first.max(drawn[0]), last.min(drawn[1])];
+        // To the millisecond that times are shown to.
+        let capped = drawn[0] > from + 1e-3 || drawn[1] < to - 1e-3;
+        Self { drawn, bright, capped }
+    }
+}
+
+/// The point of `part` at `at`, which is within it, on the line between two of its points.
+fn along(part: &[Spot], at: f64) -> Spot {
+    let next = part.partition_point(|s| s.at <= at).clamp(1, part.len() - 1);
+    let (a, b) = (&part[next - 1], &part[next]);
+    let share = if b.at > a.at { (at - a.at) / (b.at - a.at) } else { 0.0 };
+    Spot { at, place: [0, 1].map(|i| a.place[i] + (b.place[i] - a.place[i]) * share) }
+}
+
+/// What of the line `parts` runs from `from` to `to`.
+#[must_use]
+pub fn clip(parts: &[Vec<Spot>], [from, to]: [f64; 2]) -> Vec<Vec<Spot>> {
+    let cut = |part: &Vec<Spot>| {
+        let (from, to) = (part.first()?.at.max(from), part.last()?.at.min(to));
+        if from >= to {
+            return None;
+        }
+        let first = part.partition_point(|s| s.at <= from);
+        let last = part.partition_point(|s| s.at < to).max(first);
+        Some([&[along(part, from)], &part[first..last], &[along(part, to)]].concat())
+    };
+    parts.iter().filter_map(cut).collect()
 }
 
 /// Where a spacecraft `height` m over the ellipsoid is just at the mask of `station`, all around it by azimuth, rad:
@@ -185,6 +247,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_line_is_cut_between_its_points_and_only_where_it_runs() {
+        let spot = |at: f64, x: f64| Spot { at, place: [x, -x] };
+        let parts = [vec![spot(0.0, 1.0), spot(2.0, 2.0)], vec![spot(2.0, -2.0), spot(6.0, 0.0)]];
+        let cut = clip(&parts, [1.0, 5.0]);
+        assert_eq!(cut, [[spot(1.0, 1.5), spot(2.0, 2.0)], [spot(2.0, -2.0), spot(5.0, -0.5)]]);
+        // Between two points, and nowhere.
+        assert_eq!(clip(&parts, [3.0, 4.0]), [[spot(3.0, -1.5), spot(4.0, -1.0)]]);
+        assert_eq!(clip(&parts, [0.0, 6.0]), parts);
+        assert!(clip(&parts, [4.0, 3.0]).is_empty() && clip(&parts, [7.0, 9.0]).is_empty());
     }
 
     #[test]

@@ -77,7 +77,8 @@ fn a_neighbour_is_seen_along_the_engines_radial_along_track_and_normal_axes() {
     // It began 0.25 deg ahead, and the line there leads through it.
     assert!(shown[1].position.y > 2e4, "{}", shown[1].position);
     let seen = Seen::new(&run, Frame::Rtn(0));
-    let vertex = seen.tracks[1].before(at);
+    let vertex = seen.tracks[1].places().take_while(|(then, _)| *then <= at).last();
+    let vertex = vertex.expect("the start").1;
     assert!((vertex - shown[1].position).norm() < 1e3);
 }
 

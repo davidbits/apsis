@@ -12,6 +12,9 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use std::path::Path;
 use window::{ask, button, caption, click, field, press, showing, type_over};
 
+/// A day with stations and an ephemeris.
+const STATIONS: &str = include_str!("../../../scenarios/leo-stations.toml");
+
 /// The captions of the viewports and the map, from left to right, and where each is.
 fn pictures(window: &Harness<App>) -> Vec<(String, Rect)> {
     let all = window.get_all_by_role(Role::Image);
@@ -137,6 +140,61 @@ fn the_map_is_opened_by_its_key_and_tells_where_the_craft_is() {
     assert!(map.0.contains("equirectangular, WGS 84 geodetic"), "{}", map.0);
     press(&mut window, Modifiers::NONE, Key::M);
     assert_eq!(pictures(&window).len(), 1);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn the_map_says_what_span_of_the_tracks_it_draws() {
+    let run = recorded(STATIONS, "scenes_span");
+    let mut window = showing(run, 43_200.0);
+    press(&mut window, Modifiers::NONE, Key::M);
+    let map = |window: &Harness<App>| {
+        let shown = pictures(window).into_iter().find(|(text, _)| text.starts_with("ground map: "));
+        shown.expect("open").0
+    };
+    let whole = map(&window);
+    assert!(whole.contains("tracks: at most 4 revolutions of the timeline's window, "), "{whole}");
+    // Down to 45 minutes about noon.
+    (0..5).for_each(|_| press(&mut window, Modifiers::NONE, Key::Plus));
+    let near = map(&window);
+    assert!(near.contains("tracks: the timeline's window, T+11:37:30 to T+12:22:30"), "{near}");
+}
+
+/// In a small viewport the names crowd.
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn no_label_covers_a_stations_marker() {
+    let mut window = showing(recorded(STATIONS, "scenes_covered"), 0.0);
+    perform(&mut window, "workspace ground");
+    window.set_size(vec2(1000.0, 600.0));
+    let mut seen = 0;
+    for _ in 0..60 {
+        press(&mut window, Modifiers::NONE, Key::CloseBracket);
+        let mut squares = vec![];
+        let mut plates = vec![];
+        let shapes: Vec<_> = window.output().shapes.iter().map(|s| &s.shape).collect();
+        for pair in shapes.windows(2) {
+            match pair {
+                [Shape::Rect(r), _] if r.rect.size() == vec2(6.0, 6.0) && r.fill.r() == 245 => {
+                    squares.push(r.rect);
+                }
+                // Not the captions, and not the legend, which is smaller.
+                [Shape::Rect(r), Shape::Text(t)]
+                    if t.galley.job.sections[0].format.font_id.size > 12.5
+                        && !t.galley.text().contains("  |  ") =>
+                {
+                    plates.push((r.rect, t.galley.text()));
+                }
+                _ => {}
+            }
+        }
+        seen += squares.len() * plates.len();
+        for square in squares {
+            let over = plates.iter().find(|(plate, _)| plate.intersects(square));
+            assert!(over.is_none(), "{square}: {over:?}");
+        }
+    }
+    assert!(seen > 100, "{seen}");
 }
 
 #[test]

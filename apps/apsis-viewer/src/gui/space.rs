@@ -168,6 +168,13 @@ pub(super) fn mark_station(painter: &egui::Painter, at: Pos2, selected: bool) {
     }
 }
 
+/// What a label keeps out of about a marker at `at`, points.
+pub(super) fn marker(at: Pos2) -> Area {
+    // Less than a label's distance from its own marker, whatever the rounding.
+    const HALF: f32 = 4.5;
+    [at.x - HALF, at.y - HALF, at.x + HALF, at.y + HALF]
+}
+
 /// Writes the names that have room beside what is `taken`.
 pub(super) fn write(
     painter: &egui::Painter,
@@ -194,7 +201,8 @@ pub(super) fn write(
 }
 
 /// Writes `text` in at most `rows` lines at the top of the painter's area.
-pub(super) fn caption(painter: &egui::Painter, text: String, rows: usize) {
+/// Returns the area they take.
+pub(super) fn caption(painter: &egui::Painter, text: String, rows: usize) -> Rect {
     let rect = painter.clip_rect();
     let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(13.0), TEXT);
     job.wrap = egui::text::TextWrapping::wrap_at_width(rect.width() - 20.0);
@@ -203,6 +211,7 @@ pub(super) fn caption(painter: &egui::Painter, text: String, rows: usize) {
     let area = Rect::from_min_size(rect.min + vec2(10.0, 8.0), galley.size());
     painter.rect_filled(area.expand(PLATE), 2.0, Color32::from_black_alpha(160));
     painter.galley(area.min, galley, TEXT);
+    area
 }
 
 impl Show {
@@ -389,13 +398,15 @@ impl Show {
             Some((at, way))
         };
         let places: Vec<_> = look.craft.iter().map(place).collect();
-        let mut names = self.mark_events(painter, &self.marks_in_sight(look), &places);
-        names.extend(self.mark_stations(look, sights));
+        let mut names = self.mark_events(painter, &self.marks_in_sight(look), &places, &mut taken);
+        let stations = self.mark_stations(look, sights);
+        taken.extend(stations.iter().map(|station| marker(station.at)));
+        names.extend(stations);
         for (id, (drawn, place)) in look.craft.iter().zip(&places).enumerate() {
             let Some((at, way)) = *place else { continue };
             let selected = self.selected.craft() == Some(id);
             for at in [Some(at), way.map(|way| at + way * HEAD)].into_iter().flatten() {
-                taken.push([at.x - 5.0, at.y - 5.0, at.x + 5.0, at.y + 5.0]);
+                taken.push(marker(at));
             }
             let color = craft_color(id);
             let behind = look.hidden(&drawn.position);
@@ -412,6 +423,7 @@ impl Show {
         if self.radius() * look.eye.focal() < SMALL * look.scale * far
             && let Some(at) = look.place(&centre)
         {
+            taken.push(marker(at));
             painter.circle_stroke(at, 4.0, Stroke::new(1.5, TEXT));
             let text = run.body.name.clone();
             names.push(Named { key: Name::Body, rank: 1, at, text, color: TEXT });
@@ -450,12 +462,13 @@ impl Show {
     }
 
     /// The markers of the events `marks`, but for one that would hide a spacecraft at `places` or be taken for its
-    /// arrowhead. Returns the names of those nearest to the cursor in time.
+    /// arrowhead; adds them to what is `taken`. Returns the names of those nearest to the cursor in time.
     fn mark_events(
         &self,
         painter: &egui::Painter,
         marks: &[(usize, Pos2, usize)],
         places: &[Option<(Pos2, Option<egui::Vec2>)>],
+        taken: &mut Vec<Area>,
     ) -> Vec<Named> {
         let (events, now) = (&self.run.events, self.playback.at);
         let over = |at: Pos2| {
@@ -474,6 +487,7 @@ impl Show {
             let here = mark.at == now;
             let clear = !over(at);
             if clear {
+                taken.push(marker(at));
                 painter.circle_filled(at, 7.0, Color32::from_black_alpha(170));
                 painter.add(glyph(event, mark.edge, at));
             }
