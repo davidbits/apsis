@@ -59,7 +59,7 @@ pub fn clip(fov_y: f64, aspect: f64) -> [[f32; 4]; 4] {
     ]
 }
 
-/// Distance, m, along the unit `ray` from `eye` to the first hit on a sphere; `None` for a miss.
+/// Distance, m, along the unit `ray` from `eye` to the first hit on a sphere, from inside it the way out.
 pub fn pick_sphere(
     eye: &Vector3<f64>,
     ray: &Vector3<f64>,
@@ -176,10 +176,10 @@ mod tests {
     }
 
     #[test]
-    fn a_point_behind_the_eye_has_no_pixel() {
+    fn a_point_not_in_front_of_the_eye_has_no_pixel() {
         let eye = eye();
-        let behind = eye.position - eye.ray([100.0, 200.0]) * 10.0;
-        assert_eq!(eye.project(&behind), None);
+        assert_eq!(eye.project(&(eye.position - eye.ray([100.0, 200.0]) * 10.0)), None);
+        assert_eq!(eye.project(&eye.position), None);
     }
 
     #[expect(clippy::cast_possible_truncation, reason = "the renderer path is f32")]
@@ -197,12 +197,13 @@ mod tests {
         let from = Vector3::new(1.0, 2.0, 3.0);
         let ray = Vector3::x();
         for (x, y, hit) in [
-            (10.0, 0.0, Some(8.0)),
-            (10.0, 2.0, Some(10.0)),
-            (10.0, 2.001, None),
+            (10.0, 0.0, Some(7.0)),
+            (10.0, 3.0, Some(10.0)),
+            (10.0, 3.001, None),
             (-10.0, 0.0, None),
+            (1.0, 0.0, Some(4.0)),
         ] {
-            assert_eq!(pick_sphere(&from, &ray, &(from + Vector3::new(x, y, 0.0)), 2.0), hit);
+            assert_eq!(pick_sphere(&from, &ray, &(from + Vector3::new(x, y, 0.0)), 3.0), hit);
         }
     }
 
@@ -210,8 +211,7 @@ mod tests {
     fn pick_point_reaches_the_pixel_distance() {
         let eye = eye();
         let point = eye.position + eye.ray([500.0, 400.0]) * 100.0;
-        // 3, 4, 5 pixels from the point's own.
-        assert!(pick_point(&eye, &point, [503.0, 404.0], 5.001));
+        assert!(pick_point(&eye, &point, [503.0, 404.0], 5.001)); // 3, 4, 5 pixels from its own
         assert!(!pick_point(&eye, &point, [503.0, 404.0], 4.999));
     }
 
