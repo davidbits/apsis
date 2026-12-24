@@ -58,8 +58,19 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `drive` and `heading`, numerics-engineer, running; `merge T-0388` lands both; then `numerics-validator` and
   `reviewer`); **T-0391** (L4, implementer: the controller's types, owns the viewer too, so **no builder
   task until it merges**).
-- Batch check and batch review of `2fef7b8..main` (at the T-0389 merge) started after the fifth merge (T-0384, T-0385, T-0386,
-  T-0390, T-0389); record the result here.
+- **Batch review of `2fef7b8..main` (at the T-0389 merge): CHANGES, three findings, all in the viewer**; the
+  whole-workspace check was started with it (record its result here). They go out after T-0391:
+  1. `source.rs:59-85`: a track's first row is never compared with the scenario's start (an edited scenario
+     shows as `RECORDED`), and a track of one row panics in `track.rs:170` (`clamp(1, 0)`). Refuse both, with
+     tests in `tests/files.rs`. Into step 3's contract, first item.
+  2. `events.rs:379,451-489` works out burn ends and whether a maneuver or burn was flown: a second copy of
+     ADR 0050's rules shown as recorded fact. Decided (reversible): the engine records them. A core task in
+     `apsis-io` (and the run) writes each scheduled event's outcome (applied or skipped and why, a burn's real
+     end) and a digest of the plan into the run's files; the viewer then reads them, refuses a run whose
+     digest differs from the scenario's, and drops its derivation. Until then step 3 labels the values
+     "derived from the plan".
+  3. `events.rs:229-245,424-436`: no test of a contact's or a link's polarity and name, of a stretch under
+     way at the run's start, or of a `Level` event's text. Into step 3's contract.
 
 ## Next
 
