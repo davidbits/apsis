@@ -2,6 +2,17 @@
 //! controller" item 1 and "Amendment: the loop" item 3. A value in other units than the file's is compared to 1e-14
 //! relative: a conversion rounds each of its two or three operations by at most 1.1e-16.
 //!
+//! Where the ADR names no key or rule, these tests assume, as the lead decided (T-0406):
+//! - the `"mode"` target is `target = { mode = [axis, to] }`, its second axis written as one of `align`'s;
+//! - the array's normal is `array = { .., normal_body = [x, y, z] }`;
+//! - a refusal's key is `spacecraft[0].control` followed by the file's path: `.law.*`, `.sensors.*`, `.wheels[i].*`,
+//!   `.couples[j].*`, `.rcs_propellant_kg`, `.dump.*` or `.target`; a failure's is `spacecraft[0].failures[0].wheel`
+//!   or `.couple`;
+//! - a control without an ephemeris is refused at `control`;
+//! - |`speed0_rpm`| over `speed_rpm` is over its limit;
+//! - a wheel's initial momentum is h = `J_s (speed0 + g . w0)`, its speed being relative to the body;
+//! - degrees become radians by `f64::to_radians`, which the comparison bit for bit with a plan built in code needs.
+//!
 //! Tests that read the ephemeris are `#[ignore]`d: the gate runs them when every dataset is cached.
 
 use apsis_core::access::Station;
@@ -295,7 +306,7 @@ fn failing(text: &str, failures: &str) -> String {
     edited(text, &[("[spacecraft.control]", &line)])
 }
 
-// "Amendment: the loop", item 3: a craft with a control and no subsystems accepts these two failures.
+// "Amendment: the loop", item 3: a craft with a control takes these two failures, with subsystems or without.
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn wheel_and_couple_failures_load_to_events_by_index() {
@@ -305,7 +316,11 @@ fn wheel_and_couple_failures_load_to_events_by_index() {
         Event::Failure(ID, at("2025-03-20T00:01:00Z"), Failure::Wheel(2)),
         Event::Failure(ID, at("2025-03-20T00:05:00Z"), Failure::Couple(5)),
     ];
-    assert_eq!(ok(&failing(&full(), failures)).plan.schedule.events(), want);
+    let bare = failing(&full(), failures);
+    let equipped = format!("{bare}[spacecraft.subsystems]\nmodes = [{{ name = \"n\" }}]\n");
+    for text in [bare, equipped] {
+        assert_eq!(ok(&text).plan.schedule.events(), want, "{text}");
+    }
 }
 
 /// Each output sample's world, and the hold in force at the last, as bytes.
@@ -460,11 +475,13 @@ fn each_refused(base: &str, rows: &[(&str, &str, &str, &str)]) {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn a_law_or_sensor_number_that_is_not_finite_or_of_the_wrong_sign_is_refused_at_its_key() {
+    let regulated = format!("period_s = 0.5, {REGULATOR}");
     #[rustfmt::skip]
     each_refused(&full(), &[
         ("no period", "period_s = 0.5", "period_s = 0.0", "law.period_s"),
         ("negative period", "period_s = 0.5", "period_s = -0.5", "law.period_s"),
         ("period nan", "period_s = 0.5", "period_s = nan", "law.period_s"),
+        ("infinite period", &regulated, "period_s = inf, damper = { gain_s = 0.1 }", "law.period_s"),
         ("no bandwidth", "bandwidth_rad_s = 0.05", "bandwidth_rad_s = 0.0", "law.regulator.bandwidth_rad_s"),
         ("bandwidth nan", "bandwidth_rad_s = 0.05", "bandwidth_rad_s = nan", "law.regulator.bandwidth_rad_s"),
         ("negative damping", "damping = 0.7", "damping = -0.7", "law.regulator.damping"),
@@ -592,7 +609,7 @@ fn a_dump_without_both_wheels_and_couples_is_refused() {
     let dump = "dump = { above = 0.8, below = 0.2, gain_s = 0.01 }\n";
     refused("no couples", &format!("{}{dump}", wheeled()), "spacecraft[0].control.dump");
     let text = full();
-    let (head, tail) = (before_wheels(&text), &text[before_wheels(&text).len()..]);
+    let (head, tail) = text.split_once("wheels = [").expect("wheels");
     let couples = tail.split_once("\n]\n").expect("end").1;
     refused("no wheels", &format!("{head}{couples}"), "spacecraft[0].control.dump");
 }
@@ -719,12 +736,13 @@ fn a_scenario_without_a_control_keeps_its_digest_and_gets_none() {
     assert!(s.environment.is_empty());
 }
 
+// The expected files are `rewrite`'s own output on data/optimise.toml before the control's keys existed (commit
+// a20a30c5): a snapshot of a file format, not of a physical value.
 #[test]
-fn rewrite_adds_no_control_to_a_scenario_without_one() {
-    for (text, format) in formats(include_str!("data/optimise.toml")) {
-        let new = rewritten(&text, format);
-        assert!(!new.contains("[spacecraft.control") && !new.contains("\"control\":"), "{new}");
-        let load = |t: &str| parse(t, format).expect("loads");
-        assert_same_plan(&load(&new), &load(&text));
+fn rewrite_of_a_scenario_without_a_control_keeps_its_bytes() {
+    let want =
+        [include_str!("data/control_rewritten.toml"), include_str!("data/control_rewritten.json")];
+    for ((text, format), want) in formats(include_str!("data/optimise.toml")).iter().zip(want) {
+        assert_eq!(rewritten(text, *format), want);
     }
 }

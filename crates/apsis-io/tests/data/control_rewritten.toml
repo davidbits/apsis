@@ -1,0 +1,62 @@
+duration_s = 86400.0
+epoch_utc = "2025-06-01T12:00:00Z"
+forces = ["point_mass"]
+frame_orientation = 1
+output_step_s = 60.0
+schema = 2
+
+[central_body]
+mu_m3_s2 = 398600441800000.0
+naif_id = 399
+
+[integrator.dop853]
+atol = 0.000000000001
+max_steps = 100000
+rtol = 0.000000000001
+
+[[spacecraft]]
+dry_mass_kg = 500.0
+name = "chaser"
+propellant_mass_kg = 100.0
+
+[[spacecraft.burns]]
+axes = "rtn"
+duration_s = 600.0
+isp_s = 300.0
+start_utc = "2025-06-01T13:00:00.000000000Z"
+thrust_n = [0.0, 0.0, 10.0]
+
+[spacecraft.initial_state.cartesian]
+position_m = [6878000.0, 0.0, 0.0]
+velocity_m_s = [0.0, 7600.0, 0.0]
+
+[[spacecraft.maneuvers]]
+axes = "rtn"
+delta_v_m_s = [0.0, 10.0, 0.0]
+epoch_utc = "2025-06-01T12:10:00.000000000Z"
+
+[[spacecraft.maneuvers]]
+axes = "rtn"
+delta_v_m_s = [0.0, 20.0, 0.0]
+epoch_utc = "2025-06-01T15:00:00.000000000Z"
+
+[[spacecraft]]
+dry_mass_kg = 400.0
+name = "target"
+propellant_mass_kg = 50.0
+
+[[spacecraft.burns]]
+axes = "rtn"
+duration_s = 600.0
+isp_s = 300.0
+start_utc = "2025-06-01T14:00:00.000000000Z"
+thrust_n = [0.0, 0.0, 10.0]
+
+[spacecraft.initial_state.cartesian]
+position_m = [6978000.0, 0.0, 0.0]
+velocity_m_s = [0.0, 7550.0, 0.0]
+
+[[spacecraft.maneuvers]]
+axes = "rtn"
+delta_v_m_s = [0.0, 0.0, 5.0]
+epoch_utc = "2025-06-01T12:05:00.000000000Z"
