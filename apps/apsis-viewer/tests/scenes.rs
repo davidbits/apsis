@@ -97,6 +97,22 @@ fn viewports_share_the_cursor_and_the_selection_but_no_camera_and_no_frame() {
 }
 
 #[test]
+fn a_viewport_closed_by_its_cross_leaves_the_commands_to_the_first() {
+    let mut window = showing(equipped("scenes_cross"), 3000.0);
+    press(&mut window, Modifiers::NONE, Key::V);
+    let tab = window.get_by_label("SCENE 2").rect();
+    // At the right end of the tab.
+    for off in [-10.0, 10.0] {
+        click(&mut window, tab.right_center() + vec2(off, 0.0));
+    }
+    assert!(window.query_by_label("SCENE 2").is_none());
+    ask(&mut window, "frame rtn of chaser");
+    press(&mut window, Modifiers::NONE, Key::Enter);
+    assert_eq!(parts(&caption(&window))[0], "RTN of chaser");
+    window.get_by_label("Frame: RTN of chaser");
+}
+
+#[test]
 fn in_its_own_axes_a_spacecraft_has_a_maneuvers_vector_only_at_its_epoch() {
     let mut window = showing(equipped("scenes_push"), 3600.0);
     perform(&mut window, "chaser");

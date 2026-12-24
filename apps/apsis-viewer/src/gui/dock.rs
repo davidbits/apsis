@@ -393,6 +393,9 @@ impl Show {
             }
         }
         self.dock.tree = tree;
+        if self.dock.views().all(|k| k != self.active) {
+            self.active = 0;
+        }
         asked
     }
 }
