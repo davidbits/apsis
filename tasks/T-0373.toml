@@ -1,7 +1,7 @@
 title = "Viewer commands: user actions as inputs to the session"
 agent = "implementer"
 owns = ["apps/apsis-viewer/src/command.rs", "apps/apsis-viewer/tests/command.rs"]
-max_lines = 220
+max_lines = 300
 goal = """
 ADR 0057 item 1 (the command table and the two sentences under it) and item 3, task V5. Read ADR 0057
 whole, `apps/apsis-viewer/src/source.rs` (`Live::submit`, merged), `apsis_sim::twin::Input` and
@@ -32,6 +32,23 @@ unchanged; a full channel gives `NotSent`, keeps the command, and a later `step`
 edit (the new event outside the plan) is `Refused` and the old event is still in the plan. No
 sleep-based timing in assertions: poll with a bound. Follow the `docs`, `simplify` and `testing`
 skills.
+
+Fix round (2026-12-24), review findings; the code was found correct, the tests leave three paths open.
+1. `command.rs:68-72`: a defect on a full channel at an edit's cancel passes every test. Add a unit
+   test in a `mod tests` in `command.rs`, reusing the blocked-pipe setup of `tests/command.rs:90-99`
+   and filling the channel: build a `Submitted` for an edit by hand (`then: Some(Input::Cancel(old))`,
+   state `Waiting`, a `reply` receiver that already holds `Ok([0; 32])`), assert `step` gives
+   `NotSent`; drain the pipe, step until it settles, assert `Done` and that `old` is gone (`old`
+   distinct from the filler events).
+2. `command.rs:74`: no test refuses a cancel. In `tests/command.rs` submit an `Edit` whose `old` was
+   never scheduled; assert `Refused(RunError::Branch(BranchError::NoSuchEvent))` and that `new` is in
+   the plan.
+3. `command.rs:76` and `:93`: no test reaches `Closed`. Open a `Live` recording to `/dev/full`, submit,
+   step until it settles, assert `Closed`; and for `Closed` on the cancel, a hand-built `Submitted`
+   as in item 1 with a dropped reply sender.
+4. `command.rs:16-17`: remove `#[expect(missing_docs)]`; a one-line doc on `old` and on `new`.
+5. `command.rs:54`: `state: State::NotSent` in the struct literal, no one-use local.
+Mutants on the change, then verify.
 """
 accept = [
   "the six tests pass under cargo xtask check -p apsis-viewer",
