@@ -248,10 +248,13 @@ impl Drop for End<'_> {
 mod tests {
     use super::*;
     use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
+    use apsis_core::{force::Segment, propagator::EventFunction};
     use apsis_io::scenario::{Format, parse};
     use apsis_sim::constraint::{Level, Limit};
-    use apsis_sim::{schedule::Event, world::SpacecraftId};
+    use apsis_sim::{run::Detector, schedule::Event, world::SpacecraftId};
     use hifitime::Unit;
+    use nalgebra::Vector6;
+    use std::sync::Mutex;
     use std::task::{Context, Wake, Waker};
 
     fn scenario() -> Scenario {
@@ -415,5 +418,36 @@ mod tests {
         drop(inputs);
         serve(&s, std::io::sink(), taken, &channel().0, &out).expect("recorded");
         assert!(seen.1.load(Relaxed));
+    }
+
+    /// Sends its question the first time a run evaluates it.
+    struct Asks(Mutex<Option<(Sender<Question>, Question)>>);
+
+    impl EventFunction for Asks {
+        fn value(&self, _: &Segment, _: f64, _: &Vector6<f64>) -> f64 {
+            if let Some((questions, newer)) = self.0.lock().expect("sole user").take() {
+                questions.send(newer).expect("open");
+            }
+            1.0
+        }
+    }
+
+    #[test]
+    fn a_newer_question_abandons_the_fork_it_supersedes() {
+        let mut s = scenario();
+        let (questions, asked) = channel();
+        let plan = Arc::new((s.plan.clone(), [0; 32]));
+        let ask = || {
+            let (reply, answered) = oneshot::channel();
+            (Question { plan: plan.clone(), edits: vec![], reply }, answered)
+        };
+        let ((older, mut superseded), (newer, mut answered)) = (ask(), ask());
+        let function = Box::new(Asks(Mutex::new(Some((questions.clone(), newer)))));
+        s.detectors = vec![vec![Detector { id: 0, function }]];
+        questions.send(older).expect("open");
+        drop(questions);
+        answer(&s, &asked, &AtomicBool::new(false));
+        assert_eq!(superseded.try_recv().err(), Some(oneshot::error::TryRecvError::Closed));
+        assert!(answered.try_recv().is_ok_and(|p| p.is_ok()));
     }
 }
