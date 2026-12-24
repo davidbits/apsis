@@ -360,11 +360,13 @@ fn signed_step(v: &Variable, x: f64) -> f64 {
 }
 
 /// Whether a margin's row of `other`, by the opposite steps, is off that of `jac` by more than 1e-2 of its norm: 1.2 or
-/// more where a tie passed for a minimum, at most 7.5e-3 at a smooth one (ADR 0054, the margin's item 8).
-fn apart(p: &Problem, jac: &Mat, other: &Mat) -> bool {
+/// more where a tie passed for a minimum, at most 7.5e-3 at a smooth one (ADR 0054, the margin's item 8). Only a row
+/// that holds the minimum counts, by its multiplier in `l`: 1e-9 of the delta-v's slope is over rounding.
+fn apart(p: &Problem, jac: &Mat, other: &Mat, l: &Col) -> bool {
     let margin = |i: &usize| matches!(p.conditions[*i].quantity, Quantity::Margin(_));
+    let holds = |i: &usize| l[*i].abs() * jac.row(*i).norm() > 1e-9;
     let off = |i| (other.row(i) - jac.row(i)).norm() > 1e-2 * jac.row(i).norm();
-    (0..jac.nrows()).filter(margin).any(off)
+    (0..jac.nrows()).filter(margin).filter(holds).any(off)
 }
 
 /// The BFGS update of `b` for a step `s` that changed the gradient by `dg` and the Jacobian, of multipliers `l`, by `dj`,
@@ -533,7 +535,7 @@ impl<'a> Search<'a> {
 
     /// `Converged` at a minimum `x` if the opposite steps that stay in the box give the margins' rows of `jac` again: one
     /// that mixes tied minima by column can make a step look spent (ADR 0054). A step that cannot run confirms nothing.
-    fn confirmed(&mut self, x: &[f64], values: &[f64], jac: &Mat) -> Status {
+    fn confirmed(&mut self, x: &[f64], values: &[f64], jac: &Mat, l: &Col) -> Status {
         let (p, vars) = (self.p, &self.p.variables);
         let h = |j: usize| signed_step(&vars[j], x[j]);
         let back = |j: usize, k: usize| x[k] - if k == j { h(j) } else { 0.0 };
@@ -543,7 +545,7 @@ impl<'a> Search<'a> {
         let Some(out) = self.batch(&xs) else { return self.stopped() };
         let same = out.into_iter().map(checked).collect::<Result<Vec<_>, _>>().is_ok_and(|f| {
             let slope = |i: usize, c: usize| (values[i] - f[c][i]) / h(free[c]);
-            !apart(p, &jac.select_columns(&free), &Mat::from_fn(values.len(), free.len(), slope))
+            !apart(p, &jac.select_columns(&free), &Mat::from_fn(values.len(), free.len(), slope), l)
         });
         if same { Status::Converged } else { Status::Stalled }
     }
@@ -601,7 +603,11 @@ impl<'a> Search<'a> {
             let cost = self.cost(x)?;
             if least && spent(&d, &g, cost) {
                 let tied = !self.bands.is_empty();
-                return Ok(if tied { self.confirmed(x, values, &jac) } else { Status::Converged });
+                return Ok(if tied {
+                    self.confirmed(x, values, &jac, &l)
+                } else {
+                    Status::Converged
+                });
             }
             let [y, v] = match self.lower(x, cost, &d, &jac) {
                 Ok(taken) => taken,
@@ -1227,25 +1233,36 @@ mod tests {
         assert_relative_eq!(sol.unwrap().values[..], want[..], epsilon = 1e-5, max_relative = 0.0);
     }
 
-    // Rows of norm 500: off by 5 is 1e-2 of it. A state's row may differ.
+    // Rows of norm 500: off by 5 is 1e-2 of it, a multiplier of 2e-12 is 1e-9 over it. A state's row may differ.
     #[test]
     fn a_margins_row_is_apart_past_1e_2_of_its_norm() {
         let mut p = problem(1.0, &[], &[(0, Bound::Equal(0.0)); 2], 0);
         p.conditions[1].quantity = Quantity::Margin(0);
         let j = |a, b| Mat::from_row_slice(2, 2, &[a, 0.0, 300.0, b]);
-        let off = [(1.0, 405.0), (9.0, 400.0), (1.0, 406.0), (1.0, 394.0)];
-        let got = off.map(|(a, b)| apart(&p, &j(1.0, 400.0), &j(a, b)));
-        assert_eq!(got, [false, false, true, true]);
+        for (a, b, l, want) in [
+            (1.0, 405.0, 1.0, false),
+            (9.0, 400.0, 1.0, false),
+            (1.0, 406.0, 1.0, true),
+            (1.0, 394.0, 1.0, true),
+            (1.0, 800.0, 1e-9 / 500.0, false),
+            (1.0, 800.0, -2.1e-12, true),
+        ] {
+            let l = Col::from_vec(vec![1.0, l]);
+            assert_eq!(apart(&p, &j(1.0, 400.0), &j(a, b), &l), want, "{a} {b} {l}");
+        }
     }
 
-    /// Status and runs of a search over `free` controls and their boxes at impulses of 0 by the node and at the epoch.
-    /// 0 is the least at once: n + 1 runs for the targeting's Jacobian, as many for the descent's, then the check's.
+    /// An impulse by the node of 10 m/s against the velocity, at 0.5 rad from y: i is 0.5 rad before and after it.
+    const BACK: [f64; 3] = [0.0, -8.775825618903728, -4.79425538604203];
+
+    /// Status and runs of a search over `free` controls and their boxes, from [`BACK`] and 0 at the epoch, with the least
+    /// i at its bound. That is the minimum at once: n + 1 runs for each phase's Jacobian, then the check's.
     fn check(free: &[(Control, f64, f64)], q: Quantity, delta_v: bool, most: u64) -> (Status, u64) {
-        let events = vec![maneuver(0.05, [0.0; 3]), maneuver(600.0, [0.0; 3])];
+        let events = vec![maneuver(0.05, BACK), maneuver(600.0, [0.0; 3])];
         let (cs, (s, mut fork)) = (watched(), fork(events));
         fork.constrain(&cs);
         assert!(fork.clone().start().is_err());
-        let mut p = problem(600.0, &[], &[(0, Bound::AtLeast(0.0))], most);
+        let mut p = problem(600.0, &[], &[(0, Bound::AtLeast(0.5 - 0.2))], most);
         p.variables = free.iter().map(|v| Variable { control: v.0, min: v.1, max: v.2 }).collect();
         (p.conditions[0].quantity, p.delta_v) = (q, delta_v);
         let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
@@ -1269,15 +1286,17 @@ mod tests {
         assert_eq!(of(Control::Epoch(0), true, 9), (Status::Stalled, 5));
     }
 
-    // +z at the node raises i, +y lowers it: the least i, the coast's too, has a kink at 0 in both. An impulse at the
-    // epoch moves no margin and can be no later. The runs past 6, or 4, are the steps back in the box.
+    // Less of the impulse's y is cheaper but lowers i, and more leaves the coast the least: the band binds at a kink in
+    // y. So it does in z, which its max keeps from less. An impulse at the epoch moves no margin and can be no later.
+    // The runs past 6, or 4, are the steps back in the box.
     #[test]
     fn a_variable_on_its_edge_is_not_stepped_out_and_does_not_decide_the_status() {
         let of = |free: &[_]| check(free, Quantity::Margin(2), true, 9);
-        let (z, still) = (Control::DeltaV(0, 2), (Control::DeltaV(1, 0), -1.0, 1.0));
-        assert_eq!(of(&[(z, 0.0, 1.0), still]), (Status::Converged, 7));
-        assert_eq!(of(&[(z, -1.0, 1.0), still]), (Status::Stalled, 8));
-        assert_eq!(of(&[(z, 0.0, 1.0), (Control::DeltaV(0, 1), -1.0, 1.0)]), (Status::Stalled, 7));
+        let (y, z) = (Control::DeltaV(0, 1), (Control::DeltaV(0, 2), -99.0, BACK[2]));
+        let still = (Control::DeltaV(1, 0), -1.0, 1.0);
+        assert_eq!(of(&[(y, BACK[1], 99.0), still]), (Status::Converged, 7));
+        assert_eq!(of(&[(y, -99.0, 99.0), still]), (Status::Stalled, 8));
+        assert_eq!(of(&[z, (y, -99.0, 99.0)]), (Status::Stalled, 7));
         assert_eq!(of(&[(Control::Epoch(1), -1.0, 0.0)]), (Status::Converged, 4));
     }
 
