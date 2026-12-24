@@ -184,8 +184,20 @@ and 2.7 J there, from the restarted integration, not the cut.
    (x - h e_j for x + h e_j, and the reverse); if a margin row differs from its first by more than 1e-2 of its
    norm the search ends `Stalled`. Those runs count as evaluations; if the budget cannot hold them: `Budget`.
    Only a least-delta-v search is checked (`delta_v: true`): targeting's `Converged` claims no minimum. No run
-   leaves the box (ADR 0052): a column whose opposite step would pass `min` or `max` is not retaken, its
-   one-sided difference being the derivative the search can use there. n + 1 runs at most. In
+   of the check leaves the box: a column whose opposite step would pass `min` or `max` is not retaken, its
+   one-sided difference being the derivative the search can use there; it is left out of the comparison and
+   of the norm (a large edge column must not hide a mix in the others). n runs at most. A retaken run that
+   fails ends `Stalled`: an error would discard a plan that meets its conditions, ignoring it would claim a
+   minimum nobody checked.
+   **Only rows that hold the minimum are judged** (second validation): a margin row i is compared only if
+   |l_i| |row_i| > 1e-9, l the KKT multipliers at the last step. A slack band's row is near zero, or the coast
+   before the burn ties with the orbit after it, and says nothing about the minimum: judged, it turned 448 of
+   596 true optima under a slack floor or inclination band into `Stalled`. With the rule all 448 return, the
+   622 good plans stay, the 21 false ones and the 20 close encounters stay `Stalled`.
+   Known and kept: with every variable on a box edge no column is retaken and a tie passes unchecked (60
+   plans built to start on such a corner all `Converged`, the first at 415.2 against 37.7 m/s; none of the
+   random edge plans met it). Of 66 close encounters left `Converged`, ten are 1e-6 to 4.3e-5 m/s above a
+   local polish and three at another local minimum. In
    the validator's copy all 21 became `Stalled` and none of the other 622 `Converged` plans changed.
    It is a check on the derivative, not only on ties: the false plans' rows differed by 1.2 or more, the good ones
    by at most 7.5e-3; of 86 converged close encounters (5 km to 200 m of range) 20 differed by up to 0.11 and
