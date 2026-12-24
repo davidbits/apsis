@@ -435,11 +435,19 @@ fn idle(from: f64, until: f64) -> Drive {
     Drive { start: from, until, momentum: zero, torque: zero, couples: zero, spin }
 }
 
-/// Every refusal leaves the checkpoint and the heading as they were.
-fn refused(p: &mut Propagator, d: Drive, want: E) {
+/// `call`'s result, after checking that it left the checkpoint and the heading as they were.
+fn unchanged<'a, T: std::fmt::Debug>(
+    p: &mut Propagator<'a>,
+    call: impl FnOnce(&mut Propagator<'a>) -> T,
+) -> T {
     let before = (p.checkpoint(), p.heading());
-    assert_eq!(p.drive(d), Err(want), "start {}, until {}", d.start, d.until);
-    assert_eq!((p.checkpoint(), p.heading()), before, "start {}, until {}", d.start, d.until);
+    let result = call(p);
+    assert_eq!((p.checkpoint(), p.heading()), before, "after {result:?}");
+    result
+}
+
+fn refused(p: &mut Propagator, d: Drive, want: E) {
+    assert_eq!(unchanged(p, |p| p.drive(d)), Err(want), "start {}, until {}", d.start, d.until);
 }
 
 struct Past(f64);
@@ -487,9 +495,7 @@ fn refusals() {
     while t < 100.0 {
         [t, _] = p.drive(idle(t, 1e9)).expect("piece");
     }
-    let done = p.checkpoint();
-    assert_eq!(p.drive(idle(100.0, 101.0)), Ok([100.0; 2]));
-    assert_eq!(p.checkpoint(), done);
+    assert_eq!(unchanged(&mut p, |p| p.drive(idle(100.0, 101.0))), Ok([100.0; 2]));
     refused(&mut p, idle(99.0, 101.0), E::OutsideStep);
     refused(&mut p, idle(100.0, 100.0), E::InvalidConfig);
 }
@@ -518,7 +524,7 @@ fn refused_while_behind(p: &mut Propagator) {
     for t in [t0.next_down(), t1.next_up(), o] {
         assert_eq!(p.attitude(t), Err(E::OutsideStep), "attitude({t})");
     }
-    assert_eq!(p.step(), Err(E::OutsideStep));
+    assert_eq!(unchanged(p, Propagator::step), Err(E::OutsideStep));
     for from in [t1 + 0.005, t0, t0 + 0.005, t1.next_up(), t1.next_down()] {
         refused(p, idle(from, 1e9), E::OutsideStep);
     }
