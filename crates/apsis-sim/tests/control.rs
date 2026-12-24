@@ -7,20 +7,24 @@
 
 use approx::assert_abs_diff_eq;
 use apsis_core::attitude::{Attitude, MassProperties};
-use apsis_core::control::{Control, ControlState, Law, Sensors, Target, Wheel};
+use apsis_core::control::{Control, ControlState, Couple, Dump, Law, Sensors, Target, Wheel};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::frame::FrameId;
-use apsis_core::maneuver::rtn_to_inertial;
+use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust, rtn_to_inertial};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::state::CartesianState;
-use apsis_core::subsystem::{Environment, Sunlight};
-use apsis_sim::run::{Held, Plan, Run};
+use apsis_core::subsystem::{Environment, Failure, Sunlight};
+use apsis_sim::branch::{Branch, predict};
+use apsis_sim::random::Draws;
+use apsis_sim::run::{Held, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::snapshot::{read, write};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector3};
-use std::{env, iter::from_fn, path::Path, sync::Arc};
+use std::num::NonZeroUsize;
+use std::{env, iter::from_fn, path::Path, sync::Arc, sync::atomic::AtomicBool};
 
 const MU: f64 = 3.986004418e14;
 const ID: SpacecraftId = SpacecraftId(0);
@@ -71,6 +75,15 @@ fn wheels(torque: f64) -> Vec<Wheel> {
     axes.map(|axis| Wheel { axis, inertia: 0.05, torque, speed: 628.0 }).to_vec()
 }
 
+/// C6: couples of 1 N m about x, -x, y, -y, z and -z.
+fn couples() -> Vec<Couple> {
+    let (x, y, z) = (Vector3::x(), Vector3::y(), Vector3::z());
+    let pairs = [(y, z), (z, y), (z, x), (x, z), (x, y), (y, x)];
+    pairs
+        .map(|(position, f)| Couple { position, force: f / 2.0, isp: 200.0, min_on: 0.02 })
+        .to_vec()
+}
+
 /// The regulator on `target` every `period_ms`, without noise or actuators.
 fn control(period_ms: i64, target: Target) -> Control {
     Control {
@@ -88,12 +101,21 @@ fn wheeled(torque: f64) -> Control {
     Control { wheels: wheels(torque), ..control(500, Target::Rtn(UnitQuaternion::identity())) }
 }
 
+fn thrusters() -> Control {
+    let target = Target::Inertial(UnitQuaternion::identity());
+    Control { couples: couples(), ..control(1000, target) }
+}
+
 /// 30 deg about (1, 1, 1) from the RTN axes.
 fn off_rtn() -> UnitQuaternion<f64> {
     let rtn = rtn_to_inertial(&orbit()).expect("a plane");
     let rtn = UnitQuaternion::from_rotation_matrix(&Rotation3::from_matrix_unchecked(rtn));
     let e = nalgebra::Unit::new_normalize(Vector3::repeat(1.0));
     rtn * UnitQuaternion::from_axis_angle(&e, 30.0_f64.to_radians())
+}
+
+fn about_z() -> UnitQuaternion<f64> {
+    UnitQuaternion::from_scaled_axis(Vector3::z() * 0.1)
 }
 
 /// A craft at rest at `orientation`, its wheels at `momentum` and 1 kg in the couples' tank; 50 of its 750 kg is the
@@ -122,6 +144,21 @@ fn craft(control: Control, orientation: UnitQuaternion<f64>, momentum: [f64; 6])
     (config, state)
 }
 
+/// `craft` with its control and that control's state removed.
+fn uncontrolled((config, state): Craft) -> Craft {
+    let config = SpacecraftConfig { control: None, ..config };
+    (config, SpacecraftState { control: None, ..state })
+}
+
+/// Every actuator, noisy sensors and momentum dumping.
+fn noisy() -> Craft {
+    let mut c = Control { couples: couples(), ..wheeled(0.2) };
+    (c.sensors.attitude, c.sensors.rate) = (1e-5, 1e-6);
+    c.dump = Some(Dump { above: 0.12, below: 0.05, gain: 0.05 });
+    let off = UnitQuaternion::from_scaled_axis(Vector3::new(0.3, -0.2, 0.4));
+    craft(c, off, H0)
+}
+
 fn plan(crafts: Vec<Craft>, end: f64, output: Duration, events: Vec<Event>) -> Plan {
     let (config, spacecraft): (Vec<_>, Vec<_>) = crafts.into_iter().unzip();
     let world = World::new(config.into(), WorldState { spacecraft }).expect("parts match");
@@ -130,6 +167,20 @@ fn plan(crafts: Vec<Craft>, end: f64, output: Duration, events: Vec<Event>) -> P
 
 fn start<'a>(p: &Plan, f: &'a Forces, e: &'a [Environment]) -> Run<'a> {
     Run::with_subsystems(p.clone(), f, &[], &[], e, None).expect("valid plan")
+}
+
+fn advance(run: &mut Run, n: usize) {
+    (0..n).for_each(|_| {
+        run.next_sample().expect("propagates");
+    });
+}
+
+/// Every sample still to come, then the final world.
+fn drain(mut run: Run) -> Vec<String> {
+    let samples = from_fn(|| run.next_sample().expect("propagates").cloned());
+    let mut all: Vec<_> = samples.map(|w| format!("{w:?}")).collect();
+    all.push(format!("{:?}", run.finish().expect("propagates").state()));
+    all
 }
 
 /// Each sample of `p`'s one craft, with the hold in force at it.
@@ -168,5 +219,194 @@ fn regulated_wheels_match_basilisk() {
         assert_abs_diff_eq!(a.rate, Vector3::from_column_slice(&row[1..4]), epsilon = 1e-12);
         let speed = Vector3::from_column_slice(&momentum(s)[..3]) / 0.05 - a.rate;
         assert_abs_diff_eq!(speed, Vector3::from_column_slice(&row[4..7]), epsilon = 1e-9);
+    }
+}
+
+/// A body-axes or orbit-axes burn and an impulse, off the 0.5 s grid, and a wheel lost between them.
+fn events(axes: Axes) -> Vec<Event> {
+    let thrust = Thrust { force: [1.0, 2.0, 30.0].into(), isp: 300.0, axes };
+    let burn = FiniteBurn { start: at(17.3), duration: Duration::from_seconds(11.1), thrust };
+    vec![Event::Burn(ID, burn), Event::Failure(ID, at(22.2), Failure::Wheel(0)), impulse(38.7)]
+}
+
+fn impulse(s: f64) -> Event {
+    let delta_v = Vector3::x();
+    Event::Maneuver(ID, ImpulsiveManeuver { epoch: at(s), delta_v, axes: Axes::Inertial })
+}
+
+/// [`noisy`] for 60 s, sampled every 1.7 s, so mostly between its samples.
+fn noisy_plan(craft: Craft, events: Vec<Event>) -> Plan {
+    plan(vec![craft], 60.0, Unit::Millisecond * 1700, events)
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn orbit_is_untouched() {
+    // No body axes, so the segments are split: the control changes the attitude and no bit of the orbit.
+    let events = vec![events(Axes::Rtn)[0], impulse(38.7)];
+    let orbits = |craft: Craft| {
+        let p = plan(vec![craft], 300.0, Unit::Millisecond * 1700, events.clone());
+        let (f, e) = (forces(1), environments(1));
+        let mut run = start(&p, &f, &e);
+        let mut all: Vec<_> =
+            from_fn(|| run.next_sample().expect("propagates").map(|w| w.spacecraft[0])).collect();
+        all.push(run.finish().expect("propagates").state().spacecraft[0]);
+        let orbits: Vec<_> =
+            all.iter().map(|s| format!("{:?}", (s.orbit, s.propellant_mass))).collect();
+        (orbits, all.last().expect("final").attitude)
+    };
+    let (with, turned) = orbits(noisy());
+    let (without, free) = orbits(uncontrolled(noisy()));
+    assert_eq!(with, without);
+    assert_ne!(turned, free);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn samples_run_on_across_segments() {
+    // Item 3: t_k is k periods from the plan's start whatever the segments, and a sample on the output epoch is taken
+    // before the output (samples 0, 5, 10 ... fall on the grid).
+    let got = holds(&noisy_plan(noisy(), events(Axes::Body)));
+    assert_eq!(got.len(), 36);
+    for (n, (_, held)) in (0_u64..).zip(&got) {
+        assert_eq!(held.next, n * 1_700_000_000 / 500_000_000 + 1, "output {n}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn resume_at_each_sample() {
+    let p = noisy_plan(noisy(), events(Axes::Body));
+    let (f, e, mus) = (forces(1), environments(1), vec![MU]);
+    let mut run = start(&p, &f, &e);
+    let (mut all, mut cuts) = (vec![], vec![run.checkpoint()]);
+    while let Some(w) = run.next_sample().expect("propagates") {
+        all.push(format!("{w:?}"));
+        cuts.push(run.checkpoint());
+    }
+    all.push(format!("{:?}", run.finish().expect("propagates").state()));
+    for (k, cut) in cuts.iter().enumerate() {
+        let mut file = vec![];
+        write(&mut file, &p, &mus, cut).expect("writes");
+        let cut = read(&file[..], &p, &mus).expect("own snapshot reads");
+        let resumed = Run::with_subsystems(p.clone(), &f, &[], &[], &e, Some(cut));
+        assert_eq!(drain(resumed.expect("valid checkpoint")), all[k..], "resumed at {k}");
+    }
+    // The noise reaches the run, so equality above is of the same draws.
+    let mut quiet = noisy();
+    let sensors = &mut quiet.0.control.as_mut().expect("controlled").sensors;
+    (sensors.attitude, sensors.rate) = (0.0, 0.0);
+    assert_ne!(drain(start(&noisy_plan(quiet, events(Axes::Body)), &f, &e)), all);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn the_noise_is_the_craft_and_samples_draws() {
+    // A damper on a noisy rate alone, wheels within their limits: u = g J' w_m = 0.1 (I_f - S) (w + sigma z_4..6), the
+    // true w read at the sample and z of (seed 7, stream 3, the craft's id, k).
+    let mut c = Control { law: Law::Damper { gain: 0.1 }, ..wheeled(0.2) };
+    (c.sensors.rate, c.sensors.stream) = (1e-3, 3);
+    let crafts = vec![craft(c.clone(), about_z(), [0.0; 6]), craft(c, about_z(), [0.0; 6])];
+    let (f, e) = (forces(2), environments(2));
+    let mut run = start(&plan(crafts, 5.0, Unit::Millisecond * 500, vec![]), &f, &e);
+    let spun = inertia() - Matrix3::identity() * 0.05;
+    for k in 0..=10 {
+        let w = run.next_sample().expect("propagates").expect("sample").clone();
+        for (i, s) in (0..).zip(&w.spacecraft) {
+            let z = Draws::sensor(7, 3, SpacecraftId(i), k);
+            let w_m =
+                s.attitude.expect("attitude").rate + 1e-3 * Vector3::from_column_slice(&z[3..]);
+            let torque = run.held(SpacecraftId(i)).expect("holds").command.torque;
+            let got = Vector3::from_column_slice(&torque[..3]);
+            assert_abs_diff_eq!(got, 0.1 * spun * w_m, epsilon = 1e-12);
+        }
+    }
+}
+
+/// The fork after ten samples (15.3 s) of `run`.
+fn forked<'a>(run: &mut Run<'a>) -> Branch<'a> {
+    advance(run, 10);
+    run.fork().expect("a sample was delivered")
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn fork() {
+    let (f, e) = (forces(1), environments(1));
+    let mut run = start(&noisy_plan(noisy(), events(Axes::Body)), &f, &e);
+    let branch = forked(&mut run);
+    let mut changed = branch.clone();
+    let failure = Event::Failure(ID, at(40.2), Failure::Wheel(1));
+    changed.schedule(failure).expect("after the fork");
+    let rest = drain(run);
+    assert_eq!(drain(branch.start().expect("starts")), rest);
+    // Samples 10 to 23, up to 39.1 s, are before the failure and cannot see it.
+    let changed = drain(changed.start().expect("starts"));
+    assert_eq!(changed[..14], rest[..14]);
+    assert_ne!(changed.last(), rest.last());
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn one_or_eight_threads() {
+    let (f, e) = (forces(1), environments(1));
+    let mut run = start(&noisy_plan(noisy(), events(Axes::Body)), &f, &e);
+    let base = forked(&mut run);
+    let cancel = AtomicBool::new(false);
+    let outcomes = |threads| {
+        let branch = |k: usize| {
+            let mut b = base.clone();
+            b.schedule(impulse(20.15 + k as f64))?;
+            Ok(b)
+        };
+        let threads = NonZeroUsize::new(threads).expect("positive");
+        let done = predict(threads, 8, &cancel, branch, |_, run| Ok(drain(run)));
+        done.into_iter().collect::<Result<Vec<_>, RunError>>().expect("every branch runs")
+    };
+    let one = outcomes(1);
+    assert_eq!(outcomes(8), one);
+    assert_ne!(one[0], one[1]);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn failed_wheel() {
+    // Sample 7 is at 3.5 s. A failure then is out from sample 7: h_0 stays what it was there. One 1 ns later is out from
+    // sample 8, after a whole hold at sample 7's torque.
+    let holds = |events| {
+        let craft = craft(wheeled(0.2), off_rtn(), H0);
+        holds(&plan(vec![craft], 6.0, Unit::Millisecond * 500, events))
+    };
+    let base = holds(vec![]);
+    for (late, out) in [(0, 7), (1, 8)] {
+        let epoch = at(3.5) + Unit::Nanosecond * late;
+        let got = holds(vec![Event::Failure(ID, epoch, Failure::Wheel(0))]);
+        let states = |h: &[(SpacecraftState, Held)]| {
+            h[..=out].iter().map(|s| format!("{:?}", s.0)).collect::<Vec<_>>()
+        };
+        assert_eq!(states(&got), states(&base), "{late} ns");
+        let h = |s: &(SpacecraftState, Held), i: usize| momentum(&s.0)[i].to_bits();
+        assert!(got[out..].iter().all(|s| h(s, 0) == h(&base[out], 0)), "{late} ns");
+        assert_ne!(h(&base[out + 1], 0), h(&base[out], 0), "the wheel was turning up or down");
+        assert_ne!(h(&got[12], 1), h(&got[out], 1), "the others still work");
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn failed_couple() {
+    // Couple 5 (-z) alone turns back 0.1 rad about z. Sample 3 is at 3 s; bit 8 + j of `out` is couple j.
+    let pulses = |events| {
+        let craft = craft(thrusters(), about_z(), [0.0; 6]);
+        let held = holds(&plan(vec![craft], 8.0, Unit::Second * 1, events));
+        held.iter().map(|h| h.1.command.on[5]).collect::<Vec<_>>()
+    };
+    let base = pulses(vec![]);
+    assert!(base[3] > 0.0 && base[4] > 0.0);
+    for (late, out) in [(0, 3), (1, 4)] {
+        let epoch = at(3.0) + Unit::Nanosecond * late;
+        let got = pulses(vec![Event::Failure(ID, epoch, Failure::Couple(5))]);
+        assert_eq!(got[..out], base[..out], "{late} ns");
+        assert_eq!(got[out..], vec![0.0; 9 - out], "{late} ns");
     }
 }
