@@ -204,9 +204,21 @@ pub struct Run<'a> {
     folded: Option<Epoch>,
 }
 
-/// Sample `k`'s epoch.
-fn sample_epoch(plan: &Plan, start: Epoch, k: u64) -> Epoch {
-    start + plan.output * i64::try_from(k).unwrap_or(i64::MAX)
+/// `plan` with its epochs in ET (ADR 0003), as its schedule's are: a difference of two epochs is counted in the first's
+/// scale, so in two scales the times since a segment's start can be ordered otherwise than the epochs.
+fn in_et(mut plan: Plan) -> Plan {
+    let mut ids = (0..).map(SpacecraftId);
+    while let Some(s) = ids.next().and_then(|id| plan.world.spacecraft_mut(id)) {
+        s.orbit.epoch = s.orbit.epoch.to_time_scale(TimeScale::ET);
+    }
+    plan.end = plan.end.to_time_scale(TimeScale::ET);
+    plan
+}
+
+/// Sample `k`'s epoch, or the plan's end if that is earlier, and whether it is.
+fn sample_epoch(plan: &Plan, start: Epoch, k: u64) -> (Epoch, bool) {
+    let epoch = start + plan.output * i64::try_from(k).unwrap_or(i64::MAX);
+    if epoch.duration > plan.end.duration { (plan.end, true) } else { (epoch, false) }
 }
 
 /// The span [a, b], s past `epoch`, from the tallies' `first` epoch on; `None` if it ends by then.
@@ -467,23 +479,23 @@ impl Track<'_> {
         craft: &SpacecraftConfig,
     ) -> Result<bool, RunError> {
         loop {
-            let t = (epoch.min(self.at.segment_end) - self.at.segment.epoch).to_seconds();
-            if self.propagator.checkpoint().t < t {
+            // Not `Epoch`s, whose order is TAI's: no step reaches an `epoch` past the segment's end that it calls equal.
+            let seg = self.at.segment;
+            let (due, end) = (epoch - seg.epoch, self.at.segment_end - seg.epoch);
+            if self.propagator.checkpoint().t < due.min(end).to_seconds() {
                 self.step(craft)?;
                 return Ok(true);
             }
             // A boundary is a pending event or the end of a thrusting segment of positive length.
             let boundary = self.at.next_event < self.events.len()
-                || (self.at.segment.thrust.is_some()
-                    && self.at.segment.epoch < self.at.segment_end);
-            if epoch < self.at.segment_end || !boundary {
+                || (seg.thrust.is_some() && end > Duration::ZERO);
+            if due < end || !boundary {
                 return Ok(false);
             }
             let (mut s, mut phi) =
                 (self.in_segment(self.at.segment_end)?, self.transition(self.at.segment_end)?);
             let (left, a) =
                 (self.propellant_at(self.at.segment_end), self.attitude(self.at.segment_end)?);
-            let seg = self.at.segment;
             let sub = self.subs.last().copied();
             let works = sub.is_none_or(|b| b.health.thruster);
             let mode =
@@ -922,8 +934,9 @@ pub(crate) fn transition_at(
     at: &SpacecraftCheckpoint,
     epoch: Epoch,
 ) -> Result<Option<Matrix6<f64>>, RunError> {
-    let mut track = track(plan, i, (forces, &[], None), Some(at))?;
-    while track.step_before(plan, epoch, &plan.world.config()[i])? {}
+    let plan = in_et(plan.clone());
+    let mut track = track(&plan, i, (forces, &[], None), Some(at))?;
+    while track.step_before(&plan, epoch, &plan.world.config()[i])? {}
     track.transition(epoch)
 }
 
@@ -963,11 +976,12 @@ impl<'a> Run<'a> {
         environment: &'a [Environment],
         at: Option<RunCheckpoint>,
     ) -> Result<Self, RunError> {
+        let plan = in_et(plan);
         let (orbits, config) = (&plan.world.state().spacecraft, plan.world.config());
-        let n = orbits.len();
-        let start = orbits.first().ok_or(RunError::InvalidPlan)?.orbit.epoch;
-        let span = start..=plan.end;
-        let placed = |e: &Event| span.contains(&e.epoch()) && (e.spacecraft().0 as usize) < n;
+        let (n, start) = (orbits.len(), orbits.first().ok_or(RunError::InvalidPlan)?.orbit.epoch);
+        let span = start.duration..=plan.end.duration;
+        let placed =
+            |e: &Event| span.contains(&e.epoch().duration) && (e.spacecraft().0 as usize) < n;
         let paired =
             |p: &PairDetector| p.pair[0] != p.pair[1] && p.pair.iter().all(|i| (i.0 as usize) < n);
         let invalid = span.is_empty()
@@ -995,9 +1009,8 @@ impl<'a> Run<'a> {
             })
             .collect::<Result<_, RunError>>()?;
         let world = world.map_err(|_| RunError::InvalidPlan)?;
-        let delivered = next_sample.checked_sub(1).map(|k| sample_epoch(&plan, start, k));
-        let done = delivered.is_some_and(|e| e > plan.end);
-        let delivered = delivered.map(|e| e.min(plan.end));
+        let last = next_sample.checked_sub(1).map(|k| sample_epoch(&plan, start, k));
+        let (delivered, done) = (last.map(|l| l.0), last.is_some_and(|l| l.1));
         let digest =
             Sha256::digest(postcard::to_allocvec(&plan).map_err(|_| RunError::InvalidPlan)?).into();
         Ok(Self {
@@ -1040,9 +1053,7 @@ impl<'a> Run<'a> {
         if self.done {
             return Ok(None);
         }
-        let epoch = sample_epoch(&self.plan, self.start, self.next_sample);
-        let past = epoch > self.plan.end;
-        let point = if past { self.plan.end } else { epoch };
+        let (point, past) = sample_epoch(&self.plan, self.start, self.next_sample);
         self.advance(point)?;
         let (from, m) = (self.delivered, self.paired.partition_point(|e| e.1.state.epoch <= point));
         let tracks = self.tracks.iter_mut().flat_map(|t| {
@@ -1072,7 +1083,7 @@ impl<'a> Run<'a> {
         id: SpacecraftId,
         epoch: Epoch,
     ) -> Result<Option<Matrix6<f64>>, RunError> {
-        let i = id.0 as usize;
+        let (i, epoch) = (id.0 as usize, epoch.to_time_scale(TimeScale::ET));
         let track = self.tracks.get_mut(i).ok_or(BranchError::Spacecraft)?;
         while track.step_before(&self.plan, epoch, &self.world.config()[i])? {}
         track.transition(epoch)

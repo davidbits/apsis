@@ -3,7 +3,7 @@
 use crate::world::SpacecraftId;
 use apsis_core::maneuver::{FiniteBurn, ImpulsiveManeuver};
 use apsis_core::subsystem::Failure;
-use hifitime::Epoch;
+use hifitime::{Epoch, TimeScale};
 use serde::{Deserialize, Serialize};
 
 /// Something that happens to one spacecraft at an epoch.
@@ -41,14 +41,23 @@ impl Event {
     }
 }
 
-/// Events ordered by epoch; same-epoch events keep their input order.
+/// Events in ET (ADR 0003), ordered by epoch; same-epoch events keep their input order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Schedule(Vec<Event>);
 
 impl Schedule {
-    /// Stable-sorts `events` by epoch.
+    /// Converts the epochs of `events` to ET and stable-sorts by them.
+    #[must_use]
     pub fn new(mut events: Vec<Event>) -> Self {
-        events.sort_by_key(Event::epoch);
+        for e in &mut events {
+            let (Event::Maneuver(_, ImpulsiveManeuver { epoch: t, .. })
+            | Event::Burn(_, FiniteBurn { start: t, .. })
+            | Event::Command(_, t, _)
+            | Event::Failure(_, t, _)) = e;
+            *t = t.to_time_scale(TimeScale::ET);
+        }
+        // Not by `Epoch`, whose order is TAI's: rounded to the ns, it ties some ET epochs 1 ns apart.
+        events.sort_by_key(|e| e.epoch().duration);
         Self(events)
     }
 
