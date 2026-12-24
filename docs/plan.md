@@ -43,27 +43,30 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   its bits but costs 0.06 to 0.30 % more instructions; a controlled day costs 0.34 s at 1 Hz (3.4 times the
   ADR's first estimate); a twin's update restarts the sample index at 0. Prototype: `<scratch>/apsis-T-0385/`
   (keep: the ADR cites it); `bsk` 2.12.2 runs in `<scratch>/apsis-T-0265/bsk/venv` (keep).
-- Open: **T-0386** (L1, numerics-engineer: a couple stayed lit after its cut, a defect on `main` in
-  `Controller::drive`), **T-0387** (L2, test-author: `control_loop.rs`) with **T-0388** (L3, `drive` and
-  `heading`, stub committed; dispatch after T-0386 merges and T-0387 is reviewed; `merge T-0388` lands both),
-  **T-0389** (builder: interface step 2, events, stepping, go-to by name).
-- Merges since the last batch check: 2 (T-0384, T-0385). T-0384 is unread by a reviewer.
+- Merged of the loop's tasks: L1 (T-0386, a couple's pulse ends at its cut) and L5 (T-0390, `Draws::sensor`:
+  24 words a sample of the 32 reserved; past id 4094 or k 2^51 the position wraps into other draws, so the run
+  must refuse them in L7).
+- Open: **T-0387** (L2, `control_loop.rs`, 13 tests, reviewed, fix round done, rebased on `main`) under
+  **T-0388** (L3, `drive` and `heading`, numerics-engineer, running; `merge T-0388` lands both; then
+  `numerics-validator` and `reviewer`), and **T-0389** (builder: interface step 2).
+- Merges since the last batch check: 4 (T-0384, T-0385, T-0386, T-0390): the batch check and the review of
+  T-0384 and T-0386 are due at the next merge.
 
 ## Next
 
 Interface, in ADR 0059's build order (item 8), one surface task per step, each ending in pictures:
 
-1. Step 2 is T-0389. Then steps 3 to 8 of ADR 0059 item 8, as written there. Before steps 5 and 6: the engine requests of ADR 0059
-   (predictions readable as they grow, an event replaced in one input, drafts in a session and over the
-   service, margins as series, a campaign's spread along time) as an amendment of ADR 0057 and core tasks,
-   and a spike confirming a LEO revolution's draft in about 21 ms.
-3. ADR 0057's remaining tasks: C1 on the CLI's `lib.rs`, E5 and E6, V7.
+1. Step 2 is T-0389. Then steps 3 to 8 of ADR 0059 item 8, as written there. Before steps 5 and 6: the
+   engine requests of ADR 0059 (predictions readable as they grow, an event replaced in one input, drafts in a
+   session and over the service, margins as series, a campaign's spread along time) as an amendment of ADR
+   0057 and core tasks, and a spike confirming a LEO revolution's draft in about 21 ms.
+2. ADR 0057's remaining tasks: C1 on the CLI's `lib.rs`, E5 and E6, V7.
 
 Engine, one at a time on `apsis-sim` `run.rs`:
 
-1. ADR 0053's "Amendment: the loop", item 5: after T-0386 to T-0388, L4 (the types, about 35 files across
-   `apsis-core`, `apsis-sim` and the viewer's `interpolate.rs`: only while no builder owns the viewer, or
-   give the builder's contract the exception) and L5 (`Draws::sensor`) side by side, then L6 to L15. The run and the scenario each need a refusal
+1. ADR 0053's "Amendment: the loop", item 5: after T-0388, L4 (the types, about 35 files across
+   `apsis-core`, `apsis-sim` and the viewer's `interpolate.rs`: dispatch it between two builder tasks, when
+   none owns the viewer), then L6 to L15. The run and the scenario each need a refusal
    test that a control without `mass_properties` never reaches `command`.
 2. ADR 0051 task 5: launch in the run (`run.rs` must drop rising `Impact` roots), then its remaining tasks.
 3. ADR 0055, to be written: the Phase 6 milestone, a launch-to-orbit-to-operations mission end to end.
