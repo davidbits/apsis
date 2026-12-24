@@ -31,8 +31,8 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0395 merge (d59d426b; 2026-12-24, 1656 tests, none skipped), with
-  its batch review. Merges since: 3 (T-0398, an ADR; T-0396, 2660 Rust lines, and T-0399, 774, both unread by a
-  reviewer).
+  its batch review. Merges since: 4 (T-0398, an ADR; T-0396 and T-0399, viewer, unread by a reviewer; T-0394 with T-0393).
+  **The batch check and review are due at the next merge.**
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
@@ -85,17 +85,23 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   ground map's tracks limited to the timeline's window and four revolutions, markers never under a label;
   `tempfile` is now a direct dependency of the viewer (it was in the lock). **The interface now waits for the
   engine**: step 5 needs the live session's amendment (T-0400) and its tasks, R7 needs R2 to R6.
-- Open: **T-0393** under **T-0394** (L6 and L7, the loop in the run: done, 25 tests pass, reviewer APPROVE,
-  `numerics-validator` running; `merge T-0394` lands both); **T-0400** (architect: "Amendment: the live
-  session" of ADR 0057, with the 21 ms draft spike).
-- Found by T-0394's worker, on `main`, not fixed: a run can hang when one craft's events are given in
-  different time scales (ET, UTC, TDB mixed); 13 of 40 random plans, with or without a control; the loop is
-  in `Track::step_before`. A task of its own once `run.rs` is free (tests first).
-- Queued: a task for the RK4 restore defect already on `main` (undriven split segment with an attitude and a
-  force edge: `init`'s shortened step is stored as `attitude.h`, `restore` resets it; 357 of 722 restores
-  differ; repro in `<scratch>/apsis-T-0388-val/crates/lab/src/bin/rk4.rs`; it changes pinned bits) once
-  `propagator.rs` is free; the run's files recording each scheduled event's outcome, the plan's digest and
-  the series the viewer asked for (after T-0394: an ADR 0057 amendment first, by the architect).
+- **L6 and L7 are merged** (T-0393, T-0394): the attitude controller runs in `Run` (25 tests in `apsis-sim`
+  `tests/control.rs`, the Basilisk row within 9.9e-13, 8.5e-15 rad/s and 1.1e-10 rad/s). Validated against
+  an independent nanosecond loop: 471 random plans, 0 differ; resumes and forks bit for bit. A controlled day
+  costs 0.25 s at T 1 s, 2.3 to 3.0 s at 0.1 s; an uncontrolled plan + 0.01 % instructions. `Run::held` is
+  `None` until the run has taken an output sample. `configure` and `displace` refuse a controlled craft until
+  L9. Not in the scenario file yet (L14) nor in a CSV (L15).
+- Open, both defects on `main`: **T-0401** (numerics-engineer, `run.rs`, `schedule.rs`: a run hangs when one
+  craft's events are in mixed time scales; then `reviewer`); **T-0402** (test-author) under **T-0403**
+  (numerics-engineer, `propagator.rs`: an undriven RK4 attitude does not restore bit for bit across a
+  force's edge; its report says whether the snapshot `VERSION` must rise: the lead's decision). And
+  **T-0400** (architect: "Amendment: the live session" of ADR 0057).
+- Found by T-0394's validator, no task yet: a twin's update that lands on a sample epoch charges that
+  sample's couple pulses twice (`Twin::cut` takes the sample at t, the new plan takes sample 0 at the same
+  t): at most one hold's propellant per update. `twin.rs`, with L8/L9 or its own task.
+- Queue on `run.rs`, one at a time after T-0401: R1 with R2 (outcomes), L8 with L9 (branches, campaigns,
+  `stream`), R3 with R4, L10 with L11 (`normal_body`), ADR 0051 task 5 (launch). Beside them when free: L13
+  with L14 (`scenario.rs`, after L11), R5, R6, L15 (with `record.rs`), then R7 in the viewer.
 - **Batch review at the T-0395 merge (T-0392, T-0395, T-0397, `arch.rs`): CHANGES, seven findings, all in
   the viewer.** Finding 6 (the scene has under half the window, against ADR 0059 item 1) was sent to T-0396.
   The other six were T-0399's contract (merged):
