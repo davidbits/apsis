@@ -1,7 +1,7 @@
 title = "Reference tests for the viewer's interpolation"
 agent = "test-author"
 owns = ["apps/apsis-viewer/tests/interpolate.rs", "apps/apsis-viewer/Cargo.toml", "Cargo.lock"]
-max_lines = 330
+max_lines = 370
 goal = """
 ADR 0057 item 2 and task V1: what the viewer draws between two samples of a prediction. Read ADR 0057
 (whole) and the stub `tasks/T-0362.stub/apps/apsis-viewer/src/interpolate.rs`, which is the exact API:

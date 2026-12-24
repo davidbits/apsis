@@ -49,7 +49,8 @@ each end turned at its own body rate (exact for a constant spin); covariance and
 display only: `Drawn` has no epoch or frame, so it is no `CartesianState` and cannot become an `Input`. Error, derived
 and not measured: h^4/384 max|r''''|, 0.4 m on `leo-24h` (h = 60 s); an impulse inside the interval adds dv h/8, 75 m
 there, so `world_at` takes the plan's maneuver out of the far end (v1 - dv, r1 - dv (t1 - tb)), interpolates, and adds
-dv max(0, t - tb) back. **Ahead**: at the last sample the cursor stops and the panel says why (end of plan, or `stop`);
+dv max(0, t - tb) back. A dv in RTN axes is turned into the frame with the RTN axes at tb: those of the
+interval's start turned by |r x v| / r^2 (tb - t0) about the orbit normal (T-0361: the start's own axes fail). **Ahead**: at the last sample the cursor stops and the panel says why (end of plan, or `stop`);
 nothing is extrapolated. While a new plan is predicted the old one stays, marked stale. **Seek and rewind** are a binary
 search over samples: nothing is propagated and no snapshot read. On a recorded run (ADR 0022) the span is the file's. In
 a live session an accepted estimate restarts the plan at its epoch: the viewer keeps the older samples as `past`, drawn
