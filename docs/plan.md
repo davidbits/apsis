@@ -649,6 +649,23 @@ little engineering team").**
   lead sends the user their screenshots (the spikes keep PNG files in their scratch directories) and the user
   gives general guidance** (2026-12-24, refining "only after v1"); the stack is decided after that. Then the lead decides ADR 0058 item 1 and the `deny.toml` lines, does T1
   (`xtask`, `deny.toml`), and opens T5.
+- **T-0361 + T-0362 (merged 2026-12-24): `interpolate::world_at`**, ADR 0057 V1: 14 reference tests against
+  1 s runs of the engine; VALID at the second validation (the first: a maneuver the run skipped was taken
+  out, 75 m; rule and limits now in ADR 0057 item 2: skipped maneuvers, RTN axes at tb, a rule-driven mode
+  change inside an interval until E2, a single RTN impulse up to 0.52 m over its bound).
+- **T-0367, T-0368 (merged 2026-12-24): `docs/research/spike-a.md` and `spike-c.md`**, read by the lead with
+  their screenshots (`/home/davidyoung/claude-scratch/apsis-T-0367/shots/scene-1080.png`,
+  `apsis-T-0368/shots/plain-1080.png`), **both sent to the user 2026-12-24 with three questions (the look
+  of the 3D views; tiled or floating panels; density): the stack is decided after the user's guidance.**
+  The lead's reading: C with plain `wgpu` is the leaner base (current egui 0.38, 541 packages against 650,
+  first build 1.5 times today's against 2.7, fonts exception only, own line shader with real dashes; `re_renderer`
+  is out: it copies the trajectory per view per frame and has no dashes); A gives lighting, materials
+  and later atmosphere but holds egui at 0.36, its pointer guard fails for docked panes, its dashes look
+  solid. Under both: body, timeline, 3D handle, uncertainty tube are written here; a pyramid of extremes
+  for panning a 1e6-point plot is written here (`reduce` each frame costs 10 to 12 ms). Hyprland here has a
+  Lua configuration: the hidden-workspace rule is `hl.dsp.exec_cmd(cmd, { workspace = "special:apsis
+  silent" })` (the spikes' `window.sh`), and it covers a process's first window only. Scratch: T-0368's
+  directory holds 44 GB of build trees: clear them once the stack is decided, keep sources and pictures.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
@@ -1067,7 +1084,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at 8c3448d (2026-12-24; started there, only task files committed while it ran), whole gate ok; batch review of T-0359 and T-0360, merged on the gate alone: one finding (the cursor panics on a non-finite rate, undocumented), fixed by T-0364; merges since: 4 (T-0364, T-0353 with T-0352, T-0365, T-0366).** Reviewers and validators do not
+  **last batch check: at 1da3cc0 (2026-12-24), whole gate ok; batch review of T-0364 and T-0365, merged on the gate alone: APPROVE, no finding; merges since: 1 (T-0367, a document).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
