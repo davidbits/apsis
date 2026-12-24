@@ -277,8 +277,10 @@ impl Show {
             }
         };
         let bar = Rect::from_x_y_ranges(x[0]..=x[1].max(x[0] + 2.0), row.y_range().shrink(3.0));
+        // Glyphs may reach over the ends of the row, bars not.
+        let inside = painter.with_clip_rect(row);
         if item.count > 1 {
-            painter.rect_filled(bar, 0.0, color);
+            inside.rect_filled(bar, 0.0, color);
             text(bar.max.x + 4.0, room - 8.0, format!("\u{d7}{}", item.count), TEXT);
             return;
         }
@@ -289,7 +291,7 @@ impl Show {
             }
             When::Between(_) => {
                 let dark = Color32::from_gray(27).lerp_to_gamma(color, 0.35);
-                painter.rect(bar, 0.0, dark, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+                inside.rect(bar, 0.0, dark, Stroke::new(1.0, color), egui::StrokeKind::Inside);
                 let sight = bar.intersect(row);
                 text(sight.min.x + 4.0, sight.width() - 7.0, event.what.clone(), Color32::WHITE);
             }
