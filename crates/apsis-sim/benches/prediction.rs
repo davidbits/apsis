@@ -49,6 +49,7 @@ fn plan(mu: f64, covariance: Covariance) -> Plan {
         covariance: Some(covariance),
         attitude: None,
         subsystems: None,
+        control: None,
     };
     let config = SpacecraftConfig {
         name: "leo".into(),
@@ -61,6 +62,7 @@ fn plan(mu: f64, covariance: Covariance) -> Plan {
         },
         mass_properties: None,
         subsystems: None,
+        control: None,
     };
     let maneuver = ImpulsiveManeuver {
         epoch: at("2025-06-01T14:00:00Z"),

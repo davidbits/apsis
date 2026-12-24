@@ -17,6 +17,7 @@ use crate::schedule::{Event, Schedule};
 use crate::subsystem::{Bus, Change, Health, Sky, Sub, valid, value};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
+use apsis_core::control::{Command, ControlState};
 use apsis_core::event::Discs;
 use apsis_core::force::{ForceModel, Segment};
 use apsis_core::maneuver::{Axes, ManeuverError, Thrust, rtn_to_inertial};
@@ -54,6 +55,20 @@ pub struct Plan {
     pub schedule: Schedule,
 }
 
+/// A controller's sample in force (ADR 0053).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    /// Index k of the next sample; the other fields are sample k - 1's, and before the first: zero commands, the
+    /// initial state and no error.
+    pub next: u64,
+    /// The actuator commands.
+    pub command: Command,
+    /// The state at that sample.
+    pub state: ControlState,
+    /// Pointing error, rad; `None` without a target.
+    pub error: Option<f64>,
+}
+
 /// Where one spacecraft's track is.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SpacecraftCheckpoint {
@@ -72,6 +87,8 @@ pub struct SpacecraftCheckpoint {
     pub propellant: f64,
     /// Subsystem state at `step_start`; `None` without subsystems.
     pub subsystems: Option<SubsystemState>,
+    /// The controller's sample at `step_start`, before one due there; `None` without a control.
+    pub control: Option<Held>,
 }
 
 /// Where a run is: enough, with its `Plan`, to continue bit-identically.
@@ -97,7 +114,8 @@ pub enum RunError {
     /// one spacecraft overlap, a burn names a spacecraft whose dry mass is not positive, a body-axes event
     /// names one without an attitude, a body-axes burn one with a covariance, a pair names a spacecraft not
     /// in the world or one spacecraft twice, or a spacecraft's subsystems, their state, its environment, its
-    /// commands or its failures are refused (ADR 0050, "Amendment: the integration", item 8).
+    /// commands or its failures are refused (ADR 0050, "Amendment: the integration", item 8). A spacecraft with a
+    /// control, and a wheel or couple failure, are refused: no run drives a controller yet (ADR 0053).
     #[error("invalid plan")]
     InvalidPlan,
     /// The propagator failed.
@@ -381,6 +399,7 @@ pub(crate) fn segment_at(
         next_event,
         burn_stop,
         subsystems: sub,
+        control: None,
     }
 }
 
@@ -788,7 +807,8 @@ fn track<'a>(
 /// Whether a run accepts the environments, and each spacecraft's subsystems and acts with its own (ADR 0050, item 8).
 fn equipped(plan: &Plan, environment: &[Environment]) -> bool {
     let crafts = plan.world.state().spacecraft.iter().zip(plan.world.config().iter());
-    (environment.is_empty() || environment.len() == crafts.len())
+    !controlled(plan)
+        && (environment.is_empty() || environment.len() == crafts.len())
         && crafts.enumerate().all(|(i, (s, craft))| {
             let mut acts = plan.schedule.events().iter().filter(|a| {
                 a.spacecraft().0 as usize == i
@@ -803,6 +823,14 @@ fn equipped(plan: &Plan, environment: &[Environment]) -> bool {
                     && e.sunlight.at(&at.segment, 0.0, &at.step_start.y).is_some()
             }) && valid(c, s.orbit.epoch, acts)
         })
+}
+
+/// Whether `plan` asks for a controller, which no run drives yet (ADR 0053).
+fn controlled(plan: &Plan) -> bool {
+    let actuator =
+        |e: &Event| matches!(e, Event::Failure(_, _, Failure::Wheel(_) | Failure::Couple(_)));
+    plan.world.config().iter().any(|c| c.control.is_some())
+        || plan.schedule.events().iter().any(actuator)
 }
 
 /// Whether each track of `at` has a subsystem state with the parts and a mode its config declares: [`World::new`]'s
@@ -1146,6 +1174,8 @@ impl<'a> Run<'a> {
 mod tests {
     use super::*;
     use crate::world::{SpacecraftConfig, SpacecraftState};
+    use apsis_core::attitude::MassProperties;
+    use apsis_core::control::{Control, Law, Sensors, Target};
     use apsis_core::maneuver::FiniteBurn;
     use apsis_core::subsystem::{
         Array, Battery, Mode, Quantity, Rule, Subsystems, Sunlight, Thermal,
@@ -1182,6 +1212,7 @@ mod tests {
             },
             mass_properties: None,
             subsystems: None,
+            control: None,
         });
         let spacecraft = vec![
             SpacecraftState {
@@ -1189,7 +1220,8 @@ mod tests {
                 propellant_mass: 1.0,
                 covariance: None,
                 attitude: None,
-                subsystems: None
+                subsystems: None,
+                control: None,
             };
             2
         ];
@@ -1245,9 +1277,17 @@ mod tests {
             integrator: Integrator { method, max_steps: 1000 },
             mass_properties: None,
             subsystems: Some(Subsystems { modes: vec![mode], ..parts }),
+            control: None,
         };
         let (propellant_mass, covariance, attitude) = (0.0, None, None);
-        let state = SpacecraftState { orbit, propellant_mass, covariance, attitude, subsystems };
+        let state = SpacecraftState {
+            orbit,
+            propellant_mass,
+            covariance,
+            attitude,
+            subsystems,
+            control: None,
+        };
         let world = World::new([config].into(), WorldState { spacecraft: vec![state] });
         let failure =
             failure.map(|(t, f)| Event::Failure(SpacecraftId(0), epoch + Unit::Second * t, f));
@@ -1598,5 +1638,73 @@ mod tests {
         let mut resumed = start(Some(run.checkpoint()));
         resumed.next_sample().expect("propagates");
         assert_eq!(resumed.changes(), []);
+    }
+
+    #[test]
+    fn a_craft_with_a_control_is_refused() {
+        let epoch = Epoch::from_et_seconds(0.0);
+        let (position, velocity) = ([7.0e6, 0.0, 0.0].into(), [0.0, 7.5e3, 0.0].into());
+        let orbit = CartesianState { epoch, frame: FrameId::EARTH_J2000, position, velocity };
+        let sensors =
+            Sensors { attitude: 0.0, rate: 0.0, bias: Vector3::zeros(), seed: 0, stream: 0 };
+        let control = Control {
+            period: Unit::Second * 1,
+            law: Law::Damper { gain: 0.1 },
+            target: Target::Inertial(UnitQuaternion::identity()),
+            sensors,
+            wheels: vec![],
+            couples: vec![],
+            dump: None,
+        };
+        let z = ControlState { momentum: [0.0; 6], propellant: 0.0, dumping: false };
+        let inertia = Matrix3::identity();
+        let attitude = Attitude { orientation: UnitQuaternion::identity(), rate: Vector3::zeros() };
+        let forces: [Vec<Box<dyn ForceModel>>; 1] = [vec![Box::new(PointMass { mu: 3.986e14 })]];
+        for (control, held, want) in
+            [(None, None, None), (Some(control), Some(z), Some(RunError::InvalidPlan))]
+        {
+            let config = SpacecraftConfig {
+                name: "s".into(),
+                dry_mass: 1.0,
+                drag: None,
+                radiation: None,
+                integrator: Integrator { method: Method::Rk4 { step: 1.0 }, max_steps: 1 },
+                mass_properties: MassProperties::new(inertia, inertia).ok(),
+                subsystems: None,
+                control,
+            };
+            let state = SpacecraftState {
+                orbit,
+                propellant_mass: 0.0,
+                covariance: None,
+                attitude: Some(attitude),
+                subsystems: None,
+                control: held,
+            };
+            let world = World::new([config].into(), WorldState { spacecraft: vec![state] });
+            let plan = Plan {
+                world: world.expect("paired"),
+                end: epoch + Unit::Second * 10,
+                output: Unit::Second * 1,
+                schedule: Schedule::new(vec![]),
+            };
+            assert_eq!(Run::new(plan, &forces, &[], &[]).err(), want);
+        }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_wheel_or_couple_failure_is_refused() {
+        // A craft with subsystems, so that its other acts are accepted.
+        let (forces, environment) = around();
+        for (failure, want) in [
+            (Failure::Thruster, None),
+            (Failure::Wheel(0), Some(RunError::InvalidPlan)),
+            (Failure::Couple(0), Some(RunError::InvalidPlan)),
+        ] {
+            let plan = plan(BARE, Some((120.0, failure)));
+            let run = Run::with_subsystems(plan, &forces, &[], &[], &environment, None);
+            assert_eq!(run.err(), want, "{failure:?}");
+        }
     }
 }

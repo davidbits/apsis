@@ -43,6 +43,7 @@ fn plan(burn_dv: f64) -> Plan {
         integrator: Integrator { method, max_steps: 1_000_000 },
         mass_properties: None,
         subsystems: None,
+        control: None,
     };
     let epoch = start() + 97 * Unit::Minute + 20_500 * Unit::Millisecond;
     let events = [(0, [0.0, burn_dv, 0.0]), (2, [1.0, 5.0, -4.0])].map(|(id, dv)| {
@@ -54,6 +55,7 @@ fn plan(burn_dv: f64) -> Plan {
         covariance: None,
         attitude: None,
         subsystems: None,
+        control: None,
     });
     let world = World::new(vec![one; 3].into(), WorldState { spacecraft: spacecraft.into() })
         .expect("lengths");

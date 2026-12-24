@@ -63,10 +63,19 @@ fn plan(orbits: &[State], events: Vec<Event>, end: f64) -> Plan {
         Integrator { method: Method::Dop853 { rtol: 1e-13, atol: 1e-13 }, max_steps: 1_000_000 };
     let (drag, radiation, mass_properties, subsystems) = (None, None, None, None);
     let (name, dry_mass) = ("s".into(), 800.0);
-    let c = Cfg { name, dry_mass, drag, radiation, integrator, mass_properties, subsystems };
+    let c = Cfg {
+        name,
+        dry_mass,
+        drag,
+        radiation,
+        integrator,
+        mass_properties,
+        subsystems,
+        control: None,
+    };
     let spacecraft = orbits.iter().map(|&orbit| {
         let (propellant_mass, covariance, attitude, subsystems) = (200.0, None, None, None);
-        SpacecraftState { orbit, propellant_mass, covariance, attitude, subsystems }
+        SpacecraftState { orbit, propellant_mass, covariance, attitude, subsystems, control: None }
     });
     let state = WorldState { spacecraft: spacecraft.collect() };
     let world = World::new(vec![c; orbits.len()].into(), state).expect("lengths");

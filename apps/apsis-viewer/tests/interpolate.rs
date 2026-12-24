@@ -74,6 +74,7 @@ fn plan(crafts: &[(f64, bool)], end: f64, events: Vec<Event>) -> Plan {
         integrator,
         mass_properties: spins.then_some(inertia),
         subsystems: None,
+        control: None,
     });
     let spacecraft = crafts.iter().map(|&(r, spins)| {
         let (v, i) = (1.005 * (MU / r).sqrt(), 51.6_f64.to_radians());
@@ -90,6 +91,7 @@ fn plan(crafts: &[(f64, bool)], end: f64, events: Vec<Event>) -> Plan {
             covariance: None,
             attitude: spins.then(spin),
             subsystems: None,
+            control: None,
         }
     });
     let state = WorldState { spacecraft: spacecraft.collect() };

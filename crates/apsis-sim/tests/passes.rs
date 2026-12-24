@@ -56,6 +56,7 @@ fn plan(s: State, end: f64) -> Plan {
         integrator: Integrator { method, max_steps: 1_000_000 },
         mass_properties: None,
         subsystems: None,
+        control: None,
     };
     let sc = SpacecraftState {
         orbit: s,
@@ -63,6 +64,7 @@ fn plan(s: State, end: f64) -> Plan {
         covariance: None,
         attitude: None,
         subsystems: None,
+        control: None,
     };
     let world = World::new([config].into(), WorldState { spacecraft: vec![sc] });
     let (end, output) = (s.epoch + Duration::from_seconds(end), Duration::from_seconds(60.0));

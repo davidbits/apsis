@@ -1,11 +1,12 @@
 //! Snapshots of a run (ADR 0019): restore is bit-identical, and nothing wrong is ever accepted.
 
+use apsis_core::control::{Command, ControlState};
 use apsis_core::estimate::Covariance;
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::maneuver::{Axes, FiniteBurn, Thrust};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState as State};
-use apsis_sim::run::{Plan, Run, RunCheckpoint};
+use apsis_sim::run::{Held, Plan, Run, RunCheckpoint};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{SnapshotError, VERSION, read, write};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
@@ -41,6 +42,7 @@ fn plan(dry: f64, burn_start: Epoch) -> Plan {
         integrator,
         mass_properties: None,
         subsystems: None,
+        control: None,
     });
     let spacecraft = orbits.map(|orbit| SpacecraftState {
         orbit,
@@ -48,6 +50,7 @@ fn plan(dry: f64, burn_start: Epoch) -> Plan {
         covariance: None,
         attitude: None,
         subsystems: None,
+        control: None,
     });
     let thrust = Thrust { force: [10.0, 400.0, -50.0].into(), isp: 300.0, axes: Axes::Rtn };
     let burn = FiniteBurn { start: burn_start, duration: 300 * Unit::Second, thrust };
@@ -190,9 +193,27 @@ fn a_changed_plan_or_forces_is_a_plan_mismatch_and_the_right_plan_still_reads() 
 }
 
 #[test]
-fn version_20_is_written_and_versions_1_to_19_are_refused() {
-    assert_eq!(VERSION, 20);
-    for v in 1..20 {
+fn a_controllers_sample_and_state_round_trip_bit_for_bit() {
+    let state = ControlState {
+        momentum: [0.1 + 0.2, -0.0, f64::MIN_POSITIVE, 4.0, -5.0, 6.0],
+        propellant: 1.0 / 3.0,
+        dumping: true,
+    };
+    let command = Command { torque: [-0.0; 6], on: [0.025_831_106; 12] };
+    let mut cp = checkpoints().swap_remove(12);
+    cp.world.spacecraft[1].control = Some(state);
+    cp.spacecraft[1].control = Some(Held { next: 7, command, state, error: Some(1e-300) });
+    let bytes = snapshot(&cp);
+    let back = read(&bytes[..], &base(), &mus()).expect("own snapshot reads");
+    assert_eq!(back, cp);
+    // `==` holds -0.0 equal to 0.0; the bytes do not.
+    assert_eq!(snapshot(&back), bytes);
+}
+
+#[test]
+fn version_21_is_written_and_versions_1_to_20_are_refused() {
+    assert_eq!(VERSION, 21);
+    for v in 1..21 {
         let got = rejection(&with_version(&mid_burn(), v));
         assert!(matches!(got, SnapshotError::UnsupportedVersion(w) if w == v), "{v}: {got:?}");
     }

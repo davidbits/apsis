@@ -66,6 +66,7 @@ fn plan(crafts: &[bool], (burn_on, impulse_on): (bool, bool)) -> Plan {
         integrator: integrator(),
         mass_properties: spin.then(mass_properties),
         subsystems: None,
+        control: None,
     });
     let state = |&spin: &bool| SpacecraftState {
         orbit: orbit(),
@@ -73,6 +74,7 @@ fn plan(crafts: &[bool], (burn_on, impulse_on): (bool, bool)) -> Plan {
         covariance: None,
         attitude: spin.then(tumble),
         subsystems: None,
+        control: None,
     };
     let world = WorldState { spacecraft: crafts.iter().map(state).collect() };
     let (b, i) = (Event::Burn(ID, burn()), Event::Maneuver(ID, impulse()));
@@ -141,6 +143,7 @@ fn chain(burn_on: bool, impulse: Option<Impulse>) -> (Vec<String>, Vec<Attitude>
                 covariance: None,
                 attitude,
                 subsystems: None,
+                control: None,
             };
             out.push(format!("{state:?}"));
         }

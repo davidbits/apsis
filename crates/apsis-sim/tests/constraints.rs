@@ -58,6 +58,7 @@ fn plan(orbits: &[State], end: f64, method: Method, events: Vec<Event>) -> Plan 
         integrator,
         mass_properties: None,
         subsystems: None,
+        control: None,
     };
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState {
         orbit,
@@ -65,6 +66,7 @@ fn plan(orbits: &[State], end: f64, method: Method, events: Vec<Event>) -> Plan 
         covariance: None,
         attitude: None,
         subsystems: None,
+        control: None,
     });
     let state = WorldState { spacecraft: spacecraft.collect() };
     let world = World::new(vec![config; orbits.len()].into(), state).expect("lengths");

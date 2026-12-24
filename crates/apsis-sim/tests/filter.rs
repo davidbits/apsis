@@ -72,6 +72,7 @@ fn pair(crafts: &[(State, Option<Covariance>)]) -> Plan {
         integrator,
         mass_properties: None,
         subsystems: None,
+        control: None,
     };
     let state = |&(orbit, covariance)| SpacecraftState {
         orbit,
@@ -79,6 +80,7 @@ fn pair(crafts: &[(State, Option<Covariance>)]) -> Plan {
         covariance,
         attitude: None,
         subsystems: None,
+        control: None,
     };
     let spacecraft = crafts.iter().map(state).collect();
     let world = World::new(vec![c; crafts.len()].into(), WorldState { spacecraft });

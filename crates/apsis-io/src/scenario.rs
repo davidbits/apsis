@@ -1330,6 +1330,7 @@ fn spacecraft(
         integrator,
         mass_properties: mass_attitude.map(|m| m.0),
         subsystems,
+        control: None,
     };
     Ok((
         config,
@@ -1339,6 +1340,7 @@ fn spacecraft(
             covariance,
             attitude: mass_attitude.map(|m| m.1),
             subsystems: z,
+            control: None,
         },
         events,
     ))

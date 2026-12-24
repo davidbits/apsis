@@ -87,6 +87,7 @@ fn plan(crafts: &[Craft], end: f64, events: Vec<Event>) -> Plan {
         integrator,
         mass_properties: None,
         subsystems: s.as_ref().map(|s| s.0.clone()),
+        control: None,
     });
     let spacecraft = crafts.iter().map(|&(orbit, ref s)| SpacecraftState {
         orbit,
@@ -94,6 +95,7 @@ fn plan(crafts: &[Craft], end: f64, events: Vec<Event>) -> Plan {
         covariance: None,
         attitude: None,
         subsystems: s.as_ref().map(|s| s.1),
+        control: None,
     });
     let state = WorldState { spacecraft: spacecraft.collect() };
     let world = World::new(config.collect(), state).expect("parts match their states");

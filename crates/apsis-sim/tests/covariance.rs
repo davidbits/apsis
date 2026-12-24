@@ -100,6 +100,7 @@ fn plan(crafts: &[(State, Option<Covariance>)], events: &[Event], end: f64, outp
         integrator: Integrator { method, max_steps: 1_000_000 },
         mass_properties: None,
         subsystems: None,
+        control: None,
     };
     let spacecraft = crafts
         .iter()
@@ -109,6 +110,7 @@ fn plan(crafts: &[(State, Option<Covariance>)], events: &[Event], end: f64, outp
             covariance,
             attitude: None,
             subsystems: None,
+            control: None,
         })
         .collect();
     Plan {

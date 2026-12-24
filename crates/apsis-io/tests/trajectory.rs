@@ -39,6 +39,7 @@ fn state(et_ns: i64, frame: FrameId, v: [f64; 7]) -> SpacecraftState {
         covariance: None,
         attitude: None,
         subsystems: None,
+        control: None,
     }
 }
 
@@ -424,6 +425,7 @@ fn craft() -> [SpacecraftConfig; 2] {
         integrator: Integrator { method: Method::Rk4 { step: 1.0 }, max_steps: 1 },
         mass_properties: None,
         subsystems,
+        control: None,
     };
     [craft("bare", None), craft("leo", Some(subsystems))]
 }

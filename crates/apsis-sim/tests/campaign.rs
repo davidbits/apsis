@@ -48,6 +48,7 @@ fn config(drag: Option<DragArea>, radiation: Option<RadiationArea>) -> Spacecraf
         integrator,
         mass_properties: None,
         subsystems: None,
+        control: None,
     }
 }
 
@@ -71,6 +72,7 @@ fn plan_of(orbits: &[State], configs: Vec<SpacecraftConfig>, minutes: i64, e: Ve
         covariance: None,
         attitude: None,
         subsystems: None,
+        control: None,
     };
     let spacecraft = orbits.iter().map(state).collect();
     let world = World::new(configs.into(), WorldState { spacecraft }).expect("lengths");

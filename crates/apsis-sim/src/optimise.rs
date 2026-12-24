@@ -750,6 +750,7 @@ mod tests {
             integrator,
             mass_properties: None,
             subsystems: None,
+            control: None,
         };
         let state = SpacecraftState {
             orbit,
@@ -757,6 +758,7 @@ mod tests {
             covariance: None,
             attitude: None,
             subsystems: None,
+            control: None,
         };
         let world = World::new(vec![c].into(), WorldState { spacecraft: vec![state] }).unwrap();
         let end = epoch + Unit::Second * 20_000;

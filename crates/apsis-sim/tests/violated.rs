@@ -34,12 +34,12 @@ fn plan_of(position: Vector3<f64>, velocity: Vector3<f64>, end: f64, events: Vec
     let integrator = Integrator { method, max_steps: 1_000_000 };
     #[rustfmt::skip]
     let config = SpacecraftConfig { name: "s".into(), dry_mass: 800.0, integrator,
-        drag: None, radiation: None, mass_properties: None, subsystems: None };
+        drag: None, radiation: None, mass_properties: None, subsystems: None, control: None, };
     let frame = FrameId { centre: 301, orientation: 1 };
     let orbit = State { epoch: start(), frame, position, velocity };
     #[rustfmt::skip]
     let craft = SpacecraftState { orbit, propellant_mass: 200.0,
-        covariance: None, attitude: None, subsystems: None };
+        covariance: None, attitude: None, subsystems: None, control: None, };
     let world = World::new([config].into(), WorldState { spacecraft: vec![craft] });
     let (end, output) = (start() + Duration::from_seconds(end), 60.0 * Unit::Second);
     Plan { world: world.expect("lengths"), end, output, schedule: Schedule::new(events) }

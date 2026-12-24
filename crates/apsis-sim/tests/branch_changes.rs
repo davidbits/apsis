@@ -47,6 +47,7 @@ fn config(drag: Option<DragArea>) -> SpacecraftConfig {
         integrator,
         mass_properties: None,
         subsystems: None,
+        control: None,
     }
 }
 
@@ -78,6 +79,7 @@ fn plan(add: &[Event], remove: &[Event]) -> Plan {
         covariance: None,
         attitude: None,
         subsystems: None,
+        control: None,
     });
     let drag = Some(DragArea { coefficient: 2.2, area: 10.0 });
     let configs = vec![config(drag), config(None), config(None)];

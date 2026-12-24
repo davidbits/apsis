@@ -57,6 +57,7 @@ fn plan(with_p: bool) -> Plan {
         integrator,
         mass_properties: None,
         subsystems: None,
+        control: None,
     };
     let covariance = with_p.then(|| Covariance::new(&p()).expect("positive definite"));
     let spacecraft = vec![SpacecraftState {
@@ -65,6 +66,7 @@ fn plan(with_p: bool) -> Plan {
         covariance,
         attitude: None,
         subsystems: None,
+        control: None,
     }];
     let world = World::new(vec![config].into(), WorldState { spacecraft }).expect("lengths");
     let period = std::f64::consts::TAU * (R.powi(3) / MU).sqrt() * Unit::Second;

@@ -2,6 +2,7 @@
 
 use apsis_core::atmosphere::DragArea;
 use apsis_core::attitude::{Attitude, MassProperties};
+use apsis_core::control::{Control, ControlState};
 use apsis_core::estimate::Covariance;
 use apsis_core::propagator::Integrator;
 use apsis_core::radiation::RadiationArea;
@@ -31,6 +32,8 @@ pub struct SpacecraftConfig {
     pub mass_properties: Option<MassProperties>,
     /// Power, data, thermal and modes (ADR 0050); `None`: no subsystem is integrated.
     pub subsystems: Option<Subsystems>,
+    /// Attitude control (ADR 0053); `None`: no controller. It needs mass properties.
+    pub control: Option<Control>,
 }
 
 /// Changing state of a spacecraft.
@@ -46,6 +49,8 @@ pub struct SpacecraftState {
     pub attitude: Option<Attitude>,
     /// Mode and the stored energy, data and temperature at the state's epoch; `None` without subsystems.
     pub subsystems: Option<SubsystemState>,
+    /// Wheel momenta, thruster propellant and dumping at the state's epoch; `None` without a control.
+    pub control: Option<ControlState>,
 }
 
 /// The whole mutable world: the snapshot.
@@ -67,6 +72,11 @@ pub enum WorldError {
     /// A spacecraft's subsystem state does not match its subsystems.
     #[error("a spacecraft's subsystem state does not match its subsystems")]
     Subsystems,
+    /// A spacecraft has a control without mass properties, or only one of a control and its state.
+    #[error(
+        "a spacecraft has a control without mass properties, or only one of a control and its state"
+    )]
+    Control,
 }
 
 /// Whether the state has exactly the parts and a mode the subsystems declare.
@@ -103,6 +113,12 @@ impl World {
         if paired().any(|(c, s)| !matches(c.subsystems.as_ref(), s.subsystems.as_ref())) {
             return Err(WorldError::Subsystems);
         }
+        if paired().any(|(c, s)| {
+            c.control.is_some() != s.control.is_some()
+                || c.control.is_some() && c.mass_properties.is_none()
+        }) {
+            return Err(WorldError::Control);
+        }
         Ok(Self { config, state })
     }
 
@@ -127,6 +143,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use apsis_core::control::{Law, Sensors, Target};
     use apsis_core::subsystem::{Battery, Mode, Storage, Thermal};
     use nalgebra::{Matrix3, UnitQuaternion, Vector3};
     use {apsis_core::frame::FrameId, apsis_core::propagator::Method, hifitime::Epoch};
@@ -141,6 +158,7 @@ mod tests {
                 covariance: None,
                 attitude: None,
                 subsystems: None,
+                control: None,
             };
             n
         ];
@@ -152,6 +170,7 @@ mod tests {
             integrator: Integrator { method: Method::Rk4 { step: 1.0 }, max_steps: 1 },
             mass_properties: None,
             subsystems: None,
+            control: None,
         });
         World::new(config.collect(), WorldState { spacecraft }).unwrap()
     }
@@ -298,6 +317,46 @@ mod tests {
     fn attitude_mismatch_wins_over_subsystems_mismatch() {
         let err = subsystems_pair(Some(full().0), None, Some(attitude()));
         assert_eq!(err, Some(WorldError::Attitude));
+    }
+
+    fn control() -> (Control, ControlState) {
+        let sensors =
+            Sensors { attitude: 0.0, rate: 0.0, bias: Vector3::zeros(), seed: 0, stream: 0 };
+        let control = Control {
+            period: hifitime::Unit::Second * 1,
+            law: Law::Damper { gain: 0.1 },
+            target: Target::Inertial(UnitQuaternion::identity()),
+            sensors,
+            wheels: vec![],
+            couples: vec![],
+            dump: None,
+        };
+        (control, ControlState { momentum: [0.0; 6], propellant: 0.0, dumping: false })
+    }
+
+    #[test]
+    fn new_takes_a_control_only_with_its_state_and_mass_properties() {
+        let (c, z) = control();
+        let body = (Some(props()), Some(attitude()));
+        let cases = [
+            ("all", body, Some(c.clone()), Some(z), None),
+            (
+                "no mass properties",
+                (None, None),
+                Some(c.clone()),
+                Some(z),
+                Some(WorldError::Control),
+            ),
+            ("no state", body, Some(c), None, Some(WorldError::Control)),
+            ("no control", body, None, Some(z), Some(WorldError::Control)),
+        ];
+        for (case, (mass_properties, attitude), control, held, want) in cases {
+            let w = world(1);
+            let config = [SpacecraftConfig { mass_properties, control, ..w.config()[0].clone() }];
+            let state = SpacecraftState { attitude, control: held, ..w.state().spacecraft[0] };
+            let err = World::new(Arc::new(config), WorldState { spacecraft: vec![state] }).err();
+            assert_eq!(err, want, "{case}");
+        }
     }
 
     #[test]

@@ -116,6 +116,7 @@ fn sample(frame: FrameId, et_ns: i64, v: [f64; 7], a: Option<[f64; 7]>) -> Space
             rate: Vector3::new(a[4], a[5], a[6]),
         }),
         subsystems: None,
+        control: None,
     }
 }
 

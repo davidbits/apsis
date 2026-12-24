@@ -159,6 +159,7 @@ fn leo_fixture_fields_equal_the_adr_values() {
         integrator: dop853(),
         mass_properties: None,
         subsystems: None,
+        control: None,
     };
     assert_eq!(s.plan.world.config().to_vec(), [config]);
     let state = SpacecraftState {
@@ -167,6 +168,7 @@ fn leo_fixture_fields_equal_the_adr_values() {
         covariance: None,
         attitude: None,
         subsystems: None,
+        control: None,
     };
     assert_eq!(s.plan.world.state().spacecraft, [state]);
     assert_eq!(s.plan.schedule.events(), [leo_maneuver(0)]);
@@ -190,6 +192,7 @@ fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
         integrator: dop853(),
         mass_properties: None,
         subsystems: None,
+        control: None,
     }]);
     let state = vec![SpacecraftState {
         orbit: leo_orbit(),
@@ -197,6 +200,7 @@ fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
         covariance: None,
         attitude: None,
         subsystems: None,
+        control: None,
     }];
     let by_hand = Plan {
         world: World::new(config, WorldState { spacecraft: state }).unwrap(),
@@ -290,6 +294,7 @@ fn geo_pair_toml_and_json_load_to_equal_plans_with_the_ephemeris_gm() {
         integrator: dop853(),
         mass_properties: None,
         subsystems: None,
+        control: None,
     };
     let names = [config("geo-a", 1500.0), config("geo-b", 2000.0)];
     assert_eq!(toml.plan.world.config().to_vec(), names);
@@ -892,8 +897,8 @@ fn a_process_noise_that_is_negative_or_not_finite_is_refused() {
 
 // SHA-256 of `snapshot::digest(plan, physics)` of leo-24h.toml. A change here means the encoded plan changed: bump `snapshot::VERSION`.
 const LEO_DIGEST: [u8; 32] = [
-    136, 230, 19, 54, 74, 126, 161, 183, 16, 102, 47, 28, 174, 232, 144, 223, 154, 58, 125, 119,
-    95, 109, 177, 125, 83, 5, 231, 232, 207, 199, 213, 246,
+    191, 184, 45, 28, 199, 115, 127, 51, 180, 102, 137, 82, 61, 34, 203, 39, 62, 132, 130, 65, 20,
+    5, 51, 145, 8, 185, 43, 23, 209, 205, 37, 141,
 ];
 
 #[test]
