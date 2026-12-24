@@ -474,6 +474,13 @@ impl<'a> Search<'a> {
         Ok(b)
     }
 
+    /// The conditions' values at the end of `run`; its samples, which cost, are pulled only to fold margins.
+    fn read(&self, mut run: Run<'_>) -> Result<Vec<f64>, RunError> {
+        while !self.bands.is_empty() && run.next_sample()?.is_some() {}
+        let (mut least, w) = (run.least().into_iter(), run.finish()?);
+        Ok(self.p.conditions.iter().map(|c| value(c, w.state(), self.mu, &mut least)).collect())
+    }
+
     /// The values at each of `xs`, by slot; `None` if they would pass the budget or the search is cancelled.
     fn batch(&mut self, xs: &[Vec<f64>]) -> Option<Vec<Result<Vec<f64>, RunError>>> {
         let n = xs.len() as u64;
@@ -481,12 +488,8 @@ impl<'a> Search<'a> {
             return None;
         }
         self.evaluations += n;
-        let read = |_, mut run: Run<'a>| {
-            while run.next_sample()?.is_some() {}
-            let (w, mut least) = (run.world().state(), run.least().into_iter());
-            Ok(self.p.conditions.iter().map(|c| value(c, w, self.mu, &mut least)).collect())
-        };
-        let out = predict(self.threads, xs.len(), self.cancel, |k| self.branch(&xs[k]), read);
+        let branch = |k: usize| self.branch(&xs[k]);
+        let out = predict(self.threads, xs.len(), self.cancel, branch, |_, run| self.read(run));
         (!self.cancel.load(Relaxed)).then_some(out)
     }
 
@@ -1211,6 +1214,21 @@ mod tests {
         let p = problem(600.0, &[], &[(0, Bound::AtLeast(0.0))], 1);
         let sol = optimise(&p, None, &s, &fork, NonZeroUsize::MIN, &AtomicBool::new(false));
         assert_eq!(sol.map(|s| s.status), Ok(Status::Converged));
+    }
+
+    // Pulling a sample of a cancelled run is an error, finishing it is not.
+    #[test]
+    fn an_evaluation_pulls_samples_only_for_a_margin() {
+        let (s, fork) = fork(vec![]);
+        let p = problem(600.0, &[], &[(0, Bound::AtLeast(0.0))], 1);
+        let floor = [constraint(Limit::Band(Level::Altitude(6e6), 0.0, f64::INFINITY))];
+        let cancelled = AtomicBool::new(true);
+        for (bands, want) in [(&[][..], Ok(1)), (&floor, Err(RunError::Cancelled))] {
+            let mut run = fork.clone().start().unwrap();
+            run.cancel_on(&cancelled);
+            let got = Search { bands, ..search(&p, &s, &fork) }.read(run);
+            assert_eq!(got.map(|v| v.len()), want);
+        }
     }
 
     // The guess is the plan as written, a 60 s burn; 2 runs are its value and its Jacobian, and no trial.
