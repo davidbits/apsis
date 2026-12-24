@@ -366,6 +366,7 @@ struct ConditionSpec {
     quantity: String,
     relative_to: Option<String>,
     to: Option<String>,
+    constraint: Option<String>,
     equal: Option<f64>,
     at_least: Option<f64>,
     at_most: Option<f64>,
@@ -2123,16 +2124,16 @@ fn variable(
     Ok(Variable { control, min: v.min, max: v.max })
 }
 
-/// A condition in SI and radians, an angle's value in (-pi, pi].
-fn condition(
+/// The quantity `c` asks of spacecraft `id`, and whether the file gives it in degrees.
+fn quantity(
     c: &ConditionSpec,
     key: &dyn Fn(&str) -> String,
+    id: SpacecraftId,
     config: &[SpacecraftConfig],
+    terms: &[ConstraintTerm],
     mu: Option<f64>,
-) -> Res<Condition> {
-    use optimise::{Bound, Quantity};
-    let id = named(config, &c.spacecraft);
-    let id = id.ok_or_else(|| invalid(key("spacecraft"), "names no spacecraft"))?;
+) -> Res<(optimise::Quantity, bool)> {
+    use optimise::Quantity;
     let other = |k, name: &Option<String>| {
         let find = |n| named(config, n).filter(|&o| o != id);
         let why = "must name another spacecraft";
@@ -2143,13 +2144,23 @@ fn condition(
     let stray = state.is_none() && c.relative_to.is_some();
     check(!stray, key("relative_to"), "needs a state quantity")?;
     check(c.quantity == "range_m" || c.to.is_none(), key("to"), "needs range_m")?;
-    let mut degrees = false;
-    let quantity = match (state, c.quantity.as_str()) {
+    let margin = c.quantity == "margin";
+    check(margin || c.constraint.is_none(), key("constraint"), "needs quantity margin")?;
+    Ok(match (state, c.quantity.as_str()) {
         (Some(k), _) => other("relative_to", &c.relative_to)?
-            .map_or(Quantity::State(k), |o| Quantity::Relative(o, k)),
+            .map_or((Quantity::State(k), false), |o| (Quantity::Relative(o, k), false)),
         (None, "range_m") => {
             let to = other("to", &c.to)?;
-            Quantity::Range(to.ok_or_else(|| invalid(key("to"), "is needed by range_m"))?)
+            (Quantity::Range(to.ok_or_else(|| invalid(key("to"), "is needed by range_m"))?), false)
+        }
+        (None, "margin") => {
+            let at = || key("constraint");
+            let name = c.constraint.as_ref().ok_or_else(|| invalid(at(), "is needed by margin"))?;
+            let found = terms.iter().enumerate().find(|(_, t)| t.name == *name);
+            let (k, term) = found.ok_or_else(|| invalid(at(), "names no constraint"))?;
+            check(matches!(term.kind, ConstraintKind::Band(..)), at(), "names no band")?;
+            check(term.spacecraft == id, key("spacecraft"), "is not the constraint's")?;
+            (Quantity::Margin(k), false)
         }
         (None, name) => {
             let (element, angle) = match name {
@@ -2162,10 +2173,23 @@ fn condition(
                 _ => return Err(invalid(key("quantity"), "is unknown")),
             };
             check(mu.is_some(), key("quantity"), "needs a GM")?;
-            degrees = angle;
-            Quantity::Element(element)
+            (Quantity::Element(element), angle)
         }
-    };
+    })
+}
+
+/// A condition in SI and radians, an angle's value in (-pi, pi].
+fn condition(
+    c: &ConditionSpec,
+    key: &dyn Fn(&str) -> String,
+    config: &[SpacecraftConfig],
+    terms: &[ConstraintTerm],
+    mu: Option<f64>,
+) -> Res<Condition> {
+    use optimise::{Bound, Quantity};
+    let id = named(config, &c.spacecraft);
+    let id = id.ok_or_else(|| invalid(key("spacecraft"), "names no spacecraft"))?;
+    let (quantity, degrees) = quantity(c, key, id, config, terms, mu)?;
     let (name, x, bound): (_, _, fn(f64) -> Bound) = match (c.equal, c.at_least, c.at_most) {
         (Some(x), None, None) => ("equal", x, Bound::Equal),
         (None, Some(x), None) => ("at_least", x, Bound::AtLeast),
@@ -2197,6 +2221,7 @@ fn condition(
 fn problem(
     o: &OptimiseSpec,
     (config, events): (&[SpacecraftConfig], &[Event]),
+    terms: &[ConstraintTerm],
     mu: Option<f64>,
     (start, end): (Epoch, Epoch),
 ) -> Res<Problem> {
@@ -2224,7 +2249,7 @@ fn problem(
     let mut equals = 0;
     for (i, c) in o.conditions.iter().enumerate() {
         let key = |k: &str| format!("optimise.conditions[{i}].{k}");
-        let new = condition(c, &key, config, mu)?;
+        let new = condition(c, &key, config, terms, mu)?;
         let why = "is an inequality, which objective none does not take";
         match new.bound {
             Bound::Equal(_) => equals += 1,
@@ -2314,11 +2339,12 @@ fn studies(
     (m, o): (Option<&MonteCarlo>, Option<&OptimiseSpec>),
     (config, events): (&[SpacecraftConfig], &[Event]),
     states: &[SpacecraftState],
+    terms: &[ConstraintTerm],
     mu: Option<f64>,
     span: (Epoch, Epoch),
 ) -> Res<Studies> {
     let campaign = m.map(|m| campaign(m, (config, states), events, span.0)).transpose()?;
-    let optimise = o.map(|o| problem(o, (config, events), mu, span)).transpose()?;
+    let optimise = o.map(|o| problem(o, (config, events), terms, mu, span)).transpose()?;
     Ok((campaign, optimise))
 }
 
@@ -2405,7 +2431,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     integrable(&profiles, &integrators, &states[0].orbit, duration_s)?;
     let built = (&config[..], &schedule[..]);
     let tables = (f.monte_carlo.as_ref(), f.optimise.as_ref());
-    let (campaign, optimise) = studies(tables, built, &states, mu, span)?;
+    let (campaign, optimise) = studies(tables, built, &states, &constraint_terms, mu, span)?;
     let world = World::new(config.into(), WorldState { spacecraft: states });
     let plan = Plan {
         world: world.map_err(|_| RunError::InvalidPlan)?,

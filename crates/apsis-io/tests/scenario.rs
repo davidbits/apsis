@@ -1279,3 +1279,59 @@ fn an_entry_written_as_an_array_is_refused() {
     *chaser = keys.split_whitespace().map(|k| chaser[k].clone()).collect::<Vec<_>>().into();
     assert_eq!(refusal(&file.to_string(), Format::Json, events), "spacecraft[0]");
 }
+
+// ADR 0054, "Amendment: the margin as a quantity".
+
+/// The fixture with a range floor on the chaser, then an inclination floor on the target, and one
+/// condition, on `spacecraft`, over the margin of the constraint `name`.
+fn over_margin(spacecraft: &str, name: &str) -> String {
+    let margin =
+        format!("quantity = \"margin\", constraint = \"{name}\", at_least = 1.0, tolerance = 1e-3");
+    let text = optimise_text(END, "delta_v", VARIABLE, &of(spacecraft, &margin));
+    format!(
+        "{text}[[constraints]]\n\
+         range = {{ name = \"apart\", spacecraft = \"chaser\", to = \"target\", at_least_m = 1.0 }}\n\
+         [[constraints]]\n\
+         element = {{ name = \"tilt\", spacecraft = \"target\", quantity = \"inclination_deg\", at_least = 1.0 }}\n"
+    )
+}
+
+/// The one condition of `over_margin`, over the constraint at `place`: bound and tolerance as written.
+fn margin_of(spacecraft: SpacecraftId, place: usize) -> Vec<Condition> {
+    vec![condition(spacecraft, Quantity::Margin(place), Bound::AtLeast(1.0), 1e-3)]
+}
+
+#[test]
+fn a_margin_condition_names_a_floor_on_its_spacecraft() {
+    let got = ok(&over_margin("chaser", "apart")).optimise.expect("table");
+    assert_eq!(got.conditions, margin_of(CHASER, 0));
+}
+
+#[test]
+fn a_margin_condition_takes_the_constraints_place_and_is_not_converted_from_degrees() {
+    let got = ok(&over_margin("target", "tilt")).optimise.expect("table");
+    assert_eq!(got.conditions, margin_of(TARGET, 1));
+}
+
+#[test]
+fn a_rewritten_file_keeps_the_constraints_a_margin_condition_names() {
+    let text = over_margin("target", "tilt");
+    let table = &text
+        [text.find("\n[optimise]").expect("table")..text.find("[[constraints]]").expect("list")];
+    let was = ok(&text);
+    let (new, s) = rewritten(&text, Format::Toml, was.plan.schedule.events());
+    assert_eq!(s.physics.constraints, was.physics.constraints);
+    assert_eq!(ok(&format!("{new}{table}")).optimise, was.optimise);
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn a_margin_condition_over_a_constraint_without_a_band_is_refused() {
+    let centre = format!("central_body = {{ naif_id = 399 }}\n{EPHEMERIS}");
+    let text = over_margin("chaser", "dark").replacen(CENTRE, &centre, 1);
+    let eclipse = "eclipse = { name = \"dark\", spacecraft = \"chaser\", body = 399, shadow = \"umbra\", at_most_s = 1.0 }";
+    rejected_key(
+        &format!("{text}[[constraints]]\n{eclipse}\n"),
+        "optimise.conditions[0].constraint",
+    );
+}
