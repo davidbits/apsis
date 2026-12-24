@@ -645,7 +645,9 @@ little engineering team").**
   Bevy + `bevy_egui`) and T-0368 (C: eframe + `wgpu`, and + `re_renderer`), each to
   `docs/research/spike-<k>.md`, offscreen where they can. **Windows: the user (on Hyprland) allows them in a hidden workspace
   only**: `hyprctl dispatch exec "[workspace special:apsis silent] <command>"`, never shown, never
-  focused, closed after; this holds for every later task that runs the viewer. Then the lead decides ADR 0058 item 1 and the `deny.toml` lines, does T1
+  focused, closed after; this holds for every later task that runs the viewer. **When both spikes have a basic UI, the
+  lead sends the user their screenshots (the spikes keep PNG files in their scratch directories) and the user
+  gives general guidance** (2026-12-24, refining "only after v1"); the stack is decided after that. Then the lead decides ADR 0058 item 1 and the `deny.toml` lines, does T1
   (`xtask`, `deny.toml`), and opens T5.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
