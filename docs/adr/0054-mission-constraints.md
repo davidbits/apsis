@@ -182,7 +182,10 @@ and 2.7 J there, from the restarted integration, not the cut.
    column of the margin's row came from the floor, another from the ceiling, and the mixed row made the step look
    spent). With a `Margin` condition, before `Converged` the Jacobian is taken once more with the opposite step
    (x - h e_j for x + h e_j, and the reverse); if a margin row differs from its first by more than 1e-2 of its
-   norm the search ends `Stalled`. Those runs count as evaluations; if the budget cannot hold them: `Budget`. In
+   norm the search ends `Stalled`. Those runs count as evaluations; if the budget cannot hold them: `Budget`.
+   Only a least-delta-v search is checked (`delta_v: true`): targeting's `Converged` claims no minimum. No run
+   leaves the box (ADR 0052): a column whose opposite step would pass `min` or `max` is not retaken, its
+   one-sided difference being the derivative the search can use there. n + 1 runs at most. In
    the validator's copy all 21 became `Stalled` and none of the other 622 `Converged` plans changed.
    It is a check on the derivative, not only on ties: the false plans' rows differed by 1.2 or more, the good ones
    by at most 7.5e-3; of 86 converged close encounters (5 km to 200 m of range) 20 differed by up to 0.11 and
