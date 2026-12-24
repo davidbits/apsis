@@ -115,7 +115,7 @@ fn contacts_and_links_are_where_the_detector_is_positive_one_under_way_when_the_
     assert_eq!(of(Kind::Link), [link([at(1000.0), at(2000.0)]), link([at(3000.0), at(4000.0)])]);
     // At 2500 s leo is in its first mode and in contact, 500 s after a begin and before an end.
     let now = at(2500.0).expect("an epoch");
-    let names = run.events.under_way(0, now).into_iter().map(|k| run.events.all[k].what.as_str());
+    let names = run.events.under_way(0, now).map(|k| run.events.all[k].what.as_str());
     assert_eq!(names.collect::<Vec<_>>(), ["nominal", "turin"]);
     let [last, next] = run.events.about(0, now).map(|k| Some(run.events.marks[k?].at));
     assert_eq!([last, next], [at(2400.0), at(3000.0)]);

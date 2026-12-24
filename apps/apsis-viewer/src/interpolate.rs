@@ -16,12 +16,29 @@ pub struct Drawn {
     pub velocity: Vector3<f64>,
     /// Body to frame; `None` without mass properties.
     pub attitude: Option<UnitQuaternion<f64>>,
+    /// Of the body against the frame, in body axes, rad/s; `None` without mass properties.
+    pub rate: Option<Vector3<f64>>,
     /// Covariance of position and velocity; `None` when the spacecraft carries none.
     pub covariance: Option<Matrix6<f64>>,
     /// Propellant mass, kg.
     pub propellant: f64,
     /// Mode and levels; `None` without subsystems.
     pub subsystems: Option<SubsystemState>,
+}
+
+impl From<&SpacecraftState> for Drawn {
+    /// A recorded state as it is.
+    fn from(a: &SpacecraftState) -> Self {
+        Self {
+            position: a.orbit.position,
+            velocity: a.orbit.velocity,
+            attitude: a.attitude.map(|a| a.orientation),
+            rate: a.attitude.map(|a| a.rate),
+            covariance: a.covariance.map(|p| p.matrix()),
+            propellant: a.propellant_mass,
+            subsystems: a.subsystems,
+        }
+    }
 }
 
 /// Every spacecraft of the plan at `at`, in id order: `plan.world` is sample 0 at the plan's start and `samples[k]`
@@ -37,14 +54,7 @@ pub fn world_at(plan: &Plan, samples: &[WorldState], at: Epoch) -> Vec<Drawn> {
         let a = next.checked_sub(1).map_or(start, |k| &samples[k].spacecraft[i]);
         match samples.get(next) {
             Some(w) => between(plan, i, next == 0, [a, &w.spacecraft[i]], at),
-            None => Drawn {
-                position: a.orbit.position,
-                velocity: a.orbit.velocity,
-                attitude: a.attitude.map(|a| a.orientation),
-                covariance: a.covariance.map(|p| p.matrix()),
-                propellant: a.propellant_mass,
-                subsystems: a.subsystems,
-            },
+            None => Drawn::from(a),
         }
     });
     craft.collect()
@@ -122,6 +132,7 @@ fn between(plan: &Plan, i: usize, first: bool, [a, b]: [&SpacecraftState; 2], at
         position: position + added_r,
         velocity: velocity + added_v,
         attitude: attitude(t),
+        rate: a.attitude.zip(b.attitude).map(|(a, b)| a.rate.lerp(&b.rate, u)),
         covariance: (a.covariance.zip(b.covariance))
             .map(|(a, b)| a.matrix().zip_map(&b.matrix(), linear)),
         propellant: linear(a.propellant_mass, b.propellant_mass),

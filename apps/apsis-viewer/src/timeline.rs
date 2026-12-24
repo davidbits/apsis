@@ -117,6 +117,14 @@ impl Row {
         rows.map(|lane| Self { spans: lane.events.iter().map(span).collect() }).collect()
     }
 
+    /// How many events end before `window` and how many begin after it.
+    #[must_use]
+    pub fn outside(&self, window: &Window) -> [usize; 2] {
+        let end = window.from + window.length;
+        let begun = self.spans.partition_point(|s| s[0] <= end);
+        [self.spans.partition_point(|s| s[1] < window.from), self.spans.len() - begun]
+    }
+
     /// What `window` shows of the row in `width` points, from left to right.
     #[must_use]
     pub fn items(&self, window: &Window, width: f64) -> Vec<Item> {
@@ -221,6 +229,14 @@ mod tests {
         let items = row.items(&near, 1000.0);
         let seen: Vec<_> = items.iter().map(|i| (i.x, i.first, i.count)).collect();
         assert_eq!(seen, [([20.0; 2], 1, 1), ([40.0; 2], 2, 1), ([580.0, 1180.0], 3, 1)]);
+    }
+
+    #[test]
+    fn events_outside_the_window_are_counted_on_their_side_and_one_across_it_on_neither() {
+        let row = Row { spans: vec![[10.0; 2], [12.0; 2], [40.0, 70.0], [71.0; 2]] };
+        let outside = |from| row.outside(&Window { from, length: 5.0, total: 1000.0 });
+        assert_eq!([outside(20.0), outside(50.0), outside(66.0)], [[2, 2], [2, 1], [2, 0]]);
+        assert_eq!(row.outside(&Window::new(1000.0)), [0, 0]);
     }
 
     #[test]

@@ -82,6 +82,21 @@ pub fn round_below(limit: f64) -> f64 {
     rest.into_iter().rev().find(|x| *x <= limit).unwrap_or(least)
 }
 
+/// The least of 1, 2 and 5 times a power of ten that is at least `x`, which is positive.
+#[must_use]
+pub fn round_above(x: f64) -> f64 {
+    round_near(x).into_iter().find(|n| *n >= x).unwrap_or(x)
+}
+
+/// The decimals that tell multiples of `step` apart, one of [`round_above`]'s.
+#[must_use]
+pub fn decimals(step: f64) -> usize {
+    std::iter::successors(Some(step), |x| Some(x * 10.0))
+        .take(15)
+        .take_while(|x| *x < 1.0 - 1e-9)
+        .count()
+}
+
 /// The least round spacing of time ticks, s, that is at least `least`: decimal below a second and in days, the
 /// clock's between.
 #[must_use]
@@ -91,11 +106,10 @@ pub fn tick(least: f64) -> f64 {
         1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0, 7200.0, 10800.0,
         21600.0, 43200.0, DAY,
     ];
-    let above = |x: f64| round_near(x).into_iter().find(|n| *n >= x).unwrap_or(x);
     if least < 1.0 {
-        return above(least);
+        return round_above(least);
     }
-    CLOCK.into_iter().find(|step| *step >= least).unwrap_or_else(|| DAY * above(least / DAY))
+    CLOCK.into_iter().find(|step| *step >= least).unwrap_or_else(|| DAY * round_above(least / DAY))
 }
 
 #[cfg(test)]
@@ -159,6 +173,9 @@ mod tests {
             [(0.03, 0.05), (0.7, 1.0), (3.0, 5.0), (5400.0, 7200.0), (3e5, 5.0 * 86400.0)]
         {
             assert_eq!(tick(least), step);
+        }
+        for (step, places) in [(500.0, 0), (1.0, 0), (0.5, 1), (0.002, 3)] {
+            assert_eq!((round_above(step * 0.99), decimals(step)), (step, places));
         }
         assert_eq!((length(200.0), length(5e6)), ("200 m".into(), "5000 km".into()));
     }

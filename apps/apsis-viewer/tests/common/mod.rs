@@ -167,3 +167,17 @@ pub fn equipped(name: &str) -> Recording {
     let out = Output { path: write(&s, &p, name), binary: false };
     Recording::read(name.into(), s, &out).expect("reads")
 }
+
+/// `leo-24h` with 1e4 stations that see nothing.
+pub fn stations(name: &str) -> Recording {
+    let mut s =
+        parse(include_str!("../../../../scenarios/leo-24h.toml"), Format::Toml).expect("valid");
+    let p = product(&s);
+    let location = Geodetic { latitude: 0.8, longitude: 0.1, height: 300.0 };
+    s.physics.detectors.extend((0..10_000).map(|k| {
+        let station = Station { location, mask: vec![(0.0, 0.1)], availability: None };
+        DetectorTerm { name: format!("station {k}"), kind: DetectorKind::Access(station) }
+    }));
+    let out = Output { path: write(&s, &p, name), binary: false };
+    Recording::read(name.into(), s, &out).expect("reads")
+}

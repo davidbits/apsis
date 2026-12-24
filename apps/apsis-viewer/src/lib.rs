@@ -7,10 +7,13 @@ pub mod events;
 pub mod format;
 #[cfg(feature = "gui")]
 pub mod gui;
+pub mod inspect;
 pub mod interpolate;
 pub mod labels;
+pub mod objects;
 pub mod palette;
 pub mod plot;
+pub mod quantity;
 pub mod recording;
 pub mod source;
 pub mod timeline;

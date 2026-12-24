@@ -326,20 +326,22 @@ impl Events {
         self.marks.iter().map(|m| self.name(m.event, m.edge))
     }
 
-    /// The intervals of spacecraft `craft` under way at `at`, by their places in [`Events::all`], in the lanes' order.
+    /// The interval of `lane` under way at `at`, by its place in [`Events::all`].
     #[must_use]
-    pub fn under_way(&self, craft: usize, at: Epoch) -> Vec<usize> {
-        let own = self.lanes.iter().filter(|lane| lane.craft == Some(craft));
-        let current = own.filter_map(|lane| {
-            let begun = |k: &usize| match self.all[*k].when {
-                When::At(begin) => begin <= at,
-                When::Between([begin, _]) => begin.is_none_or(|begin| begin <= at),
-            };
-            let k = lane.events[..lane.events.partition_point(begun)].last()?;
-            let lasts = |end: Option<Epoch>| end.is_none_or(|end| at < end);
-            matches!(self.all[*k].when, When::Between([_, end]) if lasts(end)).then_some(*k)
-        });
-        current.collect()
+    pub fn current(&self, lane: &Lane, at: Epoch) -> Option<usize> {
+        let begun = |k: &usize| match self.all[*k].when {
+            When::At(begin) => begin <= at,
+            When::Between([begin, _]) => begin.is_none_or(|begin| begin <= at),
+        };
+        let k = lane.events[..lane.events.partition_point(begun)].last()?;
+        let lasts = |end: Option<Epoch>| end.is_none_or(|end| at < end);
+        matches!(self.all[*k].when, When::Between([_, end]) if lasts(end)).then_some(*k)
+    }
+
+    /// The intervals of spacecraft `craft` under way at `at`, by their places in [`Events::all`], in the lanes' order.
+    pub fn under_way(&self, craft: usize, at: Epoch) -> impl Iterator<Item = usize> {
+        let own = self.lanes.iter().filter(move |lane| lane.craft == Some(craft));
+        own.filter_map(move |lane| self.current(lane, at))
     }
 
     /// The marks of spacecraft `craft` about `at`, by their places in [`Events::marks`]: the last up to it and the

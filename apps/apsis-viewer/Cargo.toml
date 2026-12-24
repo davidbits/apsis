@@ -37,6 +37,7 @@ image = { workspace = true, optional = true }
 nalgebra.workspace = true
 png = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
+serde.workspace = true
 thiserror = { workspace = true, optional = true }
 tokio.workspace = true
 
