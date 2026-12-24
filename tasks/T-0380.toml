@@ -1,7 +1,7 @@
 title = "The viewer renders a frame to a picture, without a window"
 agent = "implementer"
 owns = ["Cargo.toml", "Cargo.lock", "apps/apsis-viewer/Cargo.toml", "apps/apsis-viewer/src/main.rs", "apps/apsis-viewer/src/gui/mod.rs", "apps/apsis-viewer/src/gui/picture.rs"]
-max_lines = 170
+max_lines = 225
 goal = """
 ADR 0058 item 4 and the user's rule for windows: nobody looks at the interface on screen before v1,
 and a window in the hidden workspace does not paint (docs/research/spike-c.md). So the lead and every
@@ -37,6 +37,14 @@ by the test helper or by hand through the test, in `/home/davidyoung/claude-scra
 and give its path in the report: the lead looks at it. You cannot run the binary (cargo run is
 blocked): the lead does. One gate run at a time; report only when nothing of yours is still running.
 Follow the `docs`, `simplify` and `testing` skills.
+
+Decided after your BLOCKED report (2026-12-24): `max_lines` is 225. Optional `thiserror` under `gui`
+stands, as do the black central panel and the tolerance of 1 for dithering. One thing to fix: the
+bottom 5 rows of `first.png` are transparent after a single egui pass. A picture is what a settled
+window shows: run the passes egui needs to settle its layout (a warm-up pass, or until it asks for no
+repaint, at most a small fixed number) and assert in the size test that every pixel is opaque. Then
+write `first.png` again, run verify once, and report. The lead looked at `first.png`: the three
+regions and their texts are there.
 """
 accept = [
   "the two tests pass under cargo xtask check -p apsis-viewer",
