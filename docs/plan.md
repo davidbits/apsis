@@ -30,10 +30,8 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
-- Last batch check: whole gate ok at the T-0389 merge (59587a1d and its close commit; 2026-12-24, 1596 tests,
-  none skipped). Merges since: 4 (T-0391, T-0392, T-0397, T-0388 with T-0387); T-0392 (3781 Rust
-  lines) and T-0397 were read in the batch review at the T-0395 merge; the batch check of that commit was
-  started with it (record its result).
+- Last batch check: whole gate ok at the T-0395 merge (d59d426b; 2026-12-24, 1656 tests, none skipped), with
+  its batch review. Merges since: 0.
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
