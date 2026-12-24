@@ -563,6 +563,21 @@ little engineering team").**
   their dependencies are already in the manifest; E2 then E3 in `apsis-net` `session.rs` (free of Phase 6
   but for ADR 0053 T9 on `wire.rs`). E1 goes between tasks on `scenario.rs` (after ADR 0054 T14b), E4 and
   C1 between tasks on the CLI's `lib.rs` (after T14c).
+- **T-0358 (merged 2026-12-24): ADR 0059, viewer interaction design, status proposed.** An instrument, not a
+  document: one scene, one clock (the cursor), panels docked around it; recorded, live, predicted and draft
+  always look different; every edit is a draft the engine computes, shown beside the plan with its margins
+  before a deliberate commit; "not computed" is never shown as empty. Studied from 37 sources (documents,
+  not the programs run; Universe Sandbox and KSP mostly from developers' posts: their sites refused).
+  Four choices, A recommended and taken unless the user says otherwise: tiled panels (not floating over
+  the scene); true scale by default with a labelled illustrative mode; the engine's own prediction while
+  dragging (not a linear preview); single keys for constant actions and a palette for the rest. 17 elements
+  with their hardest requirement and 8 build steps (first: a finished run's trajectory around its body
+  with play, rate, scrub and camera). **Its requests to the engine, for an amendment of ADR 0057 before
+  steps 5 and 6**: predictions readable as they grow; an event replaced in one input (between `Cancel` and
+  `Schedule` the plan has no burn); drafts in a session and over the service; margins as series; `Change`s
+  in a `Prediction` (E2); a campaign's spread along time. To confirm by a spike before step 6: 21 ms for a
+  LEO revolution's draft (scaled from the benchmark, not measured). The components survey (T-0357) is to
+  be checked against its element table.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
@@ -979,7 +994,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at b52c2b4 (2026-12-24), whole gate ok with the clippy ban of ADR 0056; nothing in the range skipped review (T-0346 was the batch finding, T-0348 an ADR read by the lead); merges since: 3 (T-0347, T-0351, T-0354).** Reviewers and validators do not
+  **last batch check: at b52c2b4 (2026-12-24), whole gate ok with the clippy ban of ADR 0056; nothing in the range skipped review (T-0346 was the batch finding, T-0348 an ADR read by the lead); merges since: 4 (T-0347, T-0351, T-0354, T-0358).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
