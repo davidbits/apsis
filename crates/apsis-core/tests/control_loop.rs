@@ -536,6 +536,46 @@ fn refused_while_behind(p: &mut Propagator) {
     assert_eq!(p.step(), Ok(false), "level again");
 }
 
+// Item 1, "While behind": a sub-step is retaken under the drive that made it, not under a later one of its step.
+#[test]
+fn a_sub_step_is_retaken_under_the_drive_that_made_it() {
+    let forces = earth();
+    let (s, at) = tumbling(None);
+    let loaded = |from: f64, momentum, torque, couples| Drive {
+        momentum,
+        torque,
+        couples,
+        spin: Matrix3::identity() * 0.05,
+        ..idle(from, from + 5.0)
+    };
+    // Past 60 s the orbit's steps are long enough for two pieces of 5 s.
+    let fly = || {
+        let mut p = restore(&forces, &s, dop(1e-12), 7200.0, &at);
+        let mut t0 = 0.0;
+        while t0 <= 60.0 {
+            [t0, _] = p.drive(idle(t0, 1e9)).expect("a whole step");
+        }
+        let torque = Vector3::new(0.1, -0.05, 0.02);
+        let first = loaded(t0, Vector3::new(1.0, 2.0, 3.0), torque, Vector3::new(0.5, 0.0, -0.3));
+        let [t1, o] = p.drive(first).expect("the first piece");
+        assert!(t1 < o, "behind: {t1}, {o}");
+        (p, t0, o)
+    };
+    let bits = |p: &mut Propagator, t| {
+        let a = p.attitude(t).expect("inside").expect("an attitude");
+        a.orientation.coords.iter().chain(a.rate.iter()).map(|x| x.to_bits()).collect::<Vec<_>>()
+    };
+    let (mut alone, t0, _) = fly();
+    let (mut followed, _, o) = fly();
+    let torque = Vector3::new(-0.2, 0.1, 0.15);
+    let momentum = Vector3::new(1.5, 1.75, 3.1);
+    let second = loaded(t0 + 5.0, momentum, torque, Vector3::new(-1.0, 0.7, 0.2));
+    let [t2, same] = followed.drive(second).expect("the second piece");
+    assert!(same.to_bits() == o.to_bits() && t2 < o, "one orbit step: {t2}, {same}, {o}");
+    let t = t0 + 2.5;
+    assert_eq!(bits(&mut followed, t), bits(&mut alone, t));
+}
+
 // Item 1's two errors that spend the propagator, and its budget.
 #[test]
 fn a_bad_load_or_a_spent_budget_is_an_error() {
