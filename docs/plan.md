@@ -686,15 +686,38 @@ little engineering team").**
   an ADR as ADR 0056 did for the SVD. Then E2 then E3 in
   `apsis-net` `session.rs`, E4 and C1 on the CLI's `lib.rs`. Waiting on the user: guidance on the two spike
   screenshots, then the lead decides ADR 0058 item 1.
-- **CPU load (2026-12-24), the user's request**: "investigate why your work and all of the work in apsis is
-  causing so much CPU load, and research rust practices to make CPU during development and testing as light
-  as possible". T-0381 (architect, `docs/research/dev-cpu.md`: measured causes, ranked changes with file
-  and lines; changes nothing). **Until it is in: one building worker at a time, one gate at a time; workers
-  run mutants once and verify once, at the end.** First look: 32 threads and no cap anywhere, the slice only
-  lowers priority, each worktree has its own `target/`, one task runs the gate many times (worker, mutants
-  at 4 jobs, verify, the stop hook's verify, the simplifier's verify, fix rounds, merge), `opt-level = 2`
-  in dev, 230 packages for the interface. Data point: the simplifier ran a whole verify on T-0380 to
-  remove one line.
+- **RESUME HERE (2026-12-24): the user restarted the session to load new settings. Nothing is running, no
+  task is open, `main` is clean.** First, check the new session has them: `echo $XTASK_WRAP` names
+  `background-apsis.slice` and `$SCCACHE_CACHE_SIZE` is `40G`; `systemctl --user show
+  background-apsis.slice -p CPUQuotaPerSecUSec` is `16s` (the user's cap, 16 of 32 threads); the `sccache`
+  server's cgroup (`cat /proc/$(pgrep -x sccache)/cgroup`) is in `background-apsis.slice`: if it is not,
+  stop it and start it with `systemd-run --user --scope --quiet --slice=background-apsis.slice -- sccache
+  --start-server` (cached compiles are charged to the slice that started the server). The lead's own heavy
+  commands use `--slice=background-apsis.slice`.
+- **CPU load, the user's request, done so far** (`docs/research/dev-cpu.md`, T-0381, merged: 52 % of the
+  CPU logged was not Apsis; of ours, mutants 20 %, the gate's tests 15 %). Applied: a commit `verify`
+  passed is not verified again (`target/xtask/verified`, so the stop hook and an unmoved merge skip it);
+  `debug = "line-tables-only"`, none for dependencies (the whole gate passed with it in T-0380's merge:
+  493 s wall, 1670 CPU s, cold); mutants at 2 jobs and 8 compile tasks; the simplifier verifies once and
+  makes nothing under five lines; the stop hook runs in the capped slice; the user set `CPUQuota=1600%`
+  on `background-apsis.slice`; `XTASK_WRAP` and `SCCACHE_CACHE_SIZE=40G` in `settings.local.json`.
+  **Rule until measured otherwise: one building worker and one gate at a time.** Not yet done, in order:
+  (a) the stamp is untested in use: on the first task, check the stop hook prints "passed already" and a
+  new commit runs the gate again; (b) change 3, `SCCACHE_BASEDIRS` per call with
+  `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS`, tried in a scratch clone before `check.rs` gets it (the architect
+  tested another form); (c) change 4, the four slowest tests at merge and batch check only (a policy
+  choice, after a and b are measured); (d) change 6, one test program per crate, in a gap between tasks;
+  (e) `dispatch` skill: at most two workers with wide gates. Never share a `target` between worktrees
+  (false passes, shown).
+- **T-0380 merged**: `gui/picture.rs` `render(app, size) -> PNG`, `apsis-viewer --picture <file> [w h]`,
+  no window; blends and clears as the window does. Picture: `/home/davidyoung/claude-scratch/apsis-T-0380/
+  first.png` (three regions, "no run loaded"). **Next, the lead's**: a `cargo xtask` command that builds
+  the viewer and runs `--picture` (no window, no Hyprland), then by hand the three argument forms of
+  `main.rs` (11 mutants no test reaches; the reviewer read them and found them right). **Then the first
+  drawing tasks** (ADR 0058 T6 to T9, ADR 0059 step 1): load a run by `source::files` from the command
+  line, the central body, the trajectory line, the camera, the strip and timeline with real values; each
+  ends with a picture the lead looks at and keeps. The first user of `wgpu` types directly, of
+  `egui_plot` or `egui_kittest` adds the dependency (ADR 0058 amendment).
 - **T-0379 merged (V6)**: `source::files(scenario, &Output) -> (Scene, Shown)`: a finished run's files
   as a frame draws them; a cut run refused by name; an off-grid end in `last`; `least` read by the new
   `apsis_io::record::read_margins`; `Live::open` now passes the scenario's ephemeris. Open: T-0380
@@ -1156,7 +1179,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: after T-0378 (2026-12-24), whole gate ok at 2fef7b8, the first with the interface built; batch review of T-0377 and the lead's tooling commits: CHANGES three times, all fixed at 74651e5; merges since: 2 (T-0376, T-0379).** Reviewers and validators do not
+  **last batch check: after T-0378 (2026-12-24), whole gate ok at 2fef7b8, the first with the interface built; batch review of T-0377 and the lead's tooling commits: CHANGES three times, all fixed at 74651e5; merges since: 4 (T-0376, T-0379, T-0381, T-0380); the whole gate ran in T-0380's merge, a batch review is due after the next.** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as

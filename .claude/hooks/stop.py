@@ -48,9 +48,9 @@ def main():
         ledger.write(json.dumps(entry) + "\n")
 
     if branch.startswith("task/") and not event.get("stop_hook_active") and not busy(top):
-        # In the background slice: `xtask`'s own build, and a compiler cache server it may start, would
+        # In the capped background slice: `xtask`'s own build, and a compiler cache server it may start, would
         # otherwise run at the desktop's weight (docs/research/dev-cpu.md).
-        quiet = ["systemd-run", "--user", "--scope", "--quiet", "--slice=background.slice", "--"]
+        quiet = ["systemd-run", "--user", "--scope", "--quiet", "--slice=background-apsis.slice", "--"]
         result = subprocess.run([*quiet, "cargo", "xtask", "verify"], cwd=top, capture_output=True, text=True)
         if result.returncode:
             print(f"Task branch does not verify. Fix it, then finish.\n{result.stderr[-4000:]}", file=sys.stderr)
