@@ -193,6 +193,18 @@ fn the_same_inputs_give_byte_identical_records() {
 }
 
 #[test]
+fn a_session_record_keeps_its_bytes() {
+    const RECORD: [u8; 32] = [
+        0x17, 0x30, 0x3a, 0x90, 0xac, 0xf2, 0xfc, 0x47, 0x2b, 0xe1, 0xe3, 0x87, 0x6d, 0xc4, 0x85,
+        0x9d, 0xc1, 0x35, 0xc7, 0x48, 0x6e, 0x51, 0x2f, 0x31, 0x37, 0xa8, 0xfc, 0xa0, 0x84, 0x58,
+        0xa1, 0x7a,
+    ];
+    let bytes = std::fs::read(run("pinned", &inputs()).path).expect("reads");
+    // The digest of this record before `Prediction` carried changes and an end.
+    assert_eq!(digest(&scenario().plan, &bytes).expect("serialises"), RECORD);
+}
+
+#[test]
 fn dropping_every_sender_ends_the_thread_ok() {
     let session = spawn(scenario(), File::create("/dev/null").expect("opens"));
     drop(session.inputs);
