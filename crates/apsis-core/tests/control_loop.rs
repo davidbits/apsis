@@ -724,7 +724,7 @@ fn across(
     s: &Segment,
     at: &Checkpoint,
     integrator: Integrator,
-    loads: fn(f64) -> Drive,
+    loads: impl Fn(f64) -> Drive,
 ) -> Vec<Checkpoint> {
     let mut p = restore(forces, s, integrator, 60.0, at);
     let (mut t, mut saves) = (at.t, vec![p.checkpoint()]);
@@ -734,6 +734,7 @@ fn across(
         assert!(new > t && new <= d.until, "piece from {t} to {new}");
         t = new;
         saves.push(p.checkpoint());
+        assert!(saves.len() < 1000, "no end in sight at {t}");
     }
     saves.dedup();
     saves
@@ -831,6 +832,72 @@ fn a_fixed_step_piece_does_not_cross_an_edge_just_ahead() {
             let saves = fly(&gyro_start());
             let d = saves.last().expect("saves").y - stepped.checkpoint().y;
             let off = d.fixed_rows::<3>(3).norm();
+            assert!(off <= 1e-9, "{case}: {off:e} m/s from `step`");
+            same_after(&saves, fly, &case);
+        }
+    }
+}
+
+/// z - z0, m: an edge of the state.
+#[derive(Clone, Copy)]
+struct Above(f64);
+
+impl EventFunction for Above {
+    fn value(&self, _: &Segment, _: f64, y: &Vector6<f64>) -> f64 {
+        y.z - self.0
+    }
+}
+
+/// 1 m/s^2 along x from z = z0 up, z0 its one edge.
+struct Lift(Above, Vec<Box<dyn EventFunction>>);
+
+impl ForceModel for Lift {
+    fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
+        if self.0.value(s, t, y) >= 0.0 {
+            a.x += 1.0;
+        }
+    }
+
+    fn edges(&self) -> &[Box<dyn EventFunction>] {
+        &self.1
+    }
+}
+
+// Item 1, "Joint segment", at an edge of the state: a hold boundary d before the crossing, d from 2 ns to 2 us about
+// CARRY (1 us). The bound is from the T-0388 validator: against `step`, DOP853 is about 3e-12 m/s right, 4e-9 wrong.
+#[test]
+fn a_drive_that_starts_just_before_a_state_edge_moves_on() {
+    let edge = Above(121_234.5);
+    let forces: Forces = vec![Box::new(Orbit), Box::new(Lift(edge, vec![Box::new(edge)]))];
+    let s = segment(SUN, gyro_inertia(), both([1.0, 2.0, 3.0], 3e5)[1]);
+    let gravity = orbit();
+    let mut p = restore(&gravity, &s, dop(1e-13), 60.0, &gyro_start());
+    let crossing = loop {
+        assert!(!p.step().expect("step"), "no crossing");
+        if let Some(root) = p.locate(&edge).expect("inside the step").first() {
+            break root.0;
+        }
+    };
+    for method in [
+        Method::Rk4 { step: 1.0 },
+        Method::Rk4 { step: 0.1 },
+        Method::Dopri5 { rtol: 1e-11, atol: 1e-11 },
+        Method::Dop853 { rtol: 1e-12, atol: 1e-12 },
+    ] {
+        let integrator = Integrator { method, max_steps: 100_000 };
+        let mut stepped = restore(&forces, &s, integrator, 60.0, &gyro_start());
+        while !stepped.step().expect("step") {}
+        for d in [2e-9, 1e-8, 1e-7, 9e-7, 2e-6] {
+            let case = format!("{method:?}, {d:e} s before the edge");
+            let phase = (crossing - d).fract();
+            let loads = |t: f64| {
+                let next = phase + (t - phase).floor() + 1.0;
+                idle(t, if next > t { next } else { next + 1.0 })
+            };
+            let fly = |from: &Checkpoint| across(&forces, &s, from, integrator, loads);
+            let saves = fly(&gyro_start());
+            let off = saves.last().expect("saves").y - stepped.checkpoint().y;
+            let off = off.fixed_rows::<3>(3).norm();
             assert!(off <= 1e-9, "{case}: {off:e} m/s from `step`");
             same_after(&saves, fly, &case);
         }
