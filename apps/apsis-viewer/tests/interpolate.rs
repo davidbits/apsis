@@ -7,7 +7,7 @@ use apsis_core::estimate::Covariance;
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::maneuver::{Axes, FiniteBurn, G0, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
-use apsis_core::subsystem::{Environment, SubsystemState};
+use apsis_core::subsystem::{Environment, Failure, SubsystemState};
 use apsis_core::{frame::FrameId, state::CartesianState};
 use apsis_io::scenario;
 use apsis_sim::run::{Plan, Run};
@@ -124,12 +124,16 @@ fn runs(plan: &Plan) -> (Vec<WorldState>, Vec<WorldState>) {
     (drain(plan.clone(), &forces, &[]).split_off(1), drain(fine, &forces, &[]))
 }
 
-/// `got` against the engine's `want`: position and velocity within `tolerance`, m and m/s; the rest of a craft
-/// without a burn, covariance or subsystems is exact, its attitude to the integrator's 1e-13 a step, under 1e-9 rad.
-fn near(got: &Drawn, want: &SpacecraftState, tolerance: [f64; 2], what: &str) {
+fn close(got: &Drawn, want: &SpacecraftState, tolerance: [f64; 2], what: &str) {
     let dr = (got.position - want.orbit.position).norm();
     let dv = (got.velocity - want.orbit.velocity).norm();
     assert!(dr <= tolerance[0] && dv <= tolerance[1], "{what}: {dr} m, {dv} m/s");
+}
+
+/// `got` against the engine's `want`: position and velocity within `tolerance`, m and m/s; the rest of a craft
+/// without a burn, covariance or subsystems is exact, its attitude to the integrator's 1e-13 a step, under 1e-9 rad.
+fn near(got: &Drawn, want: &SpacecraftState, tolerance: [f64; 2], what: &str) {
+    close(got, want, tolerance, what);
     assert_eq!(got.attitude.is_some(), want.attitude.is_some(), "{what}");
     if let Some((q, a)) = got.attitude.zip(want.attitude) {
         let angle = q.angle_to(&a.orientation);
@@ -295,6 +299,53 @@ fn the_mode_steps_at_the_later_sample_and_levels_and_covariance_are_linear() {
     }
     // The run changes mode between samples, so the step is seen.
     assert!(held > 0);
+}
+
+/// `leo-power` with `act` at its epoch and then an RTN impulse at 637.5 s, which the run must skip in `mode`:
+/// with no velocity step the coasting bound holds.
+fn skips(act: impl Fn(Epoch) -> Event, mode: u16) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/leo-power.toml");
+    let mut s = scenario::load(&path).expect("loads");
+    let start = s.plan.world.state().spacecraft[0].orbit.epoch;
+    let maneuver = ImpulsiveManeuver {
+        epoch: start + 637.5 * Unit::Second,
+        delta_v: [3.0, 10.0, -4.0].into(),
+        axes: Axes::Rtn,
+    };
+    s.plan.end = start + 1200 * Unit::Second;
+    s.plan.schedule = Schedule::new(vec![
+        act(start + 610.5 * Unit::Second),
+        Event::Maneuver(SpacecraftId(0), maneuver),
+    ]);
+    let samples = drain(s.plan.clone(), &s.forces, &s.environment).split_off(1);
+    let second = Plan { output: 1 * Unit::Second, ..s.plan.clone() };
+    let truth = drain(second, &s.forces, &s.environment);
+    // Skipped: applied, the 10 m/s along track would change the orbit's energy by v dv = 7.6e4 J/kg; the
+    // integration at 1e-12 keeps its 3e7 J/kg to far better than 1 J/kg.
+    let mu = s.mu.expect("an Earth GM");
+    let energy = |t: usize| {
+        let orbit = truth[t].spacecraft[0].orbit;
+        orbit.velocity.norm_squared() / 2.0 - mu / orbit.position.norm()
+    };
+    assert!((energy(638) - energy(637)).abs() < 1.0);
+    assert_eq!(truth[638].spacecraft[0].subsystems.expect("subsystems").mode, mode);
+    for (t, world) in truth.iter().enumerate() {
+        let drawn = world_at(&s.plan, &samples, start + Unit::Second * t as f64);
+        close(&drawn[0], &world.spacecraft[0], smooth(snap()), &format!("at {t} s"));
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn an_impulse_after_a_thruster_failure_in_its_interval_is_not_taken_out() {
+    skips(|t| Event::Failure(SpacecraftId(0), t, Failure::Thruster), 0);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn an_impulse_after_a_command_to_a_mode_without_thrust_is_not_taken_out() {
+    // Mode 1, `safe`, has `thrust = false`.
+    skips(|t| Event::Command(SpacecraftId(0), t, 1), 1);
 }
 
 #[test]
