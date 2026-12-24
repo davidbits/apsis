@@ -95,18 +95,16 @@ Tooling, measured before it is changed again (`docs/research/dev-cpu.md`):
   it and the lead's own heavy commands use `--slice=background-apsis.slice`. The `sccache` server must have
   been started inside the slice (`cat /proc/$(pgrep -x sccache)/cgroup`), or its compiles escape the cap.
   Never share one `target` between worktrees (false passes, shown).
+- **The `origin` remote is the user's and stays** (set up by the user). The lead never pushes and never
+  removes or changes it.
 - Keep `<scratch>/apsis-T-0348/` and `<scratch>/apsis-T-0351/repo`: ADRs 0056 and 0054 cite them.
 - A worker from an earlier session cannot be resumed: remove its worktree, amend the contract with a "Fix
   round", and dispatch a fresh worker told to `git switch` the branch.
 
 ## Waiting on the user (none of it blocks)
 
-- An `origin` remote exists and `origin/main` matches local `main`; the rule is local only and the lead has
-  never pushed. Keep the remote, or remove it?
 - Station passes under 60 s (ADR 0054's sampling limit) need a decision.
 - TDB against TT for a geocentric orbit at real timestamps (0.55 m along-track over a 3-day arc, T-0109).
-- Four `worktree-agent-*` branches hold 2 to 5 commits that never reached `main` (700 to 1100 commits old):
-  delete them, or look first?
 
 ## Roadmap
 
