@@ -150,7 +150,7 @@ pub fn viewer(root: &Path, args: &[String]) -> Result<()> {
         &[&["cargo", "build", "--package", "apsis-viewer"], &GUI[..]].concat(),
     )?;
     let (dir, bin) = (log_dir(root), root.join("target/debug/apsis-viewer"));
-    let (script, log) = (dir.join("viewer.sh"), dir.join("viewer.log"));
+    let (script, log) = (dir.join("viewer.sh"), dir.join("viewer-app.log"));
     let run =
         format!("#!/bin/sh\nexec {} {} > {} 2>&1\n", bin.display(), args.join(" "), log.display());
     fs::write(&script, run)?;
