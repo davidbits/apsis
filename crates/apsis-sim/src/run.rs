@@ -1253,7 +1253,7 @@ mod tests {
     use super::*;
     use crate::world::{SpacecraftConfig, SpacecraftState};
     use apsis_core::attitude::MassProperties;
-    use apsis_core::control::{Control, Law, Sensors, Target};
+    use apsis_core::control::{Control, Law, Sensors, Target, Wheel};
     use apsis_core::maneuver::FiniteBurn;
     use apsis_core::subsystem::{
         Array, Battery, Mode, Quantity, Rule, Subsystems, Sunlight, Thermal,
@@ -1718,55 +1718,87 @@ mod tests {
         assert_eq!(resumed.changes(), []);
     }
 
-    #[test]
-    fn a_control_without_an_environment_is_refused() {
-        let epoch = Epoch::from_et_seconds(0.0);
-        let (position, velocity) = ([7.0e6, 0.0, 0.0].into(), [0.0, 7.5e3, 0.0].into());
-        let orbit = CartesianState { epoch, frame: FrameId::EARTH_J2000, position, velocity };
-        let sensors =
-            Sensors { attitude: 0.0, rate: 0.0, bias: Vector3::zeros(), seed: 0, stream: 0 };
-        let control = Control {
+    /// [`plan`]'s craft without subsystems, its 0.01 rad/s damped every second by wheels on x, y and z.
+    fn controlled() -> Plan {
+        let mut plan = plan(BARE, None);
+        let (mut craft, mut state) = (plan.world.config()[0].clone(), plan.world.state().clone());
+        let wheel = |axis| Wheel { axis, inertia: 0.05, torque: 0.1, speed: 600.0 };
+        let (bias, dumping) = (Vector3::zeros(), false);
+        craft.control = Some(Control {
             period: Unit::Second * 1,
             law: Law::Damper { gain: 0.1 },
             target: Target::Inertial(UnitQuaternion::identity()),
-            sensors,
-            wheels: vec![],
+            sensors: Sensors { attitude: 0.0, rate: 0.0, bias, seed: 0, stream: 0 },
+            wheels: [Vector3::x(), Vector3::y(), Vector3::z()].map(wheel).to_vec(),
             couples: vec![],
             dump: None,
-        };
-        let z = ControlState { momentum: [0.0; 6], propellant: 0.0, dumping: false };
-        let inertia = Matrix3::identity();
-        let attitude = Attitude { orientation: UnitQuaternion::identity(), rate: Vector3::zeros() };
+        });
+        let inertia = Matrix3::identity() * 100.0;
+        craft.mass_properties = MassProperties::new(inertia, Matrix3::zeros()).ok();
+        craft.subsystems = None;
+        let (orientation, rate) = (UnitQuaternion::identity(), Vector3::x() * 0.01);
+        let s = &mut state.spacecraft[0];
+        s.attitude = Some(Attitude { orientation, rate });
+        s.control = Some(ControlState { momentum: [0.0; 6], propellant: 0.0, dumping });
+        s.subsystems = None;
+        plan.world = World::new([craft].into(), state).expect("a control and its state");
+        plan
+    }
+
+    /// `plan` without its one craft's control.
+    fn uncontrolled(mut plan: Plan) -> Plan {
+        let (mut craft, mut state) = (plan.world.config()[0].clone(), plan.world.state().clone());
+        (craft.control, state.spacecraft[0].control) = (None, None);
+        plan.world = World::new([craft].into(), state).expect("neither");
+        plan
+    }
+
+    #[test]
+    fn a_control_without_an_environment_is_refused() {
         let forces: [Vec<Box<dyn ForceModel>>; 1] = [vec![Box::new(PointMass { mu: 3.986e14 })]];
-        for (control, held, want) in
-            [(None, None, None), (Some(control), Some(z), Some(RunError::InvalidPlan))]
+        for (plan, want) in
+            [(uncontrolled(controlled()), None), (controlled(), Some(RunError::InvalidPlan))]
         {
-            let config = SpacecraftConfig {
-                name: "s".into(),
-                dry_mass: 1.0,
-                drag: None,
-                radiation: None,
-                integrator: Integrator { method: Method::Rk4 { step: 1.0 }, max_steps: 1 },
-                mass_properties: MassProperties::new(inertia, inertia).ok(),
-                subsystems: None,
-                control,
-            };
-            let state = SpacecraftState {
-                orbit,
-                propellant_mass: 0.0,
-                covariance: None,
-                attitude: Some(attitude),
-                subsystems: None,
-                control: held,
-            };
-            let world = World::new([config].into(), WorldState { spacecraft: vec![state] });
-            let plan = Plan {
-                world: world.expect("paired"),
-                end: epoch + Unit::Second * 10,
-                output: Unit::Second * 1,
-                schedule: Schedule::new(vec![]),
-            };
             assert_eq!(Run::new(plan, &forces, &[], &[]).err(), want);
+        }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_hold_is_shown_once_this_run_has_taken_an_output_sample() {
+        // At the output 60 s in, sample 60 is taken: the next is 61. A resume holds an earlier sample until its own.
+        let ((f, e), id) = (around(), SpacecraftId(0));
+        let start = |plan, at| Run::with_subsystems(plan, &f, &[], &[], &e, at).expect("valid");
+        let mut run = start(controlled(), None);
+        assert_eq!(run.held(id), None);
+        (0..2).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
+        assert_eq!(run.held(id).map(|h| h.next), Some(61));
+        assert_eq!(run.held(SpacecraftId(1)), None);
+        let mut resumed = start(controlled(), Some(run.checkpoint()));
+        assert_eq!(resumed.held(id), None);
+        for run in [&mut run, &mut resumed] {
+            run.next_sample().expect("propagates");
+        }
+        assert_eq!((resumed.held(id), run.held(id).map(|h| h.next)), (run.held(id), Some(121)));
+        let mut free = start(uncontrolled(controlled()), None);
+        free.next_sample().expect("propagates");
+        assert_eq!(free.held(id), None);
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_controlled_craft_is_not_reconfigured() {
+        // Until task L9 (ADR 0053): a restart at the fork would lose the hold in force.
+        let ((f, e), id) = (around(), SpacecraftId(0));
+        for (plan, want) in
+            [(uncontrolled(controlled()), Ok(())), (controlled(), Err(BranchError::Spacecraft))]
+        {
+            let config = plan.world.config()[0].clone();
+            let mut run = Run::with_subsystems(plan, &f, &[], &[], &e, None).expect("valid plan");
+            run.next_sample().expect("propagates");
+            let branch = run.fork().expect("at a sample");
+            assert_eq!(branch.clone().displace(id, &Vector6::repeat(1.0)), want);
+            assert_eq!(branch.clone().configure(id, config, 0.0), want);
         }
     }
 
