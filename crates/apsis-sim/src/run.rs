@@ -556,6 +556,11 @@ impl Track<'_> {
         Ok(())
     }
 
+    /// The start of the substep that `t` s is in, or of the next at its end.
+    fn sub(&self, t: f64) -> Option<Sub> {
+        self.subs[..self.subs.partition_point(|b| ordered(b.t, t))].last().copied()
+    }
+
     /// The subsystems at `t` s since the segment epoch, in the current step or at its start, after the acts there.
     fn subsystems(
         &mut self,
@@ -564,10 +569,11 @@ impl Track<'_> {
         craft: &SpacecraftConfig,
     ) -> Result<Option<SubsystemState>, PropagationError> {
         let seg = self.at.segment;
-        let sub = self.subs[..self.subs.partition_point(|b| ordered(b.t, t))].last();
-        let Some((config, sub)) = craft.subsystems.as_ref().zip(sub) else { return Ok(None) };
+        let Some((config, sub)) = craft.subsystems.as_ref().zip(self.sub(t)) else {
+            return Ok(None);
+        };
         let sky = |t| Ok(sky(e, &seg, t, &self.propagator.interpolate(t)?));
-        Ok(Some(Bus { config, id: self.id, epoch: seg.epoch }.at(sub, t, sky)?))
+        Ok(Some(Bus { config, id: self.id, epoch: seg.epoch }.at(&sub, t, sky)?))
     }
 
     /// [`Track::subsystems`] with the Sun interpolated in its substep and [`SLACK`] less, then more, of it visible: over
@@ -727,6 +733,25 @@ impl Track<'_> {
     }
 }
 
+/// Whether a craft that starts at `orbit` can do its maneuvers and burns, `events`: no two burns overlap, one needs a
+/// dry mass, and body axes an attitude.
+fn flyable(events: &[Event], orbit: &SpacecraftState, config: &SpacecraftConfig) -> bool {
+    let burns: Vec<_> = (events.iter())
+        .filter_map(|e| if let Event::Burn(_, b) = e { Some(b) } else { None })
+        .collect();
+    let overlap = burns.windows(2).any(|w| w[1].start < w[0].start + w[0].duration);
+    // Body axes need an attitude; a body burn's joint segment carries no Phi (ADR 0049).
+    let unfit = |axes, burn: bool| {
+        axes == Axes::Body && (orbit.attitude.is_none() || burn && orbit.covariance.is_some())
+    };
+    let body = events.iter().any(|e| match e {
+        Event::Maneuver(_, m) => unfit(m.axes, false),
+        Event::Burn(_, b) => unfit(b.thrust.axes, true),
+        Event::Command(..) | Event::Failure(..) => false,
+    });
+    !(overlap || body || (!burns.is_empty() && config.dry_mass <= 0.0))
+}
+
 /// Spacecraft `i`'s track, from its own events and, when resuming, its checkpoint `at`.
 fn track<'a>(
     plan: &Plan,
@@ -743,20 +768,7 @@ fn track<'a>(
         .filter(|e| e.spacecraft().0 as usize == i)
         .copied()
         .partition(|e| matches!(e, Event::Maneuver(..) | Event::Burn(..)));
-    let burns: Vec<_> = (events.iter())
-        .filter_map(|e| if let Event::Burn(_, b) = e { Some(b) } else { None })
-        .collect();
-    let overlap = burns.windows(2).any(|w| w[1].start < w[0].start + w[0].duration);
-    // Body axes need an attitude; a body burn's joint segment carries no Phi (ADR 0049).
-    let unfit = |axes, burn: bool| {
-        axes == Axes::Body && (orbit.attitude.is_none() || burn && orbit.covariance.is_some())
-    };
-    let body = events.iter().any(|e| match e {
-        Event::Maneuver(_, m) => unfit(m.axes, false),
-        Event::Burn(_, b) => unfit(b.thrust.axes, true),
-        Event::Command(..) | Event::Failure(..) => false,
-    });
-    if overlap || body || (!burns.is_empty() && config.dry_mass <= 0.0) {
+    if !flyable(&events, orbit, config) {
         return Err(RunError::InvalidPlan);
     }
     // The plan start is Phi's origin (ADR 0036).
