@@ -144,16 +144,18 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn manifest_parses_with_the_ten_pinned_datasets() {
+    fn manifest_parses_with_the_twelve_pinned_datasets() {
         let manifest = manifest();
         assert_eq!(
             manifest.keys().collect::<Vec<_>>(),
             [
+                "blue_marble",
                 "de440s",
                 "earth_bpc",
                 "egm2008",
                 "gm_de440",
                 "mar099s",
+                "moon_color",
                 "naif0012",
                 "pck00011",
                 "sgp4_tcppver",
