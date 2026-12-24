@@ -205,18 +205,7 @@ pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
     } else {
         &[]
     };
-    // The interface is behind a feature that is off by default (ADR 0058 item 3). cargo-mutants tests each
-    // mutant with its own crate alone, and cargo refuses the feature without the viewer.
-    let mut files = changes.lines().filter_map(|l| l.strip_prefix("+++ b/"));
-    let gui: &[&str] = if files.clone().any(|f| f.starts_with("apps/apsis-viewer/src/gui/")) {
-        ensure!(
-            files.all(|f| f.starts_with("apps/apsis-viewer/")),
-            "FAIL mutants: the branch changes the viewer's interface and another crate; mutate them apart."
-        );
-        &check::GUI
-    } else {
-        &[]
-    };
+    let gui = interface(&changes)?;
     check::step(dir, "mutants", &[&["env"], &data[..], &mutants, gui, ignored].concat())?;
     // The counts are the evidence a worker reports: `N mutants tested: ... caught, ... unviable`.
     let log = fs::read_to_string(out.join("mutants.log"))?;
@@ -229,6 +218,22 @@ pub fn mutants(dir: &Path, since: Option<&str>) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The feature a mutants run needs when `diff` changes the viewer's interface, which is off by default
+/// (ADR 0058 item 3). cargo-mutants tests each mutant with its own crate alone and cargo refuses the feature
+/// without the viewer, so such a branch may change no other crate's code; its tests have nothing to mutate.
+fn interface(diff: &str) -> Result<&'static [&'static str]> {
+    let mut files = diff.lines().filter_map(|l| l.strip_prefix("+++ b/"));
+    if !files.clone().any(|f| f.starts_with("apps/apsis-viewer/src/gui/")) {
+        return Ok(&[]);
+    }
+    ensure!(
+        files.all(|f| f.starts_with("apps/apsis-viewer/") || f.contains("/tests/")),
+        "FAIL mutants: the branch changes the viewer's interface and another crate's code. \
+         A task does one or the other: ask the lead to split it."
+    );
+    Ok(&check::GUI)
 }
 
 /// The files of `diff`, taken with whole functions, that add or change a function named `new`, once each.
@@ -319,7 +324,7 @@ fn worktree_of(root: &Path, branch: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::affected;
+    use super::{affected, check, interface};
 
     #[test]
     fn affected_names_each_crate_once_and_gives_up_outside_them() {
@@ -328,6 +333,18 @@ mod tests {
         assert_eq!(affected("docs/adr/1.md"), Some(vec![]));
         assert_eq!(affected("crates/a/src/x.rs\nscenarios/leo.toml"), None);
         assert_eq!(affected("Cargo.toml"), None);
+    }
+
+    #[test]
+    fn interface_is_on_for_a_changed_gui_file_and_refuses_another_crates_code() {
+        let gui = "+++ b/apps/apsis-viewer/src/gui/mod.rs\n+x\n";
+        assert_eq!(interface(gui).unwrap(), check::GUI);
+        let tests =
+            format!("{gui}+++ b/apps/apsis-viewer/src/view.rs\n+++ b/crates/a/tests/t.rs\n");
+        assert_eq!(interface(&tests).unwrap(), check::GUI);
+        assert!(interface(&format!("{gui}+++ b/crates/a/src/x.rs\n")).is_err());
+        let named = "+++ b/xtask/src/task.rs\n+ \"apps/apsis-viewer/src/gui/\"\n";
+        assert_eq!(interface(named).unwrap(), [""; 0]);
     }
 
     #[test]

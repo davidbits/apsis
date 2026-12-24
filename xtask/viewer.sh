@@ -6,7 +6,9 @@
 # Limit: a window that opens elsewhere is seen and killed within a tenth of a second, after it has shown;
 # keeping it hidden rests on Hyprland's own rule in the dispatch below, which is all this script can ask.
 set -u
-command -v hyprctl jq sed >/dev/null || { echo "viewer: hyprctl, jq and sed are needed"; exit 1; }
+for tool in hyprctl jq sed sort; do
+  command -v "$tool" >/dev/null || { echo "viewer: $tool is needed"; exit 1; }
+done
 case $PWD in *[!A-Za-z0-9/._-]*) echo "viewer: cannot quote the path $PWD for Hyprland"; exit 1 ;; esac
 out=$PWD/target/xtask
 pid=$out/viewer.pid launch=$out/viewer-launch.sh app=$out/viewer-app.log
@@ -35,11 +37,12 @@ hyprctl dispatch "hl.dsp.exec_cmd(\"sh $launch\", { workspace = \"special:apsis 
 w=
 for _ in $(seq 300); do
   if p=$(cat "$pid" 2>/dev/null) && [ -n "$p" ]; then
-    w=$(hyprctl clients -j | jq -r --argjson p "$p" '.[] | select(.pid == $p) | .workspace.name' | head -n 1)
+    w=$(hyprctl clients -j | jq -r --argjson p "$p" '.[] | select(.pid == $p) | .workspace.name' | sort -u)
     [ -n "$w" ] && break
   fi
   sleep 0.1
 done
+# Every window of the viewer counts: two workspaces are two lines, which is not the hidden one.
 echo "viewer: window in ${w:-no workspace}; its output is in $app"
 [ "$w" = special:apsis ] || exit 1
 for _ in $(seq 10); do
