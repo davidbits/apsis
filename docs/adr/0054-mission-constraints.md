@@ -184,6 +184,9 @@ and 2.7 J there, from the restarted integration, not the cut.
    (x - h e_j for x + h e_j, and the reverse); if a margin row differs from its first by more than 1e-2 of its
    norm the search ends `Stalled`. Those runs count as evaluations; if the budget cannot hold them: `Budget`. In
    the validator's copy all 21 became `Stalled` and none of the other 622 `Converged` plans changed.
+   It is a check on the derivative, not only on ties: the false plans' rows differed by 1.2 or more, the good ones
+   by at most 7.5e-3; of 86 converged close encounters (5 km to 200 m of range) 20 differed by up to 0.11 and
+   become `Stalled`, 14 of them within 6e-6 m/s of a local minimum. 1e-2 errs towards `Stalled`.
 9. **Cost.** Without a `Margin` an evaluation ends by `finish` as before (same bits, same cost). With one it pulls
    every sample to the epoch: on a one-day span 1.01 times the instructions at a 3600 s output interval, 1.4 at
    60 s, 3.4 at 10 s, 25 at 1 s. A scenario optimised over a margin should not sample finely; the help says so.
