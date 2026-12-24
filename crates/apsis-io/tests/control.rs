@@ -533,8 +533,14 @@ fn an_axis_off_unit_a_quaternion_off_unit_and_parallel_align_axes_are_refused() 
     for (case, target) in targets {
         each_refused(&full(), &[(case, RTN, &target, "target")]);
     }
-    let axis = ("wheel", "axis = [1.0, 0.0, 0.0]", "axis = [1.000000002, 0.0, 0.0]");
-    each_refused(&full(), &[(axis.0, axis.1, axis.2, "wheels[0].axis")]);
+    let wheel = "axis = [1.0, 0.0, 0.0]";
+    let long = "axis = [1.000000002, 0.0, 0.0]";
+    each_refused(&full(), &[("wheel axis", wheel, long, "wheels[0].axis")]);
+}
+
+/// `text` up to its wheels.
+fn before_wheels(text: &str) -> &str {
+    text.split_once("wheels = [").expect("wheels").0
 }
 
 /// The `wheels` or `couples` list of [`full`] with its first `n` lines, taken round again if `n` exceeds them.
@@ -553,9 +559,7 @@ fn a_seventh_wheel_a_thirteenth_couple_and_no_actuator_are_refused() {
     ok(&listed("couples", 12));
     refused("7 wheels", &listed("wheels", 7), "spacecraft[0].control.wheels");
     refused("13 couples", &listed("couples", 13), "spacecraft[0].control.couples");
-    let (head, _) =
-        full().split_once("wheels = [").map(|(a, b)| (a.to_owned(), b.len())).expect("wheels");
-    let none = format!("{head}rcs_propellant_kg = 0.0\n");
+    let none = format!("{}rcs_propellant_kg = 0.0\n", before_wheels(&full()));
     refused("no actuator", &none, "spacecraft[0].control");
 }
 
@@ -568,10 +572,9 @@ fn actuators_spanning_under_three_axes_are_refused() {
     let line = wheeled().lines().find(|l| l.contains(z)).expect("the z wheel").to_owned();
     refused("two wheels", &edited(&wheeled(), &[(&line, "")]), "spacecraft[0].control");
     // The first two couples turn about z and -z only.
-    let (head, _) =
-        wheeled().split_once("wheels = [").map(|(h, t)| (h.to_owned(), t.len())).expect("wheels");
     let couples: Vec<_> = THRUSTERS.lines().take(3).collect();
-    let flat = format!("{head}rcs_propellant_kg = 1.0\n{}\n]\n", couples.join("\n"));
+    let (head, couples) = (before_wheels(&wheeled()).to_owned(), couples.join("\n"));
+    let flat = format!("{head}rcs_propellant_kg = 1.0\n{couples}\n]\n");
     refused("couples about one axis", &flat, "spacecraft[0].control");
 }
 
@@ -588,8 +591,8 @@ fn a_wheel_holding_more_than_the_dry_inertia_is_refused() {
 fn a_dump_without_both_wheels_and_couples_is_refused() {
     let dump = "dump = { above = 0.8, below = 0.2, gain_s = 0.01 }\n";
     refused("no couples", &format!("{}{dump}", wheeled()), "spacecraft[0].control.dump");
-    let (head, tail) =
-        full().split_once("wheels = [").map(|(a, b)| (a.to_owned(), b.to_owned())).expect("wheels");
+    let text = full();
+    let (head, tail) = (before_wheels(&text), &text[before_wheels(&text).len()..]);
     let couples = tail.split_once("\n]\n").expect("end").1;
     refused("no wheels", &format!("{head}{couples}"), "spacecraft[0].control.dump");
 }
