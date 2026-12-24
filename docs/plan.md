@@ -46,17 +46,27 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Merged of the loop's tasks: L1 (T-0386, a couple's pulse ends at its cut) and L5 (T-0390, `Draws::sensor`:
   24 words a sample of the 32 reserved; past id 4094 or k 2^51 the position wraps into other draws, so the run
   must refuse them in L7).
-- Open: **T-0387** (L2, `control_loop.rs`, 13 tests, reviewed, fix round done, rebased on `main`) under
-  **T-0388** (L3, `drive` and `heading`, numerics-engineer, running; `merge T-0388` lands both; then
-  `numerics-validator` and `reviewer`), and **T-0389** (builder: interface step 2).
-- Merges since the last batch check: 4 (T-0384, T-0385, T-0386, T-0390): the batch check and the review of
-  T-0384 and T-0386 are due at the next merge.
+- **Interface step 2 is merged** (T-0389, 2537 Rust lines): a run's events in lanes on the timeline (zoom to
+  1 s, pan), previous and next event, markers and labels in the scene, the palette (Ctrl+P) with go-to by
+  name; new arguments `--event`, `--timeline`, `--palette`. Pictures: `<scratch>/apsis-T-0389/` (its
+  `leo-ops.toml` has every event kind and is not in the repo). Seen in them, for step 3's contract: the scene
+  shows every event of the run at once, so labels pile on a small Earth (show those near the cursor or in
+  the timeline's window); a zoomed lane with events only outside the window is blank with no hint; a marker
+  can hide a craft's arrowhead. Engine request from it: the run's files do not record whether a scheduled
+  maneuver or burn was applied nor when a burn really ended; the viewer infers both from the plan.
+- Open: **T-0387** (L2, `control_loop.rs`, 13 tests, reviewed, rebased on `main`) under **T-0388** (L3,
+  `drive` and `heading`, numerics-engineer, running; `merge T-0388` lands both; then `numerics-validator` and
+  `reviewer`); **T-0391** (L4, implementer: the controller's types, owns the viewer too, so **no builder
+  task until it merges**).
+- Batch check and batch review of `2fef7b8..main` (at the T-0389 merge) started after the fifth merge (T-0384, T-0385, T-0386,
+  T-0390, T-0389); record the result here.
 
 ## Next
 
 Interface, in ADR 0059's build order (item 8), one surface task per step, each ending in pictures:
 
-1. Step 2 is T-0389. Then steps 3 to 8 of ADR 0059 item 8, as written there. Before steps 5 and 6: the
+1. Step 3 (inspector, linked plots, workspaces; the first user of `egui_tiles` and `egui_plot`), after
+   T-0391 and with the batch review's findings. Then steps 4 to 8 of ADR 0059 item 8, as written there. Before steps 5 and 6: the
    engine requests of ADR 0059 (predictions readable as they grow, an event replaced in one input, drafts in a
    session and over the service, margins as series, a campaign's spread along time) as an amendment of ADR
    0057 and core tasks, and a spike confirming a LEO revolution's draft in about 21 ms.
@@ -64,9 +74,8 @@ Interface, in ADR 0059's build order (item 8), one surface task per step, each e
 
 Engine, one at a time on `apsis-sim` `run.rs`:
 
-1. ADR 0053's "Amendment: the loop", item 5: after T-0388, L4 (the types, about 35 files across
-   `apsis-core`, `apsis-sim` and the viewer's `interpolate.rs`: dispatch it between two builder tasks, when
-   none owns the viewer), then L6 to L15. The run and the scenario each need a refusal
+1. ADR 0053's "Amendment: the loop", item 5: after T-0388 and T-0391: L6 to L15 (L6 and L12 first,
+   side by side). The run and the scenario each need a refusal
    test that a control without `mass_properties` never reaches `command`.
 2. ADR 0051 task 5: launch in the run (`run.rs` must drop rising `Impact` roots), then its remaining tasks.
 3. ADR 0055, to be written: the Phase 6 milestone, a launch-to-orbit-to-operations mission end to end.
