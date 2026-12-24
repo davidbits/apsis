@@ -35,6 +35,12 @@ enum Cli {
         /// Mutate only what changed after this commit: the tip the last full run tested.
         since: Option<String>,
     },
+    /// Build the viewer with its interface and open its window in a hidden Hyprland workspace, where it
+    /// never shows and never takes focus; report where it opened, then close it.
+    Viewer {
+        /// Arguments for the viewer.
+        args: Vec<String>,
+    },
     /// Rebase a task branch (and the test task it is stacked on) onto main, verify, fast-forward, clean up.
     Merge { id: String },
 }
@@ -49,6 +55,7 @@ fn main() -> Result<()> {
         Cli::Staged => task::staged(root),
         Cli::Verify { no_gate } => task::verify(root, no_gate),
         Cli::Mutants { since } => task::mutants(root, since.as_deref()),
+        Cli::Viewer { args } => check::viewer(root, &args),
         Cli::Merge { id } => task::merge(root, &id),
     }
 }

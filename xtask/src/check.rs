@@ -141,6 +141,34 @@ pub fn step(root: &Path, name: &str, argv: &[&str]) -> Result<()> {
     bail!("FAIL {name} (full log: {})\n{tail}", log.display())
 }
 
+/// Builds the viewer and opens it in the hidden workspace `special:apsis` (the user's rule for every window:
+/// never shown, never focused, closed after); fails if no window opens or one opens anywhere else.
+pub fn viewer(root: &Path, args: &[String]) -> Result<()> {
+    step(
+        root,
+        "viewer-build",
+        &[&["cargo", "build", "--package", "apsis-viewer"], &GUI[..]].concat(),
+    )?;
+    let (dir, bin) = (log_dir(root), root.join("target/debug/apsis-viewer"));
+    let (script, log) = (dir.join("viewer.sh"), dir.join("viewer.log"));
+    let run =
+        format!("#!/bin/sh\nexec {} {} > {} 2>&1\n", bin.display(), args.join(" "), log.display());
+    fs::write(&script, run)?;
+    // Hyprland with a Lua configuration takes the workspace rule in this form only (spike C).
+    let exec = format!(
+        "hyprctl dispatch 'hl.dsp.exec_cmd(\"sh {}\", {{ workspace = \"special:apsis silent\" }})'",
+        script.display()
+    );
+    // Half a second apart, for 30 s: the first workspace seen decides.
+    let seen = "for i in $(seq 60); do \
+        w=$(hyprctl clients -j | jq -r '.[] | select(.class == \"apsis-viewer\") | .workspace.name'); \
+        [ -n \"$w\" ] && break; sleep 0.5; done; pkill -x apsis-viewer; echo \"window: ${w:-none}\"; \
+        [ \"$w\" = special:apsis ]";
+    step(root, "viewer", &["sh", "-c", &format!("{exec} && {seen}")])?;
+    println!("ok   viewer: opened in special:apsis and closed ({})", log.display());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
