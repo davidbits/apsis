@@ -31,7 +31,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0395 merge (d59d426b; 2026-12-24, 1656 tests, none skipped), with
-  its batch review. Merges since: 1 (T-0398, an ADR).
+  its batch review. Merges since: 2 (T-0398, an ADR; T-0396, 2660 Rust lines, unread by a reviewer).
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
@@ -72,10 +72,18 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - A gate hole was closed (`arch` now refuses a viewer test that uses the interface without
   `required-features = ["gui"]`): T-0392 merged such a file, and every core gate that builds the viewer as a
   dependent failed until T-0397.
+- **Interface step 4 is merged** (T-0396): a frame per viewport (inertial, Earth-fixed, RTN of a craft; no
+  LVLH), several scene viewports, the ground map, vectors, access lines, shadow arcs; the scene has at least
+  half the window in every built-in workspace (Flight lost its plot, Plots its inspector). Pictures:
+  `<scratch>/apsis-T-0396/`. Every timed test of the viewer now measures thread CPU time, best of several
+  (`tests/common/cost.rs`; dev-dependency `rustix`, already in the lock): wall-clock limits failed the merge
+  gate twice under the other workers' load. The crowded frame has the least room (10.8 of 16.667 ms). Engine
+  requests from it: whether a detector's stretch is under way at the run's start; orientation of bodies other
+  than Earth; the turning rate of RTN axes.
 - Open: **T-0393** (L6, 25 tests, reviewed, rebased on `main`) under **T-0394** (L7, the loop in the run,
   numerics-engineer, running; `merge T-0394` lands both; then `numerics-validator` and `reviewer`);
-  **T-0395** (L12, failures on the wire: done but for a verify on the mended `main`; 35 lines, merges on the
-  gate); **T-0396** (builder: interface step 4, frames, ground map, access, eclipses, vectors).
+  **T-0399** (builder: the batch review's six viewer findings below, the ground map's tracks, a covered
+  marker).
 - Queued: a task for the RK4 restore defect already on `main` (undriven split segment with an attitude and a
   force edge: `init`'s shortened step is stored as `attitude.h`, `restore` resets it; 357 of 722 restores
   differ; repro in `<scratch>/apsis-T-0388-val/crates/lab/src/bin/rk4.rs`; it changes pinned bits) once
@@ -83,7 +91,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   the series the viewer asked for (after T-0394: an ADR 0057 amendment first, by the architect).
 - **Batch review at the T-0395 merge (T-0392, T-0395, T-0397, `arch.rs`): CHANGES, seven findings, all in
   the viewer.** Finding 6 (the scene has under half the window, against ADR 0059 item 1) was sent to T-0396.
-  The other six are the contract of a fix task to open when T-0396 merges (the viewer is its builder's):
+  The other six are T-0399's contract:
   1. `source.rs:58-63`: with an impulse at the start, any initial velocity within |dv| of the first row
      passes, and a start impulse under about 1e-4 m/s can refuse a valid run. Require a zero difference
      (impulse skipped) or the impulse turned into the frame, tolerance scaled to |v|; tests in `tests/files.rs`.
@@ -108,7 +116,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 
 Interface, in ADR 0059's build order (item 8), one surface task per step, each ending in pictures:
 
-1. Step 4 is T-0396. Then steps 5 to 8 of ADR 0059 item 8, as written there. Before steps 5 and 6: the
+1. After T-0399: steps 5 to 8 of ADR 0059 item 8, as written there. Before steps 5 and 6: the
    engine requests of ADR 0059 (predictions readable as they grow, an event replaced in one input, drafts in a
    session and over the service, margins as series, a campaign's spread along time) as an amendment of ADR
    0057 and core tasks, and a spike confirming a LEO revolution's draft in about 21 ms.
