@@ -666,6 +666,16 @@ little engineering team").**
   Lua configuration: the hidden-workspace rule is `hl.dsp.exec_cmd(cmd, { workspace = "special:apsis
   silent" })` (the spikes' `window.sh`), and it covers a process's first window only. Scratch: T-0368's
   directory holds 44 GB of build trees: clear them once the stack is decided, keep sources and pictures.
+- **PAUSED by the user (2026-12-24).** Nothing is running; the three open workers were stopped and can be
+  resumed by SendMessage in the same session, or re-dispatched on their branches in a new one:
+  T-0370 (`view.rs`): reported DONE before the stop (2 commits, 9 tests, 120 mutants none missed, verify
+  ok; 230 of 230 lines): next is the reviewer, then merge.
+  T-0371 (`source.rs`): stopped mid-work: `verify` refused 275 added Rust lines against 230; it was about
+  to cut duplication. Check its worktree for uncommitted edits before resuming; raise `max_lines` only if
+  the cut costs a behaviour.
+  T-0372 (E1, `Scenario::ephemeris`): reported DONE (1 commit, verify ok), under 40 lines: merges on the
+  gate alone (`cargo xtask merge T-0372`) once no process is live in its worktree; read in the next batch.
+  Waiting on the user: guidance on the two spike screenshots, then the lead decides ADR 0058 item 1.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
