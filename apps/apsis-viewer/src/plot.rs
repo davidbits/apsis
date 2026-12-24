@@ -6,7 +6,7 @@
 /// end of `range`. If no column holds over four, none is dropped. A non-finite `y` comes back as NaN.
 ///
 /// # Panics
-/// If `y` is shorter than the part of `x` on show.
+/// If `range` is reversed, or `y` is shorter than the part of `x` on show.
 #[must_use]
 pub fn reduce(x: &[f64], y: &[f64], range: (f64, f64), columns: usize) -> Vec<[f64; 2]> {
     let (low, high) = range;
@@ -72,8 +72,8 @@ mod tests {
 
     #[test]
     fn more_columns_than_points_returns_the_points() {
-        let line = reduce(&ramp(3), &[5.0, 6.0, 7.0], (0.0, 2.0), 800);
-        assert_eq!(line, [[0.0, 5.0], [1.0, 6.0], [2.0, 7.0]]);
+        let line = reduce(&ramp(4), &[5.0, 6.0, 7.0, 8.0], (0.0, 4000.0), 800);
+        assert_eq!(line, [[0.0, 5.0], [1.0, 6.0], [2.0, 7.0], [3.0, 8.0]]);
     }
 
     #[test]
