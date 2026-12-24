@@ -862,10 +862,11 @@ impl<'a> Propagator<'a> {
     fn edge(&mut self, t0: f64) -> Res<Option<f64>> {
         let (forces, end, mut roots) = (self.rhs.forces, self.end, Vec::new());
         let margin = if self.rhs.drive.is_some() { TINY } else { EDGE_MARGIN };
-        let span = margin..=(self.at.t - t0).abs();
+        // A step carried past a state edge can meet it again before `t0`, where the dense output is clamped to `t0`.
+        let sign = (self.at.t - t0).signum();
         for g in forces.iter().flat_map(|f| f.edges()) {
             let cuts = |r: &(f64, f64, bool)| {
-                span.contains(&(r.1 - t0).abs()) && (end - r.1).abs() >= EDGE_MARGIN
+                (r.1 - t0) * sign >= margin && (end - r.1).abs() >= EDGE_MARGIN
             };
             roots.extend(self.roots(g.as_ref())?.into_iter().find(cuts));
         }
@@ -1505,6 +1506,16 @@ mod tests {
         }
         assert_eq!(ends.len(), 22, "{ends:?}");
         assert_relative_eq!(ends[20], 1.0, max_relative = 1e-14);
+    }
+
+    #[test]
+    fn a_step_back_at_positive_times_is_cut_at_an_edge() {
+        let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Mark(vec![Box::new(OfT(|t| t - 15.5))]))];
+        let i = Integrator { method: Method::Rk4 { step: 10.0 }, max_steps: 1 };
+        let p = Propagator::new(&leo(), 1.0, None, &f, &i, 5.0).unwrap();
+        let at = Checkpoint { t: 20.0, ..p.checkpoint() };
+        let mut p = Propagator::restore(p.rhs.segment, &f, &i, 5.0, at).unwrap();
+        assert_eq!((p.step(), p.checkpoint().t), (Ok(false), 15.5f64.next_up()));
     }
 
     #[test]
