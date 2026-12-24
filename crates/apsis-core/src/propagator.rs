@@ -21,8 +21,13 @@
 //! A thrust in body axes is the exception: its segment is one system [r; v; q; w] (ADR 0049), one step size
 //! and all 13 components in the error norm, the force q / |q| times [`Thrust::force`] at each evaluation and
 //! the rotation as above; the thrust exerts no torque. Its dense output carries the orbit and the attitude.
+//!
+//! [`Propagator::drive`] advances a segment under the wheels and couples of a [`Drive`] (ADR 0053). Their loads
+//! enter Euler's equation, J' w' = L + C - U - w x (J' w + H), J' = I(t) - S, H(t) in closed form (S `spin`, H
+//! `momentum`, U `torque`, C `couples`), and cut the attitude's steps, or a joint segment's, never the orbit's.
 
 use crate::attitude::Attitude;
+use crate::control::Drive;
 use crate::force::{ForceModel, Segment, difference};
 use crate::frame::FrameId;
 use crate::maneuver::{Axes, Thrust, rtn_columns};
@@ -99,13 +104,19 @@ pub struct RawAttitude {
     pub h: f64,
 }
 
+impl RawAttitude {
+    fn normalised(self) -> Attitude {
+        Attitude { orientation: UnitQuaternion::from_quaternion(self.q), rate: self.rate }
+    }
+}
+
 /// Why a propagation failed.
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum PropagationError {
     /// A step or tolerance not finite and positive, `max_steps == 0`, a non-finite `dt`, a mass not finite and
     /// positive, a thrust whose mass flow is not finite and positive or that drains the mass within `dt`, or
     /// an attitude without an inertia or an inertia without an attitude, or a thrust in body axes without an
-    /// attitude or with Phi.
+    /// attitude or with Phi, or a drive without an attitude, backward or not of positive length.
     #[error("invalid integrator configuration")]
     InvalidConfig,
     /// More than `max_steps` accepted steps would be needed.
@@ -114,7 +125,8 @@ pub enum PropagationError {
     /// The step shrank below what f64 can advance, or the state became non-finite.
     #[error("step size underflow")]
     StepSizeUnderflow,
-    /// Dense output or an event asked outside the last accepted step, or before any.
+    /// Dense output or an event asked outside the last accepted step, or before any; a drive that does not start at
+    /// the attitude's time, or a step while the attitude is behind the orbit.
     #[error("time outside the last accepted step")]
     OutsideStep,
 }
@@ -236,6 +248,8 @@ struct Rhs<'a> {
     tt_epoch: Option<f64>,
     /// The orbit's y at a time of its last step, for the attitude; `None` outside an attitude's step.
     orbit: Option<&'a dyn Fn(f64) -> Vector6<f64>>,
+    /// The loads of the wheels and couples; `None` on an undriven step.
+    drive: Option<Drive>,
 }
 
 impl Rhs<'_> {
@@ -337,7 +351,13 @@ impl ODE<f64, Spin> for Rhs<'_> {
         for f in self.forces {
             f.torque(s, t, &y, &unit, &mut l);
         }
-        let euler = |i: Matrix3<f64>| Some(i.try_inverse()? * (l - w.cross(&(i * w))));
+        let euler = |i: Matrix3<f64>| match &self.drive {
+            None => Some(i.try_inverse()? * (l - w.cross(&(i * w)))),
+            Some(d) => {
+                let (j, stored) = (i - d.spin, d.momentum + d.torque * (t - d.start));
+                Some(j.try_inverse()? * (l + d.couples - d.torque - w.cross(&(j * w + stored))))
+            }
+        };
         let dw = s.inertia_at(t).and_then(euler).unwrap_or(Vector3::repeat(f64::NAN));
         dxdt.fixed_rows_mut::<4>(0).copy_from(&((q * Quaternion::from_imag(w)).coords * 0.5));
         dxdt.fixed_rows_mut::<3>(4).copy_from(&dw);
@@ -531,6 +551,8 @@ where
 pub struct Propagator<'a> {
     rhs: Rhs<'a>,
     method: Box<dyn Stepper>,
+    /// What `stepper` builds `method` and `spin`'s from.
+    config: Method,
     end: f64,
     /// The crate's state, except that `t` is exactly `end` after the last step and `h` after an edge is
     /// the discarded step's proposal. Boxed, as is `start`, so a step swaps the two rather than copy Phi's room.
@@ -548,6 +570,10 @@ pub struct Propagator<'a> {
     /// Iff the segment has an attitude, its stepper and its state at the start of each of its sub-steps
     /// across the last step, `h` the sub-step taken: cleared, not reallocated, at each step.
     spin: Option<(Box<dyn Stepper>, Vec<Checkpoint>)>,
+    /// The drives that made those sub-steps, in order; none on an undriven step or in a joint segment.
+    drives: Vec<Drive>,
+    /// The attitude's t while a drive has left it before `at.t`; `at.attitude` is then the one there.
+    behind: Option<f64>,
 }
 
 /// An edge this close after a step's start, s, is not cut, nor one this close before the segment's end, whose
@@ -557,6 +583,10 @@ const EDGE_MARGIN: f64 = 1e-3;
 /// A step whose start is this close, s, before an edge starts on its far side instead (`carry`): wide enough for
 /// a step retaken to an edge, which ends within ulps of it, and narrow enough that the gap costs nothing.
 const CARRY: f64 = 1e-6;
+
+/// A driven piece shorter than this, s, takes a new stepper: the crate's keeps its last step through `init` and
+/// refuses one under 1e-14 of it, as from an edge an ulp before a sample to the sample. For steps up to 1e5 s.
+const TINY: f64 = 1e-9;
 
 impl<'a> Propagator<'a> {
     /// Starts a segment at `state` that ends `dt` seconds later (negative goes backwards).
@@ -621,7 +651,7 @@ impl<'a> Propagator<'a> {
             .then(|| (stepper::<Spin>(integrator.method), Vec::new()));
         let earth = segment.frame.centre == FrameId::EARTH_J2000.centre;
         let tt_epoch = earth.then(|| segment.epoch.to_et_seconds());
-        let rhs = Rhs { forces, segment, tt_epoch, orbit: None };
+        let rhs = Rhs { forces, segment, tt_epoch, orbit: None, drive: None };
         let mut method = match (at.phi, joint) {
             (None, false) => stepper::<Vector6<f64>>(integrator.method),
             (None, true) => stepper::<Joint>(integrator.method),
@@ -635,9 +665,22 @@ impl<'a> Propagator<'a> {
         }
         let (steps_left, edged) =
             (integrator.max_steps, forces.iter().any(|f| !f.edges().is_empty()));
-        let (at, start, started, restart) = (Box::new(at), Box::new(at), false, None);
-        let mut p =
-            Self { rhs, method, end: dt, at, start, started, steps_left, restart, edged, spin };
+        let (at, start) = (Box::new(at), Box::new(at));
+        let mut p = Self {
+            rhs,
+            method,
+            config: integrator.method,
+            end: dt,
+            at,
+            start,
+            started: false,
+            steps_left,
+            restart: None,
+            edged,
+            spin,
+            drives: Vec::new(),
+            behind: None,
+        };
         p.restart = p.carry(CARRY).map(|(_, c)| Box::new(c));
         Ok(p)
     }
@@ -652,13 +695,85 @@ impl<'a> Propagator<'a> {
     /// beyond 1 ms of the segment's start and end. A state edge is cut in time only: a stage's predicted
     /// state can still cross it. What remains costs one step's b12 h |da|, up to 2e-8 m/s at 300 km: a state
     /// edge in any step, an edge within 1 ms of the segment's start or end, and an edge after an aimed step
-    /// the method rejected (ADR 0028, 0034).
-    #[expect(clippy::float_cmp, reason = "landing on dt and advancing t are bit-exact conditions")]
+    /// the method rejected (ADR 0028, 0034). A driven segment steps unloaded, and not while its attitude is
+    /// behind the orbit.
+    #[expect(clippy::float_cmp, reason = "landing on dt is a bit-exact condition")]
     pub fn step(&mut self) -> Res<bool> {
-        let (mut stop, mut next, mut aimed) = (self.end, None, false);
+        if self.behind.is_some() {
+            return Err(E::OutsideStep);
+        }
         if self.at.t == self.end {
             return Ok(true);
         }
+        if self.rhs.drive.take().is_some() {
+            self.afresh(self.end);
+        }
+        self.advance(self.end)?;
+        if self.spin.is_some() {
+            self.turn(None)?;
+        }
+        Ok(self.at.t == self.end)
+    }
+
+    /// Advances the segment under the loads of `d`, which must start at the attitude's time ([`Propagator::heading`]),
+    /// and returns the times the attitude and the orbit have reached (ADR 0053, "Amendment: the loop"). Level, a
+    /// split segment first takes the orbit's whole step, as `step`; its attitude then goes to `d.until` or the
+    /// step's end, whichever is first, and the next call goes on from there. A joint segment takes one step of
+    /// both, cut at `d.until`. At the segment's end nothing is done.
+    pub fn drive(&mut self, d: Drive) -> Res<[f64; 2]> {
+        let Some((t, _)) = self.heading() else { return Err(E::InvalidConfig) };
+        // `start` is the last step's, or where the segment was restored: past `end` only on the way back.
+        let forward = self.start.t <= self.end && d.start < d.until;
+        if !forward {
+            return Err(E::InvalidConfig);
+        }
+        if d.start.to_bits() != t.to_bits() {
+            return Err(E::OutsideStep);
+        }
+        if t >= self.end {
+            return Ok([t; 2]);
+        }
+        if joint(&self.rhs.segment) {
+            self.rhs.drive = Some(d);
+            let limit = d.until.min(self.end);
+            self.afresh(limit);
+            self.advance(limit)?;
+        } else {
+            if self.behind.is_none() {
+                self.advance(self.end)?;
+            }
+            self.turn(Some(d))?;
+        }
+        Ok([self.behind.unwrap_or(self.at.t), self.at.t])
+    }
+
+    /// The attitude's own time, s since the segment epoch, and its value there: the orbit's time unless a
+    /// [`Propagator::drive`] has left it behind. `None` without an attitude.
+    #[must_use]
+    pub fn heading(&self) -> Option<(f64, Attitude)> {
+        Some((self.behind.unwrap_or(self.at.t), self.at.attitude?.normalised()))
+    }
+
+    /// Has the next step start the method anew at `at`, where a joint segment's loads jump, or on the far side of
+    /// an edge that `carry` finds before `limit`, under the loads now set.
+    fn afresh(&mut self, limit: f64) {
+        let far = self.carry(CARRY).filter(|(_, c)| c.t < limit);
+        let from = far.map_or_else(|| self.at.clone(), |(_, c)| Box::new(c));
+        if limit - from.t < TINY {
+            self.method = stepper::<Joint>(self.config);
+        }
+        self.restart = Some(from);
+    }
+
+    /// One accepted step of the orbit, or of a joint segment, ending by `limit`: the segment's end or a drive's.
+    #[expect(clippy::float_cmp, reason = "advancing t is a bit-exact condition")]
+    #[expect(
+        clippy::inline_always,
+        reason = "without, a point-mass step takes 0.3 % more instructions"
+    )]
+    #[inline(always)]
+    fn advance(&mut self, limit: f64) -> Res<()> {
+        let (mut stop, mut next, mut aimed) = (limit, None, false);
         if self.steps_left == 0 {
             return Err(E::MaxSteps);
         }
@@ -691,7 +806,9 @@ impl<'a> Propagator<'a> {
                 }
                 (self.at.t, self.at.h) = match (last, next) {
                     (false, _) => (t1, h1),
-                    (true, None) => (self.end, h1),
+                    // Cut to a drive's end, so `turn`'s rule: a short piece does not shorten the next.
+                    (true, None) if limit < self.end => (limit, h1.max(h)),
+                    (true, None) => (limit, h1),
                     (true, Some(h)) => (t1, h),
                 };
                 if self.edged {
@@ -700,25 +817,28 @@ impl<'a> Propagator<'a> {
                     // (a retaken step whose own path meets its edge later, or the crate's own), is retaken once
                     // to it.
                     let aim = !aimed && carried.is_none();
-                    let short =
-                        aim.then(|| self.carry(EDGE_MARGIN)).flatten().map(|(near, _)| near);
+                    let short = aim
+                        .then(|| self.carry(EDGE_MARGIN))
+                        .flatten()
+                        .map(|(near, _)| near)
+                        .filter(|near| (limit - near) * h > 0.0);
                     if let Some(near) = self.edge(t)?.or(short) {
                         let start = restart.as_deref().unwrap_or(&self.start);
                         self.method.init(&self.rhs, start, self.end, near - t)?;
-                        next.get_or_insert(h1);
+                        next.get_or_insert(self.at.h);
                         (stop, h, aimed) = (near, near - t, aimed || short.is_some());
                         continue;
                     }
                     self.restart = carried.map(|(_, c)| Box::new(c));
                 }
-                if self.spin.is_some() {
-                    self.turn()?;
-                } else if let Some(a) = &mut self.at.attitude {
+                if self.spin.is_none()
+                    && let Some(a) = &mut self.at.attitude
+                {
                     // A joint segment's attitude takes the orbit's steps.
                     a.h = self.at.h;
                 }
                 self.steps_left -= 1;
-                return Ok(self.at.t == self.end);
+                return Ok(());
             }
             h = h1;
         }
@@ -813,13 +933,17 @@ impl<'a> Propagator<'a> {
     }
 
     /// `f` on the attitude's stepper, its right-hand side over the last step (the orbit's dense output, its
-    /// ends the accepted states), `subs` and `at`; `None` without an attitude.
+    /// ends the accepted states) under `drive`, `subs` and `at`; `None` without an attitude.
     #[expect(clippy::float_cmp, reason = "the step's ends take their states as accepted")]
     fn spin<R>(
         &mut self,
+        drive: Option<Drive>,
         f: impl FnOnce(&mut dyn Stepper, &Rhs, &mut Vec<Checkpoint>, &mut Checkpoint) -> Res<R>,
     ) -> Res<Option<R>> {
         let Some((spin, subs)) = &mut self.spin else { return Ok(None) };
+        if drive.is_some_and(|d| d.until.min(self.at.t) - d.start < TINY) {
+            *spin = stepper::<Spin>(self.config);
+        }
         let (ends, method) =
             ([&self.start, &self.at].map(|c| (c.t, c.y)), RefCell::new(&mut self.method));
         let orbit = |t| match ends.into_iter().find(|c| c.0 == t) {
@@ -829,21 +953,35 @@ impl<'a> Propagator<'a> {
                 .map_or(Vector6::repeat(f64::NAN), |c| c.y),
         };
         let Rhs { forces, segment, tt_epoch, .. } = self.rhs;
-        let rhs = Rhs { forces, segment, tt_epoch, orbit: Some(&orbit) };
+        let rhs = Rhs { forces, segment, tt_epoch, orbit: Some(&orbit), drive };
         f(spin.as_mut(), &rhs, subs, &mut self.at).map(Some)
     }
 
-    /// Steps the attitude across the last step from `start`, its last sub-step cut onto the step's end; the
-    /// next step starts with the larger of the step proposed before the cut and after it.
+    /// Steps the attitude across the last step from where it is to the end of `drive` or of the step, whichever is
+    /// first, its last sub-step cut onto that; the next step starts with the larger of the step proposed before
+    /// the cut and after it.
     #[expect(clippy::float_cmp, reason = "an accepted step moves t")]
-    fn turn(&mut self) -> Res<()> {
-        let mut x = *self.start;
-        self.spin(|spin, rhs, subs, at| {
-            let mut h = spin.init(rhs, &x, at.t, x.attitude.map_or(0.0, |a| a.h))?;
-            subs.clear();
+    fn turn(&mut self, drive: Option<Drive>) -> Res<()> {
+        let (behind, end) = (self.behind, self.at.t);
+        let mut x = behind.map_or(*self.start, |t| Checkpoint { t, ..*self.at });
+        let to = drive.map_or(end, |d| d.until.min(end));
+        if behind.is_none() {
+            self.drives.clear();
+        }
+        self.drives.extend(drive);
+        self.spin(drive, |spin, rhs, subs, at| {
+            let asked = x.attitude.map_or(0.0, |a| a.h);
+            let mut h = spin.init(rhs, &x, to, asked)?;
+            // `init` cuts the step to the piece: passed on, a pulse's last nanosecond would set every later step.
+            if drive.is_some() {
+                h = h.max(asked.abs());
+            }
+            if behind.is_none() {
+                subs.clear();
+            }
             loop {
-                let last = (x.t + 1.01 * h - at.t) * h.signum() > 0.0;
-                let try_h = if last { at.t - x.t } else { h };
+                let last = (x.t + 1.01 * h - to) * h.signum() > 0.0;
+                let try_h = if last { to - x.t } else { h };
                 if x.t + try_h == x.t {
                     return Err(E::StepSizeUnderflow);
                 }
@@ -860,28 +998,33 @@ impl<'a> Propagator<'a> {
                 }
                 h = h1;
             }
-        })
-        .map(drop)
+        })?;
+        self.behind = (to != end).then_some(to);
+        Ok(())
     }
 
-    /// The attitude at `t` within the last accepted step, as `interpolate`, with q / |q|; `None` when the
-    /// propagator was restored without an attitude (ADR 0049). The sub-step holding `t` is retaken from its
-    /// start, except in a joint segment, whose dense output holds the attitude.
+    /// The attitude at `t` within the last accepted step, up to the attitude's own time, as `interpolate`, with
+    /// q / |q|; `None` when the propagator was restored without an attitude (ADR 0049). The sub-step holding `t`
+    /// is retaken from its start under the drive that made it, except in a joint segment, whose dense output
+    /// holds the attitude.
     pub fn attitude(&mut self, t: f64) -> Res<Option<Attitude>> {
         let (t0, _) = self.step_start()?;
+        let reached = self.behind.unwrap_or(self.at.t);
         let x = if joint(&self.rhs.segment) {
-            Some(self.method.interpolate(t, [t0, self.at.t])?)
-        } else {
-            self.spin(|spin, rhs, subs, at| {
-                let k = subs.partition_point(|c| (t - c.t) * c.h >= 0.0);
-                let mut from = *subs[..k].last().ok_or(E::OutsideStep)?;
+            Some(self.method.interpolate(t, [t0, reached])?)
+        } else if let Some((_, subs)) = &self.spin {
+            let k = subs.partition_point(|c| (t - c.t) * c.h >= 0.0);
+            let mut from = *subs[..k].last().ok_or(E::OutsideStep)?;
+            let drive = self.drives.iter().rfind(|d| d.start <= from.t).copied();
+            self.spin(drive, |spin, rhs, _, at| {
                 spin.init(rhs, &from, at.t, from.h)?;
                 spin.step(rhs, from.h, &mut from)?;
-                spin.interpolate(t, [t0, at.t])
+                spin.interpolate(t, [t0, reached])
             })?
+        } else {
+            None
         };
-        let a = x.and_then(|c| c.attitude);
-        Ok(a.map(|a| Attitude { orientation: UnitQuaternion::from_quaternion(a.q), rate: a.rate }))
+        Ok(x.and_then(|c| c.attitude).map(RawAttitude::normalised))
     }
 
     /// (t, y) at the last accepted step's start; `OutsideStep` before the first.
@@ -981,10 +1124,11 @@ impl<'a> Propagator<'a> {
         }
     }
 
-    /// The (t, y, h, Phi, attitude) to [`Propagator::restore`] from.
+    /// The (t, y, h, Phi, attitude) to [`Propagator::restore`] from: the last accepted step's start while the
+    /// attitude is behind, the last time the two shared.
     #[must_use]
     pub fn checkpoint(&self) -> Checkpoint {
-        *self.at
+        if self.behind.is_some() { *self.start } else { *self.at }
     }
 
     /// State at the segment epoch plus the time reached, in the segment frame.
@@ -1270,6 +1414,97 @@ mod tests {
         let segment = Segment { thrust: Some(Thrust { force, isp: 300.0, axes }), ..p.rhs.segment };
         let i = Integrator { method, max_steps: 10_000 };
         Propagator::restore(segment, f, &i, dt, p.checkpoint()).unwrap()
+    }
+
+    /// An edge and no force.
+    struct Mark(Vec<Box<dyn EventFunction>>);
+    impl ForceModel for Mark {
+        fn accelerate(&self, _: &Segment, _: f64, _: &Vector6<f64>, _: &mut Vector3<f64>) {}
+        fn edges(&self) -> &[Box<dyn EventFunction>] {
+            &self.0
+        }
+    }
+
+    /// A wheel's loads over [`start`, `until`].
+    fn wheel(start: f64, until: f64) -> Drive {
+        let (momentum, torque) = (Vector3::new(1.0, 2.0, 3.0), Vector3::new(0.1, 0.0, -0.1));
+        let spin = Matrix3::identity() * 0.05;
+        Drive { start, until, momentum, torque, couples: Vector3::zeros(), spin }
+    }
+
+    #[test]
+    fn a_drive_from_an_edge_just_before_a_sample_reaches_the_sample() {
+        // That last piece, under 1e-15 s, follows a step of 0.8 s, of which the crate refuses under 1e-14.
+        let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Mark(vec![Box::new(OfT(|t| t - 1.0))]))];
+        let method = Method::Dop853 { rtol: 1e-9, atol: 1e-9 };
+        for mut p in [tumbling(&f, method, 10.0), burning(&f, method, 10.0, Axes::Body)] {
+            let mut ends = vec![0.0];
+            while ends.last() != Some(&3.0) {
+                let t = *ends.last().unwrap();
+                ends.push(p.drive(wheel(t, t.floor() + 1.0)).unwrap()[0]);
+            }
+            assert!(ends.iter().any(|t| (1.0 - 1e-15..1.0).contains(t)), "{ends:?}");
+        }
+    }
+
+    #[test]
+    fn a_sub_step_of_an_ulp_is_retaken_after_a_long_one() {
+        let mut p = tumbling(&[], Method::Dop853 { rtol: 1e-9, atol: 1e-9 }, 10.0);
+        // Free motion: the orbit's steps grow tenfold, so one soon holds both pieces.
+        let mut t = 0.0;
+        while t < 1.0 {
+            [t, _] = p.drive(wheel(t, 1e9)).unwrap();
+        }
+        let near = t.next_up();
+        assert_eq!(p.drive(wheel(t, near)).unwrap()[0], near);
+        let there = p.heading().unwrap().1;
+        assert_eq!(p.drive(wheel(near, t + 0.5)).unwrap()[0], t + 0.5);
+        p.attitude(t + 0.25).unwrap();
+        let first = p.attitude(t).unwrap().unwrap();
+        // An ulp of 2 s turns the body by 5e-17 rad.
+        assert_relative_eq!(first.rate, there.rate, max_relative = 1e-15);
+    }
+
+    #[test]
+    fn an_edge_inside_a_joint_drive_leaves_rk4_its_step() {
+        let f: Vec<Box<dyn ForceModel>> = vec![Box::new(Mark(vec![Box::new(OfT(|t| t - 1.5))]))];
+        let mut p = burning(&f, Method::Rk4 { step: 10.0 }, 60.0, Axes::Body);
+        let near = 1.5f64.next_down();
+        assert_eq!(p.drive(wheel(0.0, 2.0)), Ok([near; 2]));
+        let c = p.checkpoint();
+        assert_eq!((c.h, c.attitude.map(|a| a.h)), (10.0, Some(10.0)));
+    }
+
+    #[test]
+    fn an_edge_just_past_a_joint_drives_end_does_not_retake_the_step_before_it() {
+        // Twenty steps of 0.05 s end at 1 s, 0.8 ms before the drive's end and an ulp more before the edge.
+        let (until, method) = (1.0008_f64, Method::Rk4 { step: 0.05 });
+        let f: Vec<Box<dyn ForceModel>> =
+            vec![Box::new(Mark(vec![Box::new(OfT(|t| t - 1.0008_f64.next_up()))]))];
+        let mut p = burning(&f, method, 10.0, Axes::Body);
+        let mut ends = vec![0.0];
+        while ends.last() != Some(&until) {
+            ends.push(p.drive(wheel(*ends.last().unwrap(), until)).unwrap()[0]);
+        }
+        assert_eq!(ends.len(), 22, "{ends:?}");
+        assert_relative_eq!(ends[20], 1.0, max_relative = 1e-14);
+    }
+
+    #[test]
+    fn a_segment_integrated_backward_refuses_a_drive_at_its_end_too() {
+        let mut p = tumbling(&[], Method::Rk4 { step: 10.0 }, -10.0);
+        assert!(p.step().unwrap());
+        assert_eq!(p.drive(wheel(-10.0, 0.0)), Err(E::InvalidConfig));
+    }
+
+    #[test]
+    fn a_step_after_a_joint_drive_is_unloaded() {
+        let dop853 = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
+        let mut p = burning(&[], dop853, 60.0, Axes::Body);
+        p.drive(wheel(0.0, 1.0)).unwrap();
+        let i = Integrator { method: dop853, max_steps: 1 };
+        let mut q = Propagator::restore(p.rhs.segment, &[], &i, 60.0, p.checkpoint()).unwrap();
+        assert_eq!((p.step(), p.checkpoint()), (q.step(), q.checkpoint()));
     }
 
     #[test]
