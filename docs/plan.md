@@ -696,11 +696,18 @@ little engineering team").**
   `mutants` with the feature. The clippy-with-the-viewer path is exercised (T-0375's verify and merge).
   **T-0375 merged (E3)**: `Question { plan, edits, reply }` and `Session::questions`, a third thread;
   reviewed (isolation, determinism and the `End` guard sound; a deterministic test that a newer question
-  abandons the fork it supersedes). Open: T-0376 (E4, fix round: tests of every file kind in `apsis-io`,
-  24 of 41 mutants were missed because its tests stayed in the CLI) and T-0378 (T5: eframe window, three
-  regions; in review; 307 to 537 packages). **Before T-0378 merges the lead runs the window** in the
-  hidden workspace (its `main`, `run` and eframe hook have no test). **Next tooling, the lead's**: a
-  command that builds the viewer and renders a frame to a picture, since workers cannot run cargo.
+  abandons the fork it supersedes). **T-0378 merged (T5)**: `apsis_viewer::gui` behind the feature, `App` with
+  step 1's three regions (status strip, timeline bar, space viewport), each saying what is absent; eframe
+  0.38.1 only (no `egui_tiles`, `egui_plot`, `egui_kittest`, direct `wgpu` yet: their first users add them);
+  tests draw through eframe's own path; 307 to 537 packages. **T-0376 merged (E4)**: `apsis_io::record`,
+  the CLI on it, `RecordError`; 41 mutants, 0 missed after tests of every file kind; the margins file has
+  a writer and no reader (wanted by the files mode). **`cargo xtask viewer [args]`** (the lead's,
+  `xtask/viewer.sh`): builds the viewer and opens it only in `special:apsis`, watches and kills only its own
+  pid, fails on another workspace, on focus, on an early exit; run on `main`, exit 0, nothing left. It is how
+  any worker opens a window. A hidden window does not paint: **pictures need an offscreen render in the
+  viewer, the next viewer task.** Batch review of the lead's tooling: CHANGES twice (11 then 4 findings),
+  all fixed at the commit this line is in; third read pending. `mutants` refuses a branch that changes
+  `src/gui/` and another crate's code: a task does one or the other.
   Lessons: an interim notice ("waiting on its own background work") is not a report, send nobody into
   that worktree; a contract that moves code moves or adds its tests in the new crate; workers keep logs
   in a scratch folder named for their task.
@@ -1134,7 +1141,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: after T-0371 (2026-12-24), whole gate ok; batch review of T-0372, merged on the gate alone: APPROVE, each of the three points answered from the diff; merges since: 4 (T-0373, T-0374, T-0377, T-0375).** Reviewers and validators do not
+  **last batch check: after T-0378 (2026-12-24), whole gate ok at 2fef7b8, the first with the interface built; batch review of T-0377 and the lead's tooling commits: CHANGES twice, fixed, third read pending; merges since: 1 (T-0376).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
