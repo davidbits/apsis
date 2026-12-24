@@ -87,6 +87,26 @@ fn a_refused_edit_keeps_the_old_event() {
 }
 
 #[test]
+fn a_refused_cancel_ends_the_edit_with_its_new_event_scheduled() {
+    let mut live = open();
+    let (old, new) = (maneuver(&live, 6000), maneuver(&live, 5000));
+    let mut submitted = Command::Edit { old, new }.submit(&live);
+    let state = settle(&mut submitted, &mut live);
+    assert_eq!(state, &State::Refused(RunError::Branch(BranchError::NoSuchEvent)));
+    assert!(events(&live).contains(&new));
+}
+
+#[test]
+fn a_command_to_an_ended_session_is_closed() {
+    let full = File::options().write(true).open("/dev/full").expect("opens");
+    let mut live = Live::open(scenario(), full).1;
+    let add = Command::Add(maneuver(&live, 5000));
+    assert_eq!(settle(&mut add.submit(&live), &mut live), &State::Closed);
+    // The channel is closed by now, so this one cannot be sent.
+    assert_eq!(add.submit(&live).step(&live), &State::Closed);
+}
+
+#[test]
 fn a_full_channel_keeps_the_command_until_a_later_step_sends_it() {
     let mut scenario = scenario();
     // The record's header is then far over a pipe's 64 KiB: the twin takes no input until it is read.

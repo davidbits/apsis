@@ -13,8 +13,12 @@ pub enum Command {
     /// Cancels a scheduled event.
     Delete(Event),
     /// Schedules `new` and, once it is accepted, cancels `old`.
-    #[expect(missing_docs, reason = "the variant's doc names both")]
-    Edit { old: Event, new: Event },
+    Edit {
+        /// The scheduled event to replace.
+        old: Event,
+        /// Its replacement.
+        new: Event,
+    },
 }
 
 /// How far a command has got.
@@ -51,8 +55,8 @@ impl Command {
             Self::Delete(event) => (Input::Cancel(event), None),
             Self::Edit { old, new } => (Input::Schedule(new), Some(Input::Cancel(old))),
         };
-        let state = State::NotSent;
-        let mut submitted = Submitted { command: self, input, then, reply: None, state };
+        let mut submitted =
+            Submitted { command: self, input, then, reply: None, state: State::NotSent };
         submitted.step(live);
         submitted
     }
@@ -103,4 +107,60 @@ pub fn pick(at: Epoch) -> Epoch {
     let ns = at.duration.total_nanoseconds();
     let whole = (ns + ns.signum() * SECOND / 2) / SECOND * SECOND;
     Epoch::from_duration(Duration::from_total_nanoseconds(whole), at.time_scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use apsis_io::scenario::{Format, Scenario, parse};
+    use apsis_sim::schedule::Schedule;
+    use std::{fs::File, io, os::fd::OwnedFd, thread, time};
+
+    fn scenario() -> Scenario {
+        parse(include_str!("../../../scenarios/leo-24h.toml"), Format::Toml).expect("valid")
+    }
+
+    /// An edit of `old` that has sent its new event and awaits `reply`.
+    fn edit(old: Event, reply: oneshot::Receiver<Result<[u8; 32], RunError>>) -> Submitted {
+        let command = Command::Edit { old, new: old };
+        let (input, then) = (Input::Schedule(old), Some(Input::Cancel(old)));
+        Submitted { command, input, then, reply: Some(reply), state: State::Waiting }
+    }
+
+    #[test]
+    fn a_full_channel_keeps_an_edits_cancel_until_a_later_step_sends_it() {
+        let mut scenario = scenario();
+        let burn = scenario.plan.schedule.events()[0];
+        let Event::Maneuver(id, mut maneuver) = burn else { panic!("a maneuver") };
+        maneuver.delta_v *= 2.0;
+        let old = Event::Maneuver(id, maneuver);
+        maneuver.delta_v *= 2.0;
+        let absent = Input::Cancel(Event::Maneuver(id, maneuver));
+        // The record's header is then far over a pipe's 64 KiB: the twin takes no input until it is read.
+        scenario.plan.schedule = Schedule::new([vec![burn; 5000], vec![old]].concat());
+        let (mut unread, record) = io::pipe().expect("a pipe");
+        let mut live = Live::open(scenario, File::from(OwnedFd::from(record))).1;
+        while live.submit(absent).is_ok() {}
+        let (answer, reply) = oneshot::channel();
+        answer.send(Ok([0; 32])).expect("held");
+        let mut submitted = edit(old, reply);
+        assert_eq!(submitted.step(&live), &State::NotSent);
+        thread::spawn(move || io::copy(&mut unread, &mut io::sink()));
+        // The bound only stops a hang.
+        let deadline = time::Instant::now() + time::Duration::from_secs(15);
+        while matches!(submitted.step(&live), State::Waiting | State::NotSent) {
+            assert!(time::Instant::now() < deadline, "no answer");
+            thread::yield_now();
+        }
+        assert!(matches!(submitted.state, State::Done(_)), "{:?}", submitted.state);
+        live.poll();
+        assert!(!live.shown.plan.0.schedule.events().contains(&old));
+    }
+
+    #[test]
+    fn an_edits_cancel_left_unanswered_is_closed() {
+        let live = Live::open(scenario(), File::create("/dev/null").expect("opens")).1;
+        let mut submitted = edit(live.shown.plan.0.schedule.events()[0], oneshot::channel().1);
+        assert_eq!(submitted.step(&live), &State::Closed);
+    }
 }
