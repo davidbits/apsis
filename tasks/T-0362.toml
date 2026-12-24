@@ -15,7 +15,9 @@ body rate; covariance, propellant and levels linear; mode by step; `at` clamped;
 no epoch or frame leaves it. This file and `command.rs` are the only ones in the viewer that match on
 `Event` (ADR 0057 item 5). An impulse given in RTN axes needs its frame at the burn's epoch tb, from
 the state before the burn: the frame at the interval's start fails the reference; turning r0 by
-|r x v| / r^2 (tb - t0) about the orbit normal passes (the test author's finding, now in ADR 0057 item 2). Deterministic; no dependency beyond those the test task added. Follow the
+|r x v| / r^2 (tb - t0) about the orbit normal passes (the test author's finding, now in ADR 0057 item 2). An impulse at the plan's start is inside the first
+interval (tb >= t0 there only; elsewhere a burn on a sample belongs to the interval it ends): `plan.world`
+is not yet burnt. Deterministic; no dependency beyond those the test task added. Follow the
 `docs` and `simplify` skills.
 """
 accept = [
