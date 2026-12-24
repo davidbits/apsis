@@ -484,7 +484,9 @@ impl<'a> Search<'a> {
 
     /// The conditions' values at the end of `run`; its samples, which cost, are pulled only to fold margins.
     fn read(&self, mut run: Run<'_>) -> Result<Vec<f64>, RunError> {
-        while !self.bands.is_empty() && run.next_sample()?.is_some() {}
+        if !self.bands.is_empty() {
+            while run.next_sample()?.is_some() {}
+        }
         let (mut least, w) = (run.least().into_iter(), run.finish()?);
         Ok(self.p.conditions.iter().map(|c| value(c, w.state(), self.mu, &mut least)).collect())
     }
