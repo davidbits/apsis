@@ -28,7 +28,7 @@ use apsis_sim::world::{
     SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldError, WorldState,
 };
 use hifitime::{Duration, Epoch, Unit};
-use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector3};
+use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector3, Vector6};
 use std::num::NonZeroUsize;
 use std::{env, iter::from_fn, path::Path, sync::Arc, sync::atomic::AtomicBool};
 
@@ -271,11 +271,17 @@ fn orbit_is_untouched() {
 #[ignore = "dataset: gm_de440, pck00011"]
 fn samples_run_on_across_segments() {
     // Item 3: t_k is k periods from the plan's start whatever the segments, and a sample on the output epoch is taken
-    // before the output (samples 0, 5, 10 ... fall on the grid).
+    // before the output (samples 0, 5, 10 ... fall on the grid). Between samples a wheel holds h_i + u_i (t - t_k), and
+    // the tank and dumping are the sample's; 1e-12 N m s is rounding.
     let got = holds(&noisy_plan(noisy(), events(Axes::Body)));
     assert_eq!(got.len(), 36);
-    for (n, (_, held)) in (0_u64..).zip(&got) {
+    for (n, (s, held)) in (0_u64..).zip(&got) {
         assert_eq!(held.next, n * 1_700_000_000 / 500_000_000 + 1, "output {n}");
+        let since = (s.orbit.epoch - at(0.0)).to_seconds() - (held.next - 1) as f64 * 0.5;
+        let h = Vector6::from(held.state.momentum) + Vector6::from(held.command.torque) * since;
+        let z = s.control.expect("controlled");
+        assert_abs_diff_eq!(Vector6::from(z.momentum), h, epsilon = 1e-12);
+        assert_eq!((z.propellant, z.dumping), (held.state.propellant, held.state.dumping));
     }
 }
 
@@ -546,14 +552,14 @@ fn answer(crafts: Vec<Craft>, events: Vec<Event>) -> Result<(), RunError> {
     Run::with_subsystems(p, &f, &[], &[], &e, None).map(drop)
 }
 
-/// What resuming `p`, a 1-craft plan, from the start with `held` answers. The checkpoint is the uncontrolled run's,
-/// given the craft's control state where the plan has a control.
-fn resumed(p: &Plan, held: Option<Held>) -> Result<(), RunError> {
+/// What resuming `p`, a 1-craft plan, from the start with `world` as its control state and `held` answers. The
+/// checkpoint is otherwise the uncontrolled run's.
+fn resumed(p: &Plan, world: Option<ControlState>, held: Option<Held>) -> Result<(), RunError> {
     let (f, e) = (forces(1), environments(1));
     let (config, state) = (p.world.config()[0].clone(), p.world.state().spacecraft[0]);
     let bare = plan(vec![uncontrolled((config, state))], 60.0, p.output, vec![]);
     let mut cut: RunCheckpoint = start(&bare, &f, &e).checkpoint();
-    cut.world.spacecraft[0].control = state.control;
+    cut.world.spacecraft[0].control = world;
     cut.spacecraft[0].control = held;
     Run::with_subsystems(p.clone(), &f, &[], &[], &e, Some(cut)).map(drop)
 }
@@ -590,9 +596,11 @@ fn the_plans_the_refusals_change_are_accepted() {
     for f in [Failure::Wheel(2), Failure::Couple(5)] {
         assert_eq!(answer(vec![accepted()], failure(f)), Ok(()), "{f:?}");
     }
+    assert_eq!(answer(vec![moded(vec![])], failure(Failure::Wheel(0))), Ok(()), "with subsystems");
     assert_eq!(answer(fleet(4095), vec![]), Ok(()), "id 4094");
     for period in [Unit::Millisecond * 500, Unit::Nanosecond * 1] {
-        assert_eq!(resumed(&accepted_plan(period, 60.0), Some(held(0))), Ok(()), "{period}");
+        let p = accepted_plan(period, 60.0);
+        assert_eq!(resumed(&p, accepted().1.control, Some(held(0))), Ok(()), "{period}");
     }
 }
 
@@ -650,6 +658,27 @@ fn a_control_state_out_of_range_is_refused() {
     ]);
 }
 
+type Spoil = fn(&mut ControlState);
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_resumed_control_state_out_of_range_is_refused() {
+    let cases: [(&str, Spoil); 3] = [
+        ("momentum NaN", |s| s.momentum[0] = f64::NAN),
+        ("momentum past the wheels", |s| s.momentum[3] = 1e-9),
+        ("propellant negative", |s| s.propellant = -1e-9),
+    ];
+    let p = accepted_plan(Unit::Millisecond * 500, 60.0);
+    for (case, change) in cases {
+        let (good, mut bad) = (held(0), held(0));
+        change(&mut bad.state);
+        let got = resumed(&p, Some(good.state), Some(bad));
+        assert_eq!(got, Err(RunError::InvalidPlan), "{case} in the hold");
+        let got = resumed(&p, Some(bad.state), Some(good));
+        assert_eq!(got, Err(RunError::InvalidPlan), "{case} in the world");
+    }
+}
+
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn a_controlled_craft_without_an_environment_is_refused() {
@@ -662,15 +691,16 @@ fn a_controlled_craft_without_an_environment_is_refused() {
 fn a_failure_of_an_actuator_the_craft_lacks_is_refused() {
     let mut no_couples = accepted();
     no_couples.0.control.as_mut().expect("controlled").couples.clear();
-    let mut moded = uncontrolled(moded(vec![]));
-    moded.0.name = "subsystems, no control".into();
+    let both = moded(vec![]);
     let cases = [
         ("wheel 3 of 3", accepted(), Failure::Wheel(3)),
         ("couple 6 of 6", accepted(), Failure::Couple(6)),
         ("couple 0 of none", no_couples, Failure::Couple(0)),
         ("wheel, no control", uncontrolled(accepted()), Failure::Wheel(0)),
         ("couple, no control", uncontrolled(accepted()), Failure::Couple(0)),
-        ("wheel, subsystems alone", moded, Failure::Wheel(0)),
+        ("wheel, subsystems alone", uncontrolled(both.clone()), Failure::Wheel(0)),
+        ("wheel 3 of 3, subsystems", both.clone(), Failure::Wheel(3)),
+        ("couple 0 of none, subsystems", both, Failure::Couple(0)),
     ];
     for (case, craft, f) in cases {
         assert_eq!(answer(vec![craft], failure(f)), Err(RunError::InvalidPlan), "{case}");
@@ -692,14 +722,14 @@ fn a_controlled_craft_without_subsystems_takes_no_other_act() {
 fn a_resumed_hold_without_a_control_is_refused() {
     let (config, state) = uncontrolled(accepted());
     let p = plan(vec![(config, state)], 60.0, Unit::Second * 1, vec![]);
-    assert_eq!(resumed(&p, Some(held(0))), Err(RunError::InvalidPlan));
+    assert_eq!(resumed(&p, None, Some(held(0))), Err(RunError::InvalidPlan));
 }
 
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn a_resumed_control_without_its_hold_is_refused() {
     let p = accepted_plan(Unit::Millisecond * 500, 60.0);
-    assert_eq!(resumed(&p, None), Err(RunError::InvalidPlan));
+    assert_eq!(resumed(&p, accepted().1.control, None), Err(RunError::InvalidPlan));
 }
 
 #[test]
@@ -713,7 +743,8 @@ fn a_controlled_craft_past_id_4094_is_refused() {
 #[ignore = "dataset: gm_de440, pck00011"]
 fn a_sample_index_past_2_51_is_refused() {
     // `Draws::sensor` shares words from k = 2^51 on. At T 1 ns, 30 days hold 2.6e15 samples, more than 2^51 = 2.25e15,
-    // and the resumed hold has already drawn index 2^51.
+    // and the resumed hold's next draw is index 2^51.
     let p = accepted_plan(Unit::Nanosecond * 1, 30.0 * 86_400.0);
-    assert_eq!(resumed(&p, Some(held((1 << 51) + 1))), Err(RunError::InvalidPlan));
+    let got = resumed(&p, accepted().1.control, Some(held(1 << 51)));
+    assert_eq!(got, Err(RunError::InvalidPlan));
 }
