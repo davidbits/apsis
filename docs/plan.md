@@ -32,7 +32,8 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0389 merge (59587a1d and its close commit; 2026-12-24, 1596 tests,
   none skipped). Merges since: 4 (T-0391, T-0392, T-0397, T-0388 with T-0387); T-0392 (3781 Rust
-  lines) and T-0397 are unread by a reviewer. The batch check is due at the next merge.
+  lines) and T-0397 were read in the batch review at the T-0395 merge; the batch check of that commit was
+  started with it (record its result).
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
@@ -82,18 +83,23 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   differ; repro in `<scratch>/apsis-T-0388-val/crates/lab/src/bin/rk4.rs`; it changes pinned bits) once
   `propagator.rs` is free; the run's files recording each scheduled event's outcome, the plan's digest and
   the series the viewer asked for (after T-0394: an ADR 0057 amendment first, by the architect).
-- **Batch review of `2fef7b8..main` (at the T-0389 merge): CHANGES, three findings, all in the viewer**; items 1 and 3 and the label of item 2 are in T-0392:
-  1. `source.rs:59-85`: a track's first row is never compared with the scenario's start (an edited scenario
-     shows as `RECORDED`), and a track of one row panics in `track.rs:170` (`clamp(1, 0)`). Refuse both, with
-     tests in `tests/files.rs`. Into step 3's contract, first item.
-  2. `events.rs:379,451-489` works out burn ends and whether a maneuver or burn was flown: a second copy of
-     ADR 0050's rules shown as recorded fact. Decided (reversible): the engine records them. A core task in
-     `apsis-io` (and the run) writes each scheduled event's outcome (applied or skipped and why, a burn's real
-     end) and a digest of the plan into the run's files; the viewer then reads them, refuses a run whose
-     digest differs from the scenario's, and drops its derivation. Until then step 3 labels the values
-     "derived from the plan".
-  3. `events.rs:229-245,424-436`: no test of a contact's or a link's polarity and name, of a stretch under
-     way at the run's start, or of a `Level` event's text. Into step 3's contract.
+- **Batch review at the T-0395 merge (T-0392, T-0395, T-0397, `arch.rs`): CHANGES, seven findings, all in
+  the viewer.** Finding 6 (the scene has under half the window, against ADR 0059 item 1) was sent to T-0396.
+  The other six are the contract of a fix task to open when T-0396 merges (the viewer is its builder's):
+  1. `source.rs:58-63`: with an impulse at the start, any initial velocity within |dv| of the first row
+     passes, and a start impulse under about 1e-4 m/s can refuse a valid run. Require a zero difference
+     (impulse skipped) or the impulse turned into the frame, tolerance scaled to |v|; tests in `tests/files.rs`.
+  2. `quantity.rs:255-258`: `absent` reads the scenario's config, not the rows; a thermal node or mass
+     properties added after the run shows `NaN K`. Read "not computed" from what the row lacks, or refuse.
+  3. `gui/timeline.rs:315-343`: "derived from the plan" is dropped from a lane when the text does not fit.
+     Put "derived" where it cannot be dropped (the lane's name) and assert it.
+  4. `main.rs:141`, `gui/dock.rs:210`: the workspace file is truncated in place, and a cut default file stops
+     every later start. Write to a temporary file and rename; for the default file start with the refusal in
+     the strip and leave the file; keep the hard error for `--workspaces`.
+  5. `gui/dock.rs:228-236`: `O` or `I` hides a panel that is behind a tab instead of bringing it forward.
+  7. `inspect.rs:335,364`: no test of the `Part::Array` and `Part::Thermal` arms, nor of a failed save.
+- The earlier batch review's finding 2 (the viewer derives burn ends and flown flags) is T-0398's subject:
+  the architect's "Amendment: the run's files" of ADR 0057, running.
 
 ## Next
 
