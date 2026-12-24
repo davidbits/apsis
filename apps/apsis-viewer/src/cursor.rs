@@ -15,6 +15,9 @@ pub struct Cursor {
 
 impl Cursor {
     /// Moves by `rate` times `wall`, stopping at the ends of `span` (first, last; in that order).
+    ///
+    /// # Panics
+    /// If `rate` is not finite.
     pub fn advance(&mut self, wall: Duration, span: (Epoch, Epoch)) {
         self.seek(self.at + self.rate * wall.as_secs_f64() * Unit::Second, span);
     }
