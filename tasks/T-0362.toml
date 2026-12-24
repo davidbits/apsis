@@ -2,7 +2,7 @@ title = "Viewer interpolation between samples"
 agent = "numerics-engineer"
 tests = "T-0361"
 owns = ["apps/apsis-viewer/src/interpolate.rs"]
-max_lines = 130
+max_lines = 155
 goal = """
 ADR 0057 item 2, task V1. Implement `world_at` in `apps/apsis-viewer/src/interpolate.rs` with exactly
 the API of `tasks/T-0362.stub/apps/apsis-viewer/src/interpolate.rs` (keep its docs, drop its `allow`
@@ -19,6 +19,13 @@ the state before the burn: the frame at the interval's start fails the reference
 interval (tb >= t0 there only; elsewhere a burn on a sample belongs to the interval it ends): `plan.world`
 is not yet burnt. Deterministic; no dependency beyond those the test task added. Follow the
 `docs` and `simplify` skills.
+
+Fix round (2026-12-24), review finding: a maneuver the run skipped must not be taken out. Read ADR 0057
+item 2 as it stands on main ("A maneuver the run skipped is not taken out") and do exactly that rule:
+thruster health from the earlier sample and the plan's `Failure::Thruster` in (t0, tb]; the mode at tb
+from the earlier sample's mode moved by the plan's `Command`s in (t0, tb], looked up in the craft's
+`subsystems.modes`. A rule-driven mode change inside the interval is the ADR's known limit: do not
+handle it. When told, rebase onto `task/T-0361` (two new tests). Mutants on the change, then verify.
 """
 accept = [
   "every test of apps/apsis-viewer/tests/interpolate.rs passes, unchanged",

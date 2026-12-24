@@ -50,7 +50,13 @@ display only: `Drawn` has no epoch or frame, so it is no `CartesianState` and ca
 and not measured: h^4/384 max|r''''|, 0.4 m on `leo-24h` (h = 60 s); an impulse inside the interval adds dv h/8, 75 m
 there, so `world_at` takes the plan's maneuver out of the far end (v1 - dv, r1 - dv (t1 - tb)), interpolates, and adds
 dv max(0, t - tb) back. A dv in RTN axes is turned into the frame with the RTN axes at tb: those of the
-interval's start turned by |r x v| / r^2 (tb - t0) about the orbit normal (T-0361: the start's own axes fail). **Ahead**: at the last sample the cursor stops and the panel says why (end of plan, or `stop`);
+interval's start turned by |r x v| / r^2 (tb - t0) about the orbit normal (T-0361: the start's own axes fail). **A maneuver the run
+skipped is not taken out** (T-0362's review): the run applies none after a thruster failure or in a mode with `thrust =
+false` (ADR 0050), so `world_at` skips a maneuver when the earlier sample's health has no thruster or the plan has a
+`Failure::Thruster` for the craft in (t0, tb], or when the mode at tb, the earlier sample's moved by the plan's
+`Command`s in (t0, tb], has `thrust = false`. Known limit until E2: a mode a rule changes inside the interval is not in
+the plan, and that one interval is drawn off by up to dv h/8. `world_at` is given the plan its samples came from, never
+a newer one (V3: while `stale`, the plan kept with the prediction). **Ahead**: at the last sample the cursor stops and the panel says why (end of plan, or `stop`);
 nothing is extrapolated. While a new plan is predicted the old one stays, marked stale. **Seek and rewind** are a binary
 search over samples: nothing is propagated and no snapshot read. On a recorded run (ADR 0022) the span is the file's. In
 a live session an accepted estimate restarts the plan at its epoch: the viewer keeps the older samples as `past`, drawn

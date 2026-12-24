@@ -1,7 +1,7 @@
 title = "Reference tests for the viewer's interpolation"
 agent = "test-author"
 owns = ["apps/apsis-viewer/tests/interpolate.rs", "apps/apsis-viewer/Cargo.toml", "Cargo.lock"]
-max_lines = 370
+max_lines = 420
 goal = """
 ADR 0057 item 2 and task V1: what the viewer draws between two samples of a prediction. Read ADR 0057
 (whole) and the stub `tasks/T-0362.stub/apps/apsis-viewer/src/interpolate.rs`, which is the exact API:
@@ -28,6 +28,13 @@ Add to `apps/apsis-viewer/Cargo.toml` what the stub and your tests use, as `work
 path like `apps/apsis-cli/Cargo.toml` does (`apsis-core`, `apsis-sim`, `nalgebra` under
 `[dependencies]`; test-only ones under `[dev-dependencies]`), and commit the regenerated `Cargo.lock`.
 No file under `src/`. Follow the `testing` and `numerics-validation` skills.
+
+Fix round 2 (2026-12-24), after the model's review: the run skips a maneuver after a thruster failure
+or in a mode with `thrust = false` (`crates/apsis-sim/src/run.rs`, ADR 0050; `scenarios/leo-power.toml`
+has such a mode), and ADR 0057 item 2 now says `world_at` does not take such a maneuver out. Add two
+tests, same reference (the 1 s run) and bounds as coasting, since no impulse happened: an impulse inside
+an interval after a `Failure::Thruster` earlier in that interval; an impulse inside an interval in a
+mode with `thrust = false`, entered by a `Command` earlier in that interval. Nothing else changes.
 """
 accept = [
   "the eleven tests, one behaviour each, each tolerance derived in a comment",
