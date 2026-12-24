@@ -1,7 +1,7 @@
 title = "The viewer renders a frame to a picture, without a window"
 agent = "implementer"
 owns = ["Cargo.toml", "Cargo.lock", "apps/apsis-viewer/Cargo.toml", "apps/apsis-viewer/src/main.rs", "apps/apsis-viewer/src/gui/mod.rs", "apps/apsis-viewer/src/gui/picture.rs"]
-max_lines = 225
+max_lines = 245
 goal = """
 ADR 0058 item 4 and the user's rule for windows: nobody looks at the interface on screen before v1,
 and a window in the hidden workspace does not paint (docs/research/spike-c.md). So the lead and every
@@ -45,6 +45,19 @@ window shows: run the passes egui needs to settle its layout (a warm-up pass, or
 repaint, at most a small fixed number) and assert in the size test that every pixel is opaque. Then
 write `first.png` again, run verify once, and report. The lead looked at `first.png`: the three
 regions and their texts are there.
+
+Fix round (2026-12-24), review findings, all in `gui/picture.rs`. The first is the lead's error in this
+contract ("an sRGB texture"), now withdrawn.
+1. Line 80: the picture must blend as the window does. eframe renders to `Rgba8Unorm` or `Bgra8Unorm`
+   and egui blends in gamma space; an sRGB target makes egui blend in linear space, so anti-aliased
+   text edges, translucent fills and shadows differ. Use `Rgba8Unorm` and write its bytes to the PNG
+   unchanged.
+2. Line 113: clear with `app.clear_color(&ctx.global_style().visuals)`, as the window does, not with
+   transparent black. The opacity assertion stays and must still pass because the panels cover every
+   pixel; if the clear colour's alpha makes it fail, say so and stop: do not weaken the assertion.
+3. Line 84: a third test: `render(&mut App::new(), [0, 360])` is `PictureError::Texture`.
+Write `first.png` again. Mutants on what the fix changed, verify once, one gate command at a time;
+report only when nothing of yours is still running.
 """
 accept = [
   "the two tests pass under cargo xtask check -p apsis-viewer",
