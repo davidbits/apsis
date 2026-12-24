@@ -10,6 +10,8 @@ All at 40 digits, rounded once to a double: a Moon orbit, mu = 4.902800066e12 m^
 anomaly pi/2 at the start (period T), over a floor 300 km above R = 1737.4 km.
 - dv_floor, dv_reserve: the transverse impulse at apolune that puts perilune at the floor, or reserve_m above it, by
   vis-viva: v(rp) = sqrt(2 mu rp / (ra (ra + rp))), m/s.
+- raise_dv: the transverse impulse at perilune that raises the semi-major axis to 2600 km, by vis-viva:
+  sqrt(mu (2 / rp - 1 / a')) - sqrt(mu (2 / rp - 1 / a)), m/s. Perilune stays, so a floor below it stays clear.
 - perilune_margin: the orbit's own perilune altitude less the floor, m.
 - tie_dv: the least impulse T/8 after the start (mean anomaly 3 pi/4) to the orbit with rp = 2020 km, ra = 2980 km:
   h = sqrt(2 mu rp ra / (rp + ra)), energy -mu / (rp + ra), at the radius there by Kepler's equation; the radial speed
@@ -72,6 +74,7 @@ out = {
     "dv_floor": apolune_speed(R + FLOOR) - apolune_speed(RP),
     "dv_reserve": apolune_speed(R + FLOOR + RESERVE) - apolune_speed(RP),
     "reserve_m": RESERVE,
+    "raise_dv": mp.sqrt(MU * (2 / RP - 1 / mp.mpf(2600000))) - mp.sqrt(MU * (2 / RP - 1 / A)),
     "perilune_margin": RP - R - FLOOR,
     "tie_dv": impulse_to(r, before, 2020000, 2980000),
     "wide_tie_dv": impulse_to(r, before, 2010000, 2960000),

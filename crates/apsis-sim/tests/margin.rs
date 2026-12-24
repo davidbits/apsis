@@ -228,6 +228,26 @@ fn a_band_whose_ceiling_is_clear_converges_on_its_floor() {
 }
 
 #[test]
+fn a_slack_floor_does_not_keep_an_optimum_from_converging() {
+    // Raised to a = 2600 km by an impulse at perilune: the 200 km floor stays 62.6 km clear, and its least, on the
+    // coast as on the orbit after, says nothing about the minimum (ADR 0054, item 8).
+    let p = problem(2.0 * period(), &[0, 1, 2], &[(0, Bound::AtLeast(0.0))], 1e-3);
+    let mut p = Problem { delta_v: true, ..p };
+    let axis = Condition {
+        spacecraft: SpacecraftId(0),
+        quantity: Quantity::Element(Element::SemiMajorAxis),
+        bound: Bound::AtLeast(2.6e6),
+        tolerance: 1e-2,
+    };
+    p.conditions.insert(0, axis);
+    let kick = impulse(0.75 * period(), [0.0; 3]);
+    let plan = plan(&[lunar()], vec![kick], 2.5 * period());
+    let s = solve(&plan, &[band(0, ALT, 200e3, INF)], &p, 1).expect("evaluates");
+    assert_eq!(s.status, Status::Converged, "{:?} at {}", s.values, s.delta_v);
+    assert!((s.delta_v - d("raise_dv")).abs() <= 1e-6, "{} against {}", s.delta_v, d("raise_dv"));
+}
+
+#[test]
 fn a_place_with_no_band_of_its_spacecraft_is_no_margin() {
     // Past the end, a gap, another spacecraft's band. With no evaluation allowed, a later refusal would be `Budget`.
     let gap = Constraint { spacecraft: SpacecraftId(0), limit: Limit::LongestGap(vec![], 60.0) };
