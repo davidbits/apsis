@@ -210,11 +210,14 @@ fn gate(dir: &Path, surface: bool, full: bool) -> Result<()> {
         (false, true) => check::Level::Quick,
         (false, false) => check::Level::Work,
     };
-    let stamp = log_dir(dir).join("verified");
-    let state =
-        format!("{} data={} {level:?}", git(dir, &["rev-parse", "HEAD"])?, check::data_env().1);
+    // One stamp per level; the full gate proves what the lesser ones do.
+    let stamp = |level: check::Level| log_dir(dir).join(format!("verified.{level:?}"));
+    let state = format!("{} data={}", git(dir, &["rev-parse", "HEAD"])?, check::data_env().1);
     fs::create_dir_all(log_dir(dir))?;
-    if fs::read_to_string(&stamp).is_ok_and(|s| s == state) {
+    if [level, check::Level::Full]
+        .iter()
+        .any(|&l| fs::read_to_string(stamp(l)).is_ok_and(|s| s == state))
+    {
         println!("ok   gate: passed already at {state}");
         return Ok(());
     }
@@ -225,7 +228,7 @@ fn gate(dir: &Path, surface: bool, full: bool) -> Result<()> {
     let crates = affected(&git(dir, &["diff", "--name-only", "main...HEAD"])?, grown);
     let dependents = crates.is_some() && level != check::Level::Quick;
     check::run(dir, crates.as_deref(), dependents, level)?;
-    Ok(fs::write(stamp, state)?)
+    Ok(fs::write(stamp(level), state)?)
 }
 
 /// The crates `changed` touches, or `None` when a path outside the crates, the docs and the contracts
