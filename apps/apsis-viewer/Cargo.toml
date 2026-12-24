@@ -20,3 +20,4 @@ nalgebra.workspace = true
 
 [dev-dependencies]
 approx.workspace = true
+apsis-io = { path = "../../crates/apsis-io" }

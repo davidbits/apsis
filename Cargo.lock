@@ -220,6 +220,7 @@ version = "0.1.0"
 dependencies = [
  "approx",
  "apsis-core",
+ "apsis-io",
  "apsis-sim",
  "hifitime",
  "nalgebra",

@@ -7,15 +7,16 @@ use apsis_core::estimate::Covariance;
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::maneuver::{Axes, FiniteBurn, G0, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{Integrator, Method};
-use apsis_core::subsystem::Environment;
+use apsis_core::subsystem::{Environment, SubsystemState};
 use apsis_core::{frame::FrameId, state::CartesianState};
+use apsis_io::scenario;
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_viewer::interpolate::{Drawn, world_at};
 use hifitime::{Epoch, Unit};
-use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3};
-use std::iter::from_fn;
+use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3, Vector6};
+use std::{iter::from_fn, path::Path};
 
 const MU: f64 = 3.986004418e14;
 const LEO: f64 = 6.878e6;
@@ -243,6 +244,48 @@ fn two_spacecraft_come_back_in_id_order() {
 fn a_constant_spins_attitude_is_exact() {
     let plan = plan(&[(LEO, true)], 600.0, vec![]);
     follows(&plan, |_, _| smooth(snap()));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
+fn the_mode_steps_at_the_later_sample_and_levels_and_covariance_are_linear() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/leo-power.toml");
+    let mut s = scenario::load(&path).expect("loads");
+    let sigma = Vector6::new(100.0, 100.0, 100.0, 0.1, 0.1, 0.1);
+    let p0 = Covariance::new(&Matrix6::from_diagonal(&sigma.component_mul(&sigma))).expect("valid");
+    s.plan.world.spacecraft_mut(SpacecraftId(0)).expect("one craft").covariance = Some(p0);
+    let samples = drain(s.plan.clone(), &s.forces, &s.environment).split_off(1);
+    let second = Plan { output: 1 * Unit::Second, ..s.plan.clone() };
+    let truth = drain(second, &s.forces, &s.environment);
+    let start = s.plan.world.state().spacecraft[0].orbit.epoch;
+    let mut held = 0;
+    for (t, world) in truth.iter().enumerate() {
+        let drawn = world_at(&s.plan, &samples, start + Unit::Second * t as f64);
+        // The fine run's states at the two coarse samples around t.
+        let [a, b] = [t / 60 * 60, (t / 60 * 60 + 60).min(truth.len() - 1)];
+        let (a, b) = (truth[a].spacecraft[0], truth[b].spacecraft[0]);
+        let u = (t % 60) as f64 / H;
+        // Rounding of one linear blend.
+        let lerp = |x: f64, y: f64| x + (y - x) * u;
+        let got: SubsystemState = drawn[0].subsystems.expect("subsystems");
+        let [za, zb] = [a, b].map(|s| s.subsystems.expect("subsystems"));
+        assert_eq!(got.mode, za.mode, "at {t} s");
+        held += u32::from(world.spacecraft[0].subsystems.expect("subsystems").mode != got.mode);
+        for (got, x, y) in [
+            (got.energy, za.energy, zb.energy),
+            (got.data, za.data, zb.data),
+            (got.temperature, za.temperature, zb.temperature),
+        ] {
+            let (got, x, y) = (got.expect("level"), x.expect("level"), y.expect("level"));
+            assert_relative_eq!(got, lerp(x, y), max_relative = 1e-12);
+        }
+        let [pa, pb] = [a, b].map(|s| s.covariance.expect("covariance").matrix());
+        let want = pa.zip_map(&pb, lerp);
+        let got = drawn[0].covariance.expect("covariance");
+        assert!((got - want).norm() <= 1e-12 * want.norm(), "covariance at {t} s");
+    }
+    // The run changes mode between samples, so the step is seen.
+    assert!(held > 0);
 }
 
 #[test]
