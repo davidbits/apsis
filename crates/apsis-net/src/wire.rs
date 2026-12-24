@@ -19,6 +19,7 @@ use apsis_sim::twin::Input;
 use apsis_sim::world::{SpacecraftId, SpacecraftState, WorldState};
 use hifitime::{Duration, Epoch, TimeScale::ET};
 use nalgebra::Matrix6;
+use std::sync::Arc;
 use tonic::Status;
 
 /// Why a message is not a domain value; the field is named `Message.field` as in `apsis.proto`.
@@ -255,17 +256,21 @@ fn margin(least: Option<(f64, Epoch)>) -> Result<proto::Margin, WireError> {
     Ok(proto::Margin { value: least.map(|(value, _)| value), epoch })
 }
 
-pub(crate) fn prediction(p: &Prediction) -> Result<proto::Prediction, WireError> {
-    let origin = p.provenance.origin;
+/// The parts of a finished prediction as one message.
+pub(crate) fn prediction(parts: &[Arc<Prediction>]) -> Result<proto::Prediction, WireError> {
+    let end = parts.last().expect("a finished prediction has a part");
+    let origin = end.provenance.origin;
+    let stop = end.stop.as_ref().and_then(|stop| stop.as_ref().err());
+    let violations = parts.iter().flat_map(|p| &p.violations);
     Ok(proto::Prediction {
         plan: origin.plan.to_vec(),
         fork: origin.fork.map(nanos).transpose()?,
-        until: p.provenance.until.map(nanos).transpose()?,
-        stop: p.stop.as_ref().err().map_or_else(String::new, ToString::to_string),
-        samples: estimates(&p.samples)?,
-        events: p.events.iter().map(crossing).collect::<Result<_, _>>()?,
-        violations: p.violations.iter().map(violation).collect::<Result<_, _>>()?,
-        least: p.least.iter().copied().map(margin).collect::<Result<_, _>>()?,
+        until: end.provenance.until.map(nanos).transpose()?,
+        stop: stop.map_or_else(String::new, ToString::to_string),
+        samples: estimates(parts.iter().flat_map(|p| &p.samples))?,
+        events: parts.iter().flat_map(|p| &p.events).map(crossing).collect::<Result<_, _>>()?,
+        violations: violations.map(violation).collect::<Result<_, _>>()?,
+        least: end.least.iter().copied().map(margin).collect::<Result<_, _>>()?,
     })
 }
 
@@ -326,11 +331,11 @@ mod tests {
             events: vec![],
             violations: vec![Violation { constraint: 2, start, end, worst: -1.5, at }],
             least: vec![Some((-1.5, at)), None],
-            stop: Ok(()),
+            stop: Some(Ok(())),
             changes: vec![],
             last: None,
         };
-        let got = prediction(&p).unwrap();
+        let got = prediction(&[Arc::new(p)]).unwrap();
         let want = proto::Violation {
             constraint: 2,
             start: Some(3),

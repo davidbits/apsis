@@ -1,9 +1,8 @@
 //! What the viewer shows and where it comes from (ADR 0057).
 
-use apsis_core::ephemeris::Ephemeris;
 use apsis_io::record::{self, Output, RecordError};
-use apsis_io::scenario::{Physics, Scenario};
-use apsis_net::session::{self, Prediction, Reply, Session};
+use apsis_io::scenario::Scenario;
+use apsis_net::session::{self, Parts, Prediction, Reply, Session};
 use apsis_sim::branch::{Origin, Provenance};
 use apsis_sim::run::{Plan, RunError};
 use apsis_sim::{
@@ -14,22 +13,15 @@ use hifitime::{Epoch, Unit};
 use std::{fs::File, io, path::Path, sync::Arc};
 use tokio::sync::{mpsc::error::TrySendError, oneshot};
 
-/// What a scenario holds that the session does not publish.
-pub struct Scene {
-    /// Forces, detectors, constraints and their names.
-    pub physics: Physics,
-    /// Gravitational parameter of the central body, m^3/s^2; `None` for a centre without one.
-    pub mu: Option<f64>,
-    /// The scenario's ephemeris; `None` without an `ephemeris` table.
-    pub ephemeris: Option<Arc<Ephemeris>>,
-}
+/// The scenario behind what is shown: what the session does not publish.
+pub type Scene = Arc<Scenario>;
 
 /// What a frame draws.
 pub struct Shown {
     /// The latest accepted plan and its digest.
     pub plan: Arc<(Plan, [u8; 32])>,
-    /// The latest prediction taken; `None` before the first.
-    pub prediction: Option<Arc<Prediction>>,
+    /// The parts of the latest prediction taken; empty before the first.
+    pub prediction: Parts,
     /// The plan `prediction` was computed from.
     pub predicted: Option<Arc<(Plan, [u8; 32])>>,
     /// Samples before the start of `predicted`, as earlier predictions had them: not the truth.
@@ -149,20 +141,19 @@ pub fn files(scenario: Scenario, out: &Output) -> Result<(Scene, Shown), RecordE
         events,
         violations,
         least,
-        stop: Ok(()),
+        stop: Some(Ok(())),
         changes,
         last,
     };
-    let plan = Arc::new((scenario.plan, published));
+    let plan = Arc::new((scenario.plan.clone(), published));
     let shown = Shown {
         plan: plan.clone(),
-        prediction: Some(Arc::new(prediction)),
+        prediction: [Arc::new(prediction)].into(),
         predicted: Some(plan),
         past: vec![],
         stale: false,
     };
-    let Scenario { physics, mu, ephemeris, .. } = scenario;
-    Ok((Scene { physics, mu, ephemeris }, shown))
+    Ok((Arc::new(scenario), shown))
 }
 
 /// A session live in this process.
@@ -179,12 +170,11 @@ impl Live {
     /// If a plan does not serialise.
     #[must_use]
     pub fn open(scenario: Scenario, record: File) -> (Scene, Self) {
-        let (physics, ephemeris) = (scenario.physics.clone(), scenario.ephemeris.clone());
-        let scene = Scene { physics, mu: scenario.mu, ephemeris };
         let session = session::spawn(scenario, record);
         let plan = session.estimate.borrow().clone();
-        let shown = Shown { plan, prediction: None, predicted: None, past: vec![], stale: false };
-        (scene, Self { session, shown })
+        let (prediction, past) = (Parts::default(), vec![]);
+        let shown = Shown { plan, prediction, predicted: None, past, stale: false };
+        (session.scenario.clone(), Self { session, shown })
     }
 
     /// Takes what the session has published; call once a frame. A prediction of an older plan than the latest
@@ -195,21 +185,22 @@ impl Live {
     pub fn poll(&mut self) {
         // The prediction first: its plan was published before it, so the plan read next is never older.
         // Each borrow ends with its statement: a held `Ref` blocks the twin.
-        let prediction = self.session.prediction.borrow().clone();
+        let parts = self.session.prediction.borrow().clone();
         let shown = &mut self.shown;
         shown.plan = self.session.estimate.borrow().clone();
         // `Origin` digests the plan alone, not the published digest of plan and physics.
         let plan = digest(&shown.plan.0, &()).expect("a plan serialises");
-        if let Some(new) = prediction.filter(|p| p.provenance.origin.plan == plan) {
-            if let Some(old) = &shown.prediction {
-                let start = shown.plan.0.world.state().spacecraft[0].orbit.epoch;
-                let before = |w: &&WorldState| w.spacecraft[0].orbit.epoch < start;
-                shown.past.extend(old.samples.iter().take_while(before).cloned());
-            }
-            shown.prediction = Some(new);
+        let of_plan = |p: &Arc<Prediction>| p.provenance.origin.plan == plan;
+        if parts.first().is_some_and(of_plan) {
+            // Adds nothing while the parts held are of this plan: none of their samples is before its start.
+            let start = shown.plan.0.world.state().spacecraft[0].orbit.epoch;
+            let before = |w: &&WorldState| w.spacecraft[0].orbit.epoch < start;
+            let old = shown.prediction.iter().flat_map(|p| &p.samples);
+            shown.past.extend(old.take_while(before).cloned());
+            shown.prediction = parts;
             shown.predicted = Some(shown.plan.clone());
         }
-        shown.stale = shown.prediction.as_ref().is_some_and(|p| p.provenance.origin.plan != plan);
+        shown.stale = shown.prediction.first().is_some_and(|p| !of_plan(p));
     }
 
     /// Sends `input` without blocking; the receiver gets the new plan's digest, or why the input was refused.
@@ -242,12 +233,13 @@ mod tests {
     use tokio::sync::watch;
 
     /// Polls until the latest plan's prediction is shown; the bound only stops a hang.
-    fn predicted(live: &mut Live) -> Arc<Prediction> {
+    fn predicted(live: &mut Live) -> Parts {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             live.poll();
-            if let Some(prediction) = live.shown.prediction.clone().filter(|_| !live.shown.stale) {
-                return prediction;
+            let done = live.shown.prediction.last().is_some_and(|p| p.stop.is_some());
+            if done && !live.shown.stale {
+                return live.shown.prediction.clone();
             }
             assert!(Instant::now() < deadline, "no prediction");
             std::thread::yield_now();
@@ -261,16 +253,16 @@ mod tests {
         let mut live = Live::open(parse(text, Format::Toml).expect("valid"), null).1;
         let (old, first) = (predicted(&mut live), live.shown.plan.1);
         // Holds `poll` at the old prediction, however soon the predictor publishes the new one.
-        let (_, held) = watch::channel(Some(old.clone()));
+        let (_, held) = watch::channel(old.clone());
         let real = std::mem::replace(&mut live.session.prediction, held);
         let input = Input::Cancel(live.shown.plan.0.schedule.events()[0]);
         live.submit(input).expect("room").blocking_recv().expect("answered").expect("accepted");
         live.poll();
         assert!(live.shown.stale);
-        assert_eq!(live.shown.prediction.as_ref().map(|p| p.provenance), Some(old.provenance));
+        assert_eq!(live.shown.prediction[0].provenance, old[0].provenance);
         assert_eq!(live.shown.predicted.as_ref().map(|p| p.1), Some(first));
         live.session.prediction = real;
-        let new = predicted(&mut live).provenance.origin.plan;
+        let new = predicted(&mut live)[0].provenance.origin.plan;
         assert_eq!(Ok(new), digest(&live.shown.plan.0, &()));
         assert_eq!(live.shown.predicted.as_ref().map(|p| p.1), Some(live.shown.plan.1));
         live.close().expect("recorded");

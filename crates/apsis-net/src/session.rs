@@ -1,5 +1,6 @@
-//! A twin session (ADR 0040): a std twin thread owns the scenario and its [`Twin`], a predictor thread scoped on it
-//! drains one fork at a time; each input is recorded with its plan's digest before anything is published.
+//! A twin session (ADR 0040): a std twin thread works on the scenario and its [`Twin`], a predictor thread scoped on
+//! it drains one fork at a time, publishing it in parts (ADR 0057); each input is recorded with its plan's digest
+//! before anything is published.
 //! A third thread answers [`Question`]s, which the twin thread and the record never see.
 
 use apsis_io::{scenario::Scenario, session::Recorder};
@@ -26,7 +27,12 @@ pub const CAPACITY: usize = 1024;
 /// Where the twin answers an input: the digest of the new plan, or why it was refused.
 pub type Reply = oneshot::Sender<Result<[u8; 32], RunError>>;
 
-/// One fork of a plan, drained: samples and state events from the fork on.
+/// The parts of one prediction published so far, in order; empty before the first.
+pub type Parts = Arc<[Arc<Prediction>]>;
+
+/// What a part adds to one fork of a plan, drained: samples and state events after the part before, or from the fork
+/// on. A part closes when it holds 1/32 of the samples before it, at least 1 and at most 1024, or the run ends.
+#[derive(Debug)]
 pub struct Prediction {
     /// Where the fork came from.
     pub provenance: Provenance,
@@ -34,17 +40,18 @@ pub struct Prediction {
     pub samples: Vec<WorldState>,
     /// The state events, in order.
     pub events: Vec<StateEvent>,
-    /// The violations the run ended, as emitted; a `constraint` is its place in the scenario's list. When `stop` is
-    /// an error, those still open are not listed.
+    /// The violations the run ended, as emitted; a `constraint` is its place in the scenario's list. When the run
+    /// stops on an error, those still open are not listed.
     pub violations: Vec<Violation>,
-    /// Each constraint's least margin, in its unit, and its epoch, in that list's order; empty when `stop` is an error.
+    /// Each constraint's least margin of the run up to this part's end, in its unit, and its epoch, in that list's
+    /// order; empty when `stop` is an error.
     pub least: Vec<Option<(f64, Epoch)>>,
-    /// How the run ended; never [`RunError::Cancelled`], such a prediction is not published.
-    pub stop: Result<(), RunError>,
+    /// How the run ended, in the last part only; never [`RunError::Cancelled`], no part follows that.
+    pub stop: Option<Result<(), RunError>>,
     /// The subsystem changes from the fork on, in the run's order; empty without subsystems. Not sent over the wire yet.
     pub changes: Vec<Change>,
-    /// The world at the plan's end, at its orbits' epoch, when that is not a sample; `None` on the output grid or when
-    /// `stop` is an error. Not sent over the wire yet.
+    /// The world at the plan's end, at its orbits' epoch, when that is not a sample, in the last part only; `None` on
+    /// the output grid or when `stop` is an error. Not sent over the wire yet.
     pub last: Option<WorldState>,
 }
 
@@ -65,12 +72,14 @@ pub struct Session {
     pub inputs: mpsc::Sender<(Input, Option<Reply>)>,
     /// The latest accepted plan and its digest.
     pub estimate: watch::Receiver<Arc<(Plan, [u8; 32])>>,
-    /// The latest finished prediction, `None` before the first.
-    pub prediction: watch::Receiver<Option<Arc<Prediction>>>,
+    /// The latest prediction as far as it has got; each value holds all its parts.
+    pub prediction: watch::Receiver<Parts>,
     /// Questions about plans beside the session's; only the newest waiting is answered.
     pub questions: Sender<Question>,
     /// The twin thread: `Ok` once the inputs end, else the record error.
     pub thread: JoinHandle<Result<(), SnapshotError>>,
+    /// The scenario the session runs; its plan is the starting one, [`Session::estimate`] the latest.
+    pub scenario: Arc<Scenario>,
 }
 
 /// Starts a session on `scenario`, recording to `record`.
@@ -82,12 +91,14 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
     let (inputs, taken) = mpsc::channel::<(Input, Option<Reply>)>(CAPACITY);
     let first = digest(&scenario.plan, &scenario.physics).expect("a plan serialises");
     let (estimate_out, estimate) = watch::channel(Arc::new((scenario.plan.clone(), first)));
-    let (prediction_out, prediction) = watch::channel(None);
+    let (prediction_out, prediction) = watch::channel(Parts::default());
     let (questions, asked) = channel();
     let (wake, start) = (questions.clone(), estimate.borrow().clone());
+    let scenario = Arc::new(scenario);
+    let shared = scenario.clone();
     let thread = thread::spawn(move || {
         let (forks, drained) = channel::<(Branch, Arc<AtomicBool>)>();
-        let (s, ended) = (&scenario, &AtomicBool::new(false));
+        let (s, ended) = (&*shared, &AtomicBool::new(false));
         thread::scope(move |scope| {
             let _end = End(ended, wake, start);
             scope.spawn(move || answer(s, &asked, ended));
@@ -95,7 +106,7 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
             serve(s, record, taken, &forks, &estimate_out)
         })
     });
-    Session { inputs, estimate, prediction, questions, thread }
+    Session { inputs, estimate, prediction, questions, thread, scenario }
 }
 
 /// The twin thread's work: takes inputs until they end, recording each, and cancels the running fork if it fails.
@@ -153,60 +164,82 @@ fn post<'a>(
     }
 }
 
-/// Drains each fork in order, publishing it unless the twin cancelled it for a newer plan.
+/// Drains each fork in order, publishing its parts until the twin cancels it for a newer plan.
 fn predict<'a>(
     forks: Receiver<(Branch<'a>, Arc<AtomicBool>)>,
     constraints: &'a [Constraint],
-    out: &watch::Sender<Option<Arc<Prediction>>>,
+    out: &watch::Sender<Parts>,
 ) {
     for (branch, cancel) in forks {
-        if let Some(drained) = drain(branch, constraints, &cancel, || ()) {
-            out.send_replace(Some(Arc::new(drained)));
-        }
+        let mut parts = vec![];
+        grow(
+            branch,
+            constraints,
+            &cancel,
+            true,
+            || (),
+            |part| {
+                parts.push(Arc::new(part));
+                out.send_replace(parts.as_slice().into());
+            },
+        );
     }
 }
 
-/// Drains `branch`, calling `between` after each sample; `None` once `cancel` is set.
-fn drain<'a>(
+/// Drains `branch`, calling `between` after each sample and `publish` with each part, the only one unless `split`; no
+/// part follows once `cancel` is set.
+fn grow<'a>(
     mut branch: Branch<'a>,
     constraints: &'a [Constraint],
     cancel: &AtomicBool,
+    split: bool,
     mut between: impl FnMut(),
-) -> Option<Prediction> {
+    mut publish: impl FnMut(Prediction),
+) {
     branch.constrain(constraints);
-    let (provenance, mut samples, mut events) = (branch.provenance(), vec![], vec![]);
-    let (mut violations, mut least) = (vec![], vec![]);
-    let (mut changes, mut last) = (vec![], None);
+    let provenance = branch.provenance();
+    let empty = || Prediction {
+        provenance,
+        samples: vec![],
+        events: vec![],
+        violations: vec![],
+        least: vec![],
+        stop: None,
+        changes: vec![],
+        last: None,
+    };
+    let (mut part, mut out) = (empty(), 0);
     let stop = (|| {
         let mut run = branch.start()?;
         run.cancel_on(cancel);
+        let mut sampled = None;
         while let Some(world) = run.next_sample()? {
-            samples.push(world.clone());
-            events.extend_from_slice(run.events());
-            violations.extend_from_slice(run.violations());
-            changes.extend_from_slice(run.changes());
+            sampled = Some(world.spacecraft[0].orbit.epoch);
+            part.samples.push(world.clone());
+            part.events.extend_from_slice(run.events());
+            part.violations.extend_from_slice(run.violations());
+            part.changes.extend_from_slice(run.changes());
             between();
+            // ADR 0057: the grain.
+            if split && part.samples.len() >= (out / 32).clamp(1, 1024) {
+                part.least = run.least();
+                out += part.samples.len();
+                publish(std::mem::replace(&mut part, empty()));
+            }
         }
-        events.extend_from_slice(run.events());
-        violations.extend_from_slice(run.violations());
-        changes.extend_from_slice(run.changes());
-        least = run.least();
+        part.events.extend_from_slice(run.events());
+        part.violations.extend_from_slice(run.violations());
+        part.changes.extend_from_slice(run.changes());
+        part.least = run.least();
         // The drained run is at the plan's end.
         let end = run.world().state();
-        let sampled = samples.last().map(|w| w.spacecraft[0].orbit.epoch);
-        last = (Some(end.spacecraft[0].orbit.epoch) != sampled).then(|| end.clone());
+        part.last = (Some(end.spacecraft[0].orbit.epoch) != sampled).then(|| end.clone());
         Ok(())
     })();
-    (!matches!(stop, Err(RunError::Cancelled))).then_some(Prediction {
-        provenance,
-        samples,
-        events,
-        violations,
-        least,
-        stop,
-        changes,
-        last,
-    })
+    if !matches!(stop, Err(RunError::Cancelled)) {
+        part.stop = Some(stop);
+        publish(part);
+    }
 }
 
 /// Answers the newest question waiting until `ended`, abandoning a fork that is superseded or no longer awaited.
@@ -220,11 +253,13 @@ fn answer(s: &Scenario, questions: &Receiver<Question>, ended: &AtomicBool) {
         let mut twin = twin(s, plan.0.clone());
         let fork = edits.iter().try_for_each(|edit| twin.apply(edit)).and_then(|()| twin.fork());
         let answered = fork.map(|fork| {
-            let cancel = AtomicBool::new(false);
-            drain(fork, &s.constraints, &cancel, || {
+            let (cancel, mut answer) = (AtomicBool::new(false), None);
+            let between = || {
                 next = questions.try_iter().last().or_else(|| next.take());
                 cancel.store(next.is_some() || reply.is_closed(), Relaxed);
-            })
+            };
+            grow(fork, &s.constraints, &cancel, false, between, |whole| answer = Some(whole));
+            answer
         });
         // `None`: the fork was abandoned.
         if let Some(answered) = answered.transpose() {
@@ -268,9 +303,9 @@ mod tests {
         let (forks, drained) = channel();
         forks.send((twin.fork().expect("forks"), Arc::new(AtomicBool::new(true)))).expect("open");
         drop(forks);
-        let (out, published) = watch::channel(None);
+        let (out, published) = watch::channel(Parts::default());
         predict(drained, &[], &out);
-        assert!(published.borrow().is_none());
+        assert!(published.borrow().is_empty());
     }
 
     #[test]
@@ -281,24 +316,22 @@ mod tests {
         let provenance = fork.provenance();
         forks.send((fork, Arc::default())).expect("open");
         drop(forks);
-        let (out, published) = watch::channel(None);
+        let (out, published) = watch::channel(Parts::default());
         predict(drained, &[], &out);
-        let prediction = published.borrow().clone().expect("published");
-        assert_eq!((prediction.provenance, &prediction.stop), (provenance, &Ok(())));
+        let parts = published.borrow();
+        let end = parts.last().expect("published");
+        assert_eq!((end.provenance, &end.stop), (provenance, &Some(Ok(()))));
     }
 
     /// The prediction of `s`'s fork after `inputs`, under `constraint`.
-    fn constrained(s: &Scenario, inputs: &[Input], constraint: Constraint) -> Arc<Prediction> {
+    fn constrained(s: &Scenario, inputs: &[Input], constraint: Constraint) -> Prediction {
         let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
         for i in inputs {
             twin.apply(i).expect("accepted");
         }
-        let (forks, drained) = channel();
-        forks.send((twin.fork().expect("forks"), Arc::default())).expect("open");
-        drop(forks);
-        let (out, published) = watch::channel(None);
-        predict(drained, &[constraint], &out);
-        published.borrow().clone().expect("published")
+        let (fork, mut whole) = (twin.fork().expect("forks"), None);
+        grow(fork, &[constraint], &AtomicBool::new(false), false, || (), |p| whole = Some(p));
+        whole.expect("published")
     }
 
     fn band(level: Level, max: f64) -> Constraint {
@@ -310,7 +343,7 @@ mod tests {
     fn a_refused_constraint_publishes_only_the_refusal() {
         let itself = band(Level::Range(SpacecraftId(0)), 1.0);
         let p = constrained(&scenario(), &[], itself);
-        assert_eq!(p.stop, Err(RunError::InvalidPlan));
+        assert_eq!(p.stop, Some(Err(RunError::InvalidPlan)));
         assert!(p.samples.is_empty() && p.violations.is_empty() && p.least.is_empty());
     }
 
@@ -324,7 +357,7 @@ mod tests {
         let wild = Input::Schedule(Event::Maneuver(SpacecraftId(0), m));
         // Broken from the start: |r| - 0 is over 0 m.
         let p = constrained(&s, &[wild], band(Level::Altitude(1.0), 0.0));
-        assert!(p.stop.is_err() && !p.samples.is_empty(), "{:?}", p.stop);
+        assert!(matches!(p.stop, Some(Err(_))) && !p.samples.is_empty(), "{:?}", p.stop);
         assert!(p.violations.is_empty() && p.least.is_empty() && p.last.is_none());
     }
 
@@ -361,9 +394,9 @@ mod tests {
         let provenance = second.provenance();
         post(&mut running, Ok(second), &forks);
         drop(forks);
-        let (out, published) = watch::channel(None);
+        let (out, published) = watch::channel(Parts::default());
         predict(drained, &[], &out);
-        assert_eq!(published.borrow().as_ref().map(|p| p.provenance), Some(provenance));
+        assert_eq!(published.borrow().last().map(|p| p.provenance), Some(provenance));
     }
 
     struct FailsAfter(usize);

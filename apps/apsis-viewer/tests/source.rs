@@ -3,7 +3,7 @@
 use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_io::scenario::{Format, Scenario, parse};
-use apsis_net::session::Prediction;
+use apsis_net::session::{Parts, Prediction};
 use apsis_sim::branch::BranchError;
 use apsis_sim::run::RunError;
 use apsis_sim::snapshot::{SnapshotError, digest};
@@ -18,6 +18,14 @@ fn scenario() -> Scenario {
     parse(include_str!("../../../scenarios/leo-24h.toml"), Format::Toml).expect("valid")
 }
 
+fn samples(parts: &[Arc<Prediction>]) -> impl Iterator<Item = &WorldState> {
+    parts.iter().flat_map(|p| &p.samples)
+}
+
+fn stop(parts: &[Arc<Prediction>]) -> Option<&Result<(), RunError>> {
+    parts.last().and_then(|p| p.stop.as_ref())
+}
+
 fn open() -> Live {
     Live::open(scenario(), File::create("/dev/null").expect("opens")).1
 }
@@ -27,12 +35,13 @@ fn epoch(world: &WorldState) -> Epoch {
 }
 
 /// Polls until the latest plan's prediction is shown; the bound, under a mutant's 20 s, only stops a hang.
-fn predicted(live: &mut Live) -> Arc<Prediction> {
+fn predicted(live: &mut Live) -> Parts {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         live.poll();
-        if let Some(prediction) = live.shown.prediction.clone().filter(|_| !live.shown.stale) {
-            return prediction;
+        let done = live.shown.prediction.last().is_some_and(|p| p.stop.is_some());
+        if done && !live.shown.stale {
+            return live.shown.prediction.clone();
         }
         assert!(Instant::now() < deadline, "no prediction");
         std::thread::yield_now();
@@ -57,9 +66,9 @@ fn it_opens_showing_the_scenarios_plan_and_no_prediction() {
     let published = digest(&s.plan, &s.physics).expect("serialises");
     let (scene, live) = Live::open(s, File::create("/dev/null").expect("opens"));
     assert_eq!((live.shown.plan.0.schedule.events(), live.shown.plan.1), (&*events, published));
-    assert!(live.shown.prediction.is_none() && live.shown.predicted.is_none());
+    assert!(live.shown.prediction.is_empty() && live.shown.predicted.is_none());
     assert!(!live.shown.stale && live.shown.past.is_empty() && scene.ephemeris.is_none());
-    assert_eq!((scene.physics, scene.mu), (physics, Some(3.986_004_418e14)));
+    assert_eq!((scene.physics.clone(), scene.mu), (physics, Some(3.986_004_418e14)));
     live.close().expect("recorded");
 }
 
@@ -67,8 +76,8 @@ fn it_opens_showing_the_scenarios_plan_and_no_prediction() {
 fn the_first_prediction_arrives_with_the_plan_it_was_computed_from() {
     let mut live = open();
     let prediction = predicted(&mut live);
-    assert_eq!(prediction.stop, Ok(()));
-    assert_eq!(Ok(prediction.provenance.origin.plan), digest(&live.shown.plan.0, &()));
+    assert_eq!(stop(&prediction), Some(&Ok(())));
+    assert_eq!(Ok(prediction[0].provenance.origin.plan), digest(&live.shown.plan.0, &()));
     assert_eq!(live.shown.predicted.as_ref().map(|p| p.1), Some(live.shown.plan.1));
     live.close().expect("recorded");
 }
@@ -78,12 +87,12 @@ fn the_samples_before_an_estimates_epoch_are_kept_as_past() {
     let mut live = open();
     let old = predicted(&mut live);
     let t = epoch(live.shown.plan.0.world.state()) + 3600 * Unit::Second;
-    let orbit = old.samples.iter().find(|w| epoch(w) == t).expect("sampled").spacecraft[0].orbit;
+    let orbit = samples(&old).find(|w| epoch(w) == t).expect("sampled").spacecraft[0].orbit;
     let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
     let given = EstimatedState { state: orbit, covariance, provenance: Provenance::Given };
     accept(&live, &Input::Estimate(SpacecraftId(0), given));
     predicted(&mut live);
-    let before: Vec<Epoch> = old.samples.iter().map(epoch).filter(|&e| e < t).collect();
+    let before: Vec<Epoch> = samples(&old).map(epoch).filter(|&e| e < t).collect();
     // An hour of samples at 60 s, with or without one at the start itself.
     assert!(before.len() >= 59);
     assert_eq!(live.shown.past.iter().map(epoch).collect::<Vec<_>>(), before);
@@ -96,8 +105,8 @@ fn a_prediction_that_stops_on_an_error_is_shown_with_it() {
     // A speed whose square overflows: the run cannot go on past the maneuver.
     accept(&live, &Input::Schedule(maneuver(&live, 1e200)));
     let prediction = predicted(&mut live);
-    assert!(prediction.stop.is_err(), "{:?}", prediction.stop);
-    assert_ne!(prediction.samples.len(), 0);
+    assert!(matches!(stop(&prediction), Some(Err(_))), "{:?}", stop(&prediction));
+    assert_ne!(samples(&prediction).count(), 0);
     live.close().expect("recorded");
 }
 

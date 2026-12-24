@@ -2,6 +2,7 @@
 //! viewer locates none itself, and a kind the run does not hold reads "not computed" (ADR 0059 item 2).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use apsis_core::maneuver::{Axes, FiniteBurn};
 use apsis_core::subsystem::{Failure, Quantity, Subsystems};
@@ -157,19 +158,20 @@ pub struct Events {
 type Located = (Event, [Option<Vector3<f64>>; 2]);
 
 impl Events {
-    /// The events of a run of `plan` that gave `prediction`; `samples` are its states with the last.
+    /// The events of a run of `plan` that gave the prediction `parts`; `samples` are its states with the last.
     #[must_use]
     pub fn new(
         names: &[String],
         physics: &Physics,
         plan: &Plan,
-        prediction: &Prediction,
+        parts: &[Arc<Prediction>],
         samples: &[WorldState],
     ) -> Self {
         let mut events = Self { names: names.to_vec(), ..Self::default() };
-        events.own(names, plan, &prediction.changes, samples);
-        events.watched(names, physics, prediction);
-        events.constrained(names, physics, prediction);
+        let changes: Vec<_> = parts.iter().flat_map(|p| &p.changes).copied().collect();
+        events.own(names, plan, &changes, samples);
+        events.watched(names, physics, parts);
+        events.constrained(names, physics, parts);
         events.lanes.sort_by_key(|lane| lane.kind);
         for mark in &mut events.marks {
             // Not located by the engine.
@@ -240,9 +242,9 @@ impl Events {
     }
 
     /// The detectors' stretches, a lane for each detector and spacecraft.
-    fn watched(&mut self, names: &[String], physics: &Physics, prediction: &Prediction) {
+    fn watched(&mut self, names: &[String], physics: &Physics, parts: &[Arc<Prediction>]) {
         let mut found = BTreeMap::<_, Vec<_>>::new();
-        for event in &prediction.events {
+        for event in parts.iter().flat_map(|p| &p.events) {
             found.entry((event.detector, event.spacecraft.0)).or_default().push(event);
         }
         let mut seen = vec![];
@@ -298,19 +300,20 @@ impl Events {
     }
 
     /// The constraints' violations, a lane for each constraint.
-    fn constrained(&mut self, names: &[String], physics: &Physics, prediction: &Prediction) {
+    fn constrained(&mut self, names: &[String], physics: &Physics, parts: &[Arc<Prediction>]) {
         const KIND: Kind = Kind::Violation;
         if physics.constraints.is_empty() {
             self.lane((KIND, None), "", "not computed: the scenario has no constraints", vec![]);
         }
         for (k, term) in physics.constraints.iter().enumerate() {
             let craft = term.spacecraft.0 as usize;
-            let own = prediction.violations.iter().filter(|v| v.constraint == k).map(|v| {
+            let violations = parts.iter().flat_map(|p| &p.violations);
+            let own = violations.filter(|v| v.constraint == k).map(|v| {
                 let what = format!("{}, worst margin {}", term.name, margin(&term.kind, v.worst));
                 let when = When::Between([v.start, v.end]);
                 (Event { kind: KIND, craft, what, when, done: true, push: None }, [None; 2])
             });
-            let note = match prediction.least.get(k) {
+            let note = match parts.last().and_then(|p| p.least.get(k)) {
                 Some(Some((least, _))) => {
                     format!("met throughout, least margin {}", margin(&term.kind, *least))
                 }

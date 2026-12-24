@@ -5,12 +5,13 @@ use apsis_core::filter::{Measurement, Observation};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_core::{force::Segment, propagator::EventFunction};
 use apsis_io::{scenario::*, session::*};
-use apsis_net::session::{CAPACITY, Prediction, Question, Session, spawn};
-use apsis_sim::constraint::{Constraint, Level, Limit};
+use apsis_net::session::{CAPACITY, Parts, Prediction, Question, Session, spawn};
+use apsis_sim::constraint::{Constraint, Level, Limit, Violation};
 use apsis_sim::optimise::Element;
 use apsis_sim::snapshot::SnapshotError;
+use apsis_sim::subsystem::Change;
 use apsis_sim::{branch::*, run::*, schedule::Event, snapshot::digest, twin::*, world::*};
-use hifitime::Unit;
+use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix6, Vector6};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::task::{Context, Wake, Waker};
@@ -41,7 +42,37 @@ struct Done {
     replies: Vec<Result<[u8; 32], RunError>>,
     path: String,
     estimate: Arc<(Plan, [u8; 32])>,
-    prediction: Option<Arc<Prediction>>,
+    parts: Parts,
+    /// `parts` joined.
+    prediction: Option<Whole>,
+}
+
+/// The parts of a finished prediction as one; `stop` is its error's text.
+struct Whole {
+    provenance: apsis_sim::branch::Provenance,
+    samples: Vec<WorldState>,
+    events: Vec<StateEvent>,
+    violations: Vec<Violation>,
+    least: Vec<Option<(f64, Epoch)>>,
+    stop: Option<Result<(), String>>,
+    changes: Vec<Change>,
+    last: Option<WorldState>,
+}
+
+/// `None` without any part.
+fn joined(parts: &[Arc<Prediction>]) -> Option<Whole> {
+    let (end, before) = parts.split_last()?;
+    assert!(before.iter().all(|p| p.stop.is_none() && p.last.is_none()) && end.stop.is_some());
+    Some(Whole {
+        provenance: end.provenance,
+        samples: parts.iter().flat_map(|p| p.samples.clone()).collect(),
+        events: parts.iter().flat_map(|p| p.events.clone()).collect(),
+        violations: parts.iter().flat_map(|p| p.violations.clone()).collect(),
+        least: end.least.clone(),
+        stop: end.stop.as_ref().map(|s| s.as_ref().map_err(ToString::to_string).copied()),
+        changes: parts.iter().flat_map(|p| p.changes.clone()).collect(),
+        last: end.last.clone(),
+    })
 }
 
 fn run(name: &str, inputs: &[Input]) -> Done {
@@ -61,12 +92,9 @@ fn run_on(s: Scenario, name: &str, inputs: &[Input]) -> Done {
     let replies = replies.into_iter().map(|r| r.blocking_recv().expect("answered")).collect();
     drop(session.inputs);
     session.thread.join().expect("no panic").expect("recorded");
-    Done {
-        replies,
-        path,
-        estimate: estimate.borrow().clone(),
-        prediction: prediction.borrow().clone(),
-    }
+    let parts = prediction.borrow().clone();
+    let prediction = joined(&parts);
+    Done { replies, path, estimate: estimate.borrow().clone(), parts, prediction }
 }
 
 fn recorded(s: &Scenario, path: &str) -> Vec<Frame> {
@@ -105,7 +133,7 @@ fn a_prediction_is_published_for_the_last_plan() {
     assert!(published.provenance.current(&origin(&s, &done.estimate.0)));
     assert!(!published.provenance.current(&origin(&s, &s.plan)));
     assert!(published.samples.len() > 100);
-    assert_eq!(published.stop, Ok(()));
+    assert_eq!(published.stop, Some(Ok(())));
 }
 
 /// `leo-24h` with its semi-major axis held in each [min, max], m; its burn at 6 h raises it by some 18 km.
@@ -173,7 +201,7 @@ fn a_session_with_subsystems_takes_a_measurement_and_predicts_its_plan() {
     let plan = done.estimate.0.clone();
     let run = Run::with_subsystems(plan, &s.forces, &[], &[], &s.environment, None);
     assert!(published.provenance.current(&run.expect("valid").origin()));
-    assert_eq!(published.stop, Ok(()));
+    assert_eq!(published.stop, Some(Ok(())));
 }
 
 #[test]
@@ -313,10 +341,10 @@ fn ask(session: &Session, edits: &[Input]) -> Answer {
 }
 
 /// Ends the session and returns its last prediction.
-fn end(session: Session) -> Option<Arc<Prediction>> {
+fn end(session: Session) -> Option<Whole> {
     drop(session.inputs);
     session.thread.join().expect("no panic").expect("recorded");
-    session.prediction.borrow().clone()
+    joined(&session.prediction.borrow())
 }
 
 fn quiet() -> Session {
@@ -367,7 +395,7 @@ fn a_question_is_answered_as_the_plan_edited_by_inputs_would_predict() {
     assert_eq!((&answer.samples, &answer.events), (&want.samples, &want.events));
     assert_eq!((&answer.violations, &answer.least), (&want.violations, &want.least));
     assert_eq!((&answer.changes, &answer.last), (&want.changes, &want.last));
-    assert_eq!(answer.stop, Ok(()));
+    assert_eq!(answer.stop, Some(Ok(())));
 }
 
 #[test]

@@ -16,7 +16,7 @@ use tonic::{Request, Response, Status};
 pub struct Service {
     inputs: mpsc::Sender<(apsis_sim::twin::Input, Option<Reply>)>,
     estimate: watch::Receiver<Arc<(run::Plan, [u8; 32])>>,
-    prediction: watch::Receiver<Option<Arc<session::Prediction>>>,
+    prediction: watch::Receiver<session::Parts>,
     sources: Vec<(String, watch::Receiver<Health>)>,
 }
 
@@ -69,8 +69,10 @@ impl Twin for Service {
         &self,
         _: Request<Empty>,
     ) -> Result<Response<Self::PredictionsStream>, Status> {
-        let latest = WatchStream::new(self.prediction.clone())
-            .filter_map(|p| p.map(|p| Ok(wire::prediction(&p)?)));
+        let latest = WatchStream::new(self.prediction.clone()).filter_map(|p| {
+            p.last()?.stop.as_ref()?;
+            Some(wire::prediction(&p).map_err(Status::from))
+        });
         Ok(Response::new(Box::pin(latest)))
     }
 }

@@ -175,12 +175,10 @@ fn hand() -> (Session, mpsc::Receiver<(Input, Option<Reply>)>) {
     let first = digest(&s.plan, &s.physics).expect("digests");
     let (inputs, taken) = mpsc::channel(CAPACITY);
     let estimate = watch::channel(Arc::new((s.plan, first))).1;
-    let prediction = watch::channel(None).1;
+    let prediction = watch::channel(Arc::default()).1;
     let thread = std::thread::spawn(|| Ok(()));
-    (
-        Session { inputs, estimate, prediction, questions: std::sync::mpsc::channel().0, thread },
-        taken,
-    )
+    let (questions, scenario) = (std::sync::mpsc::channel().0, Arc::new(scenario()));
+    (Session { inputs, estimate, prediction, questions, thread, scenario }, taken)
 }
 
 /// Ends the server and the client, then the session, and reads what it recorded.
@@ -443,7 +441,7 @@ fn estimates_and_predictions_give_the_current_plan_then_a_newer_one() {
         assert_eq!((&p.plan, p.stop.as_str()), (&plan, ""));
         // The session forks each plan afresh: `fork` is its first sample (always set), `until` none (the
         // domain `Provenance` has no change to date). Each is read from the session's own watch.
-        let domain = published.borrow().clone().expect("published").provenance;
+        let domain = published.borrow()[0].provenance;
         assert!(domain.origin.fork.is_some() && domain.until.is_none());
         assert_eq!((p.fork, p.until), (domain.origin.fork.map(ns), domain.until.map(ns)));
         assert!(

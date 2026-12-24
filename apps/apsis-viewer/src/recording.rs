@@ -74,14 +74,12 @@ impl Recording {
     pub fn read(name: String, scenario: Scenario, out: &Output) -> Result<Self, RecordError> {
         let (names, frame) = (record::names(&scenario), record::frame(&scenario));
         let (scene, shown) = source::files(scenario, out)?;
-        let prediction = shown.prediction.as_deref();
+        let parts = &shown.prediction;
         let samples: Vec<_> =
-            prediction.iter().flat_map(|p| p.samples.iter().chain(&p.last)).cloned().collect();
-        let events = prediction.map_or_else(Events::default, |p| {
-            Events::new(&names, &scene.physics, &shown.plan.0, p, &samples)
-        });
-        let body = Body::new(frame, scene.ephemeris);
-        let (physics, mu, plan) = (scene.physics, scene.mu, shown.plan);
+            parts.iter().flat_map(|p| p.samples.iter().chain(&p.last)).cloned().collect();
+        let events = Events::new(&names, &scene.physics, &shown.plan.0, parts, &samples);
+        let body = Body::new(frame, scene.ephemeris.clone());
+        let (physics, mu, plan) = (scene.physics.clone(), scene.mu, shown.plan);
         let file = out.path.display().to_string();
         let held = (0..names.len()).map(|id| Held::by(&samples, id)).collect();
         Ok(Self { name, names, frame, body, events, physics, mu, file, held, plan, samples })

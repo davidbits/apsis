@@ -96,7 +96,9 @@ fn csv_files_give_the_runs_samples_under_a_sessions_digests() {
     let s = scenario();
     let (out, p) = written(&s, "files_csv", false);
     let shown = files(scenario(), &out).expect("reads").1;
-    let prediction = shown.prediction.expect("read");
+    // A run's files are one part, the last.
+    let [prediction] = &shown.prediction[..] else { panic!("one part") };
+    assert_eq!(prediction.stop, Some(Ok(())));
     // 6 h at 60 s.
     assert_eq!((prediction.samples.len(), prediction.samples[0].spacecraft.len()), (360, 2));
     assert_eq!(prediction.samples, predicted(&p));
@@ -111,14 +113,14 @@ fn csv_files_give_the_runs_samples_under_a_sessions_digests() {
 fn binary_files_give_the_runs_samples() {
     let (out, p) = written(&scenario(), "files_binary", true);
     let shown = files(scenario(), &out).expect("reads").1;
-    assert_eq!(shown.prediction.expect("read").samples, predicted(&p));
+    assert_eq!(shown.prediction[0].samples, predicted(&p));
 }
 
 #[test]
 fn the_least_margins_read_are_the_runs() {
     let (out, p) = written(&scenario(), "files_least", false);
     let shown = files(scenario(), &out).expect("reads").1;
-    assert_eq!(shown.prediction.expect("read").least, p.least);
+    assert_eq!(shown.prediction[0].least, p.least);
 }
 
 #[test]
@@ -129,7 +131,7 @@ fn an_end_off_the_output_grid_is_last_and_not_a_sample() {
         parse(&text, Format::Toml).expect("valid")
     };
     let (out, p) = written(&off(), "files_off_grid", false);
-    let prediction = files(off(), &out).expect("reads").1.prediction.expect("read");
+    let prediction = &files(off(), &out).expect("reads").1.prediction[0];
     let mut rows = predicted(&p);
     let end = rows.pop();
     assert_eq!((rows.len(), &prediction.samples, &prediction.last), (360, &rows, &end));
@@ -140,7 +142,7 @@ fn a_scenario_without_constraints_has_no_violations_or_margins() {
     let day =
         || parse(include_str!("../../../scenarios/leo-24h.toml"), Format::Toml).expect("valid");
     let (out, _) = written(&day(), "files_unconstrained", false);
-    let prediction = files(day(), &out).expect("reads").1.prediction.expect("read");
+    let prediction = &files(day(), &out).expect("reads").1.prediction[0];
     assert!(prediction.violations.is_empty() && prediction.least.is_empty());
 }
 
@@ -268,7 +270,7 @@ fn a_scenario_naming_a_spacecraft_the_files_do_not_hold_is_refused() {
 fn the_events_violations_changes_and_levels_read_are_the_runs() {
     let (out, p) = written(&power(), "files_events", false);
     assert!(!p.events.is_empty() && !p.violations.is_empty() && !p.changes.is_empty());
-    let read = files(power(), &out).expect("reads").1.prediction.expect("read");
+    let read = &files(power(), &out).expect("reads").1.prediction[0];
     assert_eq!(read.events, p.events);
     assert_eq!(read.violations, p.violations);
     assert_eq!(read.changes, p.changes);
