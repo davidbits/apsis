@@ -151,3 +151,147 @@ repository by path) `cargo build --release`, then `target/release/apsis-t0354 <r
 - A fork as an `Input`: a question would enter the record. As a second `Session`: loads the ephemeris again.
 - The viewer calling `Run` or `Branch` itself: the scenario is the twin thread's, and physics would run on the frame.
 - Extrapolating past the last sample: a physical claim no model made. Linear: a h^2/8, 3.8 km off in LEO.
+
+## Amendment: the run's files
+2026-12-24, T-0398. The rule for all of it: **what needs the run is written; what is a function of a recorded row and
+the scenario is evaluated from them by an engine function, and is in no file.** Measured on a patched copy of the
+engine (not merged): `/home/davidyoung/claude-scratch/apsis-T-0398/`, `repo/proto` and `runs/{log,rows,tie}.txt`.
+
+| Datum | In the engine today | Published by | File, columns | Bytes on `leo-24h` (1441 rows; its files today: 195 282) |
+|---|---|---|---|---|
+| outcome of a maneuver or burn | `run.rs` `Track::step_before`, dropped | `Run::outcomes`, `schedule::Outcome` | `<stem>.outcomes.csv`, item 1 | 201 with the digest, measured |
+| digest of the plan | `snapshot::digest`, in no run file | the same function | that file's first line | in the 201 |
+| margin of a band | `run.rs` `Track::margins`, `interleave`: pieces, folded, dropped | `constraint::margin`, new | none | 0 (no constraint); as a column 18 to 22 a row, measured elsewhere |
+| array, battery power | `subsystem.rs` `Bus::net`, `hold`, dropped | `subsystem::power`, new | none | 0 (no subsystems); as two columns 27 a row, measured elsewhere |
+| covariance | `run.rs` `Track::state_at`, in each sample; `run` drops it, `predict` writes it | `SpacecraftState::covariance` | `<stem>.covariance.csv`, as `predict`'s | 0 (it has none); 600 442 on `leo-campaign`, also 1441 rows, measured |
+| wheels | `Run::held` (T-0394) | ADR 0053 L15 | `<stem>.<name>.control.csv`, its own | 0 (no control); about 125 a row for three wheels, derived |
+
+1. **Outcomes.** The run publishes one `Outcome` for each scheduled maneuver and burn, when it is decided: a maneuver
+   or an event not flown at its epoch, a burn at its end. `Run::outcomes()` is the last `next_sample` call's, by
+   `end`, then spacecraft, as `changes()`.
+   ```rust
+   // apsis_sim::schedule; both Clone, Copy, Debug, PartialEq
+   pub struct Outcome { pub spacecraft: SpacecraftId, pub index: usize, // among its maneuvers and burns, in schedule
+       pub start: Epoch, pub end: Epoch, pub fate: Fate } // order, as `next_event`; end = start but for a burn flown
+   pub enum Fate { Applied, Completed, Depleted, Cut, Open, Failed, Mode(u16), Empty }
+   impl Fate { pub fn flown(self) -> bool; } // the first five
+   ```
+   ```text
+   # apsis-outcomes 1 21 bfb82d1cc7737f33b46689523d22cb273e8482411405339108b92b17d1cd258d
+   spacecraft,index,event,start_et_ns,end_et_ns,outcome
+   leo,0,maneuver,802072869184887379,802072869184887379,applied
+   ```
+   `event`: `maneuver` or `burn`. `outcome`, in `Fate`'s order: `applied`; `burned:duration`, `burned:propellant`,
+   `burned:thruster` (a failure ended it), `burned:open` (under way at the plan's end, `end` there);
+   `skipped:thruster`, `skipped:mode:<name>`, `skipped:propellant` (it would last under 1 ns).
+   - In `step_before`, at a boundary: a burn that does not go on is `Cut` before `burn_stop`, else `Depleted` if
+     `burn_stop` is before start + duration, else `Completed`; it comes before the events there. A dead thruster is
+     named before a mode without thrust. The burn under way is the last `Burn` before `next_event`, as burns do not
+     overlap.
+   - **No carried state**: all of it follows from the checkpoint and the plan, so snapshot `VERSION` stays. Measured:
+     400 random plans (1624 events, every fate) resumed after each of their samples, 19 600 times: the same outcomes.
+     Orbit bits unchanged. `leo-24h` cost 0.54 % more instructions (86 a sample): the prototype drains and sorts on
+     every call; skip both when nothing is pending.
+   - Why not keep the derivation: it is wrong now. A command to `nominal` and a battery failure that fires the rule to
+     `safe` at one epoch: the run is in `safe` and skips the next maneuver; the viewer shows `nominal` for 2190 s and
+     that maneuver as flown (`runs/tie.txt`). On the 1624 random events, none with such a tie, it agreed.
+   - Rejected: rows for commands and failures: they always act, so a row repeats the plan. The event's value in place
+     of `index`: two equal maneuvers at one epoch are not told apart. A column in the track: an outcome falls between
+     rows, and every run's track changes. The burn's start in the checkpoint: a new `VERSION` for what the plan says.
+2. **Digest.** `snapshot::digest(&plan, &physics)`, the one of snapshots, sessions and `LEO_DIGEST`, in the first line
+   of `outcomes.csv` after the format's version and the `snapshot::VERSION` whose encoding it digests. `apsis run` and
+   `predict` always write the file, with no rows for a plan without maneuvers and burns. Measured: a comment leaves
+   it; a delta-v, a name, the output step or mu changes it; `predict --hours 24` of a 24 h scenario has it, `--hours
+   12` not.
+   ```rust
+   // apsis_io::record; Product + `pub outcomes: Vec<Outcome>`; TrajectoryError + PlanMismatch
+   pub struct Outcomes { pub rows: Vec<Outcome>, pub checked: bool } // false: digested under another snapshot VERSION
+   pub fn outcomes_path(out: &Output) -> PathBuf;
+   pub fn read_outcomes(s: &Scenario, path: &Path) -> Result<Option<Outcomes>, RecordError>; // None: there is no file
+   ```
+   - *Differs, same `VERSION`*: `PlanMismatch`, the run is refused: "not a run of this scenario as it is now: edited
+     since, or cut by `apsis predict --hours`". *Another `VERSION`*: an edit cannot be told, so `checked` is false;
+     rows are read, a name or index the scenario lacks is `UnknownName`, and the viewer says "plan not checked:
+     written by another version". *No file*: `None`, "not computed: the run is older than its outcomes". In the last
+     two the comparison of first rows stays the only check.
+   - It proves the scenario, not the engine: a model corrected since gives the same digest. `apsis replay` tells that.
+   - Rejected: a digest of the scenario's text: a comment would refuse a run. In each track's header: trajectory
+     version 4, and every file of every run changes. A file of its own: a second file to find missing, for one line.
+3. **Series.**
+   - **Margins: a function, no file.** `constraint::margin(level: &Level, min: f64, max: f64, own: SpacecraftId,
+     world: &WorldState) -> Option<f64>`, a band's g on a recorded world: the code of `Constraint::margin` and
+     `value`, moved, not copied. 57 to 211 ns a row. The least falls between rows (-686 368 m at the rows of a 60 s
+     run, -688 741 m in `margins.csv`), so a plot adds `margins.csv`'s least at its epoch. The least leaves out an
+     impulse at the plan's end (ADR 0054), the last row does not. A gap, an eclipse or a daily contact has no margin
+     at an instant, only a sign: "not computed: a limit on a duration".
+   - **Power: a function, no file.** `subsystem::power(plan: &Plan, id: SpacecraftId, e: &Environment, s:
+     &SpacecraftState) -> Option<Power>`, `pub struct Power { pub array: Option<f64>, pub battery: Option<f64> }`, W,
+     `Some` where the part is declared: P_a, and E' as integrated, 0 while held at a bound. It takes the health from
+     the plan's failures, so no caller repeats that rule. Measured: 18 948 rows of 400 random plans have the bits the
+     run had inside its step. 4 to 7 us a row, so a day at 60 s is 10 ms and 1e6 rows are 7 s: a long run's is
+     evaluated off the frame's thread, when first shown.
+   - Rejected for both: columns. Every run would pay for what few plots show (power read in the run, with the
+     outcomes: 2.9 % more instructions on `leo-power`), a resume would read them back, and older runs would lack them.
+     If a reader outside Rust needs them, `write_tracks` can call the same two functions; `run.rs` need not change for
+     it.
+   - **Covariance: written.** It needs Phi, which only the run has. `write_tracks` writes `covariance.csv` when a
+     spacecraft has a covariance, for `run` as for `predict`, whose bytes stay. New
+     `trajectory::read_covariance_csv(input, spacecraft: &[String]) -> Result<Vec<(SpacecraftId, Epoch, Covariance)>,
+     TrajectoryError>` builds them by `Covariance::pack`, made public: `new` would refuse a propagated one that
+     rounding has made indefinite. It holds no process noise (ADR 0036): the viewer says so. Rejected: 21 fields in
+     the binary track: a new layout for the few runs with a covariance. An option of `run`: the scenario has asked.
+   - **Wheels.** L15's file fits as it is: a row a sample beside the track, there only with a control, absent in an
+     older run. It needs no momentum column: h_i is a function of the wheel's row, its inertia and the track's body
+     rate, so the rule above holds; L15 states whether its speed is relative to the body. Its paths and writers now
+     belong in `record.rs` (E4), which L15's list of files lacks.
+4. **Versions.** New: outcomes 1. Unchanged: trajectory 3 (and covariance), events 2, violations and margins 1,
+   subsystem levels, changes, snapshot, scenario 2, the wire. **Byte for byte**: every file that `apsis run` writes
+   today (with the engine patched, the 9 files of `leo-24h`, `leo-power` and `geo-pair` are equal), and its stdout.
+   Every run gains `outcomes.csv`; one with a covariance gains `covariance.csv`.
+   - *An older run* opens: outcomes and covariance read "not computed" with the reason, never as an empty list;
+     margins and power are there, as they come from the rows.
+   - *`--from`*: a record without `outcomes.csv`, or without `covariance.csv` where the scenario has one, is an error
+     that names the file, as a missing events file is: the rows before the snapshot are nowhere else. Outcomes with
+     `end` up to the cut are kept. *`replay`* refuses a differing digest before it propagates, compares rows (not the
+     first line, whose `VERSION` may differ) and prints `identical <path> <n> outcomes` after the events, or `not
+     recorded <path>`.
+   - A spacecraft may not be named `outcomes`; nor `violations`, `margins` or `covariance`, whose files today
+     overwrite its CSV track.
+   - Rejected: refusing older runs: a file replaces a run too long to repeat. A version in the levels and changes
+     files: nothing in them changes.
+5. **Tasks**, after T-0394 (`run.rs`) and T-0396 (`apps/apsis-viewer/**`) are merged. TA test-author, NE
+   numerics-engineer, IM implementer, BU builder; Rust lines, estimated, in brackets.
+
+   | Task | Crate, files owned | Agent | After |
+   |---|---|---|---|
+   | R1 tests of item 1 | `apsis-sim`: `tests/outcomes.rs` (200) | TA | T-0394 |
+   | R2 `Outcome`, `Run::outcomes`; tests = R1 | `apsis-sim`: `src/{schedule,run}.rs` (80) | NE | R1 |
+   | R3 tests of `margin`, `power` | `apsis-sim`: `tests/recorded.rs` (150) | TA | T-0394 |
+   | R4 `margin`, `power`; tests = R3 | `apsis-sim`: `src/{constraint,subsystem,run}.rs` (70) | NE | R2, R3 |
+   | R5 the files, `--from`, `replay`, the names | `apsis-core`: `src/estimate.rs`; `apsis-io`: `src/{trajectory,record,scenario}.rs`, `tests/{record,trajectory,scenario}.rs`; `apsis-cli`: `src/lib.rs`, `tests/{replay,events,predict,constraints}.rs`; `Product` literals in `apsis-viewer` `tests/{files.rs,common/mod.rs}` (280) | IM | R2, T-0396 |
+   | R6 `Prediction::outcomes: Option<Vec<Outcome>>`, `Some` from `drain` | `apsis-net`: `src/{session,wire}.rs`, `tests/session.rs`; the literal in `apsis-viewer` `src/source.rs` (40) | IM | R2, T-0396 |
+   | R7 the viewer reads them | `apsis-viewer`: all | BU, surface | R4, R5, R6 |
+
+   - Pairs, tests then model: R1-R2, R3-R4; a pair lands together. Side by side: R1 and R3; then R5 and R6 beside R4.
+   - R1: each fate once, by hand (`Depleted`: start + floor(1e9 p / mdot) ns; `Cut`: the failure's epoch); a dead
+     thruster in a mode without thrust; an impulse at the start, one off the grid at the end, a burn that begins where
+     another ends; two craft at one epoch; the tie of item 1; after a resume at each sample; samples as without the
+     accessor. R3: closed forms 1 AU from the Sun, lit, dark, full and failed; E's slope between rows; a band of each
+     level.
+   - **On `run.rs`.** T-0394 (its working copy, read 2026-12-24) and R2 both edit struct `Track`, its literal in
+     `track()` and `step_before`: T-0394 the `segment_at` call after the event loop, R2 the loop and the burn's end
+     just above it. R2 alone edits `Run`, `with_subsystems`, `next_sample`. R4 makes `sky` `pub(crate)`, no more. L9,
+     L11 and ADR 0051 task 5 take `run.rs` in turn with R2 and R4; L11 changes `Bus::net`, so whichever of L11 and R4
+     is second gives `power` the row's attitude. L14 and L15 take `scenario.rs`, `trajectory.rs`, the CLI and
+     `record.rs` in turn with R5.
+   - R5 reverses `predict.rs`'s assertion that `run` writes no covariance file, and copies `outcomes.csv` where
+     `replay.rs` copies the events for a resume.
+   - `None` in R6 comes only from an older run's files. Rejected: the option beside `Prediction` in `Shown`: two
+     places to look. The wire waits for E5.
+   - **R7 removes** from `events.rs` `skipped`, `burns`, `propellant`, `failed` and `DERIVED`, from `interpolate.rs`
+     `skipped` (and with it item 2's known limit), and adds: outcomes on the timeline, `world_at` taking out only
+     maneuvers `Applied`; the refusal and the two notes of item 2; `Scene::environment`, of a run's files only (a
+     session keeps its own); the margin, power and sigma of `quantity.rs` and `inspect.rs`. At one epoch a `Change`
+     holds over a `Command` (item 1's tie; its order is the reverse today). Without outcomes a maneuver is taken out
+     as if applied and its row reads "not computed": exact without subsystems, else off by at most dv h/8 in that
+     interval. Margins and power are evaluated at recorded rows, never at an interpolated state.
