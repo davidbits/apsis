@@ -693,7 +693,17 @@ little engineering team").**
   (`[graph] all-features`, `BSL-1.0`, the fonts exception: "not encountered" warning until T5). Checked:
   `cargo xtask check -p xtask` and `-p apsis-viewer` pass, three unit tests. **Not yet exercised**: the
   clippy-with-the-viewer path (first `verify` of a `crates/` branch after its rebase: T-0375 or T-0376) and
-  `mutants` with the feature. Resumed after the pause: T-0375 (E3) and T-0376 (E4) running. Next: T5.
+  `mutants` with the feature. The clippy-with-the-viewer path is exercised (T-0375's verify and merge).
+  **T-0375 merged (E3)**: `Question { plan, edits, reply }` and `Session::questions`, a third thread;
+  reviewed (isolation, determinism and the `End` guard sound; a deterministic test that a newer question
+  abandons the fork it supersedes). Open: T-0376 (E4, fix round: tests of every file kind in `apsis-io`,
+  24 of 41 mutants were missed because its tests stayed in the CLI) and T-0378 (T5: eframe window, three
+  regions; in review; 307 to 537 packages). **Before T-0378 merges the lead runs the window** in the
+  hidden workspace (its `main`, `run` and eframe hook have no test). **Next tooling, the lead's**: a
+  command that builds the viewer and renders a frame to a picture, since workers cannot run cargo.
+  Lessons: an interim notice ("waiting on its own background work") is not a report, send nobody into
+  that worktree; a contract that moves code moves or adds its tests in the new crate; workers keep logs
+  in a scratch folder named for their task.
 - **STACK DECIDED (2026-12-24), ADR 0058 accepted by its amendment.** The user saw both pictures, found no
   deciding difference, and set the criteria: (1) performance, (2) ease of agentic use. On both: **C,
   `eframe`/`egui` 0.38.1 with `egui_tiles`, `egui_plot` 0.39.0, and our own renderer on `wgpu` 30**; not
@@ -1124,7 +1134,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: after T-0371 (2026-12-24), whole gate ok; batch review of T-0372, merged on the gate alone: APPROVE, each of the three points answered from the diff; merges since: 3 (T-0373, T-0374, T-0377).** Reviewers and validators do not
+  **last batch check: after T-0371 (2026-12-24), whole gate ok; batch review of T-0372, merged on the gate alone: APPROVE, each of the three points answered from the diff; merges since: 4 (T-0373, T-0374, T-0377, T-0375).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
