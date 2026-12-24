@@ -689,19 +689,34 @@ impl ForceModel for Push {
     }
 }
 
-/// The gyrostat to 60 s, `until` each whole second; its end and every checkpoint seen.
-fn across(forces: &[Box<dyn ForceModel>], s: &Segment, at: &Checkpoint) -> Vec<Checkpoint> {
-    let mut p = restore(forces, s, dop(1e-12), 60.0, at);
-    let (mut t, mut saves) = (at.t, vec![*at]);
+/// Flies `loads(t)` from `at` to 60 s; `at` and the checkpoint after every piece, repeats dropped.
+fn across(
+    forces: &[Box<dyn ForceModel>],
+    s: &Segment,
+    at: &Checkpoint,
+    integrator: Integrator,
+    loads: fn(f64) -> Drive,
+) -> Vec<Checkpoint> {
+    let mut p = restore(forces, s, integrator, 60.0, at);
+    let (mut t, mut saves) = (at.t, vec![p.checkpoint()]);
     while t < 60.0 {
-        let until = t.floor() + 1.0;
-        let [new, _] = p.drive(gyro(t, until, 0.0)).expect("piece");
-        assert!(new > t && new <= until, "piece from {t} to {new}");
+        let d = loads(t);
+        let [new, _] = p.drive(d).expect("piece");
+        assert!(new > t && new <= d.until, "piece from {t} to {new}");
         t = new;
         saves.push(p.checkpoint());
     }
     saves.dedup();
     saves
+}
+
+/// Restores from every checkpoint of `saves` before the end: each later checkpoint is the same, bit for bit. Not
+/// the restored one, whose `h` `restore` may cut to what is left of the segment.
+fn same_after(saves: &[Checkpoint], again: impl Fn(&Checkpoint) -> Vec<Checkpoint>, case: &str) {
+    let end = saves.last().expect("saves").t;
+    for (i, from) in saves.iter().enumerate().filter(|(_, c)| c.t < end) {
+        assert!(again(from)[1..] == saves[i + 1..], "{case}: restored at {}", from.t);
+    }
 }
 
 /// The gyrostat from `at` to `end` s at 1e-13, under forces without an edge.
@@ -714,28 +729,52 @@ fn arc(forces: &[Box<dyn ForceModel>], s: &Segment, at: &Checkpoint, end: f64) -
     p.checkpoint()
 }
 
+/// `Orbit` and `Push` from `from`, with an edge at `edge`.
+fn pushed(from: f64, edge: Option<f64>) -> Forces {
+    let edges = edge.map(|t| Box::new(Past(t)) as _).into_iter().collect();
+    vec![Box::new(Orbit), Box::new(Push { from, edges })]
+}
+
 #[test]
 fn edge_inside_a_hold() {
-    let pushed = |from, edge: Option<f64>| -> Forces {
-        let edges = edge.map(|t| Box::new(Past(t)) as _).into_iter().collect();
-        vec![Box::new(Orbit), Box::new(Push { from, edges })]
-    };
+    let loads: fn(f64) -> Drive = |t| gyro(t, t.floor() + 1.0, 0.0);
     for thrust in both([1.0, 2.0, 3.0], 3e5) {
         for te in [10.0005, 20.3, 30.000_000_5, 40.0, 49.999_5] {
             let case = format!("joint {}, edge at {te}", thrust.is_some());
             let (s, forces) = (segment(SUN, gyro_inertia(), thrust), pushed(te, Some(te)));
-            let saves = across(&forces, &s, &gyro_start());
+            let fly = |from: &Checkpoint| across(&forces, &s, from, dop(1e-12), loads);
+            let saves = fly(&gyro_start());
             let end = *saves.last().expect("saves");
-            for from in saves.iter().filter(|c| c.t < 60.0) {
-                let again = across(&forces, &s, from);
-                assert_eq!(again.last(), Some(&end), "{case}: restored at {}", from.t);
-            }
+            same_after(&saves, fly, &case);
             let before = arc(&orbit(), &s, &gyro_start(), te);
             let want = arc(&pushed(f64::NEG_INFINITY, None), &s, &before, 60.0);
             let d = end.y - want.y;
             let off = [d.fixed_rows::<3>(0).norm(), d.fixed_rows::<3>(3).norm()];
             // M: 2.8e-9 m and 3.3e-12 m/s.
             assert!(off[0] <= 1e-7 && off[1] <= 1e-10, "{case}: m, m/s {off:?}");
+        }
+    }
+}
+
+// Item 1, "Joint segment": a piece that starts with a force's edge just ahead does not step across it. `step` cuts
+// such an edge (ADR 0028); the validator of T-0388 found it within 1e-10 m/s of arcs cut at the edge.
+#[test]
+fn a_fixed_step_piece_does_not_cross_an_edge_just_ahead() {
+    let joint = both([1.0, 2.0, 3.0], 3e5)[1];
+    let loads: fn(f64) -> Drive = |t| idle(t, t.floor() + 1.0);
+    for step in [1.0, 0.1] {
+        for te in [10.0005, 10.000_002] {
+            let case = format!("RK4 {step} s, edge at {te}");
+            let integrator = Integrator { method: Method::Rk4 { step }, max_steps: 100_000 };
+            let (s, forces) = (segment(SUN, gyro_inertia(), joint), pushed(te, Some(te)));
+            let mut stepped = restore(&forces, &s, integrator, 60.0, &gyro_start());
+            while !stepped.step().expect("step") {}
+            let fly = |from: &Checkpoint| across(&forces, &s, from, integrator, loads);
+            let saves = fly(&gyro_start());
+            let d = saves.last().expect("saves").y - stepped.checkpoint().y;
+            let off = d.fixed_rows::<3>(3).norm();
+            assert!(off <= 1e-9, "{case}: {off:e} m/s from `step`");
+            same_after(&saves, fly, &case);
         }
     }
 }
