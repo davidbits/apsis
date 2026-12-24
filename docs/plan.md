@@ -30,9 +30,8 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
-- Last batch check: whole gate ok at the T-0395 merge (d59d426b; 2026-12-24, 1656 tests, none skipped), with
-  its batch review. Merges since: 4 (T-0398, an ADR; T-0396 and T-0399, viewer, unread by a reviewer; T-0394 with T-0393).
-  **The batch check and review are due at the next merge.**
+- Last batch check: whole gate ok at the T-0395 merge (d59d426b; 2026-12-24, 1656 tests, none skipped). The
+  next, with its batch review (T-0396, T-0399), was started at the T-0403 merge (59bcdc82): record both.
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
@@ -91,11 +90,16 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   costs 0.25 s at T 1 s, 2.3 to 3.0 s at 0.1 s; an uncontrolled plan + 0.01 % instructions. `Run::held` is
   `None` until the run has taken an output sample. `configure` and `displace` refuse a controlled craft until
   L9. Not in the scenario file yet (L14) nor in a CSV (L15).
-- Open, both defects on `main`: **T-0401** (numerics-engineer, `run.rs`, `schedule.rs`: a run hangs when one
-  craft's events are in mixed time scales; then `reviewer`); **T-0402** (test-author) under **T-0403**
-  (numerics-engineer, `propagator.rs`: an undriven RK4 attitude does not restore bit for bit across a
-  force's edge; its report says whether the snapshot `VERSION` must rise: the lead's decision). And
-  **T-0400** (architect: "Amendment: the live session" of ADR 0057).
+- **The RK4 restore defect is fixed** (T-0402, T-0403; validated): an undriven attitude in a segment whose
+  forces have edges stores `Method::kept`'s step after a cut; bits moved only for RK4 with a split attitude
+  and an edge. Snapshot `VERSION` stays 21 (no format change; a resume already ignored a stored short step).
+  Left, already on `main` before: without an edge, a last step 1.01 steps long to within ulps can make 5 of
+  49 600 aimed restores differ (q by 6.5e-9). The validator's remedy, `Method::kept` on every step, moved no
+  r, v, q or w bit in 285 plans, only the stored `attitude.h`, and makes the `cut` condition in `turn`
+  unnecessary: a small task on `propagator.rs` (tests first: the aimed case, in `attitude_restore.rs`).
+- Open: **T-0401** (numerics-engineer, `run.rs`, `schedule.rs`: a run hangs when one craft's events are in
+  mixed time scales, a defect on `main`; then `reviewer`); **T-0400** (architect: "Amendment: the live
+  session" of ADR 0057).
 - Found by T-0394's validator, no task yet: a twin's update that lands on a sample epoch charges that
   sample's couple pulses twice (`Twin::cut` takes the sample at t, the new plan takes sample 0 at the same
   t): at most one hold's propellant per update. `twin.rs`, with L8/L9 or its own task.
