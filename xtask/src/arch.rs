@@ -1,4 +1,5 @@
-//! Crate layering: a crate may depend only on workspace crates in lower layers.
+//! Crate layering: a crate may depend only on workspace crates in lower layers. And the viewer's test programs:
+//! one that uses the interface declares the feature, or it breaks every gate that builds the viewer without it.
 
 use std::collections::HashMap;
 use std::fs;
@@ -12,6 +13,9 @@ use serde::Deserialize;
 struct Layers {
     layers: Vec<Vec<String>>,
 }
+
+/// What only the feature `gui` of the viewer provides (ADR 0058 item 3).
+const INTERFACE: [&str; 3] = ["apsis_viewer::gui", "eframe", "egui_kittest"];
 
 pub fn check(root: &Path) -> Result<()> {
     let Layers { layers } = toml::from_str(&fs::read_to_string(root.join("layers.toml"))?)?;
@@ -37,6 +41,19 @@ pub fn check(root: &Path) -> Result<()> {
                 pkg.name,
                 dep.name
             );
+        }
+        for test in pkg.targets.iter().filter(|t| t.is_test() && t.required_features.is_empty()) {
+            let source = fs::read_to_string(&test.src_path)?;
+            if pkg.name == "apsis-viewer" && INTERFACE.iter().any(|name| source.contains(name)) {
+                bail!(
+                    "FAIL arch: `{}` uses the viewer's interface without its feature, so it does not compile \
+                     in a gate that builds the viewer as a dependent. In apps/apsis-viewer/Cargo.toml add \
+                     `[[test]]` with `name = \"{}\"`, `path = \"tests/{}.rs\"` and `required-features = [\"gui\"]`.",
+                    test.src_path,
+                    test.name,
+                    test.name
+                );
+            }
         }
     }
     Ok(())
