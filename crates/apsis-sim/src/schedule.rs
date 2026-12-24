@@ -73,6 +73,50 @@ impl Schedule {
     }
 }
 
+/// What became of one scheduled maneuver or burn (ADR 0057, "Amendment: the run's files", item 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outcome {
+    /// The spacecraft it was scheduled for.
+    pub spacecraft: SpacecraftId,
+    /// Its place among that spacecraft's maneuvers and burns, in schedule order.
+    pub index: usize,
+    /// Its scheduled epoch, ET.
+    pub start: Epoch,
+    /// When a flown burn ended, ET; else `start`.
+    pub end: Epoch,
+    /// How it went.
+    pub fate: Fate,
+}
+
+/// How a maneuver or burn went.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fate {
+    /// The maneuver was flown.
+    Applied,
+    /// The burn lasted its duration.
+    Completed,
+    /// The burn ran out of propellant.
+    Depleted,
+    /// A thruster failure ended the burn.
+    Cut,
+    /// The burn was under way at the plan's end.
+    Open,
+    /// Not flown: the thruster had failed.
+    Failed,
+    /// Not flown: the mode of this index does not thrust.
+    Mode(u16),
+    /// Not flown: the burn would have lasted under 1 ns.
+    Empty,
+}
+
+impl Fate {
+    /// Whether the maneuver or burn was flown, if only in part.
+    #[must_use]
+    pub fn flown(self) -> bool {
+        !matches!(self, Self::Failed | Self::Mode(_) | Self::Empty)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

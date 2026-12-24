@@ -16,7 +16,7 @@
 use crate::branch::{Branch, BranchError, Origin, Provenance};
 use crate::constraint::{Call, Constraint, Fold, Level, Limit, Tally, Violation};
 use crate::control::{Loop, bit, first, has, holds};
-use crate::schedule::{Event, Schedule, et};
+use crate::schedule::{Event, Fate, Outcome, Schedule, et};
 use crate::subsystem::{Bus, Change, Health, Sky, Sub, valid, value};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
@@ -193,6 +193,7 @@ pub struct Run<'a> {
     pairs: &'a [PairDetector],
     environment: &'a [Environment],
     changes: Vec<Change>,
+    outcomes: Vec<Outcome>,
     digest: [u8; 32],
     /// Located pair events not yet delivered, with their pair's place, by epoch and then that place.
     paired: Vec<(usize, StateEvent)>,
@@ -292,6 +293,8 @@ struct Track<'a> {
     suns: Vec<(f64, Vector3<f64>)>,
     /// Subsystem changes not yet delivered, in epoch order.
     changes: Vec<Change>,
+    /// Outcomes not yet delivered, by end.
+    outcomes: Vec<Outcome>,
     /// `None` without a control.
     control: Option<Loop>,
 }
@@ -495,49 +498,84 @@ impl Track<'_> {
             if due < end || !boundary {
                 return Ok(false);
             }
-            let (mut s, mut phi) =
-                (self.in_segment(self.at.segment_end)?, self.transition(self.at.segment_end)?);
-            let (left, a) =
-                (self.propellant_at(self.at.segment_end), self.attitude(self.at.segment_end)?);
-            let sub = self.subs.last().copied();
-            let works = sub.is_none_or(|b| b.health.thruster);
-            let mode =
-                craft.subsystems.as_ref().zip(sub).map(|(c, b)| &c.modes[usize::from(b.z.mode)]);
-            let starts = works && mode.is_none_or(|m| m.thrust);
-            let mut burn = (self.at.burn_stop.filter(|&e| works && et(e) > et(s.epoch)))
-                .zip(seg.thrust)
-                .map(|(e, t)| (t, e));
-            while let Some(e) = self.events.get(self.at.next_event).filter(|e| e.epoch() == s.epoch)
-            {
-                match e {
-                    Event::Maneuver(_, m) if starts => {
-                        let m = a.map_or(*m, |a| m.to_inertial(&a.orientation));
-                        phi = phi.map(|phi| m.jacobian(&s).map(|j| j * phi)).transpose()?;
-                        s = m.apply(&s)?;
-                    }
-                    Event::Burn(_, b) if starts => {
-                        burn = Some(b.stop(left))
-                            .filter(|&e| et(e) > et(s.epoch))
-                            .map(|e| (b.thrust, e));
-                    }
-                    // Skipped, still ending the segment; `events` holds no command or failure.
-                    _ => {}
-                }
-                self.at.next_event += 1;
-            }
-            let (next, held) = (self.at.next_event, self.control.as_ref().map(Loop::last));
-            self.at = segment_at(
-                (&self.events, &self.acts),
-                plan.end,
-                (&s, phi, a, sub.map(|b| b.z), held),
-                craft,
-                left,
-                burn,
-                next,
-            );
-            self.propagator = restore((plan, self.id), self.forces, &self.at)?;
-            self.subs = sub_at(&self.acts, &self.at).into_iter().collect();
+            self.cross(plan, craft)?;
         }
+    }
+
+    /// Applies what is due at the segment's end, which the propagator has reached, and starts the next segment there.
+    fn cross(&mut self, plan: &Plan, craft: &SpacecraftConfig) -> Result<(), RunError> {
+        let (mut s, mut phi) =
+            (self.in_segment(self.at.segment_end)?, self.transition(self.at.segment_end)?);
+        let (left, a) =
+            (self.propellant_at(self.at.segment_end), self.attitude(self.at.segment_end)?);
+        let sub = self.subs.last().copied();
+        let works = sub.is_none_or(|b| b.health.thruster);
+        let skipped = craft.subsystems.as_ref().zip(sub).and_then(|(c, b)| {
+            let idle = !c.modes[usize::from(b.z.mode)].thrust;
+            if works { idle.then_some(Fate::Mode(b.z.mode)) } else { Some(Fate::Failed) }
+        });
+        let mut burn = (self.at.burn_stop.filter(|&e| works && et(e) > et(s.epoch)))
+            .zip(self.at.segment.thrust)
+            .map(|(e, t)| (t, e));
+        if burn.is_none() {
+            self.outcomes.extend(self.burned(Fate::Cut));
+        }
+        while let Some(e) = self.events.get(self.at.next_event).filter(|e| e.epoch() == s.epoch) {
+            let fate = match e {
+                Event::Maneuver(_, m) if skipped.is_none() => {
+                    let m = a.map_or(*m, |a| m.to_inertial(&a.orientation));
+                    phi = phi.map(|phi| m.jacobian(&s).map(|j| j * phi)).transpose()?;
+                    s = m.apply(&s)?;
+                    Some(Fate::Applied)
+                }
+                Event::Burn(_, b) if skipped.is_none() => {
+                    burn =
+                        Some(b.stop(left)).filter(|&e| et(e) > et(s.epoch)).map(|e| (b.thrust, e));
+                    burn.is_none().then_some(Fate::Empty)
+                }
+                // Still ending the segment; `events` holds no command or failure.
+                _ => skipped,
+            };
+            let (spacecraft, index, start) = (self.id, self.at.next_event, s.epoch);
+            let outcome = |fate| Outcome { spacecraft, index, start, end: start, fate };
+            self.outcomes.extend(fate.map(outcome));
+            self.at.next_event += 1;
+        }
+        let (next, held) = (self.at.next_event, self.control.as_ref().map(Loop::last));
+        self.at = segment_at(
+            (&self.events, &self.acts),
+            plan.end,
+            (&s, phi, a, sub.map(|b| b.z), held),
+            craft,
+            left,
+            burn,
+            next,
+        );
+        if s.epoch == plan.end {
+            self.outcomes.extend(self.burned(Fate::Open));
+        }
+        self.propagator = restore((plan, self.id), self.forces, &self.at)?;
+        self.subs = sub_at(&self.acts, &self.at).into_iter().collect();
+        Ok(())
+    }
+
+    /// The outcome at the segment's end of the burn under way there, if any: `early` if that is before its stop.
+    fn burned(&self, early: Fate) -> Option<Outcome> {
+        let (stop, end) = (self.at.burn_stop?, self.at.segment_end);
+        // The last burn begun: burns do not overlap.
+        let mut begun = self.events[..self.at.next_event].iter().enumerate().rev();
+        let (index, b) = begun.find_map(|(i, e)| match e {
+            Event::Burn(_, b) => Some((i, b)),
+            _ => None,
+        })?;
+        let fate = if et(end) < et(stop) {
+            early
+        } else if et(stop) < et(b.start + b.duration) {
+            Fate::Depleted
+        } else {
+            Fate::Completed
+        };
+        Some(Outcome { spacecraft: self.id, index, start: b.start, end, fate })
     }
 
     fn step(&mut self, craft: &SpacecraftConfig) -> Result<(), RunError> {
@@ -891,6 +929,7 @@ fn track<'a>(
         subs,
         suns: vec![],
         changes: vec![],
+        outcomes: vec![],
         control,
     })
 }
@@ -1030,6 +1069,7 @@ impl<'a> Run<'a> {
             pairs,
             environment,
             changes: vec![],
+            outcomes: vec![],
             digest,
             paired: vec![],
             cancel: None,
@@ -1052,6 +1092,7 @@ impl<'a> Run<'a> {
         self.events.clear();
         self.violations.clear();
         self.changes.clear();
+        self.outcomes.clear();
         self.sampled = true;
         if self.done {
             return Ok(None);
@@ -1076,6 +1117,10 @@ impl<'a> Run<'a> {
             self.changes.extend(due.filter(|c| from.is_none_or(|d| et(c.epoch) > et(d))));
             self.changes.sort_by_key(|c| et(c.epoch));
         }
+        for t in &mut self.tracks {
+            self.outcomes.append(&mut t.outcomes);
+        }
+        self.outcomes.sort_by_key(|o| et(o.end));
         (self.next_sample, self.delivered, self.done) = (self.next_sample + 1, Some(point), past);
         Ok((!past).then(|| self.world.state()))
     }
@@ -1110,6 +1155,13 @@ impl<'a> Run<'a> {
     #[must_use]
     pub fn changes(&self) -> &[Change] {
         &self.changes
+    }
+
+    /// What became of each maneuver and burn decided in the last [`Run::next_sample`], by end then spacecraft: a burn
+    /// at its end, the others at their epoch.
+    #[must_use]
+    pub fn outcomes(&self) -> &[Outcome] {
+        &self.outcomes
     }
 
     /// Watches these constraints from here on (ADR 0054), a resumed run without tallies from its last sample;
