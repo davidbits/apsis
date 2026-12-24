@@ -922,7 +922,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at a42d5b1 (2026-12-24), whole gate ok, batch review of the fix rounds of T-0344 and T-0345: CHANGES, one test-only duplicate (T-0346); merges since: 4 (T-0346, T-0348, T-0350, T-0349).** Reviewers and validators do not
+  **last batch check: at b52c2b4 (2026-12-24), whole gate ok with the clippy ban of ADR 0056; nothing in the range skipped review (T-0346 was the batch finding, T-0348 an ADR read by the lead); merges since: 0.** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
