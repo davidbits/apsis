@@ -551,6 +551,18 @@ little engineering team").**
   T-0358 (ADR 0059, interaction design from a study of simulators, framework-independent, with the element
   list). T-0355 writes ADR 0058 as *proposed* with the Bevy stack measured as one candidate; the lead then
   opens the spikes the survey names and ADR 0058 is decided on all of it. Nothing is scaffolded before.
+- **T-0354 (merged 2026-12-24): ADR 0057, viewer architecture**, read and accepted (with a lead's note: its
+  "Bevy app" means whatever ADR 0058 decides). In process on `apsis_net::session::spawn`; the viewer gets a
+  whole `Prediction` and moves a `Cursor` over it (nobody paces the engine; seek is a binary search);
+  Hermite between samples for display only, with the plan's impulses taken out and put back; out go
+  `Input`s only, so the record is the same bytes with a viewer attached (prototype: 20 of 20; a day is
+  predicted within one frame). Modes: live in process first, a finished run's files, a remote session last.
+  No new crate. Requests to the engine, E1 to E6, and tasks V0 to V7, C1 are in its items 6 and 7.
+  **Open now**: T-0359 (mechanic: V0 without any UI dependency, the crate and four empty modules). Then V1
+  (interpolation: a test task then the model, owning the crate's `Cargo.toml`), V2, V3, V5 beside it where
+  their dependencies are already in the manifest; E2 then E3 in `apsis-net` `session.rs` (free of Phase 6
+  but for ADR 0053 T9 on `wire.rs`). E1 goes between tasks on `scenario.rs` (after ADR 0054 T14b), E4 and
+  C1 between tasks on the CLI's `lib.rs` (after T14c).
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
@@ -967,7 +979,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at b52c2b4 (2026-12-24), whole gate ok with the clippy ban of ADR 0056; nothing in the range skipped review (T-0346 was the batch finding, T-0348 an ADR read by the lead); merges since: 2 (T-0347, T-0351).** Reviewers and validators do not
+  **last batch check: at b52c2b4 (2026-12-24), whole gate ok with the clippy ban of ADR 0056; nothing in the range skipped review (T-0346 was the batch finding, T-0348 an ADR read by the lead); merges since: 3 (T-0347, T-0351, T-0354).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as

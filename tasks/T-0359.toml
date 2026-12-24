@@ -1,0 +1,28 @@
+title = "Scaffold apps/apsis-viewer with its four plain modules"
+agent = "mechanic"
+owns = ["apps/apsis-viewer/Cargo.toml", "apps/apsis-viewer/src/*"]
+max_lines = 40
+goal = """
+ADR 0057 task V0, the part that needs no UI stack (ADR 0058 is not decided: add no UI, rendering or
+windowing dependency). Create the crate `apps/apsis-viewer`, already listed in `layers.toml` beside
+`apsis-cli` and matched by the workspace's `apps/*` member glob (the root `Cargo.toml` is not touched):
+- `apps/apsis-viewer/Cargo.toml`: package `apsis-viewer`, the four `*.workspace = true` package keys and
+  `[lints] workspace = true` exactly as `apps/apsis-cli/Cargo.toml` has them; a `[[bin]]` named
+  `apsis-viewer` at `src/main.rs`; no `[dependencies]` at all (the gate rejects an unused one: each later
+  task adds what it uses).
+- `src/lib.rs`: a `//!` line saying what the crate is (the native viewer of Apsis: it draws what a session
+  publishes and submits commands, and owns no physical state; ADR 0057), then `pub mod command;`,
+  `pub mod cursor;`, `pub mod interpolate;`, `pub mod source;`.
+- `src/command.rs`, `src/cursor.rs`, `src/interpolate.rs`, `src/source.rs`: each only its `//!` line, from
+  ADR 0057 items 1 and 2 (command: turns what the user does into `Input`s for the session; cursor: the
+  epoch on show and its rate; interpolate: the world between two samples, for display only; source: what
+  the viewer shows and where it comes from).
+- `src/main.rs`: a `//!` line and a `main` that prints one line to stderr, "apsis-viewer: no interface
+  yet (ADR 0058)", and exits with code 2.
+Follow the `docs` skill for the comment lines. No test: nothing has behaviour yet.
+"""
+accept = [
+  "cargo xtask check -p apsis-viewer passes (fmt, clippy, docs, deny, unused dependencies)",
+  "the root Cargo.toml and layers.toml are unchanged",
+  "cargo xtask verify passes",
+]

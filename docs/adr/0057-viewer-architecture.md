@@ -114,6 +114,11 @@ it also declares the four plain modules, empty, so tasks share no file. All V pa
 | V7, after E3 | `src/command.rs`, `tests/fork.rs` | 4: ask, supersede, adopt, discard | yes |
 | C1 | `apsis-cli` `src/lib.rs`, `tests/viewer.rs` | 2: `apsis viewer` starts the `apsis-viewer` beside it; none there | no: as E4 |
 
+**Lead's note on acceptance (2026-12-24).** Accepted as written, with one reservation: where items 5 and 7 say
+"the Bevy app", read "the application of whatever stack ADR 0058 decides" (it is *proposed* until the surveys in
+`docs/research/` and the spikes are in). `source`, `cursor`, `interpolate` and `command` name no UI type, so V0 as a
+plain crate (no UI dependency) and V1 to V5 start now; drawing and panels wait for ADR 0058 and ADR 0059.
+
 ## Why
 BRIEF 11 and rule 7. **Prototype** (not merged), `<scratch>/apsis-T-0354/`: a headless consumer of `Session` on
 `scenarios/leo-24h.toml`; 43 inputs (one refused) sent with 0, 1, 5 or 20 ms between them, two viewers attached, one at
