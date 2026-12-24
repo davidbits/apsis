@@ -107,8 +107,21 @@ fn run(plan: &Plan) -> Run<'static> {
 }
 
 fn solve(plan: &Plan, cs: &[Constraint], p: &Problem, threads: usize) -> Solved {
+    solve_after(1, plan, cs, p, threads)
+}
+
+/// Forked after `samples` samples with `cs` watched.
+fn solve_after(
+    samples: u32,
+    plan: &Plan,
+    cs: &[Constraint],
+    p: &Problem,
+    threads: usize,
+) -> Solved {
     let mut run = run(plan);
-    run.next_sample().expect("propagates");
+    for _ in 0..samples {
+        run.next_sample().expect("propagates");
+    }
     let mut fork = run.fork().expect("after a sample");
     fork.constrain(cs);
     let threads = NonZeroUsize::new(threads).expect("one");
@@ -168,6 +181,50 @@ fn a_bands_sides_as_two_constraints_converge_on_the_optimum() {
     let s = tie(&SHELL, 1).expect("evaluates");
     assert_eq!(s.status, Status::Converged, "{:?}", s.values);
     assert!((s.delta_v - d("tie_dv")).abs() <= 1e-6, "{} against {}", s.delta_v, d("tie_dv"));
+}
+
+/// Met, and `Converged` only at the optimum: where a search that cannot reach it stops is not asserted.
+fn assert_no_false_optimum(s: &Solution, want: &str) {
+    assert!(s.violated.is_empty(), "{:?}", s.values);
+    let off = (s.delta_v - d(want)).abs();
+    assert!(s.status != Status::Converged || off <= 1e-6, "{:?} at {}", s.status, s.delta_v);
+}
+
+#[test]
+fn a_tie_on_two_free_axes_is_never_converged_above_the_optimum() {
+    let conds = [(0, Bound::AtLeast(0.0))];
+    let p = problem(period(), &[0, 1], &conds, 1e-4);
+    let p = Problem { delta_v: true, max_evaluations: 800, ..p };
+    let kick = impulse(period() / 8.0, [0.0; 3]);
+    let plan = plan(&[lunar()], vec![kick], 1.5 * period());
+    let cs = [band(0, ALT, 2.01e6 - R_MOON, 2.96e6 - R_MOON)];
+    assert_no_false_optimum(&solve(&plan, &cs, &p, 1).expect("evaluates"), "wide_tie_dv");
+}
+
+#[test]
+fn a_tie_on_a_skew_orbit_is_never_converged_above_the_optimum() {
+    // The orbit's own perilune is under the floor, before the fork at the 6th sample, 4731 s. The box, the output
+    // and the budget are part of the case: the path to a false `Converged` turns on them.
+    let position = Vector3::new(-681_345.167_434_662, 544_063.338_732_552_8, 2_478_409.827_213_661);
+    let velocity =
+        Vector3::new(1_325.066_652_692_290_5, -215.018_500_685_099_78, 351.709_985_832_452_1);
+    let end = 32_786.670_366_437_436;
+    let kick = impulse(5_106.044_880_520_317, [0.0; 3]);
+    let plan = plan(&[state(position, velocity)], vec![kick], end);
+    let plan = Plan { output: 946.262 * Unit::Second, ..plan };
+    let p = problem(end, &[0, 1, 2], &[(0, Bound::AtLeast(0.0))], 1e-3);
+    let mut p = Problem { delta_v: true, max_evaluations: 800, ..p };
+    p.variables.iter_mut().for_each(|v| (v.min, v.max) = (-1e4, 1e4));
+    let cs = [band(0, ALT, 911_131.972_452_673_6, 1_095_298.264_803_378_8)];
+    assert_no_false_optimum(&solve_after(6, &plan, &cs, &p, 1).expect("evaluates"), "skew_tie_dv");
+}
+
+#[test]
+fn a_band_whose_ceiling_is_clear_converges_on_its_floor() {
+    let (plan, p) = lift(0.0, &[0, 1, 2], Bound::AtLeast(0.0), true);
+    let s = solve(&plan, &[band(0, ALT, 300e3, 1_263_600.0)], &p, 1).expect("evaluates");
+    assert_eq!(s.status, Status::Converged, "{:?}", s.values);
+    assert!((s.delta_v - d("dv_floor")).abs() <= 1e-6, "{} against {}", s.delta_v, d("dv_floor"));
 }
 
 #[test]

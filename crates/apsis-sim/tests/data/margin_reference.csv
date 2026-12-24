@@ -1,6 +1,8 @@
-# source: vis-viva, Kepler's equation and two-body angular momentum; generator sha256 8d0afb56f2b387f86b822ee1ee27838ac5899113723ddef6a4b6d49dc503f3c8
+# source: vis-viva, Kepler's equation and two-body angular momentum; generator sha256 0cbbb7fb5ccd57fb020d3b92ffa3e2e680f37da87912c9c800503bcb75edbe34
 dv_floor,6.349342470805082
 dv_reserve,6.517339646673687
 reserve_m,1000.0
 perilune_margin,-37400.0
 tie_dv,16.428902847515698
+wide_tie_dv,31.808811947828417
+skew_tie_dv,24.46192201459839
