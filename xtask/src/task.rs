@@ -343,6 +343,7 @@ mod tests {
             format!("{gui}+++ b/apps/apsis-viewer/src/view.rs\n+++ b/crates/a/tests/t.rs\n");
         assert_eq!(interface(&tests).unwrap(), check::GUI);
         assert!(interface(&format!("{gui}+++ b/crates/a/src/x.rs\n")).is_err());
+        assert!(interface(&format!("+++ b/apps/apsis-cli/src/lib.rs\n{gui}")).is_err());
         let named = "+++ b/xtask/src/task.rs\n+ \"apps/apsis-viewer/src/gui/\"\n";
         assert_eq!(interface(named).unwrap(), [""; 0]);
     }

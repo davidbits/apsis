@@ -30,6 +30,8 @@ close() {
 }
 trap close EXIT
 trap 'exit 1' INT TERM
+# The workspace of every window of the viewer, each once: two workspaces are two lines, not the hidden one.
+spaces() { hyprctl clients -j | jq -r --argjson p "$p" '.[] | select(.pid == $p) | .workspace.name' | sort -u; }
 focused() { [ "$(hyprctl activewindow -j | jq -r '.pid // empty')" = "$p" ]; }
 
 # Hyprland with a Lua configuration takes the workspace rule in this form only (docs/research/spike-c.md).
@@ -37,16 +39,17 @@ hyprctl dispatch "hl.dsp.exec_cmd(\"sh $launch\", { workspace = \"special:apsis 
 w=
 for _ in $(seq 300); do
   if p=$(cat "$pid" 2>/dev/null) && [ -n "$p" ]; then
-    w=$(hyprctl clients -j | jq -r --argjson p "$p" '.[] | select(.pid == $p) | .workspace.name' | sort -u)
+    w=$(spaces)
     [ -n "$w" ] && break
   fi
   sleep 0.1
 done
-# Every window of the viewer counts: two workspaces are two lines, which is not the hidden one.
 echo "viewer: window in ${w:-no workspace}; its output is in $app"
 [ "$w" = special:apsis ] || exit 1
 for _ in $(seq 10); do
   if focused; then echo "viewer: the window has the focus"; exit 1; fi
   if ! running; then echo "viewer: exited after opening"; exit 1; fi
+  # Hyprland's rule holds for a process's first window only (spike C): a later one is the one that would show.
+  [ "$(spaces)" = special:apsis ] || { echo "viewer: a window opened elsewhere"; exit 1; }
   sleep 0.1
 done
