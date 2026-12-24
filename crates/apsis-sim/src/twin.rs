@@ -3,8 +3,8 @@
 //! lasts as long as the first one. Std only: the caller owns threads, channels and clocks.
 
 use crate::branch::{Branch, BranchError};
-use crate::run::{Detector, PairDetector, Plan, Run, RunError};
-use crate::schedule::{Event, Schedule};
+use crate::run::{Detector, PairDetector, Plan, Run, RunError, in_et};
+use crate::schedule::{Event, Schedule, et};
 use crate::world::{SpacecraftId, SpacecraftState, World};
 use apsis_core::estimate::{Covariance, CovarianceError, EstimatedState};
 use apsis_core::filter::{Observation, UpdateError, process_noise, update};
@@ -12,7 +12,7 @@ use apsis_core::force::ForceModel;
 use apsis_core::maneuver::FiniteBurn;
 use apsis_core::state::CartesianState as State;
 use apsis_core::subsystem::Environment;
-use hifitime::{Duration, Epoch, Unit};
+use hifitime::{Duration, Epoch, TimeScale, Unit};
 use nalgebra::Matrix6;
 use serde::{Deserialize, Serialize};
 
@@ -56,7 +56,7 @@ fn mapped(
     (q, p0): (f64, Covariance),
     (start, t): (Epoch, Epoch),
 ) -> Result<Covariance, RunError> {
-    let ends = (1..).map(|k| start + 30 * Unit::Second * k).take_while(|&e| e < t);
+    let ends = (1..).map(|k| start + 30 * Unit::Second * k).take_while(|&e| et(e) < et(t));
     let (mut sum, mut from, mut phi) = (Matrix6::zeros(), start, Matrix6::identity());
     for to in ends.chain([t]) {
         phi = run.transition(id, to)?.ok_or(BranchError::Spacecraft)?;
@@ -82,6 +82,7 @@ impl<'a> Twin<'a> {
         pairs: &'a [PairDetector],
         process_noise: &'a [f64],
     ) -> Self {
+        let plan = in_et(plan);
         let horizon = start(&plan).map_or(Duration::ZERO, |s| plan.end - s);
         Self { plan, horizon, forces, detectors, pairs, process_noise, environment: &[] }
     }
@@ -110,7 +111,8 @@ impl<'a> Twin<'a> {
         fits: impl Fn(&SpacecraftState) -> bool,
     ) -> Result<(Cut, Matrix6<f64>), RunError> {
         self.known(id, |s| s.covariance.is_some() && fits(s))?;
-        if t > self.plan.end {
+        let t = t.to_time_scale(TimeScale::ET);
+        if et(t) > et(self.plan.end) {
             return Err(BranchError::Outside.into());
         }
         let cut = self.cut(t, among)?;
@@ -147,7 +149,7 @@ impl<'a> Twin<'a> {
         epoch: Epoch,
         change: impl FnOnce(&mut Vec<Event>) -> Result<(), BranchError>,
     ) -> Result<(), RunError> {
-        if start(&self.plan).is_none_or(|s| epoch <= s) || epoch > self.plan.end {
+        if start(&self.plan).is_none_or(|s| et(epoch) <= et(s)) || et(epoch) > et(self.plan.end) {
             return Err(BranchError::Outside.into());
         }
         let mut events = self.plan.schedule.events().to_vec();
@@ -158,8 +160,9 @@ impl<'a> Twin<'a> {
 
     fn estimate(&mut self, id: SpacecraftId, e: &EstimatedState) -> Result<(), RunError> {
         self.known(id, |s| s.orbit.frame == e.state.frame)?;
-        let cut = self.cut(e.state.epoch, |j| j != id)?;
-        self.restart(cut, id, e.state, e.covariance)
+        let state = State { epoch: e.state.epoch.to_time_scale(TimeScale::ET), ..e.state };
+        let cut = self.cut(state.epoch, |j| j != id)?;
+        self.restart(cut, id, state, e.covariance)
     }
 
     /// `Estimate`'s path with the update of `id`'s prior at the observation's epoch (ADR 0045).
@@ -182,8 +185,8 @@ impl<'a> Twin<'a> {
     /// The world of the plan cut at `t`, `Outside` before its start. Each spacecraft `among` picks with a
     /// covariance and q > 0 has its prior there as its covariance (ADR 0045's amendment); one run serves all.
     fn cut(&self, t: Epoch, among: impl Fn(SpacecraftId) -> bool) -> Result<Cut, RunError> {
-        let start = start(&self.plan).filter(|&s| s <= t).ok_or(BranchError::Outside)?;
-        let events = self.plan.schedule.events().iter().filter(|e| e.epoch() <= t).copied();
+        let start = start(&self.plan).filter(|&s| et(s) <= et(t)).ok_or(BranchError::Outside)?;
+        let events = self.plan.schedule.events().iter().filter(|e| et(e.epoch()) <= et(t)).copied();
         let cut = Plan { end: t, schedule: Schedule::new(events.collect()), ..self.plan.clone() };
         let (f, d, p) = (self.forces, self.detectors, self.pairs);
         let mut run = Run::with_subsystems(cut, f, d, p, self.environment, None)?;
@@ -220,8 +223,9 @@ impl<'a> Twin<'a> {
         covariance: Covariance,
     ) -> Result<(), RunError> {
         let t = state.epoch;
-        let under_way =
-            |id, b: &FiniteBurn| b.start <= t && b.start + b.duration > t && !idle.contains(&id);
+        let under_way = |id, b: &FiniteBurn| {
+            et(b.start) <= et(t) && et(b.start + b.duration) > et(t) && !idle.contains(&id)
+        };
         let skips = |id: SpacecraftId| {
             let i = id.0 as usize;
             let (c, z) = (&world.config()[i].subsystems, world.state().spacecraft[i].subsystems);
@@ -239,8 +243,8 @@ impl<'a> Twin<'a> {
                 FiniteBurn { start: t, duration: b.duration - (t - b.start), ..b },
             )),
             // A failure is permanent but not in the world: the new plan has it from its start (ADR 0050).
-            Event::Failure(id, u, f) if u <= t => Some(Event::Failure(id, t, f)),
-            e => Some(e).filter(|e| e.epoch() > t),
+            Event::Failure(id, u, f) if et(u) <= et(t) => Some(Event::Failure(id, t, f)),
+            e => Some(e).filter(|e| et(e.epoch()) > et(t)),
         });
         let schedule = Schedule::new(later.collect());
         let s = world.spacecraft_mut(id).expect("known id");

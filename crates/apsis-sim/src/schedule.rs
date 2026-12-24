@@ -3,8 +3,14 @@
 use crate::world::SpacecraftId;
 use apsis_core::maneuver::{FiniteBurn, ImpulsiveManeuver};
 use apsis_core::subsystem::Failure;
-use hifitime::{Epoch, TimeScale};
+use hifitime::{Duration, Epoch, TimeScale};
 use serde::{Deserialize, Serialize};
+
+/// The time of `epoch` in ET, by which the crate orders epochs (ADR 0003). `Epoch`'s own order is TAI's: rounded to the
+/// ns, it ties some ET epochs 1 ns apart.
+pub(crate) fn et(epoch: Epoch) -> Duration {
+    epoch.to_et_duration()
+}
 
 /// Something that happens to one spacecraft at an epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,8 +62,7 @@ impl Schedule {
             | Event::Failure(_, t, _)) = e;
             *t = t.to_time_scale(TimeScale::ET);
         }
-        // Not by `Epoch`, whose order is TAI's: rounded to the ns, it ties some ET epochs 1 ns apart.
-        events.sort_by_key(|e| e.epoch().duration);
+        events.sort_by_key(|e| et(e.epoch()));
         Self(events)
     }
 

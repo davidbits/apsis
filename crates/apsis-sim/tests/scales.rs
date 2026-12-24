@@ -1,15 +1,16 @@
 //! A plan's epochs may be given in any time scale; the run orders and subtracts them in ET (ADR 0003), so it is bit for
 //! bit the run of the same plan in ET. On the code before, most of these did not end: [`Bounded`] makes that a failure.
 
-use approx::assert_relative_eq;
-use apsis_core::estimate::Covariance;
+use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
+use apsis_core::filter::{Measurement, Observation};
 use apsis_core::force::{ForceModel, PointMass, Segment};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::propagator::{EventFunction, Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState, time::parse_utc};
+use apsis_sim::branch::BranchError;
 use apsis_sim::run::{Detector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::twin::Twin;
+use apsis_sim::twin::{Input, Twin};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::TimeScale::{ET, TAI, TDB, UTC};
 use hifitime::{Epoch, TimeScale, Unit};
@@ -80,10 +81,24 @@ fn along(epoch: Epoch) -> Event {
     impulse(epoch, Axes::Rtn, [0.0, 100.0, 0.0])
 }
 
+type Forces = [Vec<Box<dyn ForceModel>>; 1];
+
+/// The forces, and a detector that fails a run that does not end.
+fn around() -> (Forces, [Vec<Detector>; 1]) {
+    let detector = Detector { id: 0, function: Box::new(Bounded(0.into())) };
+    ([vec![Box::new(PointMass { mu: MU })]], [vec![detector]])
+}
+
+/// Two ET epochs 1 ns apart that hifitime's order, TAI's to the ns, calls equal: ET - TAI steps between them.
+fn tied() -> [Epoch; 2] {
+    let [a, b] = [1_629_893_951, 1_629_893_952].map(|ns| at(ns, ET));
+    assert!(a.cmp(&b).is_eq() && a != b);
+    [a, b]
+}
+
 /// The samples and the world at the end.
 fn states(plan: Plan) -> Result<Vec<WorldState>, RunError> {
-    let forces: [Vec<Box<dyn ForceModel>>; 1] = [vec![Box::new(PointMass { mu: MU })]];
-    let detectors = [vec![Detector { id: 0, function: Box::new(Bounded(0.into())) }]];
+    let (forces, detectors) = around();
     let mut run = Run::new(plan, &forces, &detectors, &[])?;
     let mut states = vec![];
     while let Some(s) = run.next_sample()? {
@@ -144,9 +159,7 @@ fn events_a_nanosecond_apart_in_different_scales_keep_their_order() {
 
 #[test]
 fn events_a_nanosecond_apart_that_hifitime_ties_keep_their_order() {
-    // `Epoch`'s order is TAI's, to the ns; ET - TAI steps by 1 ns between these two.
-    let [a, b] = [1_629_893_951, 1_629_893_952].map(|ns| at(ns, ET));
-    assert!(a.cmp(&b).is_eq() && a != b);
+    let [a, b] = tied();
     let (first, second) = (across(a), along(b));
     assert_eq!(Schedule::new(vec![second, first]).events(), [first, second]);
     assert_eq!(last(b, vec![second, first]), last(b, vec![first, second]));
@@ -159,7 +172,7 @@ fn events_a_nanosecond_apart_that_hifitime_ties_keep_their_order() {
 
 #[test]
 fn a_sample_a_nanosecond_past_the_end_that_hifitime_ties_is_not_taken() {
-    let [a, b] = [1_629_893_951, 1_629_893_952].map(|ns| at(ns, ET));
+    let [a, b] = tied();
     let plan = Plan { output: b - at(0, ET), ..plan(at(0, ET), a, vec![]) };
     let epochs = states(plan).expect("propagates").into_iter().map(|s| s.spacecraft[0].orbit.epoch);
     assert_eq!(epochs.collect::<Vec<_>>(), [at(0, ET), a]);
@@ -179,27 +192,115 @@ fn events_at_one_instant_in_different_scales_keep_their_input_order() {
 
 #[test]
 fn a_twins_prior_at_an_epoch_in_another_scale_is_the_one_in_et() {
-    let forces: [Vec<Box<dyn ForceModel>>; 1] = [vec![Box::new(PointMass { mu: MU })]];
-    let detectors = [vec![Detector { id: 0, function: Box::new(Bounded(0.into())) }]];
+    let (forces, detectors) = around();
     let plan = plan(at(0, ET), at(100_000_000_000, ET), vec![across(at(2_000_000_000, TDB))]);
     let twin = Twin::new(plan, &forces, &detectors, &[], &[1e-6]);
+    let prior = |ns, scale| {
+        let (world, p) = twin.prior(ID, at(ns, scale)).expect("inside");
+        (world.state().clone(), p)
+    };
     for ns in [2_000_000_000, 45_000_000_000] {
-        let want = twin.prior(ID, at(ns, ET)).expect("inside");
         for scale in [UTC, TDB] {
-            let got = twin.prior(ID, at(ns, scale)).expect("inside");
-            let orbit = |world: &World| world.state().spacecraft[0].orbit;
-            assert_eq!(orbit(&got.0), orbit(&want.0), "{ns} {scale:?}");
-            // The twin counts the noise's time in the scale given: 1 ns of 1e-6 m^2/s^3 is 1e-15 m^2/s^2 of about 1.
-            assert_relative_eq!(got.1, want.1, max_relative = 1e-14);
+            assert_eq!(prior(ns, scale), prior(ns, ET), "{ns} {scale:?}");
         }
     }
 }
 
+fn estimate(epoch: Epoch) -> Input {
+    let start = plan(epoch, epoch, vec![]).world.state().spacecraft[0];
+    let (state, covariance) = (start.orbit, start.covariance.expect("given"));
+    Input::Estimate(ID, EstimatedState { state, covariance, provenance: Provenance::Given })
+}
+
+#[test]
+fn a_twins_plan_and_estimate_in_another_scale_are_the_ones_in_et() {
+    let (forces, detectors) = around();
+    let restarted = |scale| {
+        let event = across(at(50_000_000_000, scale));
+        let plan = plan(at(0, scale), at(100_000_000_000, scale), vec![event]);
+        let mut twin = Twin::new(plan, &forces, &detectors, &[], &[]);
+        twin.apply(&estimate(at(45_000_000_000, scale))).expect("inside");
+        let plan = twin.plan();
+        (plan.world.state().clone(), plan.end, plan.schedule.clone())
+    };
+    let want = restarted(ET);
+    assert_eq!(want.1, at(145_000_000_000, ET));
+    for scale in [UTC, TDB] {
+        assert_eq!(restarted(scale), want, "{scale:?}");
+    }
+}
+
+#[test]
+fn an_event_a_nanosecond_after_a_twins_input_is_after_it_though_hifitime_ties_them() {
+    let ([a, b], (forces, detectors)) = (tied(), around());
+    let twin = |events| {
+        let plan = plan(at(0, ET), at(100_000_000_000, ET), events);
+        Twin::new(plan, &forces, &detectors, &[], &[1e-6])
+    };
+    let prior = |twin: Twin| {
+        let (world, p) = twin.prior(ID, a).expect("inside");
+        (world.state().clone(), p)
+    };
+    assert_eq!(prior(twin(vec![across(b)])), prior(twin(vec![])));
+    let measurement = Measurement::Position { r: last(a, vec![]).position, sigma: 1.0 };
+    let fix = Observation { epoch: a, frame: FrameId::EARTH_J2000, measurement };
+    for input in [estimate(a), Input::Observe(ID, fix)] {
+        let mut twin = twin(vec![across(b)]);
+        twin.apply(&input).expect("inside");
+        assert_eq!(twin.plan().schedule.events(), [across(b)]);
+        twin.fork().expect("runs");
+    }
+}
+
+#[test]
+fn a_twin_refuses_what_is_a_nanosecond_outside_its_plan_though_hifitime_ties_them() {
+    let ([a, b], (forces, detectors)) = (tied(), around());
+    let twin = |start, end| Twin::new(plan(start, end, vec![]), &forces, &detectors, &[], &[]);
+    let outside = Err(RunError::Branch(BranchError::Outside));
+    let mut late = twin(at(0, ET), a);
+    assert_eq!(late.prior(ID, b).map(|_| ()), outside);
+    assert_eq!(late.apply(&Input::Schedule(across(b))), outside);
+    late.apply(&Input::Schedule(across(a))).expect("the end is inside");
+    let mut early = twin(b, at(100_000_000_000, ET));
+    assert_eq!(early.apply(&estimate(a)), outside);
+    let mut first = twin(a, at(100_000_000_000, ET));
+    assert_eq!(first.apply(&Input::Schedule(across(a))), outside);
+    first.apply(&Input::Schedule(across(b))).expect("after the start");
+}
+
+#[test]
+fn a_branch_refuses_what_is_a_nanosecond_outside_it_though_hifitime_ties_them() {
+    let ([a, b], (forces, detectors)) = (tied(), around());
+    // Forked at the `n`th sample, at 0 and at `a`.
+    let fork = |n| {
+        let plan = plan(at(0, ET), at(9_000_000_000, ET), vec![]);
+        let plan = Plan { output: a - at(0, ET), ..plan };
+        let mut run = Run::new(plan, &forces, &detectors, &[]).expect("valid");
+        (0..n).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
+        run.fork().expect("at a sample")
+    };
+    let mut after = fork(2);
+    assert_eq!(after.schedule(across(a)), Err(BranchError::Outside));
+    assert_eq!(after.set_end(a), Err(BranchError::Outside));
+    after.schedule(across(b)).expect("after the fork");
+    after.set_end(b).expect("at the event");
+    after.start().expect("valid").finish().expect("propagates");
+    let mut before = fork(1);
+    before.schedule(across(b)).expect("inside");
+    assert_eq!(before.set_end(a), Err(BranchError::Outside));
+    assert_eq!(before.provenance().until, Some(b));
+    before.cancel(&across(b)).expect("scheduled");
+    before.set_end(a).expect("no event is left");
+    assert_eq!(before.schedule(across(b)), Err(BranchError::Outside));
+    before.schedule(across(a)).expect("the end is inside");
+    assert_eq!(before.provenance().until, Some(a));
+}
+
 #[test]
 fn a_branch_ended_in_another_scale_is_the_one_ended_in_et() {
-    let forces: [Vec<Box<dyn ForceModel>>; 1] = [vec![Box::new(PointMass { mu: MU })]];
-    let mut run = Run::new(plan(at(0, ET), at(9_000_000_000, ET), vec![]), &forces, &[], &[]);
-    let run = run.as_mut().expect("valid");
+    let (forces, detectors) = around();
+    let plan = plan(at(0, ET), at(9_000_000_000, ET), vec![]);
+    let mut run = Run::new(plan, &forces, &detectors, &[]).expect("valid");
     (0..2).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
     // `displace` reads Phi at 2 s from the step to the new end, 4 s, which is 1 ns shorter in UTC.
     let ended = |scale| {

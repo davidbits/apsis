@@ -16,7 +16,7 @@
 use crate::branch::{Branch, BranchError, Origin, Provenance};
 use crate::constraint::{Call, Constraint, Fold, Level, Limit, Tally, Violation};
 use crate::control::{Loop, bit, first, has, holds};
-use crate::schedule::{Event, Schedule};
+use crate::schedule::{Event, Schedule, et};
 use crate::subsystem::{Bus, Change, Health, Sky, Sub, valid, value};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
+    cmp::min_by_key,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -206,7 +207,7 @@ pub struct Run<'a> {
 
 /// `plan` with its epochs in ET (ADR 0003), as its schedule's are: a difference of two epochs is counted in the first's
 /// scale, so in two scales the times since a segment's start can be ordered otherwise than the epochs.
-fn in_et(mut plan: Plan) -> Plan {
+pub(crate) fn in_et(mut plan: Plan) -> Plan {
     let mut ids = (0..).map(SpacecraftId);
     while let Some(s) = ids.next().and_then(|id| plan.world.spacecraft_mut(id)) {
         s.orbit.epoch = s.orbit.epoch.to_time_scale(TimeScale::ET);
@@ -218,7 +219,7 @@ fn in_et(mut plan: Plan) -> Plan {
 /// Sample `k`'s epoch, or the plan's end if that is earlier, and whether it is.
 fn sample_epoch(plan: &Plan, start: Epoch, k: u64) -> (Epoch, bool) {
     let epoch = start + plan.output * i64::try_from(k).unwrap_or(i64::MAX);
-    if epoch.duration > plan.end.duration { (plan.end, true) } else { (epoch, false) }
+    if et(epoch) > et(plan.end) { (plan.end, true) } else { (epoch, false) }
 }
 
 /// The span [a, b], s past `epoch`, from the tallies' `first` epoch on; `None` if it ends by then.
@@ -304,8 +305,10 @@ fn segment_end(
     burn_stop: Option<Epoch>,
 ) -> Epoch {
     let failed = |e: &&Event| matches!(e, Event::Failure(_, _, Failure::Thruster));
-    let stop = burn_stop.map_or(end, |b| acts.iter().find(failed).map_or(b, |e| b.min(e.epoch())));
-    events.get(next_event).map_or(end, Event::epoch).min(stop)
+    let stop = burn_stop.map_or(end, |b| {
+        acts.iter().find(failed).map_or(b, |e| min_by_key(b, e.epoch(), |&e| et(e)))
+    });
+    min_by_key(events.get(next_event).map_or(end, Event::epoch), stop, |&e| et(e))
 }
 
 /// The subsystems at `at.step_start`, their health from the failures in `acts` up to there.
@@ -501,7 +504,7 @@ impl Track<'_> {
             let mode =
                 craft.subsystems.as_ref().zip(sub).map(|(c, b)| &c.modes[usize::from(b.z.mode)]);
             let starts = works && mode.is_none_or(|m| m.thrust);
-            let mut burn = (self.at.burn_stop.filter(|&e| works && e > s.epoch))
+            let mut burn = (self.at.burn_stop.filter(|&e| works && et(e) > et(s.epoch)))
                 .zip(seg.thrust)
                 .map(|(e, t)| (t, e));
             while let Some(e) = self.events.get(self.at.next_event).filter(|e| e.epoch() == s.epoch)
@@ -513,7 +516,9 @@ impl Track<'_> {
                         s = m.apply(&s)?;
                     }
                     Event::Burn(_, b) if starts => {
-                        burn = Some(b.stop(left)).filter(|&e| e > s.epoch).map(|e| (b.thrust, e));
+                        burn = Some(b.stop(left))
+                            .filter(|&e| et(e) > et(s.epoch))
+                            .map(|e| (b.thrust, e));
                     }
                     // Skipped, still ending the segment; `events` holds no command or failure.
                     _ => {}
@@ -798,7 +803,7 @@ impl Track<'_> {
                 found.push((d, event));
             }
         }
-        found.sort_by_key(|(d, e)| (e.state.epoch, *d));
+        found.sort_by_key(|(d, e)| (et(e.state.epoch), *d));
         self.pending.extend(found.into_iter().map(|(_, e)| e));
         Ok(())
     }
@@ -810,7 +815,7 @@ fn flyable(events: &[Event], orbit: &SpacecraftState, config: &SpacecraftConfig)
     let burns: Vec<_> = (events.iter())
         .filter_map(|e| if let Event::Burn(_, b) = e { Some(b) } else { None })
         .collect();
-    let overlap = burns.windows(2).any(|w| w[1].start < w[0].start + w[0].duration);
+    let overlap = burns.windows(2).any(|w| et(w[1].start) < et(w[0].start + w[0].duration));
     // Body axes need an attitude; a body burn's joint segment carries no Phi (ADR 0049).
     let unfit = |axes, burn: bool| {
         axes == Axes::Body && (orbit.attitude.is_none() || burn && orbit.covariance.is_some())
@@ -934,9 +939,8 @@ pub(crate) fn transition_at(
     at: &SpacecraftCheckpoint,
     epoch: Epoch,
 ) -> Result<Option<Matrix6<f64>>, RunError> {
-    let plan = in_et(plan.clone());
-    let mut track = track(&plan, i, (forces, &[], None), Some(at))?;
-    while track.step_before(&plan, epoch, &plan.world.config()[i])? {}
+    let mut track = track(plan, i, (forces, &[], None), Some(at))?;
+    while track.step_before(plan, epoch, &plan.world.config()[i])? {}
     track.transition(epoch)
 }
 
@@ -979,9 +983,8 @@ impl<'a> Run<'a> {
         let plan = in_et(plan);
         let (orbits, config) = (&plan.world.state().spacecraft, plan.world.config());
         let (n, start) = (orbits.len(), orbits.first().ok_or(RunError::InvalidPlan)?.orbit.epoch);
-        let span = start.duration..=plan.end.duration;
-        let placed =
-            |e: &Event| span.contains(&e.epoch().duration) && (e.spacecraft().0 as usize) < n;
+        let span = et(start)..=et(plan.end);
+        let placed = |e: &Event| span.contains(&et(e.epoch())) && (e.spacecraft().0 as usize) < n;
         let paired =
             |p: &PairDetector| p.pair[0] != p.pair[1] && p.pair.iter().all(|i| (i.0 as usize) < n);
         let invalid = span.is_empty()
@@ -1055,22 +1058,23 @@ impl<'a> Run<'a> {
         }
         let (point, past) = sample_epoch(&self.plan, self.start, self.next_sample);
         self.advance(point)?;
-        let (from, m) = (self.delivered, self.paired.partition_point(|e| e.1.state.epoch <= point));
+        let (from, m) =
+            (self.delivered, self.paired.partition_point(|e| et(e.1.state.epoch) <= et(point)));
         let tracks = self.tracks.iter_mut().flat_map(|t| {
-            let m = t.pending.partition_point(|e| e.state.epoch <= point);
+            let m = t.pending.partition_point(|e| et(e.state.epoch) <= et(point));
             t.pending.drain(..m)
         });
         let due = tracks.chain(self.paired.drain(..m).map(|e| e.1));
-        self.events.extend(due.filter(|e| from.is_none_or(|d| e.state.epoch > d)));
-        self.events.sort_by_key(|e| e.state.epoch);
+        self.events.extend(due.filter(|e| from.is_none_or(|d| et(e.state.epoch) > et(d))));
+        self.events.sort_by_key(|e| et(e.state.epoch));
         if !self.constraints.is_empty() {
             self.deliver(point, past);
         }
         if !self.environment.is_empty() {
             let found = self.tracks.iter_mut();
-            let due = found.flat_map(|t| t.changes.extract_if(.., |c| c.epoch <= point));
-            self.changes.extend(due.filter(|c| from.is_none_or(|d| c.epoch > d)));
-            self.changes.sort_by_key(|c| c.epoch);
+            let due = found.flat_map(|t| t.changes.extract_if(.., |c| et(c.epoch) <= et(point)));
+            self.changes.extend(due.filter(|c| from.is_none_or(|d| et(c.epoch) > et(d))));
+            self.changes.sort_by_key(|c| et(c.epoch));
         }
         (self.next_sample, self.delivered, self.done) = (self.next_sample + 1, Some(point), past);
         Ok((!past).then(|| self.world.state()))
@@ -1083,7 +1087,7 @@ impl<'a> Run<'a> {
         id: SpacecraftId,
         epoch: Epoch,
     ) -> Result<Option<Matrix6<f64>>, RunError> {
-        let (i, epoch) = (id.0 as usize, epoch.to_time_scale(TimeScale::ET));
+        let i = id.0 as usize;
         let track = self.tracks.get_mut(i).ok_or(BranchError::Spacecraft)?;
         while track.step_before(&self.plan, epoch, &self.world.config()[i])? {}
         track.transition(epoch)
@@ -1143,15 +1147,17 @@ impl<'a> Run<'a> {
     fn deliver(&mut self, point: Epoch, past: bool) {
         let tracks = self.tracks.iter_mut();
         let calls: Vec<_> =
-            tracks.flat_map(|t| t.calls.extract_if(.., |c| c.end <= point)).collect();
-        let (start, from) = (self.start.to_time_scale(TimeScale::ET), self.folded);
+            tracks.flat_map(|t| t.calls.extract_if(.., |c| et(c.end) <= et(point))).collect();
         for (c, (k, tally)) in self.constraints.iter().zip(&mut self.tallies).enumerate() {
             let f = match k.limit {
                 Limit::Band(..) => Fold::Level,
                 Limit::LongestGap(_, l) | Limit::LongestEclipse(_, l) => Fold::Longest(l),
-                Limit::LeastContactPerDay(_, l) => Fold::Daily(l, start),
+                Limit::LeastContactPerDay(_, l) => Fold::Daily(l, self.start),
             };
-            for x in calls.iter().filter(|x| x.place == c && from.is_none_or(|d| x.end > d)) {
+            for x in calls
+                .iter()
+                .filter(|x| x.place == c && self.folded.is_none_or(|d| et(x.end) > et(d)))
+            {
                 self.violations.extend(tally.fold(f, c, x.epoch, x.negative, &x.pieces));
             }
             self.violations.extend(past.then(|| tally.close(f, c, self.plan.end)).flatten());
@@ -1243,7 +1249,7 @@ impl<'a> Run<'a> {
             for (k, pair) in self.pairs.iter().enumerate().filter(|p| p.1.pair.contains(&id)) {
                 self.paired.extend(search(&mut self.tracks, pair)?.into_iter().map(|e| (k, e)));
             }
-            self.paired.sort_by_key(|(k, e)| (e.state.epoch, *k));
+            self.paired.sort_by_key(|(k, e)| (et(e.state.epoch), *k));
             let ranges = self.constraints.iter().enumerate();
             let ranges = ranges.filter_map(|(c, k)| Some((c, k, [k.spacecraft, k.range()?])));
             for (c, k, ids) in ranges.filter(|r| r.2.contains(&id)) {

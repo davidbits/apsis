@@ -5,11 +5,11 @@ use crate::constraint::Constraint;
 use crate::run::{
     Detector, PairDetector, Plan, Run, RunCheckpoint, RunError, segment_at, transition_at,
 };
-use crate::schedule::{Event, Schedule};
+use crate::schedule::{Event, Schedule, et};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World};
 use apsis_core::force::ForceModel;
 use apsis_core::subsystem::Environment;
-use hifitime::{Duration, Epoch, Unit};
+use hifitime::{Duration, Epoch, TimeScale, Unit};
 use nalgebra::Vector6;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -76,8 +76,8 @@ pub struct Branch<'a> {
 
 impl<'a> Branch<'a> {
     fn lower(&mut self, epoch: Epoch) {
-        let until = self.provenance.until;
-        self.provenance.until = Some(until.map_or(epoch, |u| u.min(epoch)));
+        let until = self.provenance.until.filter(|&u| et(u) < et(epoch));
+        self.provenance.until = until.or(Some(epoch.to_time_scale(TimeScale::ET)));
     }
 
     /// Edits the events at `epoch`, which must be in (t0, end]; the branch changes from there.
@@ -86,7 +86,7 @@ impl<'a> Branch<'a> {
         epoch: Epoch,
         change: impl FnOnce(&mut Vec<Event>) -> Result<(), BranchError>,
     ) -> Result<(), BranchError> {
-        if epoch <= self.t0 || epoch > self.plan.end {
+        if et(epoch) <= et(self.t0) || et(epoch) > et(self.plan.end) {
             return Err(BranchError::Outside);
         }
         let mut events = self.plan.schedule.events().to_vec();
@@ -115,10 +115,10 @@ impl<'a> Branch<'a> {
     /// Ends the branch at `end`, which is after t0 and not before a scheduled event.
     pub fn set_end(&mut self, end: Epoch) -> Result<(), BranchError> {
         let last = self.plan.schedule.events().last().map(Event::epoch);
-        if end <= self.t0 || last.is_some_and(|l| end < l) {
+        if et(end) <= et(self.t0) || last.is_some_and(|l| et(end) < et(l)) {
             return Err(BranchError::Outside);
         }
-        self.plan.end = end;
+        self.plan.end = end.to_time_scale(TimeScale::ET);
         Ok(())
     }
 
