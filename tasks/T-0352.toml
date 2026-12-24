@@ -1,7 +1,7 @@
 title = "Test a constraint's margin as an optimiser quantity"
 agent = "test-author"
 owns = ["crates/apsis-sim/tests/margin.rs", "crates/apsis-sim/tests/data/margin*"]
-max_lines = 300
+max_lines = 320
 goal = """
 ADR 0054 task T13. Read ADR 0054's "Amendment: the margin as a quantity" in full (items 1 to 7: it is the
 specification), the ADR's "Amendment: the tally" and "Notes after T-0340" for what a least margin is, and
