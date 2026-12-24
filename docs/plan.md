@@ -30,9 +30,8 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
-- Last batch check: whole gate ok at dacf57c (2026-12-24, 1533 tests, none skipped), with the new tooling.
-  No batch review was run with it: T-0376, T-0379 to T-0381 and the lead's tooling commits since 2fef7b8
-  are unread by a reviewer.
+- Last batch check: whole gate ok at the T-0389 merge (59587a1d and its close commit; 2026-12-24, 1596 tests,
+  none skipped). Merges since: 0.
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
@@ -58,8 +57,8 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `drive` and `heading`, numerics-engineer, running; `merge T-0388` lands both; then `numerics-validator` and
   `reviewer`); **T-0391** (L4, implementer: the controller's types, owns the viewer too, so **no builder
   task until it merges**).
-- **Batch review of `2fef7b8..main` (at the T-0389 merge): CHANGES, three findings, all in the viewer**; the
-  whole-workspace check was started with it (record its result here). They go out after T-0391:
+- **Batch review of `2fef7b8..main` (at the T-0389 merge): CHANGES, three findings, all in the viewer**; they go
+  out after T-0391:
   1. `source.rs:59-85`: a track's first row is never compared with the scenario's start (an edited scenario
      shows as `RECORDED`), and a track of one row panics in `track.rs:170` (`clamp(1, 0)`). Refuse both, with
      tests in `tests/files.rs`. Into step 3's contract, first item.
