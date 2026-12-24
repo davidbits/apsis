@@ -1,0 +1,52 @@
+title = "Tree, inspector and linked plots in a tiled dock"
+agent = "builder"
+tier = "surface"
+owns = ["apps/apsis-viewer/**", "Cargo.toml", "Cargo.lock"]
+goal = """
+ADR 0059 item 8, build step 3, whole (read the ADR in full: the object and branch tree, the inspector with
+quantity fields, the plot, the tiled dock, workspaces, the shared selection and the shared cursor). On steps 1
+and 2 (T-0384, T-0389, merged: `src/gui/`, `src/events.rs`, `src/plot.rs`, `tests/gui.rs`), a finished run is
+now read as an instrument reads it: a tree of the run's objects (bodies, spacecraft, stations, and what each
+carries) filtered as one types; an inspector for the selection whose fields are quantities with units, at the
+cursor's epoch, copied exactly; plots of any published series against time (`egui_plot`, on `plot.rs`'s
+decimation, which keeps extremes) whose cursor is the timeline's cursor and whose time axis can follow the
+timeline's window; all of it in panels the user tiles, resizes, closes and reopens (`egui_tiles`), with named
+workspaces that restore a layout exactly. Selecting in the tree, the scene, the timeline or the palette is one
+selection. A finished run has no branches and nothing to edit: the tree's branch part and a field's typing
+say so in ADR 0059's words for it; no editing is built.
+
+First, from the batch review of steps 1 and 2 (all three are part of this task):
+1. `src/source.rs` (about lines 59 to 85): a track's first row is never compared with the scenario's start,
+   so a scenario edited after the run shows as `RECORDED`; a track of one row passes the `whole` check and
+   `Track::turned` (`src/track.rs`, about line 170) panics on `clamp(1, 0)`. Refuse a track whose first row
+   differs from the plan's world in epoch, position, velocity or propellant, and a track with fewer than two
+   rows, each with a message naming the cause; tests in `tests/files.rs`.
+2. `src/events.rs` works out where a burn ended and whether a maneuver or burn was flown: the files do not
+   carry it. The engine will record it (a core task, not yours). Until then every such value is labelled
+   "derived from the plan" wherever it shows (lane, label, strip, palette, inspector), never as recorded.
+3. `tests/events.rs` lacks: a contact and a link stretch built from hand-made detector events (polarity and
+   the "to <craft>" name), a stretch already under way when the run began, and the text of each `Level`
+   event. Add them without datasets, as `crowded` builds its input.
+And from step 2's pictures: the scene shows every event of the run at once, so labels pile on a small Earth
+(show markers for the events inside the timeline's window, labels for those nearest the cursor); a zoomed
+lane whose events are all outside the window is blank (say how many lie before and after); an event marker
+can hide a craft's arrowhead.
+
+Decided already: ADRs 0057, 0058 (its amendment has the pins for `egui_tiles` and `egui_plot` 0.39.0: add
+them to the root `[workspace.dependencies]` with `=`, only by adding lines) and 0059. The viewer never
+integrates. A series the files do not carry reads "not computed" and goes in your report as an engine
+request; you never edit `crates/`. Make runs with the CLI under
+`/home/davidyoung/claude-scratch/apsis-T-0392/`; `/home/davidyoung/claude-scratch/apsis-T-0389/leo-ops.toml`
+has every event kind. Yours to decide: modules, the default workspace, which series are offered first,
+colours within ADR 0059. Out of scope: detaching a panel to a system window (say what `egui_tiles` and
+eframe 0.38.1 would need for it), the ground map, vectors, more viewports (step 4), live sessions, editing.
+"""
+accept = [
+  "picture of the default workspace on `leo-ops`: tree, scene, inspector, one plot and the timeline tiled, the selected craft the same in all, the inspector's values at the cursor's epoch with units",
+  "picture with two plots (for example altitude and battery level) sharing the cursor and following the timeline's 10-minute window; a test that a plot of 1e6 points lays out within the frame budget it states and keeps the series' extremes",
+  "pictures of a second workspace, and of the first restored after closing and reopening a panel; a test that saving and restoring a workspace gives the same layout exactly",
+  "tests through the interface: a selection made in the tree, the scene, the timeline and the palette each shows in the other three; the tree's filter with 1e4 rows answers within the frame budget; a field copies its exact value and unit",
+  "the three review items: the two refusals tested through `main`'s entry with their messages; `derived from the plan` shown in a picture and asserted in a test; the new event tests",
+  "pictures of the scene with markers limited to the timeline's window, and of a zoomed lane saying how many events lie outside",
+  "the same arguments give the same picture bytes twice; `cargo xtask verify` passes; the report gives each picture's path and the engine requests",
+]
