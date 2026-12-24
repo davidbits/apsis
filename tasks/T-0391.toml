@@ -1,0 +1,40 @@
+title = "The controller's types in the world, the checkpoint and the failures"
+agent = "implementer"
+owns = [
+  "crates/apsis-core/src/subsystem.rs", "crates/apsis-core/tests/subsystem.rs",
+  "crates/apsis-sim/**", "crates/apsis-io/**", "crates/apsis-net/**",
+  "apps/apsis-cli/**", "apps/apsis-viewer/**",
+]
+goal = """
+ADR 0053, "Amendment: the loop", task L4. Read the whole ADR; item 3 of that amendment is the specification
+of the types, and nothing of the loop itself is built here (that is L7). Add, as item 3's code block and its
+"Refusals" bullet give them:
+- `apsis_core::subsystem`: `Failure::Wheel(u8)` and `Failure::Couple(u8)`; `Sunlight::ephemeris()`.
+  `Health::after` ignores the two.
+- `apsis_sim`: `Held` (Copy, serde); `SpacecraftConfig.control: Option<Control>`;
+  `SpacecraftState.control: Option<ControlState>`; `SpacecraftCheckpoint.control: Option<Held>`;
+  `WorldError::Control` from `World::new` for a control without `mass_properties`, or a control and a
+  `ControlState` not both present; snapshot `VERSION` 21 (a version 20 file is refused as every older one is;
+  follow what the last bump did for the pinned bytes and its tests).
+- Until L7: `Run` (wherever a plan is first checked, `with_subsystems` included) refuses a craft with a
+  control, and a `Failure::Wheel` or `Failure::Couple` act, as `RunError::InvalidPlan`. No `Run::held` yet.
+
+A new public field breaks every literal of its struct: about 35 files (`rg 'SpacecraftConfig \\{|SpacecraftState
+\\{|SpacecraftCheckpoint \\{'`), in `apsis-sim` (src, tests, benches), `apsis-io`, `apsis-net` and the viewer's
+tests; give each `control: None` and change nothing else there. No `Default` on these structs (the amendment
+rejects it: a missing orbit or mass would compile). Where the two new `Failure` variants break an exhaustive
+match outside `apsis-sim` (`apsis-net` `wire.rs`, `apsis-io` `scenario.rs`, the viewer's `events.rs` and
+`interpolate.rs`), add the smallest arm: the wire refuses them as `WireError` (L12 gives them their fields),
+the scenario writer has no key for them yet and says so in its error, the viewer names them `wheel i` and
+`couple j`. No scenario key, no wire field, no CSV column here.
+
+Bits: every existing test passes unchanged except for the added field in its literals and the snapshot's
+version; a run without a control gives the bits it gave before (the determinism and replay tests show it).
+"""
+accept = [
+  "tests in apsis-sim: `WorldError::Control` for each of its three cases; `InvalidPlan` for a controlled craft and for each of the two failure acts; a snapshot with a `Held` and a `ControlState` round-trips bit for bit; a version 20 snapshot is refused",
+  "tests where an arm was added: the wire's refusal, the scenario writer's error, the viewer's two names",
+  "no existing assertion changes other than the snapshot version and its pinned bytes; the report lists every file touched outside apsis-sim/src and why",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained",
+  "cargo xtask verify passes on task/T-0391",
+]
