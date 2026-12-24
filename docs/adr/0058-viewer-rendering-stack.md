@@ -1,6 +1,6 @@
 # 0058. Viewer rendering stack
 
-Status: proposed (items 2 to 5 hold for any stack; item 1, the UI and 3D layer, is open until the spikes are in)
+Status: accepted (item 1 decided 2026-12-24 by the amendment at the end; items 2 to 5 as written)
 Date: 2026-12-24
 
 ## Decision
@@ -152,3 +152,34 @@ the interface's type check adds 337 CPU s and 0.9 GB once per worktree, then 7 C
 - A workspace of its own: a second list of versions and a second lock file.
 - One `f32` origin moved now and then (rebasing): state to keep, and an error that grows until the next move.
 - A new crate for the plain modules (ADR 0057's fallback): the feature does it without a layer.
+
+## Amendment 2026-12-24: the stack is C, `egui` with our own `wgpu` renderer
+The user saw both spikes' pictures, found no difference that decides, and set the criteria: **(1) performance of the
+stack, (2) ease of agentic use** (the code is written and tested by agents, each task in its own worktree). Numbers:
+`docs/research/spike-a.md`, `spike-c.md`, and this ADR's own tables; all taken on a loaded machine (load 57 to 218), so
+only the large differences are used.
+
+| Criterion | A: Bevy + `bevy_egui` | C: eframe + plain `wgpu` |
+|---|---|---|
+| 1. Frame without the big plot, CPU | 1.2 ms main + 2.3 ms render world, about 8 ms of process CPU | 1.3 to 2.5 ms on one thread |
+| 1. Plot of 1e6 points, raw | 96 ms and more (egui 0.36, `egui_plot` 0.37.0) | 12 ms (`egui_plot` 0.39.0) |
+| 1. Trajectory | `bevy_gizmos`; dashes cut by hand, look solid when dense | own shader, pieces kept on the GPU, real dashes |
+| 2. First build of a worktree | 2.7 times today's CPU, +5.7 GB | 1.5 times, +2.0 GB |
+| 2. Release trains to follow | three (Bevy, `bevy_egui`, egui held at 0.36); third-party crates a version behind | two (egui, `wgpu`) |
+| 2. What an agent writes | ECS systems, by-value parameters, render layers per viewport, a pointer guard that fails for docked panes | plain functions over `view.rs`; one device, one loop |
+| 2. Tests without a screen | `MinimalPlugins` for systems; `egui_kittest` 0.36 | `egui_kittest` 0.38.1: queries by accessibility tree |
+| 2. Packages, licences | 650; `MIT-0` and the fonts | 541; the fonts and `BSL-1.0` |
+
+**Decided.** UI: `eframe` and `egui` 0.38.1, `egui_tiles` 0.19.0, `egui_plot` 0.39.0, `egui_table`, `egui_ltreeview`
+as needed. 3D: `wgpu` 30 directly, the host's device, a renderer written here on `view.rs` (spike C's plain variant: 380
+lines for Earth, lines, picking and the passes). **Not `re_renderer`**: it copies the trajectory for each view each
+frame (7 to 9 ms against 1.3 to 2.5) and has no dashes. Exact pins are T5's, by `cargo deny --all-features check`.
+What C costs, known and accepted: lighting, atmosphere, materials and model loading are written here (under A only the
+atmosphere was to be had, with open issues); `wgpu` had three major versions in 2026, so the renderer follows egui's
+`wgpu` and no other. **Licences**, the lead's lines for `deny.toml`: `[graph] all-features = true`; `"BSL-1.0"` in
+`allow` (eframe's clipboard, Windows-only crates; ADR 0059 item 5 needs copying); `exceptions = [{ allow = ["OFL-1.1",
+"Ubuntu-font-1.0"], crate = "epaint_default_fonts" }]`. Item 3's `xtask` table stands, read for `eframe` in place of
+Bevy; item 4's Bevy lines (`MinimalPlugins`, `needless_pass_by_value`) fall away; in item 6, T5 takes eframe's pins and
+T6 to T9 keep their files. Rule from the spike: eframe does not paint a hidden window, only `App::logic`, so reading the
+session belongs there. Rejected: A, on both criteria above; E (GPUI), no released way to composite a GPU texture on
+Linux (`docs/research/ui-frameworks.md`).

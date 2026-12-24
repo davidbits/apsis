@@ -686,6 +686,16 @@ little engineering team").**
   an ADR as ADR 0056 did for the SVD. Then E2 then E3 in
   `apsis-net` `session.rs`, E4 and C1 on the CLI's `lib.rs`. Waiting on the user: guidance on the two spike
   screenshots, then the lead decides ADR 0058 item 1.
+- **STACK DECIDED (2026-12-24), ADR 0058 accepted by its amendment.** The user saw both pictures, found no
+  deciding difference, and set the criteria: (1) performance, (2) ease of agentic use. On both: **C,
+  `eframe`/`egui` 0.38.1 with `egui_tiles`, `egui_plot` 0.39.0, and our own renderer on `wgpu` 30**; not
+  Bevy, not `re_renderer`, not GPUI. Next, in order: T1 (the lead's: `deny.toml` lines of the amendment,
+  `xtask` turning the `gui` feature on by what a branch changed, ADR 0058 item 3), then T5 (root
+  `Cargo.toml` pins, the viewer's `gui` feature, `src/gui/mod.rs`, the binary), then T6 bodies, T7 lines,
+  T8 camera, T9 panels: ADR 0059's build step 1, a finished run's trajectory around its body with play,
+  rate, scrub and camera. Every task that opens a window uses the hidden Hyprland workspace, keeps its
+  pictures, and the lead looks at them. Scratch build trees of both spikes can go (sources and pictures
+  stay).
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
