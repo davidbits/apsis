@@ -1,13 +1,30 @@
 //! Finding a name among many as one types (ADR 0059 item 6).
 
+use std::collections::HashMap;
+
 /// Names to be found, ready for searching.
-pub struct Names(Vec<String>);
+pub struct Names {
+    /// Each name once: a run has many events of one name.
+    texts: Vec<String>,
+    /// By place, which of `texts` it has.
+    places: Vec<usize>,
+}
 
 impl Names {
     /// Of `names`, whose places in the order given are what [`Names::find`] returns.
     #[must_use]
     pub fn new<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> Self {
-        Self(names.into_iter().map(|name| name.as_ref().to_lowercase()).collect())
+        let mut known = HashMap::new();
+        let places = names.into_iter().map(|name| {
+            let next = known.len();
+            *known.entry(name.as_ref().to_lowercase()).or_insert(next)
+        });
+        let places = places.collect();
+        let mut texts = vec![String::new(); known.len()];
+        for (text, k) in known {
+            texts[k] = text;
+        }
+        Self { texts, places }
     }
 
     /// The places from `from` on of the names that hold every word of `text`, in any order and any case: first those
@@ -16,24 +33,27 @@ impl Names {
     pub fn find(&self, text: &str, from: usize) -> Vec<usize> {
         let text = text.to_lowercase();
         let mut words = text.split_whitespace();
-        let Some(first) = words.next() else { return (from..self.0.len()).collect() };
+        let Some(first) = words.next() else { return (from..self.places.len()).collect() };
         let rest: Vec<_> = words.collect();
-        let mut ranks = [vec![], vec![], vec![]];
-        for (k, name) in self.0.iter().enumerate().skip(from) {
-            let Some(at) = name.find(first) else { continue };
-            if rest.iter().all(|word| name.contains(word)) {
-                let begins = |at: usize| !name[..at].ends_with(char::is_alphanumeric);
-                let rank = if at == 0 {
-                    0
-                } else if begins(at) || name.match_indices(first).any(|(at, _)| begins(at)) {
-                    1
-                } else {
-                    2
-                };
-                ranks[rank].push(k);
+        let rank = |name: &String| {
+            let at = name.find(first).filter(|_| rest.iter().all(|word| name.contains(word)))?;
+            let begins = |at: usize| !name[..at].ends_with(char::is_alphanumeric);
+            Some(if at == 0 {
+                0
+            } else if name.match_indices(first).any(|(at, _)| begins(at)) {
+                1
+            } else {
+                2
+            })
+        };
+        let ranks: Vec<Option<usize>> = self.texts.iter().map(rank).collect();
+        let mut found = [vec![], vec![], vec![]];
+        for (k, text) in self.places.iter().enumerate().skip(from) {
+            if let Some(rank) = ranks[*text] {
+                found[rank].push(k);
             }
         }
-        ranks.concat()
+        found.concat()
     }
 }
 
@@ -53,6 +73,9 @@ mod tests {
         ] {
             assert_eq!(names.find(text, 0), found, "{text}");
         }
+        // Each place of a name that several have.
+        let twice = Names::new(["mode of leo", "burn", "Mode of Leo", "a mode"]);
+        assert_eq!((twice.find("mode", 0), twice.find("mode", 1)), (vec![0, 2, 3], vec![2, 3]));
         assert_eq!(names.find("leo", 3), [3, 4]);
     }
 }

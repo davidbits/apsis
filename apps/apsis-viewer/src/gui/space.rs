@@ -509,18 +509,23 @@ impl Show {
     /// hidden, crowded ones as one, each with its place on the screen and its count.
     fn marks_in_sight(&self, look: &Look) -> Vec<(usize, Pos2, usize)> {
         let (marks, now) = (&self.run.events.marks, self.playback.at);
-        let near: Vec<_> = look.seen.tracks.iter().map(|t| t.revolution(now)).collect();
         let start = self.playback.span.0;
         let [first, last] = [self.window.from, self.window.from + self.window.length]
             .map(|s| start + s * Unit::Second);
-        let from = near.iter().map(|n| n[0]).min().unwrap_or(now).max(first);
-        let to = near.iter().map(|n| n[1]).max().unwrap_or(now).min(last);
-        let first = marks.partition_point(|m| m.at < from);
+        // By place among the marks, as comparing the epochs of each takes longer than all else here.
+        let near = look.seen.tracks.iter().map(|track| {
+            let [from, to] = track.revolution(now);
+            let (from, to) = (from.max(first), to.min(last));
+            marks.partition_point(|m| m.at < from)..marks.partition_point(|m| m.at <= to)
+        });
+        let near: Vec<_> = near.collect();
+        let from = near.iter().map(|n| n.start).min().unwrap_or(0);
+        let to = near.iter().map(|n| n.end).max().unwrap_or(0).max(from);
+        let here = self.run.events.at(now);
         let mut cells = HashMap::<[i32; 2], usize>::new();
         let mut seen = Vec::<(usize, Pos2, usize)>::new();
-        for (k, mark) in marks.iter().enumerate().skip(first).take_while(|(_, m)| m.at <= to) {
-            let [from, to] = near[self.run.events.all[mark.event].craft];
-            if mark.at < from || mark.at > to {
+        for (k, mark) in marks.iter().enumerate().take(to).skip(from) {
+            if !near[self.run.events.all[mark.event].craft].contains(&k) {
                 continue;
             }
             let p = &look.seen.marks[k];
@@ -532,7 +537,7 @@ impl Show {
                     let shown = &mut seen[*shown.get()];
                     shown.2 += 1;
                     // The one at the cursor stands for the others.
-                    if mark.at == now && marks[shown.0].at != now {
+                    if here.contains(&k) && !here.contains(&shown.0) {
                         shown.0 = k;
                     }
                 }
