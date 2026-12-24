@@ -46,8 +46,8 @@ enum Cli {
         since: Option<String>,
     },
     /// Build the viewer with its interface and open its window in a hidden Hyprland workspace, where it
-    /// never shows and never takes focus; report where it opened, then close it. With `--picture <file.png>
-    /// [<width> <height>]` first, write a picture of the interface instead: no window at all.
+    /// never shows and never takes focus; report where it opened, then close it. With `--picture <file.png>`
+    /// first (then `--size <width> <height>` if wanted), write a picture of the interface instead: no window.
     Viewer {
         /// Arguments for the viewer.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
