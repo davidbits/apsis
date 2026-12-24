@@ -249,7 +249,7 @@ fn outcomes_of_one_call_come_by_end_and_then_by_spacecraft() {
 fn ends_a_nanosecond_apart_that_hifitime_ties_keep_their_et_order() {
     // `Epoch`'s order is TAI's, to the ns; ET - TAI steps by 1 ns between these two (`tests/scales.rs`).
     let (a, b) = (1_629_893_951, 1_629_893_952);
-    assert!(at(a).cmp(&at(b)).is_eq() && a != b);
+    assert!(at(a).cmp(&at(b)).is_eq() && at(a) != at(b));
     let p = plan(&[1.0, 1.0], 120 * S, vec![impulse(0, b), impulse(1, a)]);
     let want = [(1, 1, 0, a, a, Fate::Applied), (1, 0, 0, b, b, Fate::Applied)];
     assert_eq!(published(&p), want);
