@@ -5,6 +5,7 @@ pub mod command;
 pub mod cursor;
 pub mod events;
 pub mod format;
+pub mod ground;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod inspect;
