@@ -19,9 +19,17 @@ Two defects the batch review of steps 4 (T-0396) and its fixes (T-0399) found. N
    another viewport is clicked. When the active view is no longer in the tree, the first one is active: in
    one place, after the panels are drawn. Test through the interface: close the active second viewport with
    its cross, set a frame, the first viewport's header names it.
+3. `tests/gui.rs` (about 421), `a_frame_of_a_crowded_run_with_the_palette_open_is_laid_out_in_time`: it
+   failed the batch check on `main` (17.99 ms of thread CPU time against 16.67 ms, three other gates running)
+   and once on T-0399's branch (17.05 ms). A frame's budget is the display's (ADR 0059); the limit stays.
+   Measure where the frame's time goes with the palette open over the crowded run, and bring the measured
+   frame to 12 ms or under on a loaded machine by doing less work per frame (what is recomputed each frame
+   that only changes with the input, as the shadow arcs were), not by measuring differently. Report the
+   time before and after, quiet and loaded, and what was recomputed.
 """
 accept = [
   "the tests named in each item, failing before the fix and passing after (say so in the report)",
   "a picture of the ground map with the cursor outside the timeline's window: nothing bright outside the window, the caption's span as drawn",
+  "item 3: the crowded frame's measured time before and after, with the machine's load average, 12 ms or under after",
   "the same arguments give the same picture bytes twice; `cargo xtask verify` passes; the report gives the picture's path",
 ]
