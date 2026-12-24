@@ -671,7 +671,17 @@ little engineering team").**
   `Eye::project` and `ray`, `clip` with reversed infinite depth, picking, `scaled`, `rebuild`; 9 tests within
   0.01 px of `f64`, 120 mutants none missed; reviewed, one comment fixed). T-0371 merged (`source.rs`: `Scene`, `Shown` with
   `predicted`, `Live`; 8 tests, the stale one a unit test that holds `poll` on the old prediction; reviewed,
-  no defect in how `poll` holds its `watch::Ref`s). Open: T-0373 (V5 `command.rs`). Then E2 then E3 in
+  no defect in how `poll` holds its `watch::Ref`s). T-0373 merged (V5 `command.rs`: `Command`, `Submitted::step`, `State`,
+  `pick`; reviewed, three untested paths closed: a full channel at an edit's cancel, a refused cancel,
+  `Closed`). **Every stack-independent viewer module is merged**: `cursor`, `interpolate`, `plot`, `view`,
+  `source`, `command`. Open: T-0374 (E2, fix round: `changes`, `last`, and the events of the last partial
+  step, an engine defect older than the task: `Prediction::events` lacked what `apsis run` writes there).
+  **Follow-up, from T-0373's review**: hifitime 4.3.2's `Epoch::round` and `Duration::round` are wrong for
+  negative values with a fraction of 0.5 s or more (-7.5 s gives -7 s; read in its source); the one
+  engine use, `apsis-net` `catalogue.rs:102` on `Epoch::now()`, is unaffected. To do when no task owns
+  the files: a rounding helper in `apsis-core` `time.rs` (the viewer's `pick` has the right integer
+  form), `catalogue.rs` and `command.rs` on it, and `clippy.toml` banning both methods, with a line in
+  an ADR as ADR 0056 did for the SVD. Then E2 then E3 in
   `apsis-net` `session.rs`, E4 and C1 on the CLI's `lib.rs`. Waiting on the user: guidance on the two spike
   screenshots, then the lead decides ADR 0058 item 1.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
@@ -1094,7 +1104,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: after T-0371 (2026-12-24), whole gate ok; batch review of T-0372, merged on the gate alone: APPROVE, each of the three points answered from the diff; merges since: 0.** Reviewers and validators do not
+  **last batch check: after T-0371 (2026-12-24), whole gate ok; batch review of T-0372, merged on the gate alone: APPROVE, each of the three points answered from the diff; merges since: 1 (T-0373).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
