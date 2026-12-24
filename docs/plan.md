@@ -33,7 +33,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Last batch check: whole gate ok at the T-0405 merge (15b14b97; 2026-12-25, 1734 tests, none skipped). The
   one before failed at 59bcdc82 on the viewer's crowded-frame test (17.99 ms against 16.67 ms under load);
   T-0405 took the frame to 3.5 to 6.7 ms (marks near the cursor compared by index, event names searched once
-  each). Merges since: 0.
+  each). Merges since: 2 (T-0409 with T-0408; T-0401).
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -118,15 +118,23 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   plan; (3) S4 sends the starting plan's digest. Defects it found: an overlapping `Schedule` is accepted,
   then no prediction comes and every estimate is refused (S2's `Edit` is the remedy; the old input stays);
   estimates faster than a prediction mean none is ever published (S1 fixes it).
-- Open: **T-0401** (a run hangs on epochs that tie in one scale and differ by 1 ns in another; back at its
-  worker after review: the same order in `twin.rs` and `branch.rs`, which it now owns, `twin::mapped` in ET;
-  then the `reviewer` again; a plan all in UTC, TDB or TAI gets the ET plan's bits: accepted, ADR 0003);
-  **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
-  **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**; the
-  `"mode"` target is `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0407**
-  (implementer, S1: predictions in parts, `Session::scenario`; then `reviewer`); **T-0408** (test-author)
-  under **T-0409** (numerics-engineer, `propagator.rs`: the stored step after every step; then the
-  validator who found it, by SendMessage, and `reviewer`).
+- **The hang on tied epochs is fixed** (T-0401, reviewed twice): `Epoch`'s order is TAI's rounded to the ns
+  and ties some ET epochs 1 ns apart; the run, the schedule, the twin and the branch now order every epoch
+  by `schedule::et`, and `twin::mapped` counts in ET. A plan all in UTC, TDB or TAI gets the ET plan's bits
+  (ADR 0003). 2000 random mixed-scale plans: `main` hung on 454, now none.
+- **The stored attitude step is the configured one after every step** (T-0408, T-0409; validated): the last
+  restore case is closed (0 of 49 600 aimed, 0 of 128 000 random). Accepted exception to "no bit moves": in
+  10 of 6400 aimed runs the uninterrupted run's last q and w move (up to 1.0e-8) onto what a restore
+  already gave; no pinned value moved.
+- Open: **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
+  **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
+  after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
+  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0407** (S1: predictions in parts,
+  first part in 12 ms where the whole took 1.1 s; in a fix round of one review finding, then merge: it
+  unblocks V8, the viewer's step 5); **T-0410** (test-author, R1) under **T-0411** (numerics-engineer, R2:
+  `Outcome`, `Run::outcomes`; then `reviewer`); **T-0412** (implementer: the callers still on `Epoch`'s
+  order in `optimise.rs`, `branch.rs`, `scenario.rs`; it reports `run.rs` about 512, which T-0411's worker
+  or the next task on `run.rs` fixes; then `reviewer`).
 - Found by T-0401's worker: `twin::mapped` counted its interval in the observation's scale (now in T-0401);
   hifitime's `to_time_scale(UTC)` is 1 s off in about the last 36 s before a leap second (seen 30 s before
   the 2016 one, read from its code, no task: confirm against SPICE before relying on UTC output there).
