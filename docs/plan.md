@@ -607,6 +607,15 @@ little engineering team").**
   Assets with sizes and licences in its section 4; imagery needs an optional group in ADR 0007's manifest
   (`verify` fetches everything pinned), and maps wider than 8192 px must be tiled. **For the user with
   ADR 0058**: whether HYG and NASA's star map clear ESA's non-commercial term; Yale BSC has no licence line.
+- **User's decision (2026-12-24) on star data and legal questions**: include the HYG catalogue and the Yale
+  Bright Star Catalog. Legal and terms questions do not block building: the user reviews all of them after
+  v1 of Apsis is built and tested (it is not being sold). So data-licence doubts are recorded here, not
+  waited on. **Legal register, for the user's review after v1**: HYG 4.4 (CC BY-SA 4.0; derived from
+  Hipparcos, whose ESA terms are non-commercial); Yale BSC 5 (no licence stated on its page); NASA Deep
+  Star Maps 2020 (built from Hipparcos-2, Tycho-2, Gaia DR2); ETOPO 2022 (citation given, no licence
+  line); Solar System Scope textures (CC BY 4.0, attribution); every dataset still gets its `licence`
+  field in ADR 0007's manifest. This does not change `deny.toml`: crate licences stay gated, and any
+  line added to its allow list is decided with ADR 0058.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
