@@ -1,0 +1,26 @@
+title = "Read a constraint's margin in the optimiser"
+agent = "numerics-engineer"
+tests = "T-0352"
+owns = ["crates/apsis-sim/src/optimise.rs"]
+max_lines = 110
+goal = """
+ADR 0054 task T14. Read ADR 0054's "Amendment: the margin as a quantity", items 1 to 4, in full: they fix
+the method. In `crates/apsis-sim/src/optimise.rs`, as the stub `tasks/T-0353.stub/` declares it:
+`Quantity::Margin(k)` and `OptimiseError::NoMargin(usize)`. `optimise` keeps its signature. Before any
+run and after the controls are checked, each `Margin` condition is resolved against the fork's
+constraints (place k: out of range, not a `Limit::Band`, or a band of another spacecraft than the
+condition's is `NoMargin(i)`); the bands named are copied in order into a list of the search's own and
+every evaluation branch gets `constrain(&list)` (nothing is constrained without a `Margin` condition, so
+every existing result keeps its bits); an evaluation runs to the epoch (`next_sample` to `None`), then
+reads the world and `least()`; the value is the least margin over (fork, epoch], and a `None` least is not
+finite (`NotFinite(i)` at x0 or in a Jacobian, a rejected trial elsewhere). The Jacobian's steps do not
+change. The tests are T-0352's `crates/apsis-sim/tests/margin.rs`: do not change them or their data;
+report a row you believe wrong.
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/margin.rs passes, unchanged",
+  "every test of crates/apsis-sim/tests/optimise.rs passes unchanged and its results are bit-identical to main (state how checked)",
+  "unit tests in optimise.rs for what the reference rows cannot isolate: the order of the copied list with two Margin conditions naming places out of order, and a problem without Margin constraining nothing",
+  "cargo xtask mutants: no missed mutant in the changed lines, or each proven equivalent or pinned",
+  "cargo xtask verify passes",
+]

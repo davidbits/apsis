@@ -533,12 +533,27 @@ extended-precision reference on the pinned DE440 kernel.
 
 **State (2026-12-24).** No task is open: `tasks/` is empty and there is no worktree but `main`'s. ADR 0052
 T1 to T4 are merged. Batch check done at a42d5b1. Open (dispatched 2026-12-24), owned paths disjoint:
-T-0347 (implementer: `apsis optimise`, ADR 0052 T5, with `scenarios/leo-rendezvous.toml`): reviewed
-(CHANGES: the temporary output file overwrote an existing file, the input itself if named
-`<stem>.partial.<ext>`; lead: the kernel path refusal before the search), fix round running; merge on its DONE
-(`pgrep -fa xtask` first). T-0351 (architect, dispatched): ADR 0054 "Amendment: the margin as a quantity"
-(`Quantity::Margin` is three lines in the ADR); read and accept it, then write T13 (tests) and T14 (model)
-from its task list.
+T-0352 (test-author) + T-0353 (numerics-engineer, stub committed): ADR 0054 T13 + T14, `Quantity::Margin`
+in the optimiser. Order: T-0352, reviewer, T-0353, reviewer and numerics-validator, `cargo xtask merge
+T-0353`. Then, one at a time: T14b (`apsis-io` `scenario.rs`, `tests/scenario.rs`,
+`tests/data/optimise_refused.txt`: the `quantity = "margin"`, `constraint = "<name>"` keys, 5 refusals, 2
+loads, 1 `rewrite`; 160 lines by the ADR) and T14c (`apsis-cli` `lib.rs`, `tests/optimise.rs`: `fork_at_start`
+takes the scenario's constraints, solve then `apsis run`, the help's three lines on ties and the reserve; 90).
+- T-0347 (merged 2026-12-24): **`apsis optimise <scenario> --out <file> [--threads <t>]`** (ADR 0052 T5) and
+  `scenarios/leo-rendezvous.toml` (the ADR's LEO case: 990.320441 m/s). Exit 0 only for `Converged`; a
+  `Stalled` or `Budget` plan is still written; the help states the local optimum, limits in the box, and
+  that `Stalled` and `Budget` are not solutions. 1 and 8 threads: the same bytes. Reviewer CHANGES once:
+  the temporary `<stem>.partial.<ext>` overwrote an existing file, the input itself if so named; now
+  `create_new`, refused and left unchanged. A relative `ephemeris.kernels[i].path` works only from the
+  scenario's directory with `--out` there, else refused before the search (`rewrite` parses from the
+  current directory: an `apsis-io` change would lift it). Accepted: two speed-only mutants (`workers`
+  returning 1; the fork keeping its covariance); no test of a write failing partway. **ADR 0052 is
+  complete: T1 to T5.**
+- T-0351 (merged 2026-12-24): ADR 0054 "Amendment: the margin as a quantity", read and accepted as
+  written. The search runs only the bands its `Margin` conditions name; a solution may sit a tolerance
+  under its bound (-3.9e-8 m measured) and `apsis run` then exits 3, so a reserve of two tolerances is
+  advised; ties (two passes under one floor, a band's two sides in one constraint) may end `Stalled`.
+  Keep `<scratch>/apsis-T-0351/repo`: the ADR cites it.
 - **T-0348 (merged 2026-12-24): ADR 0056, no SVD from nalgebra**, read and accepted as written. Cause:
   nalgebra's last 2 x 2 step cancels (open issues 1612, 1650; no release fixes it; 0.35.0 is the newest).
   **The controller on `main` is the worse site**: nalgebra's 3 x 3 path squares the Gram matrix's
@@ -924,7 +939,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at b52c2b4 (2026-12-24), whole gate ok with the clippy ban of ADR 0056; nothing in the range skipped review (T-0346 was the batch finding, T-0348 an ADR read by the lead); merges since: 0.** Reviewers and validators do not
+  **last batch check: at b52c2b4 (2026-12-24), whole gate ok with the clippy ban of ADR 0056; nothing in the range skipped review (T-0346 was the batch finding, T-0348 an ADR read by the lead); merges since: 2 (T-0347, T-0351).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
