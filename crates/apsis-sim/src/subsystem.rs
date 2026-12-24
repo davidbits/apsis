@@ -91,6 +91,8 @@ impl Health {
             Failure::Battery(b) => Self { battery: self.battery * b, ..self },
             Failure::Transmitter => Self { transmitter: false, ..self },
             Failure::Thruster => Self { thruster: false, ..self },
+            // The controller's, not a subsystem's (ADR 0053).
+            Failure::Wheel(_) | Failure::Couple(_) => self,
         }
     }
 }
@@ -480,6 +482,11 @@ mod tests {
         let battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 });
         let (array, rules) = (Some(ARRAY), vec![]);
         Subsystems { array, battery, storage: None, thermal: None, modes, rules }
+    }
+
+    #[test]
+    fn a_wheel_or_couple_failure_leaves_the_subsystems_healthy() {
+        assert_eq!(Health::of(&[Failure::Wheel(0), Failure::Couple(0)]), Health::of(&[]));
     }
 
     #[test]

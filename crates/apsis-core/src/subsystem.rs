@@ -123,6 +123,10 @@ pub enum Failure {
     Transmitter,
     /// No more maneuvers or burns.
     Thruster,
+    /// The reaction wheel at this index of the control's wheels is out (ADR 0053).
+    Wheel(u8),
+    /// The thruster couple at this index of the control's couples is out (ADR 0053).
+    Couple(u8),
 }
 
 /// A subsystem state a [`Rule`] watches.
@@ -197,6 +201,12 @@ impl Sunlight {
         let edges = shadows.into_iter().map(|s| Eclipse::new(ephemeris.clone(), centre, s));
         let edges = edges.collect::<Result<_, _>>()?;
         Ok(Self { ephemeris, body: centre, radii, edges })
+    }
+
+    /// The ephemeris given to [`Sunlight::new`].
+    #[must_use]
+    pub fn ephemeris(&self) -> &Arc<Ephemeris> {
+        &self.ephemeris
     }
 
     /// The apparent Sun from the spacecraft, m in `s.frame`, and the visible fraction of its disc, at

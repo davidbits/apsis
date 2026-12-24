@@ -418,6 +418,8 @@ impl<'a> Craft<'a> {
                         Failure::Battery(x) => format!("battery, {x} of its capacity left"),
                         Failure::Transmitter => "transmitter".to_owned(),
                         Failure::Thruster => "thruster".to_owned(),
+                        Failure::Wheel(i) => format!("wheel {i}"),
+                        Failure::Couple(j) => format!("couple {j}"),
                     },
                 ),
             };
@@ -517,5 +519,26 @@ fn margin(kind: &ConstraintKind, x: f64) -> String {
             Level::Subsystem(Quantity::Temperature) => format!("{x:.2} K"),
         },
         _ => format!("{x:.1} s"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use apsis_io::scenario::{Format, parse};
+    use apsis_sim::{schedule::Schedule, world::SpacecraftId};
+
+    #[test]
+    fn a_wheel_and_a_couple_failure_are_named_by_index() {
+        let leo = include_str!("../../../scenarios/leo-24h.toml");
+        let mut plan = parse(leo, Format::Toml).expect("valid").plan;
+        let at = plan.world.state().spacecraft[0].orbit.epoch;
+        plan.schedule = Schedule::new(vec![
+            Scheduled::Failure(SpacecraftId(0), at, Failure::Wheel(2)),
+            Scheduled::Failure(SpacecraftId(0), at, Failure::Couple(3)),
+        ]);
+        let events = Craft::new(0, &plan, &[], &[]).events();
+        let names: Vec<_> = events.iter().map(|e| e.what.as_str()).collect();
+        assert_eq!(names, ["wheel 2", "couple 3"]);
     }
 }
