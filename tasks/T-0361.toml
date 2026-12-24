@@ -1,7 +1,7 @@
 title = "Reference tests for the viewer's interpolation"
 agent = "test-author"
 owns = ["apps/apsis-viewer/tests/interpolate.rs", "apps/apsis-viewer/Cargo.toml", "Cargo.lock"]
-max_lines = 420
+max_lines = 445
 goal = """
 ADR 0057 item 2 and task V1: what the viewer draws between two samples of a prediction. Read ADR 0057
 (whole) and the stub `tasks/T-0362.stub/apps/apsis-viewer/src/interpolate.rs`, which is the exact API:
@@ -35,6 +35,10 @@ has such a mode), and ADR 0057 item 2 now says `world_at` does not take such a m
 tests, same reference (the 1 s run) and bounds as coasting, since no impulse happened: an impulse inside
 an interval after a `Failure::Thruster` earlier in that interval; an impulse inside an interval in a
 mode with `thrust = false`, entered by a `Command` earlier in that interval. Nothing else changes.
+
+Fix round 3 (2026-12-24): a sample carries no health, so the rule is "a `Failure::Thruster` for the
+craft anywhere in the plan at or before tb" (ADR 0057 item 2, amended). Add one test: the failure in an
+earlier interval than the impulse's. Nothing else changes.
 """
 accept = [
   "the eleven tests, one behaviour each, each tolerance derived in a comment",

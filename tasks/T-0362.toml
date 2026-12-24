@@ -22,10 +22,11 @@ is not yet burnt. Deterministic; no dependency beyond those the test task added.
 
 Fix round (2026-12-24), review finding: a maneuver the run skipped must not be taken out. Read ADR 0057
 item 2 as it stands on main ("A maneuver the run skipped is not taken out") and do exactly that rule:
-thruster health from the earlier sample and the plan's `Failure::Thruster` in (t0, tb]; the mode at tb
+a `Failure::Thruster` for the craft anywhere in the plan at or before tb (a sample carries no
+health); the mode at tb
 from the earlier sample's mode moved by the plan's `Command`s in (t0, tb], looked up in the craft's
 `subsystems.modes`. A rule-driven mode change inside the interval is the ADR's known limit: do not
-handle it. When told, rebase onto `task/T-0361` (two new tests). Mutants on the change, then verify.
+handle it. The skip rule wants its own function (inline it trips clippy's `too_many_lines`). When told, rebase onto `task/T-0361` (three new tests). Mutants on the change, then verify.
 """
 accept = [
   "every test of apps/apsis-viewer/tests/interpolate.rs passes, unchanged",
