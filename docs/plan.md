@@ -34,7 +34,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   **The batch check at the T-0403 merge (59bcdc82) failed**: one test of 1695 run, 37 not run, the viewer's
   `a_frame_of_a_crowded_run_with_the_palette_open_is_laid_out_in_time` (17.99 ms against 16.67 ms, three
   other gates running). Item 3 of T-0405 brings the frame to 12 ms or under. **No new dispatch until T-0405
-  is merged and `cargo xtask check` passes on `main`**; record that commit here. Merges since d59d426b: 5.
+  is merged and `cargo xtask check` passes on `main`**; record that commit here. Merges since d59d426b: 6 (T-0400, an ADR).
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -103,16 +103,30 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   49 600 aimed restores differ (q by 6.5e-9). The validator's remedy, `Method::kept` on every step, moved no
   r, v, q or w bit in 285 plans, only the stored `attitude.h`, and makes the `cut` condition in `turn`
   unnecessary: a small task on `propagator.rs` (tests first: the aimed case, in `attitude_restore.rs`).
-- Open: **T-0401** (a run hangs on epochs that tie in one scale and differ by 1 ns in another; done, at the
-  `reviewer`; its fix makes the schedule and the run compare in ET, and a plan all in UTC, TDB or TAI now
-  gets the ET plan's bits: accepted, ADR 0003); **T-0400** (architect: "Amendment: the live session" of ADR
-  0057); **T-0404** (test-author, L13: the controller's scenario keys; T-0405's number was taken by the
-  viewer, so its model task L14 gets the next free id, after L11); **T-0405** (builder: the batch review's
-  two findings and the crowded frame's time).
-- Found by T-0401's worker, no task yet: `twin::mapped` (`twin.rs`) takes `to - from` in the observation's
-  scale, so a UTC observation misplaces process noise by ns, or by 1 s across a leap second (the twin's test
-  allows 1e-14 on the covariance for it); hifitime's `to_time_scale(UTC)` is 1 s off in about the last 36 s
-  before a leap second (seen 30 s before the 2016 one). One task on `twin.rs` with the double charge below.
+- **ADR 0057 has "Amendment: the live session"** (T-0400, merged): predictions published in parts as they
+  grow, one atomic `Edit`, drafts held by a handle (they replace `Question`, E3 and V7; parts replace E6; E5
+  is S4; C1 stays), margins by the run's-files rule with `Session::scenario` giving the `Environment`, a
+  campaign's spread along time. Its item 7 is the task table S1 to S6 and V8 to V11 with the order on shared
+  files. The 21 ms were no measurement; measured, a one-revolution draft of `leo-campaign` without
+  covariance at 60 s output: median 13.1 ms in process, 13.9 ms over gRPC loopback (12.6 to 22 ms under
+  load); with a controller at 0.1 s, 0.3 to 0.4 s a revolution, no remedy known. Prototype kept at
+  `/home/davidyoung/claude-scratch/apsis-T-0400/`. **S1 (implementer; `apsis-net` and the viewer's
+  `source.rs`, `recording.rs`, `events.rs`) is first, waits for nothing and alone unblocks step 5 (V8)**:
+  dispatch it when T-0405 has left the viewer. S2 after S1, then S3t with S3 (step 6).
+  Decisions on its open questions, reversible: (1) the twin carries duration tallies across an estimate: yes,
+  a core pair on `twin.rs` and `run.rs` after R4 (today a longest-gap violation disappears at each
+  estimate); (2) `Schedule` keeps accepting what it did, for old records; S2's `Edit` refuses an unrunnable
+  plan; (3) S4 sends the starting plan's digest. Defects it found: an overlapping `Schedule` is accepted,
+  then no prediction comes and every estimate is refused (S2's `Edit` is the remedy; the old input stays);
+  estimates faster than a prediction mean none is ever published (S1 fixes it).
+- Open: **T-0401** (a run hangs on epochs that tie in one scale and differ by 1 ns in another; back at its
+  worker after review: the same order in `twin.rs` and `branch.rs`, which it now owns, `twin::mapped` in ET;
+  then the `reviewer` again; a plan all in UTC, TDB or TAI gets the ET plan's bits: accepted, ADR 0003);
+  **T-0404** (test-author, L13: the controller's scenario keys; its model task L14 gets the next free id,
+  after L11); **T-0405** (builder: the batch review's two findings and the crowded frame's time).
+- Found by T-0401's worker: `twin::mapped` counted its interval in the observation's scale (now in T-0401);
+  hifitime's `to_time_scale(UTC)` is 1 s off in about the last 36 s before a leap second (seen 30 s before
+  the 2016 one, read from its code, no task: confirm against SPICE before relying on UTC output there).
 - Found by T-0394's validator, no task yet: a twin's update that lands on a sample epoch charges that
   sample's couple pulses twice (`Twin::cut` takes the sample at t, the new plan takes sample 0 at the same
   t): at most one hold's propellant per update. `twin.rs`, with L8/L9 or its own task.
