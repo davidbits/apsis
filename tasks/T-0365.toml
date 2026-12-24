@@ -1,7 +1,7 @@
 title = "Pin the viewer's two body textures in the dataset manifest"
 agent = "mechanic"
-owns = ["crates/apsis-io/datasets.toml"]
-max_lines = 0
+owns = ["crates/apsis-io/datasets.toml", "crates/apsis-io/src/dataset.rs"]
+max_lines = 8
 goal = """
 ADR 0058 item 5 and task T4. Add two entries to `crates/apsis-io/datasets.toml`, in the form and field
 order of the entries already there (ADR 0007: `url`, `version`, `retrieved`, `sha256`, `size_bytes`,
@@ -13,6 +13,11 @@ states (the Blue Marble Next Generation December 2004 composite, "200412"; the C
 "lroc_color_2k") in the style the other entries use. Then run `cargo xtask fetch`: it must download
 both and accept their hashes and sizes. If a hash or size differs from the ADR's, change nothing and
 report the values you got: do not pin what you downloaded. Change no other file.
+
+Fix round (2026-12-24): the contract missed the test that lists the manifest's keys. In
+`crates/apsis-io/src/dataset.rs` update only `manifest_parses_with_the_ten_pinned_datasets`: its key
+list gains `blue_marble` and `moon_color` in the order it keeps, and its name says twelve. No other
+line of that file changes.
 """
 accept = [
   "cargo xtask fetch downloads both files and verifies them against the manifest",
