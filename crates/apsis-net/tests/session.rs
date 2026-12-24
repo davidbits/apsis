@@ -173,6 +173,55 @@ fn a_session_with_subsystems_takes_a_measurement_and_predicts_its_plan() {
 }
 
 #[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_prediction_carries_the_subsystem_changes_of_its_run() {
+    // Samples every 4 h of 6: the changes come both from a sample's call and from the last one.
+    let power = || {
+        let mut s =
+            parse(include_str!("../../../scenarios/leo-power.toml"), Format::Toml).expect("valid");
+        s.plan.output = 4 * Unit::Hour;
+        s
+    };
+    let published = run_on(power(), "changes", &[]).prediction.expect("published");
+    let s = power();
+    let start = s.plan.world.state().spacecraft[0].orbit.epoch;
+    let run = Run::with_subsystems(s.plan, &s.forces, &[], &[], &s.environment, None);
+    let (mut plain, mut changes) = (run.expect("valid"), vec![]);
+    while plain.next_sample().expect("runs").is_some() {
+        changes.extend_from_slice(plain.changes());
+    }
+    changes.extend_from_slice(plain.changes());
+    let split = start + 4 * Unit::Hour;
+    assert!(changes.iter().any(|c| c.epoch <= split) && changes.iter().any(|c| c.epoch > split));
+    assert_eq!(published.changes, changes);
+}
+
+#[test]
+fn a_prediction_carries_the_end_only_when_it_is_not_a_sample() {
+    let end = scenario().plan.end;
+    // The output step is 60 s; 30 s is shorter than one, so that run has no sample after the fork's.
+    let start = scenario().plan.world.state().spacecraft[0].orbit.epoch;
+    let cases = [
+        ("on", end, false),
+        ("off", end - 30 * Unit::Second, true),
+        ("short", start + 30 * Unit::Second, true),
+    ];
+    for (name, end, off) in cases {
+        let ending = || {
+            let mut s = scenario();
+            s.plan.end = end;
+            s.plan.schedule = apsis_sim::schedule::Schedule::new(vec![]);
+            s
+        };
+        let published = run_on(ending(), name, &[]).prediction.expect("published");
+        let s = ending();
+        let plain = Run::new(s.plan, &s.forces, &s.detectors, &s.pairs).expect("valid");
+        let want = plain.finish().expect("runs").state().clone();
+        assert_eq!(published.last, off.then_some(want), "{name}");
+    }
+}
+
+#[test]
 fn a_full_channel_loses_nothing() {
     let all: Vec<_> = (100..).take(CAPACITY + 200).map(maneuver).collect();
     let done = run("full", &all);

@@ -6,6 +6,7 @@ use apsis_sim::branch::{Branch, Provenance};
 use apsis_sim::constraint::{Constraint, Violation};
 use apsis_sim::run::{Plan, RunError, StateEvent};
 use apsis_sim::snapshot::{SnapshotError, digest};
+use apsis_sim::subsystem::Change;
 use apsis_sim::{
     twin::{Input, Twin},
     world::WorldState,
@@ -39,6 +40,11 @@ pub struct Prediction {
     pub least: Vec<Option<(f64, Epoch)>>,
     /// How the run ended; never [`RunError::Cancelled`], such a prediction is not published.
     pub stop: Result<(), RunError>,
+    /// The subsystem changes from the fork on, in the run's order; empty without subsystems. Not sent over the wire yet.
+    pub changes: Vec<Change>,
+    /// The world at the plan's end, at its orbits' epoch, when that is not a sample; `None` on the output grid or when
+    /// `stop` is an error. Not sent over the wire yet.
+    pub last: Option<WorldState>,
 }
 
 /// The handles to a running session.
@@ -134,6 +140,7 @@ fn predict<'a>(
         branch.constrain(constraints);
         let (provenance, mut samples, mut events) = (branch.provenance(), vec![], vec![]);
         let (mut violations, mut least) = (vec![], vec![]);
+        let (mut changes, mut last) = (vec![], None);
         let stop = (|| {
             let mut run = branch.start()?;
             run.cancel_on(&cancel);
@@ -141,13 +148,22 @@ fn predict<'a>(
                 samples.push(world.clone());
                 events.extend_from_slice(run.events());
                 violations.extend_from_slice(run.violations());
+                changes.extend_from_slice(run.changes());
             }
             violations.extend_from_slice(run.violations());
+            changes.extend_from_slice(run.changes());
             least = run.least();
+            // The drained run is at the plan's end; with no sample, the last one was the fork's.
+            let sampled =
+                samples.last().map(|w| w.spacecraft[0].orbit.epoch).or(provenance.origin.fork);
+            let end = run.finish()?;
+            let off = Some(end.state().spacecraft[0].orbit.epoch) != sampled;
+            last = off.then(|| end.state().clone());
             Ok(())
         })();
         if !matches!(stop, Err(RunError::Cancelled)) {
-            let drained = Prediction { provenance, samples, events, violations, least, stop };
+            let drained =
+                Prediction { provenance, samples, events, violations, least, stop, changes, last };
             out.send_replace(Some(Arc::new(drained)));
         }
     }

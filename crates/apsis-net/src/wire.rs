@@ -321,6 +321,8 @@ mod tests {
             violations: vec![Violation { constraint: 2, start, end, worst: -1.5, at }],
             least: vec![Some((-1.5, at)), None],
             stop: Ok(()),
+            changes: vec![],
+            last: None,
         };
         let got = prediction(&p).unwrap();
         let want = proto::Violation {
