@@ -331,18 +331,23 @@ impl Show {
 }
 
 #[cfg(test)]
+#[path = "../../tests/common/cost.rs"]
+mod cost;
+
+#[cfg(test)]
 mod tests {
+    use super::cost::cost;
     use super::*;
     use egui_kittest::Harness;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// A series, what is shown of it, and the extremes last drawn.
     type State = (Curve, Window, Option<[f64; 2]>);
 
     #[test]
     fn a_plot_of_a_million_points_is_panned_in_time_and_keeps_its_extremes() {
-        // Half of a frame at 60 Hz, as there are two plots and more beside them; the best of thirty, as other work runs
-        // beside the tests.
+        // Half of a frame at 60 Hz, as there are two plots and more beside them; the best of thirty in CPU time of this
+        // thread, which lays all of it out.
         const BUDGET: Duration = Duration::from_micros(8_333);
         let x: Vec<f64> = (0..1_000_000).map(f64::from).collect();
         let mut y: Vec<f64> = x.iter().map(|x| (x * 1e-4).sin()).collect();
@@ -365,9 +370,7 @@ mod tests {
         );
         let took = (0..30).map(|_| {
             harness.state_mut().1.pan(500.0);
-            let from = Instant::now();
-            harness.step();
-            let took = from.elapsed();
+            let took = cost(|| harness.step());
             assert_eq!(harness.state().2, Some([-9.0, 7.0]));
             took
         });

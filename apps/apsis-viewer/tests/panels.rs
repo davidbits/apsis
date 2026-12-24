@@ -5,7 +5,7 @@ mod common;
 mod window;
 
 use apsis_viewer::gui::App;
-use common::{equipped, stations};
+use common::{cost::cost, equipped, stations};
 use eframe::egui::{
     Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, Role, Shape,
     accesskit::Toggled, vec2,
@@ -13,7 +13,7 @@ use eframe::egui::{
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use window::{ask, button, caption, click, field, press, showing, strip_says, timeline, type_over};
 
 /// Where the button that starts with `name` is, and whether it is on, in the tree or among the timeline's lanes.
@@ -78,7 +78,7 @@ fn a_selection_made_in_any_one_place_shows_in_the_others() {
 
 #[test]
 fn a_filter_typed_over_ten_thousand_rows_is_answered_in_a_frame() {
-    // At 60 Hz; the best of twenty, as other work runs beside the tests.
+    // At 60 Hz; the best of twenty in CPU time of this thread, which lays all of it out.
     const FRAME: Duration = Duration::from_micros(16_667);
     let mut window = showing(stations("panels_filter"), 0.0);
     window.get_by_role_and_label(Role::TextInput, "Filter").click();
@@ -94,9 +94,7 @@ fn a_filter_typed_over_ten_thousand_rows_is_answered_in_a_frame() {
                 modifiers: Modifiers::NONE,
             });
         }
-        let from = Instant::now();
-        window.step();
-        from.elapsed()
+        cost(|| window.step())
     });
     let best = took.min().expect("twenty");
     println!("a filter over 1e4 rows in {best:?}");

@@ -58,3 +58,4 @@ tokio.workspace = true
 [dev-dependencies]
 approx.workspace = true
 egui_kittest.workspace = true
+rustix.workspace = true

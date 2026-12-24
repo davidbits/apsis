@@ -5,7 +5,7 @@ mod window;
 
 use apsis_viewer::format;
 use apsis_viewer::gui::App;
-use common::{LEO, crowded, recorded, run_files};
+use common::{LEO, cost::cost, crowded, recorded, run_files};
 use eframe::egui::{
     Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Role, TouchPhase,
     vec2,
@@ -14,7 +14,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use std::path::Path;
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use window::{
     ask, button, caption, field, press, showing, strip_says, timeline, type_over, window,
 };
@@ -382,15 +382,13 @@ fn the_palette_lists_commands_with_their_keys_and_does_the_one_chosen() {
 
 #[test]
 fn a_frame_of_a_crowded_run_with_the_palette_open_is_laid_out_in_time() {
-    // At 60 Hz; the best of twenty, as other work runs beside the tests.
+    // At 60 Hz; the best of twenty in CPU time of this thread, which lays all of it out.
     const FRAME: Duration = Duration::from_micros(16_667);
     let mut window = showing(crowded("gui_crowded"), 40_000.0);
     ask(&mut window, "leo ecl");
     let took = (0..20).map(|_| {
         window.event(Event::Text(" ".into()));
-        let from = Instant::now();
-        window.step();
-        from.elapsed()
+        cost(|| window.step())
     });
     let best = took.min().expect("twenty");
     println!("a frame in {best:?}");

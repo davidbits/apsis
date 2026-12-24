@@ -6,9 +6,9 @@ use apsis_io::scenario::{Format, parse};
 use apsis_viewer::events::{Edge, Events, Kind, Lane, When};
 use apsis_viewer::palette::Names;
 use apsis_viewer::timeline::{Row, Window};
-use common::{crowded, equipped, product, recorded, recording};
+use common::{cost::cost, crowded, equipped, product, recorded, recording};
 use hifitime::{Epoch, Unit};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const CONSTRAINTS: &str = include_str!("../../../scenarios/leo-constraints.toml");
 const TUMBLE: &str = include_str!("../../../scenarios/leo-tumble.toml");
@@ -225,8 +225,7 @@ fn modes_eclipses_and_what_was_not_flown_are_as_the_run_had_them() {
 
 #[test]
 fn a_hundred_thousand_instants_and_a_thousand_intervals_fit_in_a_frame() {
-    // One frame at 60 Hz for the lanes laid out and the names searched together; the best of ten, as other work runs
-    // beside the tests.
+    // One frame at 60 Hz for the lanes laid out and the names searched together; the best of ten in CPU time of this thread, which lays all of it out.
     const FRAME: Duration = Duration::from_micros(16_667);
     let run = crowded("events_crowded");
     let events = &run.events;
@@ -242,11 +241,11 @@ fn a_hundred_thousand_instants_and_a_thousand_intervals_fit_in_a_frame() {
     for window in [Window::new(total), near] {
         let mut shown = 0;
         let took = (0..10).map(|_| {
-            let from = Instant::now();
-            let items = rows.iter().map(|row| row.items(&window, 1700.0));
-            shown = items.flatten().map(|item| item.count).sum::<usize>();
-            assert_eq!(names.find("leo ecl beg", 0).len(), 1000);
-            from.elapsed()
+            cost(|| {
+                let items = rows.iter().map(|row| row.items(&window, 1700.0));
+                shown = items.flatten().map(|item| item.count).sum::<usize>();
+                assert_eq!(names.find("leo ecl beg", 0).len(), 1000);
+            })
         });
         let best = took.min().expect("ten");
         println!("laid out {shown} and searched 102000 in {best:?}");

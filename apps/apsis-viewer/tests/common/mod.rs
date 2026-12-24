@@ -1,6 +1,8 @@
 //! Runs made as `apsis run` does, written to files and read back.
 #![allow(dead_code, reason = "each test binary uses a part")]
 
+pub mod cost;
+
 use apsis_core::access::Station;
 use apsis_core::frame::Geodetic;
 use apsis_core::subsystem::{Battery, Mode, Quantity, Rule, Storage, SubsystemState, Subsystems};
