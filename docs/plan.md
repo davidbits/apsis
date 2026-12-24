@@ -30,8 +30,14 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
-- Last batch check: whole gate ok at the T-0395 merge (d59d426b; 2026-12-24, 1656 tests, none skipped). The
-  next, with its batch review (T-0396, T-0399), was started at the T-0403 merge (59bcdc82): record both.
+- Last batch check: whole gate ok at the T-0395 merge (d59d426b; 2026-12-24, 1656 tests, none skipped).
+  **The batch check at the T-0403 merge (59bcdc82) failed**: one test of 1695 run, 37 not run, the viewer's
+  `a_frame_of_a_crowded_run_with_the_palette_open_is_laid_out_in_time` (17.99 ms against 16.67 ms, three
+  other gates running). Item 3 of T-0405 brings the frame to 12 ms or under. **No new dispatch until T-0405
+  is merged and `cargo xtask check` passes on `main`**; record that commit here. Merges since d59d426b: 5.
+- Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
+  both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
+  the active one).
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
   `apsis-viewer <scenario> --out <run>` shows a finished run around its body with play, rate, scrub and camera;
   `--picture <png> --at <s> --size <w> <h> --focus --distance --yaw --pitch` pictures any state. Pins added:
@@ -97,9 +103,16 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   49 600 aimed restores differ (q by 6.5e-9). The validator's remedy, `Method::kept` on every step, moved no
   r, v, q or w bit in 285 plans, only the stored `attitude.h`, and makes the `cut` condition in `turn`
   unnecessary: a small task on `propagator.rs` (tests first: the aimed case, in `attitude_restore.rs`).
-- Open: **T-0401** (numerics-engineer, `run.rs`, `schedule.rs`: a run hangs when one craft's events are in
-  mixed time scales, a defect on `main`; then `reviewer`); **T-0400** (architect: "Amendment: the live
-  session" of ADR 0057).
+- Open: **T-0401** (a run hangs on epochs that tie in one scale and differ by 1 ns in another; done, at the
+  `reviewer`; its fix makes the schedule and the run compare in ET, and a plan all in UTC, TDB or TAI now
+  gets the ET plan's bits: accepted, ADR 0003); **T-0400** (architect: "Amendment: the live session" of ADR
+  0057); **T-0404** (test-author, L13: the controller's scenario keys; T-0405's number was taken by the
+  viewer, so its model task L14 gets the next free id, after L11); **T-0405** (builder: the batch review's
+  two findings and the crowded frame's time).
+- Found by T-0401's worker, no task yet: `twin::mapped` (`twin.rs`) takes `to - from` in the observation's
+  scale, so a UTC observation misplaces process noise by ns, or by 1 s across a leap second (the twin's test
+  allows 1e-14 on the covariance for it); hifitime's `to_time_scale(UTC)` is 1 s off in about the last 36 s
+  before a leap second (seen 30 s before the 2016 one). One task on `twin.rs` with the double charge below.
 - Found by T-0394's validator, no task yet: a twin's update that lands on a sample epoch charges that
   sample's couple pulses twice (`Twin::cut` takes the sample at t, the new plan takes sample 0 at the same
   t): at most one hold's propellant per update. `twin.rs`, with L8/L9 or its own task.

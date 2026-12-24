@@ -6,7 +6,7 @@ ADR 0053, "Amendment: the loop", task L13. Read the whole ADR: the Decision's `[
 with the line under it (`to`, the quaternion order, every refusal), "Amendment: the controller" item 1 (what
 `Controller::new` refuses and in which group) and "Amendment: the loop" item 3 (what the world and the run
 refuse). The controller runs in `Run` since T-0394 (`apsis_sim`: `SpacecraftConfig.control`,
-`SpacecraftState.control`, `Run::held`); the scenario file cannot say it yet. T-0405 adds the keys to
+`SpacecraftState.control`, `Run::held`); the scenario file cannot say it yet. The model task (L14) adds the keys to
 `crates/apsis-io/src/scenario.rs` against your file; no public item of `apsis-io` changes, so there is no
 stub: your tests call the scenario's existing entry points (follow `tests/subsystems.rs` and
 `tests/scenario.rs` for parsing a scenario from a string, running it, and `rewrite`).
@@ -28,7 +28,7 @@ Rows, one behaviour each, named for it:
 - `rewrite` (the scenario written back) keeps every control key and parses to the same plan; a scenario
   without a control keeps its bytes and its digest (`LEO_DIGEST`).
 - JSON beside TOML (ADR 0020): one scenario in both gives the same plan.
-`Array.normal_body` (the key `"mode"` needs) arrives with task L11, before T-0405 runs your tests: write the
+`Array.normal_body` (the key `"mode"` needs) arrives with task L11, before the model task runs your tests: write the
 `"mode"` rows from the ADR's wording (the array's `normal_body`, a body vector) and say in the report what
 key name you assumed. If a refusal cannot be reached from a file as the ADR words it, report it instead of
 bending it.
@@ -36,5 +36,5 @@ bending it.
 accept = [
   "the rows above in crates/apsis-io/tests/control.rs, each named for its behaviour; refusals assert the error's kind and the key it names",
   "no file under src/ and no existing test file is changed; the report lists every assumption about a key's name or an error's wording",
-  "cargo xtask verify passes (it lints these tests; they are run by T-0405)",
+  "cargo xtask verify passes (it lints these tests; they are run by the model task)",
 ]
