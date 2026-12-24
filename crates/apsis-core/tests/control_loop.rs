@@ -1,13 +1,13 @@
 //! The control loop in the propagator (ADR 0053, "Amendment: the loop", item 4). Reference numbers:
 //! `data/control_loop.py`. Bounds are the amendment's: D derived there, M measured on its prototype.
 
-use apsis_core::attitude::MassProperties;
+use apsis_core::attitude::{Attitude, MassProperties};
 use apsis_core::control::Drive;
 use apsis_core::force::{ForceModel, PointMass, Segment};
 use apsis_core::frame::FrameId;
 use apsis_core::maneuver::{Axes, Thrust};
 use apsis_core::propagator::{
-    Checkpoint, EventFunction, Integrator, Method, Propagator, RawAttitude,
+    Checkpoint, EventFunction, Integrator, Method, PropagationError as E, Propagator, RawAttitude,
 };
 use hifitime::Epoch;
 use nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3, Vector6};
@@ -34,6 +34,11 @@ fn orbit() -> Forces {
 
 fn diag(x: f64, y: f64, z: f64) -> Matrix3<f64> {
     Matrix3::from_diagonal(&Vector3::new(x, y, z))
+}
+
+/// `I_f`, kg m^2.
+fn full() -> Matrix3<f64> {
+    Matrix3::new(100.0, 3.0, -2.0, 3.0, 150.0, 4.0, -2.0, 4.0, 200.0)
 }
 
 fn mass(inertia: Matrix3<f64>) -> MassProperties {
@@ -79,6 +84,10 @@ fn restore<'a>(
     at: &Checkpoint,
 ) -> Propagator<'a> {
     Propagator::restore(*segment, forces, &integrator, end, *at).expect("valid")
+}
+
+fn now(p: &Propagator) -> (f64, Attitude) {
+    p.heading().expect("an attitude")
 }
 
 /// The rows of `case` as [k, t, values..].
@@ -156,11 +165,136 @@ fn torqued_gyrostat_is_the_closed_form() {
     }
 }
 
+/// `drive` with no load and no wheels.
+fn idle(from: f64, until: f64) -> Drive {
+    let zero = Vector3::zeros();
+    let spin = Matrix3::zeros();
+    Drive { start: from, until, momentum: zero, torque: zero, couples: zero, spin }
+}
+
+/// Every refusal leaves the checkpoint and the heading as they were.
+fn refused(p: &mut Propagator, d: Drive, want: E) {
+    let before = (p.checkpoint(), p.heading());
+    assert_eq!(p.drive(d), Err(want), "start {}, until {}", d.start, d.until);
+    assert_eq!((p.checkpoint(), p.heading()), before, "start {}, until {}", d.start, d.until);
+}
+
 struct Past(f64);
 
 impl EventFunction for Past {
     fn value(&self, _: &Segment, t: f64, _: &Vector6<f64>) -> f64 {
         t - self.0
+    }
+}
+
+/// The segment of `zero_drive_is_step`: `EARTH_J2000`, `I_f`, 1 deg/s about (1, 1, 1).
+fn tumbling(thrust: Option<Thrust>) -> (Segment, Checkpoint) {
+    let w = Vector3::new(1.0, 1.0, 1.0).normalize() * 1f64.to_radians();
+    (segment(FrameId::EARTH_J2000, full(), thrust), start(UnitQuaternion::identity(), w))
+}
+
+fn earth() -> Forces {
+    vec![Box::new(PointMass { mu: MU })]
+}
+
+#[test]
+fn refusals() {
+    let forces = earth();
+    let (s, at) = tumbling(None);
+
+    let bare = Segment { inertia: None, ..s };
+    let mut p = restore(&forces, &bare, dop(1e-12), 7200.0, &Checkpoint { attitude: None, ..at });
+    refused(&mut p, idle(0.0, 1.0), E::InvalidConfig);
+    assert_eq!(p.heading(), None);
+    let mut p = restore(&forces, &s, dop(1e-12), -1000.0, &at);
+    refused(&mut p, idle(0.0, 1.0), E::InvalidConfig);
+    refused(&mut p, idle(5.0, 6.0), E::InvalidConfig);
+
+    let mut p = restore(&forces, &s, dop(1e-12), 7200.0, &at);
+    for (from, until) in [(0.0, 0.0), (1.0, 0.0), (f64::NAN, 1.0), (0.0, f64::NAN), (5.0, 5.0)] {
+        refused(&mut p, idle(from, until), E::InvalidConfig);
+    }
+    refused(&mut p, idle(1.0, 2.0), E::OutsideStep);
+    refused(&mut p, idle(-1.0, 1.0), E::OutsideStep);
+
+    refused_while_behind(&mut p);
+
+    let mut p = restore(&forces, &s, dop(1e-12), 100.0, &at);
+    let mut t = 0.0;
+    while t < 100.0 {
+        [t, _] = p.drive(idle(t, 1e9)).expect("piece");
+    }
+    let done = p.checkpoint();
+    assert_eq!(p.drive(idle(100.0, 101.0)), Ok([100.0; 2]));
+    assert_eq!(p.checkpoint(), done);
+    refused(&mut p, idle(99.0, 101.0), E::OutsideStep);
+    refused(&mut p, idle(100.0, 100.0), E::InvalidConfig);
+}
+
+/// From level at 0 s: the calls refused, and those allowed, while the attitude is behind the orbit.
+fn refused_while_behind(p: &mut Propagator) {
+    // Behind: whole orbit steps past 60 s, then 0.01 s of the next.
+    let mut t0 = 0.0;
+    while t0 <= 60.0 {
+        let [t, o] = p.drive(idle(t0, 1e9)).expect("a whole step");
+        assert_eq!(t.to_bits(), o.to_bits());
+        t0 = t;
+    }
+    let level = p.checkpoint();
+    let [t1, o] = p.drive(idle(t0, t0 + 0.01)).expect("behind");
+    assert_eq!(t1.to_bits(), (t0 + 0.01).to_bits());
+    assert!(o > t1, "the orbit's step is whole: {o}");
+    assert_eq!(p.checkpoint(), level, "the step's start");
+    assert_eq!(now(p).0.to_bits(), t1.to_bits());
+    p.interpolate(o).expect("the orbit's step");
+    let roots = p.locate(&Past(f64::midpoint(t1, o))).expect("the orbit's step");
+    assert_eq!(roots.len(), 1);
+    for t in [t0, t1] {
+        p.attitude(t).expect("inside");
+    }
+    for t in [t0.next_down(), t1.next_up(), o] {
+        assert_eq!(p.attitude(t), Err(E::OutsideStep), "attitude({t})");
+    }
+    assert_eq!(p.step(), Err(E::OutsideStep));
+    for from in [t1 + 0.005, t0, t0 + 0.005, t1.next_up(), t1.next_down()] {
+        refused(p, idle(from, 1e9), E::OutsideStep);
+    }
+    refused(p, idle(t1, t1), E::InvalidConfig);
+    let crossed = p.drive(idle(t1, f64::INFINITY)).expect("to the step's end");
+    assert_eq!(crossed.map(f64::to_bits), [o.to_bits(); 2]);
+    assert_eq!(p.step(), Ok(false), "level again");
+}
+
+// Item 1's two errors that spend the propagator, and its budget.
+#[test]
+fn a_bad_load_or_a_spent_budget_is_an_error() {
+    let forces = earth();
+    let (s, at) = tumbling(None);
+    let nan = Drive { couples: Vector3::repeat(f64::NAN), ..idle(0.0, 1.0) };
+    let singular = Drive { spin: full(), ..idle(0.0, 1.0) };
+    for d in [nan, singular] {
+        let mut p = restore(&forces, &s, dop(1e-12), 7200.0, &at);
+        assert_eq!(p.drive(d), Err(E::StepSizeUnderflow), "{d:?}");
+    }
+    let mut p = restore(&forces, &s, Integrator { max_steps: 1, ..dop(1e-12) }, 7200.0, &at);
+    let [t, _] = p.drive(idle(0.0, 1e9)).expect("the one step");
+    assert_eq!(p.drive(idle(t, 1e9)), Err(E::MaxSteps));
+}
+
+#[test]
+fn zero_drive_is_step() {
+    let forces = earth();
+    for thrust in both([1.0, 2.0, 3.0], 300.0) {
+        let (s, at) = tumbling(thrust);
+        let mut stepped = restore(&forces, &s, dop(1e-12), 7200.0, &at);
+        let mut driven = restore(&forces, &s, dop(1e-12), 7200.0, &at);
+        let mut done = false;
+        while !done {
+            done = stepped.step().expect("step");
+            let [t, o] = driven.drive(idle(now(&driven).0, 1e9)).expect("piece");
+            assert_eq!(t.to_bits(), o.to_bits());
+            assert_eq!(driven.checkpoint(), stepped.checkpoint(), "joint {}", thrust.is_some());
+        }
     }
 }
 
@@ -232,3 +366,33 @@ fn edge_inside_a_hold() {
         }
     }
 }
+
+// The bits main gave at e64d3d8, before `drive` existed: r, v, q (x, y, z, w) and w after 24 h.
+#[test]
+fn undriven_bits() {
+    let forces = earth();
+    let (s, at) = tumbling(None);
+    let mut p = restore(&forces, &s, dop(1e-12), 86_400.0, &at);
+    while !p.step().expect("step") {}
+    let end = p.checkpoint();
+    let a = end.attitude.expect("an attitude");
+    let got: Vec<u64> =
+        end.y.iter().chain(a.q.coords.iter()).chain(a.rate.iter()).map(|x| x.to_bits()).collect();
+    assert_eq!(got, UNDRIVEN);
+}
+
+const UNDRIVEN: [u64; 13] = [
+    0x415a_32fc_9b44_9324,
+    0xc10c_5127_e840_f5f4,
+    0xc111_dd14_4932_9926,
+    0x4079_b49a_4baa_e698,
+    0x40b2_894d_d5bb_6631,
+    0x40b7_6315_6b50_14a6,
+    0xbfe5_48eb_4bb8_30fe,
+    0x3fce_6f3f_655f_338d,
+    0x3fa5_d73e_05ab_7aea,
+    0x3fe6_9c18_9751_e883,
+    0xbf55_ddbf_9d45_4194,
+    0xbf8c_fe5f_b0f7_3400,
+    0x3f83_10b7_afa0_687a,
+];
