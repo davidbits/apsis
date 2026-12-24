@@ -1,7 +1,7 @@
 title = "The viewer's window: eframe behind the gui feature"
 agent = "implementer"
 owns = ["Cargo.toml", "Cargo.lock", "apps/apsis-viewer/Cargo.toml", "apps/apsis-viewer/src/main.rs", "apps/apsis-viewer/src/lib.rs", "apps/apsis-viewer/src/gui/mod.rs"]
-max_lines = 130
+max_lines = 145
 goal = """
 ADR 0058 (items 3, 4 and its amendment of 2026-12-24: `eframe`/`egui` 0.38.1 with our own `wgpu`
 renderer) task T5, and ADR 0059 item 8's step 1 layout. The first interface code: a window with the
@@ -37,6 +37,16 @@ licence step (`cargo deny`, all features) must pass with `deny.toml` as it is on
 the `epaint_default_fonts` exception are there): if it reports any other licence or a banned crate,
 stop and report the exact lines; do not change features to get round it without saying so.
 Follow the `docs`, `simplify` and `testing` skills.
+
+Fix round (2026-12-24), review finding. `gui/mod.rs:26`: no test reaches `<App as eframe::App>::ui`,
+the only path the window takes: both tests drive `App::ui(&Context)`, which production never calls, so
+they pass with a blank window (mutant `replace <impl eframe::App for App>::ui with ()` missed). Make
+the test helper at line 58 go through the trait: `ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui,
+&mut eframe::Frame::_new_kittest()))` (`_new_kittest` is public, `doc(hidden)` in eframe 0.38.1), and
+keep the contract's `App::ui` covered: the text assertion over both entry points. Mutants again; the
+three that need a real window (`main`, `run`, the `viewport` field) go in your report as untestable
+here: the lead runs the window. Keep your logs in a scratch folder named for the task. One gate run at
+a time; report only when nothing of yours is still running.
 """
 accept = [
   "the two tests pass under cargo xtask check -p apsis-viewer (which builds with the gui feature)",
