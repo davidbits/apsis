@@ -1,7 +1,7 @@
 title = "The viewer reads a finished run's files"
 agent = "implementer"
-owns = ["apps/apsis-viewer/src/source.rs", "apps/apsis-viewer/tests/files.rs"]
-max_lines = 200
+owns = ["apps/apsis-viewer/src/source.rs", "apps/apsis-viewer/tests/files.rs", "crates/apsis-io/src/record.rs", "crates/apsis-io/tests/record.rs"]
+max_lines = 340
 goal = """
 ADR 0057 item 4 (ii) and its task V6, for ADR 0059's build step 1 (a finished run's trajectory around
 its body): the viewer's second mode, for runs too long to repeat. Read ADR 0057 items 1, 2, 4 and 6,
@@ -31,6 +31,34 @@ files do not hold is refused; the events, violations and changes read equal the 
 has at least one of each, or say which the scenario cannot produce). Keep your logs in
 `/home/davidyoung/claude-scratch/apsis-T-0379/`. One gate run at a time; report only when nothing of
 yours is still running. Follow the `docs`, `simplify` and `testing` skills.
+
+Fix round (2026-12-24), review findings, `apps/apsis-viewer/src/source.rs` unless said.
+1. Line 58: a run cut short (by `--hours`, killed, or failed after a checkpoint) is shown as the whole
+   plan with `stop: Ok(())`. Require every track's last row to be at `scenario.plan.end` (the CLI
+   guarantees it for a finished run, `apps/apsis-cli/src/lib.rs:374`) and name the file that falls
+   short. Tests: files cut to the same length in all tracks; a short first track (the error names it,
+   not the intact one).
+2. Line 93: when the end is off the output grid the CLI appends the end row to every track; that row
+   belongs in `last`, never in `samples`, as a session has it (`session.rs:46`) and as `world_at`'s
+   grid assumes. Correct the doc at line 41; test an end off the grid.
+3. Line 90, decided: `least` is read, not left empty. The task now owns `crates/apsis-io/src/record.rs`
+   and `crates/apsis-io/tests/record.rs`: add `pub fn read_margins(s: &Scenario, path: &Path) ->
+   Result<Vec<Option<Margin>>, RecordError>` (or the exact element type `Prediction::least` has), the
+   inverse of what `encode_constraints` writes for margins, one entry per constraint in the scenario's
+   order, with a round-trip test there beside the others (replacing the text pin of the margins file
+   only if the round trip covers it); `files` fills `least` from it. If the file does not hold enough
+   to rebuild the type exactly, stop and report BLOCKED with what is missing.
+4. Line 84: `fork: Some(start)`, as a session's fork is after sample 0; correct the doc at line 40.
+5. Line 121: `ephemeris: scenario.ephemeris.clone()` in `Live::open` too, so the two modes agree; drop
+   the second clause of the doc at line 19; a test that both modes give the same `Scene::ephemeris`
+   presence for a scenario with a table, if one can be built without datasets, else say so.
+6. Line 62: a test with a short `.subsystems.csv` (the length check failing).
+7. Line 72: a test of `files` on a scenario without constraints.
+8. Lines 82-84: assert `plan.1`, `predicted` and `provenance.origin.plan` against the digests a session
+   computes, in an existing test.
+9. `tests/files.rs:71`: one behaviour a test: the short case moves to item 1's test.
+The user is concerned about CPU load: run mutants once and verify once, at the end, never two gate
+commands at a time. Report only when nothing of yours is still running.
 """
 accept = [
   "the five tests pass under cargo xtask check -p apsis-viewer",
