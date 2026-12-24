@@ -5,7 +5,7 @@ use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_io::scenario::{Format, Scenario, parse};
 use apsis_sim::branch::BranchError;
 use apsis_sim::run::RunError;
-use apsis_sim::snapshot::digest;
+use apsis_sim::snapshot::{SnapshotError, digest};
 use apsis_sim::{schedule::Event, twin::Input, world::SpacecraftId, world::WorldState};
 use apsis_viewer::source::{Live, Scene};
 use hifitime::{Epoch, Unit};
@@ -159,4 +159,11 @@ fn a_refused_inputs_reply_is_its_error_and_the_plan_is_unchanged() {
     assert_eq!(live.shown.plan.1, first);
     assert_eq!(live.shown.plan.0.schedule.events().len(), 1);
     live.close().expect("recorded");
+}
+
+#[test]
+fn closing_returns_the_record_error() {
+    let full = File::options().write(true).open("/dev/full").expect("opens");
+    let (_, live) = Live::open(scenario("86400.0"), full);
+    assert!(matches!(live.close(), Err(SnapshotError::Io(_))));
 }
