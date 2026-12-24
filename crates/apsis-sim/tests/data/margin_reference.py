@@ -12,6 +12,11 @@ anomaly pi/2 at the start (period T), over a floor 300 km above R = 1737.4 km.
   vis-viva: v(rp) = sqrt(2 mu rp / (ra (ra + rp))), m/s.
 - raise_dv: the transverse impulse at perilune that raises the semi-major axis to 2600 km, by vis-viva:
   sqrt(mu (2 / rp - 1 / a')) - sqrt(mu (2 / rp - 1 / a)), m/s. Perilune stays, so a floor below it stays clear.
+- mirror_dv: on a 2500 km circle inclined i = 20 deg, the least impulse in the plane of the velocity and the orbit
+  normal, at the node, from v at i to a velocity at -i or steeper, which keeps the inclination at i or above:
+  v sin 2i, the distance to that line, m/s.
+- held_dv: the transverse impulse at apolune that puts the perilune of another orbit, given by its state, at
+  R + 221830.60567042045 m, by vis-viva with its own apsides, m/s.
 - perilune_margin: the orbit's own perilune altitude less the floor, m.
 - tie_dv: the least impulse T/8 after the start (mean anomaly 3 pi/4) to the orbit with rp = 2020 km, ra = 2980 km:
   h = sqrt(2 mu rp ra / (rp + ra)), energy -mu / (rp + ra), at the radius there by Kepler's equation; the radial speed
@@ -62,6 +67,15 @@ def coast(r, v, dt):
     return r1, (mp.sqrt(MU * a) * (c * mp.sin(x) + s * mp.cos(x)) / r1, h / r1)
 
 
+def held(r, v):
+    """The least impulse at apolune from the orbit of state r, v to perilune at R + 221830.60567042045 m."""
+    r0, v2 = mp.sqrt(mp.fdot(r, r)), mp.fdot(v, v)
+    a = 1 / (2 / r0 - v2 / MU)
+    e = mp.sqrt(1 - (r0**2 * v2 - mp.fdot(r, v) ** 2) / (MU * a))
+    rp, ra, target = a * (1 - e), a * (1 + e), R + mp.mpf("221830.60567042045")
+    return mp.sqrt(2 * MU * target / (ra * (ra + target))) - mp.sqrt(2 * MU * rp / (ra * (ra + rp)))
+
+
 big_e = mp.findroot(lambda x: x - E * mp.sin(x) - 3 * mp.pi / 4, mp.mpf("2.5"))
 r = A * (1 - E * mp.cos(big_e))
 before = speeds(r, RP, RA)
@@ -70,11 +84,16 @@ velocity = [mp.mpf(x) for x in ("1325.0666526922905", "-215.01850068509978", "35
 skew_r, skew = coast(position, velocity, mp.mpf("5106.044880520317"))
 skew_rp, skew_ra = R + mp.mpf("911131.9724526736"), R + mp.mpf("1095298.2648033788")
 
+held_r = [mp.mpf(x) for x in ("-1175788.0171938234", "-1730869.0833303893", "-955772.9393931733")]
+held_v = [mp.mpf(x) for x in ("110.46160719914879", "324.3189061292533", "-1450.9694576087174")]
+
 out = {
     "dv_floor": apolune_speed(R + FLOOR) - apolune_speed(RP),
     "dv_reserve": apolune_speed(R + FLOOR + RESERVE) - apolune_speed(RP),
     "reserve_m": RESERVE,
     "raise_dv": mp.sqrt(MU * (2 / RP - 1 / mp.mpf(2600000))) - mp.sqrt(MU * (2 / RP - 1 / A)),
+    "mirror_dv": mp.sqrt(MU / 2500000) * mp.sin(mp.radians(40)),
+    "held_dv": held(held_r, held_v),
     "perilune_margin": RP - R - FLOOR,
     "tie_dv": impulse_to(r, before, 2020000, 2980000),
     "wide_tie_dv": impulse_to(r, before, 2010000, 2960000),

@@ -248,6 +248,47 @@ fn a_slack_floor_does_not_keep_an_optimum_from_converging() {
 }
 
 #[test]
+fn a_false_minimum_on_a_box_edge_is_not_converged() {
+    // At the node, on +y, 0.2 T on. z starts on its min, at the mirrored velocity: i is 20 deg before and after, so
+    // coast and orbit tie on the floor. The margin's one large column is z's, on the edge (ADR 0054, item 8).
+    let (a, i) = (2.5e6_f64, 20.0_f64.to_radians());
+    let (v, t) = ((MOON / a).sqrt(), 2.0 * PI * (a.powi(3) / MOON).sqrt());
+    let ((s, c), (si, ci), z) = ((-0.4 * PI).sin_cos(), i.sin_cos(), -2.0 * v * i.sin());
+    let start = state(Vector3::new(-s * ci, c, s * si) * a, Vector3::new(-c * ci, -s, c * si) * v);
+    let delta_v = [0.0, 0.0, z].into();
+    let kick = ImpulsiveManeuver { epoch: et(0.2 * t), delta_v, axes: Axes::Inertial };
+    let events = vec![Event::Maneuver(SpacecraftId(0), kick)];
+    let plan = Plan { output: t * Unit::Second, ..plan(&[start], events, 0.9 * t) };
+    let p = problem(0.9 * t, &[0, 2], &[(0, Bound::AtLeast(0.0))], 1e-9);
+    let mut p = Problem { delta_v: true, max_evaluations: 800, ..p };
+    (p.variables[0].min, p.variables[0].max) = (-0.05 * v, 3000.0);
+    (p.variables[1].min, p.variables[1].max) = (z, -1.05 * v * si);
+    let cs = [band(0, Level::Element(Element::Inclination, MOON), i, 3.0)];
+    assert_no_false_optimum(&solve(&plan, &cs, &p, 1).expect("evaluates"), "mirror_dv");
+}
+
+#[test]
+fn an_optimum_on_the_box_max_held_by_the_floor_converges() {
+    // The impulse at apolune starts on the optimum, its transverse max: the floor's large column is that one.
+    let position =
+        Vector3::new(-1_175_788.017_193_823_4, -1_730_869.083_330_389_3, -955_772.939_393_173_3);
+    let velocity =
+        Vector3::new(110.461_607_199_148_79, 324.318_906_129_253_3, -1_450.969_457_608_717_4);
+    let (t, end) = (10_573.714_317_915_154, 16_023.961_630_964_36);
+    let max = d("held_dv");
+    let kick = impulse(3_335.504_449_466_175_6, [0.0, max, 0.0]);
+    let plan = plan(&[state(position, velocity)], vec![kick], end);
+    let plan = Plan { output: t * Unit::Second, ..plan };
+    let p = problem(end, &[0, 1, 2], &[(0, Bound::AtLeast(0.0))], 1e-3);
+    let mut p = Problem { delta_v: true, max_evaluations: 800, ..p };
+    p.variables[1].max = max;
+    let cs = [band(0, ALT, 221_830.605_670_420_45, INF)];
+    let s = solve(&plan, &cs, &p, 1).expect("evaluates");
+    assert_eq!(s.status, Status::Converged, "{:?} at {}", s.values, s.delta_v);
+    assert!((s.delta_v - max).abs() <= 1e-6, "{} against {max}", s.delta_v);
+}
+
+#[test]
 fn a_place_with_no_band_of_its_spacecraft_is_no_margin() {
     // Past the end, a gap, another spacecraft's band. With no evaluation allowed, a later refusal would be `Budget`.
     let gap = Constraint { spacecraft: SpacecraftId(0), limit: Limit::LongestGap(vec![], 60.0) };
