@@ -1,0 +1,39 @@
+title = "The viewer reads a finished run's files"
+agent = "implementer"
+owns = ["apps/apsis-viewer/src/source.rs", "apps/apsis-viewer/tests/files.rs"]
+max_lines = 200
+goal = """
+ADR 0057 item 4 (ii) and its task V6, for ADR 0059's build step 1 (a finished run's trajectory around
+its body): the viewer's second mode, for runs too long to repeat. Read ADR 0057 items 1, 2, 4 and 6,
+`apps/apsis-viewer/src/source.rs` whole (`Scene`, `Shown`, `Live`), `crates/apsis-io/src/record.rs`
+whole (`Output`, `names`, `track_path`, `read_track`, `read_events`, `read_violations`,
+`read_changes`, `read_subsystems`, `RecordError`), `apsis_net::session::Prediction`, and how
+`apps/apsis-cli/src/lib.rs` `load_record` puts a run's tracks back together into world states.
+Exactly this API, in `apsis_viewer::source`:
+    pub fn files(scenario: Scenario, out: &Output) -> Result<(Scene, Shown), RecordError>;
+It reads what `apsis run --out` wrote for `scenario` (CSV or binary, by `out.binary`) and fills a
+`Shown` as a frame draws it: `plan` is the scenario's plan with its digest (as `Live::open` makes it),
+`prediction` holds the samples, events, violations and changes read, `predicted` is that same plan,
+`past` is empty, `stale` is false. There is no session and so no `Live`: commands are off by type
+(`Command::submit` takes a `&Live`), and nothing in this function starts a thread or a runtime.
+A `Prediction` has fields the files cannot fill (its provenance, `least`, `stop`, `last`): read each
+field's doc and give it the value that is true of a finished run read from files, with a doc line on
+`files` saying which those are; the files hold no covariance (say so). If a field has no honest value
+(for example a provenance that would claim a twin or an estimate that never existed), stop and
+report BLOCKED with the field, what its type forces and the smallest change that would make it
+honest; do not invent one. Also correct `Scene::ephemeris`'s doc line: it says "Always `None`", which
+E1 (T-0372, merged) ended; read `Live::open` and say what holds now.
+Tests, one behaviour each, five, in `apps/apsis-viewer/tests/files.rs`, on files written by
+`apsis_io::record::write_tracks` from a short run of a scenario built as the crate's other tests
+build theirs: CSV read back gives the run's samples, in order, for every spacecraft; the same for
+binary; a missing track file is `RecordError::File` naming it; a scenario naming a spacecraft the
+files do not hold is refused; the events, violations and changes read equal the run's (the fixture
+has at least one of each, or say which the scenario cannot produce). Keep your logs in
+`/home/davidyoung/claude-scratch/apsis-T-0379/`. One gate run at a time; report only when nothing of
+yours is still running. Follow the `docs`, `simplify` and `testing` skills.
+"""
+accept = [
+  "the five tests pass under cargo xtask check -p apsis-viewer",
+  "cargo xtask mutants: no missed mutant in the changed lines, or each one explained",
+  "cargo xtask verify passes",
+]

@@ -706,7 +706,7 @@ little engineering team").**
   pid, fails on another workspace, on focus, on an early exit; run on `main`, exit 0, nothing left. It is how
   any worker opens a window. A hidden window does not paint: **pictures need an offscreen render in the
   viewer, the next viewer task.** Batch review of the lead's tooling: CHANGES twice (11 then 4 findings),
-  all fixed at the commit this line is in; third read pending. `mutants` refuses a branch that changes
+  then two more, all fixed (74651e5; the last two were the reviewer's own fixes, applied as written). Open: T-0379 (V6, `source::files`) and T-0380 (`gui/picture.rs`, `--picture`, PNG offscreen; the lead then adds `cargo xtask` running it and looks at the picture). `mutants` refuses a branch that changes
   `src/gui/` and another crate's code: a task does one or the other.
   Lessons: an interim notice ("waiting on its own background work") is not a report, send nobody into
   that worktree; a contract that moves code moves or adds its tests in the new crate; workers keep logs
@@ -1141,7 +1141,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: after T-0378 (2026-12-24), whole gate ok at 2fef7b8, the first with the interface built; batch review of T-0377 and the lead's tooling commits: CHANGES twice, fixed, third read pending; merges since: 1 (T-0376).** Reviewers and validators do not
+  **last batch check: after T-0378 (2026-12-24), whole gate ok at 2fef7b8, the first with the interface built; batch review of T-0377 and the lead's tooling commits: CHANGES three times, all fixed at 74651e5; merges since: 1 (T-0376).** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
