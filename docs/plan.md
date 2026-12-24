@@ -578,6 +578,22 @@ little engineering team").**
   in a `Prediction` (E2); a campaign's spread along time. To confirm by a spike before step 6: 21 ms for a
   LEO revolution's draft (scaled from the benchmark, not measured). The components survey (T-0357) is to
   be checked against its element table.
+- **T-0356 (merged 2026-12-24): `docs/research/ui-frameworks.md`**, the frameworks survey, read by the lead
+  (sources dated; nothing built or run). What moves the decision:
+  Rune (`anomalyco/rune`) is a real GPU UI framework with the broadest headless tooling, but git only (no
+  release, no tag), one dominant author, public since 2026-10-22, and it removed `wgpu` on 2026-12-16: no
+  existing renderer can share its device, the 3D scene would be written from zero. Not now; look again at a
+  first tagged release. GPUI (`zed-industries/gpui` 0.3.0, Apache-2.0, on crates.io) with `gpui-component`
+  has the richest panels, but on Linux cannot composite an application's GPU texture (issue #14 open): a
+  CPU copy per frame or a fork. A candidate only if #14 lands or the copy measures acceptably.
+  The two mature applications nearest to Apsis: Elodin (Bevy + `bevy_egui` + `egui_tiles` + `big_space`)
+  and Rerun (eframe + `egui_tiles` + `egui_plot` + own `re_renderer`). Plots at 1e5 to 1e6 points are
+  solved by no stack: a decimation step is written here whatever is chosen. Licences: only eframe + plain
+  `wgpu` with egui's default fonts off passes `deny.toml` unchanged; Bevy needs MIT-0, egui's fonts
+  OFL-1.1 and Ubuntu-font, GPUI 0BSD, CC0-1.0, BSL-1.0 (a decision on the allow list, with ADR 0058).
+  **Spikes it names**: A (Bevy + `bevy_egui`; T-0355 is measuring this stack), C (eframe + `wgpu` or
+  `re_renderer`), E (GPUI, only if the finish of A or C is judged too low). To open after ADR 0058 is
+  read: spike C on the same scene and measurements as A.
 - **How the tracks work together**: they share `main`, the ADRs and the gate, and never a file: at most
   one open task owns a path. The interface consumes what the engine publishes (samples, events,
   predictions, violations, changes; the session service of ADR 0040). What it lacks becomes a request in
@@ -994,7 +1010,7 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   path outside `crates/`, `apps/`, `docs/`, `tasks/` falls back to the workspace. Fix rounds merge without
   a second review; small branches without a model merge on the gate and are reviewed in a batch. Batch
   check (`cargo xtask check` on `main` plus the batch review) every five merges or before a milestone:
-  **last batch check: at b52c2b4 (2026-12-24), whole gate ok with the clippy ban of ADR 0056; nothing in the range skipped review (T-0346 was the batch finding, T-0348 an ADR read by the lead); merges since: 4 (T-0347, T-0351, T-0354, T-0358).** Reviewers and validators do not
+  **last batch check: at b52c2b4 (2026-12-24), whole gate ok with the clippy ban of ADR 0056; nothing in the range skipped review (T-0346 was the batch finding, T-0348 an ADR read by the lead); merges since: 5 (T-0347, T-0351, T-0354, T-0358, T-0356): batch check due.** Reviewers and validators do not
   rerun the gate or mutants; validators start with hundreds of plans. Exercised: T-0331 (docs only, compile steps
   skipped) and T-0330 (filtered tests, the pair gated once).
 - T-0331 (merged 2026-12-22, docs only; first merge on the scoped gate, which skipped the compile steps as
