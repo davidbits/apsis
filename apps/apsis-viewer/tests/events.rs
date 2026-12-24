@@ -6,8 +6,8 @@ use apsis_io::scenario::{Format, parse};
 use apsis_viewer::events::{Edge, Events, Kind, Lane, When};
 use apsis_viewer::palette::Names;
 use apsis_viewer::timeline::{Row, Window};
-use common::{crowded, product, recorded, recording};
-use hifitime::Epoch;
+use common::{crowded, equipped, product, recorded, recording};
+use hifitime::{Epoch, Unit};
 use std::time::{Duration, Instant};
 
 const CONSTRAINTS: &str = include_str!("../../../scenarios/leo-constraints.toml");
@@ -69,7 +69,10 @@ fn a_burn_ends_after_its_duration_or_when_the_propellant_does() {
         let When::Between([Some(from), Some(to)]) = burn.when else { panic!("{burn:?}") };
         assert_eq!(from, start);
         assert!(((to - from).to_seconds() - lasts).abs() < 1e-8, "{}", to - from);
-        assert_eq!(events.name(0, Edge::Whole), "maneuver of tumbler, 1.000 m/s body axes");
+        assert_eq!(
+            events.name(0, Edge::Whole),
+            "maneuver of tumbler, 1.000 m/s body axes (flown: derived from the plan)"
+        );
     }
 }
 
@@ -93,6 +96,47 @@ fn a_burn_has_what_the_one_before_it_left() {
     let ends: Vec<_> = ends.collect();
     assert_eq!(ends.len(), 2);
     assert!((ends[0] - 20.0).abs() < 1e-8 && (ends[1] - 34.709_975).abs() < 1e-8, "{ends:?}");
+}
+
+#[test]
+fn contacts_and_links_are_where_the_detector_is_positive_one_under_way_when_the_run_began() {
+    let run = equipped("events_stretches");
+    let at = |s: f64| Some(run.span().0 + s * Unit::Second);
+    let of = |kind| {
+        let own = run.events.all.iter().filter(move |e| e.kind == kind);
+        own.map(|e| (e.craft, e.what.as_str(), e.when)).collect::<Vec<_>>()
+    };
+    let turin = |ends| (0, "turin", When::Between(ends));
+    assert_eq!(
+        of(Kind::Contact),
+        [turin([None, at(1000.0)]), turin([at(2000.0), at(3000.0)]), turin([at(4000.0), None])]
+    );
+    let link = |ends| (0, "crosslink to chaser", When::Between(ends));
+    assert_eq!(of(Kind::Link), [link([at(1000.0), at(2000.0)]), link([at(3000.0), at(4000.0)])]);
+    // At 2500 s leo is in its first mode and in contact, 500 s after a begin and before an end.
+    let now = at(2500.0).expect("an epoch");
+    let names = run.events.under_way(0, now).into_iter().map(|k| run.events.all[k].what.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["nominal", "turin"]);
+    let [last, next] = run.events.about(0, now).map(|k| Some(run.events.marks[k?].at));
+    assert_eq!([last, next], [at(2400.0), at(3000.0)]);
+}
+
+#[test]
+fn every_crossing_of_a_level_says_which_level_did_what() {
+    let run = equipped("events_levels");
+    let levels = run.events.all.iter().filter(|e| e.kind == Kind::Level);
+    assert_eq!(
+        levels.map(|e| e.what.as_str()).collect::<Vec<_>>(),
+        [
+            "battery full",
+            "battery empty",
+            "data storage full",
+            "data storage empty",
+            "temperature full",
+            "temperature empty",
+            "rule low"
+        ]
+    );
 }
 
 #[test]
@@ -144,8 +188,10 @@ fn modes_eclipses_and_what_was_not_flown_are_as_the_run_had_them() {
 
     let burns: Vec<_> = events.all.iter().filter(|e| e.kind == Kind::Burn).collect();
     assert_eq!(burns.iter().map(|b| b.done).collect::<Vec<_>>(), [false, true, false]);
-    assert!(burns[0].what.ends_with("(not flown: mode safe has no thrust)"), "{}", burns[0].what);
-    assert!(burns[2].what.ends_with("(not flown: the thruster has failed)"), "{}", burns[2].what);
+    for (k, why) in [(0, "mode safe has no thrust"), (2, "the thruster has failed")] {
+        let end = format!("(not flown: {why}; derived from the plan)");
+        assert!(burns[k].what.ends_with(&end), "{}", burns[k].what);
+    }
     let failed = Some(utc("2025-03-20T00:25:30Z"));
     assert_eq!(burns[1].when, When::Between([Some(utc("2025-03-20T00:25:00Z")), failed]));
     // The run burned for those 30 s and no longer: 5 N at 300 s.

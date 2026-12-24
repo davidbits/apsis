@@ -16,6 +16,9 @@ use nalgebra::Vector3;
 
 use crate::interpolate::world_at;
 
+/// What the files do not say and the viewer reads off the plan is labelled so wherever it shows.
+const DERIVED: &str = "derived from the plan";
+
 /// What kind of thing happened; lanes are in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -113,6 +116,10 @@ pub struct Mark {
 pub struct Lane {
     /// Of all its events.
     pub kind: Kind,
+    /// The spacecraft of all its events, by id; `None` for a kind without a lane of its own for each.
+    pub craft: Option<usize>,
+    /// The detector that found them, by id.
+    pub detector: Option<usize>,
     /// What tells it from other lanes of its kind; empty for a kind without events.
     pub of: String,
     /// Its events' places in [`Events::all`], in time order; intervals do not overlap.
@@ -163,7 +170,13 @@ impl Events {
         events
     }
 
-    fn lane(&mut self, kind: Kind, of: &str, note: impl Into<String>, events: Vec<Located>) {
+    fn lane(
+        &mut self,
+        (kind, craft): (Kind, Option<usize>),
+        of: &str,
+        note: impl Into<String>,
+        events: Vec<Located>,
+    ) {
         let first = self.all.len();
         for (event, places) in events {
             let edges = match event.when {
@@ -183,7 +196,7 @@ impl Events {
             self.all.push(event);
         }
         let (of, events) = (of.to_owned(), (first..self.all.len()).collect());
-        self.lanes.push(Lane { kind, of, events, note: note.into() });
+        self.lanes.push(Lane { kind, craft, detector: None, of, events, note: note.into() });
     }
 
     /// The plan's events and what the subsystems did.
@@ -206,11 +219,11 @@ impl Events {
                     Kind::Level => "none filled, emptied or fired a rule",
                     _ => "none scheduled",
                 };
-                self.lane(kind, "", note, vec![]);
+                self.lane((kind, None), "", note, vec![]);
             }
         }
         for ((kind, craft), events) in lanes {
-            self.lane(kind, &names[craft], "", events);
+            self.lane((kind, Some(craft)), &names[craft], "", events);
         }
     }
 
@@ -256,7 +269,10 @@ impl Events {
                 };
                 let events = stretches.into_iter().map(event).collect();
                 let of = format!("{detector} {}", names[craft]);
-                self.lane(kind, &of, "none begins or ends", events);
+                self.lane((kind, Some(craft)), &of, "none begins or ends", events);
+                if let Some(lane) = self.lanes.last_mut() {
+                    lane.detector = Some(id as usize);
+                }
             }
         }
         for (kind, detector) in
@@ -264,7 +280,7 @@ impl Events {
         {
             if !seen.contains(&kind) {
                 let note = format!("not computed: the scenario has no {detector} detector");
-                self.lane(kind, "", note, vec![]);
+                self.lane((kind, None), "", note, vec![]);
             }
         }
     }
@@ -273,7 +289,7 @@ impl Events {
     fn constrained(&mut self, names: &[String], physics: &Physics, prediction: &Prediction) {
         const KIND: Kind = Kind::Violation;
         if physics.constraints.is_empty() {
-            self.lane(KIND, "", "not computed: the scenario has no constraints", vec![]);
+            self.lane((KIND, None), "", "not computed: the scenario has no constraints", vec![]);
         }
         for (k, term) in physics.constraints.iter().enumerate() {
             let craft = term.spacecraft.0 as usize;
@@ -289,7 +305,7 @@ impl Events {
                 _ => "not computed: the files hold no margin".to_owned(),
             };
             let own = own.collect();
-            self.lane(KIND, &format!("{} {}", term.name, names[craft]), note, own);
+            self.lane((KIND, Some(craft)), &format!("{} {}", term.name, names[craft]), note, own);
         }
     }
 
@@ -308,6 +324,31 @@ impl Events {
     /// What happened at every mark.
     pub fn mark_names(&self) -> impl Iterator<Item = String> {
         self.marks.iter().map(|m| self.name(m.event, m.edge))
+    }
+
+    /// The intervals of spacecraft `craft` under way at `at`, by their places in [`Events::all`], in the lanes' order.
+    #[must_use]
+    pub fn under_way(&self, craft: usize, at: Epoch) -> Vec<usize> {
+        let own = self.lanes.iter().filter(|lane| lane.craft == Some(craft));
+        let current = own.filter_map(|lane| {
+            let begun = |k: &usize| match self.all[*k].when {
+                When::At(begin) => begin <= at,
+                When::Between([begin, _]) => begin.is_none_or(|begin| begin <= at),
+            };
+            let k = lane.events[..lane.events.partition_point(begun)].last()?;
+            let lasts = |end: Option<Epoch>| end.is_none_or(|end| at < end);
+            matches!(self.all[*k].when, When::Between([_, end]) if lasts(end)).then_some(*k)
+        });
+        current.collect()
+    }
+
+    /// The marks of spacecraft `craft` about `at`, by their places in [`Events::marks`]: the last up to it and the
+    /// next after it.
+    #[must_use]
+    pub fn about(&self, craft: usize, at: Epoch) -> [Option<usize>; 2] {
+        let own = |k: &usize| self.all[self.marks[*k].event].craft == craft;
+        let after = self.at(at).end;
+        [(0..after).rev().find(own), (after..self.marks.len()).find(own)]
     }
 
     /// The places in [`Events::marks`] of those at `at`.
@@ -379,22 +420,25 @@ impl<'a> Craft<'a> {
     fn skipped(&self, at: Epoch) -> Option<String> {
         let subsystems = self.subsystems?;
         if self.failed.is_some_and(|failed| failed <= at) {
-            return Some("not flown: the thruster has failed".to_owned());
+            return Some("the thruster has failed".to_owned());
         }
         let last = self.modes.partition_point(|m| m.0 <= at).checked_sub(1);
         let mode = last.map_or(self.first, |k| Some(self.modes[k].1))?;
         let mode = subsystems.modes.get(usize::from(mode)).filter(|m| !m.thrust)?;
-        Some(format!("not flown: mode {} has no thrust", mode.name))
+        Some(format!("mode {} has no thrust", mode.name))
     }
 
     fn event(&self, kind: Kind, what: String, when: When) -> Event {
         Event { kind, craft: self.id, what, when, done: true }
     }
 
-    /// An instant that has no effect if there is a reason `why`.
+    /// An instant that has no effect if there is a reason `why`; the files do not say.
     fn tried(&self, kind: Kind, what: &str, at: Epoch, why: Option<String>) -> Event {
         let done = why.is_none();
-        let what = why.map_or_else(|| what.to_owned(), |why| format!("{what} ({why})"));
+        let what = match why {
+            None => format!("{what} (flown: {DERIVED})"),
+            Some(why) => format!("{what} (not flown: {why}; {DERIVED})"),
+        };
         Event { done, ..self.event(kind, what, When::At(at)) }
     }
 
@@ -464,12 +508,13 @@ impl<'a> Craft<'a> {
                 before.thrust.mass_flow() * (*end - before.start.max(since)).to_seconds()
             });
             let stop = burn.stop((held - used.sum::<f64>()).max(0.0));
-            let empty = || (stop <= burn.start).then(|| "not flown: no propellant".to_owned());
+            let empty = || (stop <= burn.start).then(|| "no propellant".to_owned());
             if let Some(why) = self.skipped(burn.start).or_else(empty) {
                 return self.tried(Kind::Burn, &what, burn.start, Some(why));
             }
             let end = self.failed.map_or(stop, |failed| stop.min(failed)).min(self.plan.end);
             flown.push((burn, end));
+            let what = format!("{what} (flown, and its end: {DERIVED})");
             self.event(Kind::Burn, what, When::Between([Some(burn.start), Some(end)]))
         };
         burns.map(event).collect()
