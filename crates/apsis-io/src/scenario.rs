@@ -81,6 +81,8 @@ pub struct Scenario {
     /// What each spacecraft's subsystems see (`environment[i]` is `SpacecraftId(i)`'s), for
     /// `Run::with_subsystems`; empty when no spacecraft has subsystems (ADR 0050).
     pub environment: Vec<Environment>,
+    /// The kernels, constants and `ephemeris.bodies` the run uses; `None` without an `ephemeris` table.
+    pub ephemeris: Option<Arc<Ephemeris>>,
 }
 
 /// A serialisable description of everything in a scenario that changes the physics and is not in its
@@ -2403,7 +2405,6 @@ fn accepted(
 
 fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, ScenarioError> {
     let (f, start) = read(text, format)?;
-    let duration_s = f.duration_s;
     let frame = FrameId { centre: f.central_body.naif_id, orientation: f.frame_orientation };
     let (profiles, of) = resolve(&f, frame)?;
     let (given, key) = (f.central_body.mu_m3_s2, "central_body.mu_m3_s2");
@@ -2412,7 +2413,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let loaded = f.ephemeris.as_ref().map(|e| load_ephemeris(e, dir)).transpose()?;
     let (ephemeris, kernels, bodies) =
         loaded.map_or((None, vec![], vec![]), |(e, k, b)| (Some(e), k, b));
-    let end = start + Duration::from_seconds(duration_s);
+    let end = start + Duration::from_seconds(f.duration_s);
     let span = (start, end);
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let (forces, area, terms) = models(&f, (&profiles, &of), ephemeris.as_ref(), mu, frame, span)?;
@@ -2428,7 +2429,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let at = (mu, frame, span);
     let (config, states, mut schedule) = all(f.spacecraft, &area, (&integrators, &of), at, fits)?;
     schedule.extend(acts);
-    integrable(&profiles, &integrators, &states[0].orbit, duration_s)?;
+    integrable(&profiles, &integrators, &states[0].orbit, f.duration_s)?;
     let built = (&config[..], &schedule[..]);
     let tables = (f.monte_carlo.as_ref(), f.optimise.as_ref());
     let (campaign, optimise) = studies(tables, built, &states, &constraint_terms, mu, span)?;
@@ -2461,6 +2462,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
         optimise,
         constraints,
         environment,
+        ephemeris,
     })
 }
 

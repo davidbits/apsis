@@ -315,6 +315,23 @@ fn geo_pair_toml_and_json_load_to_equal_plans_with_the_ephemeris_gm() {
 
 #[test]
 #[ignore = "dataset: de440s"]
+fn a_scenario_with_an_ephemeris_keeps_the_one_its_forces_use() {
+    let s = ok(GEO_TOML);
+    let kept = s.ephemeris.expect("kept");
+    let moon = |e: &Ephemeris| e.state(301, FRAME, epoch("2025-06-01T12:00:00Z")).unwrap();
+    assert_eq!(moon(&kept), moon(&ephemeris()));
+    let shared = Arc::strong_count(&kept);
+    drop(s.forces);
+    assert!(Arc::strong_count(&kept) < shared);
+}
+
+#[test]
+fn a_scenario_without_an_ephemeris_keeps_none() {
+    assert!(ok(TEXT).ephemeris.is_none());
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
 fn geo_pair_forces_sum_point_mass_sun_and_moon_in_order_bit_for_bit() {
     let (s, e) = (ok(GEO_TOML), ephemeris());
     let direct: Vec<Box<dyn ForceModel>> = vec![
