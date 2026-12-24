@@ -1,7 +1,7 @@
 title = "One reader and writer of a run's files, in apsis-io"
 agent = "implementer"
 owns = ["crates/apsis-io/src/record.rs", "crates/apsis-io/src/lib.rs", "crates/apsis-io/tests/record.rs", "apps/apsis-cli/src/lib.rs"]
-max_lines = 300
+max_lines = 460
 goal = """
 ADR 0057 item 6, engine request E4, for the viewer's second mode (a finished run's files, item 4 ii).
 Today `apps/apsis-cli/src/lib.rs` alone knows which files a run writes and how: the viewer, in the
@@ -26,9 +26,22 @@ Decided after your BLOCKED report (2026-12-24):
 - `load_record` stays in the CLI: resuming a run from a sample count is the CLI's. If it reads the
   files through a function of its own, that reading part moves and `load_record` calls it; if it cannot
   be split without changing behaviour, leave it whole in the CLI and say so.
+
+Fix round (2026-12-24), the lead's, after review APPROVE: the move is right, its tests are not enough.
+Your mutants run missed 24 of 41 in `record.rs` because the tests of this code stayed in the CLI crate,
+and `cargo xtask mutants` runs only the tests of the crate a mutant is in (`task-contract` skill: a
+test goes in the crate whose item it exercises). The four-test limit is lifted. In
+`crates/apsis-io/tests/record.rs` add, one behaviour each, what makes every viable mutant of
+`record.rs` caught: for each file kind the module writes or reads (events, subsystems, changes,
+violations, and the rest `names` lists), written then read back equals what was written, with at
+least two entries that differ in every field; the file names `names` gives, pinned; `write_tracks`
+for more than one spacecraft. Build the values as the CLI's tests do; do not move or change a CLI
+test. If a mutant is equivalent, say which and why. Then `cargo xtask mutants` (no missed mutant, or
+each explained), and verify. One gate run at a time in the worktree.
 """
 accept = [
   "the four tests pass; every existing test of apps/apsis-cli and apsis-io passes unchanged",
   "the bytes of the files apsis run writes are unchanged (an existing or new test pins them)",
+  "cargo xtask mutants: no missed mutant in record.rs, or each one explained",
   "cargo xtask verify passes",
 ]
