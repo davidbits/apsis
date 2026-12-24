@@ -1,7 +1,7 @@
 //! Round trips of the `apsis.v1` messages (ADR 0046).
 use apsis_net::proto::{
-    Estimate, Frame, Input, Margin, Outcome, Plan, Prediction, Range, State, Violation, input,
-    outcome,
+    Estimate, Failure, Frame, Input, Margin, Outcome, Plan, Prediction, Range, State, Violation,
+    failure::Part, input, outcome,
 };
 use prost::Message;
 
@@ -80,6 +80,27 @@ fn a_prediction_without_constraints_keeps_its_bytes() {
         &estimate().encode_length_delimited_to_vec(),
     ];
     assert_eq!(prediction().encode_to_vec(), want.concat());
+}
+
+#[test]
+fn wheel_and_couple_failures_round_trip() {
+    for part in [Part::Wheel(0), Part::Wheel(255), Part::Couple(0), Part::Couple(255)] {
+        let m = Failure { epoch: -7, part: Some(part) };
+        assert_eq!(round_trip(&m), m);
+    }
+}
+
+#[test]
+fn the_earlier_failures_keep_their_bytes() {
+    let one = 1.0f64.to_le_bytes();
+    for (part, want) in [
+        (Part::Array(1.0), [&[0x11][..], &one].concat()),
+        (Part::Battery(1.0), [&[0x19][..], &one].concat()),
+        (Part::Transmitter(true), vec![0x20, 1]),
+        (Part::Thruster(true), vec![0x28, 1]),
+    ] {
+        assert_eq!(Failure { epoch: 0, part: Some(part) }.encode_to_vec(), want);
+    }
 }
 
 #[test]

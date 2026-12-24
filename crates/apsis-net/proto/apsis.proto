@@ -11,7 +11,8 @@ enum Axes { INERTIAL = 0; RTN = 1; } message Maneuver { sfixed64 epoch = 1; repe
 message Burn { sfixed64 start = 1; sfixed64 duration = 2; repeated double force = 3; optional double isp = 4; }
 message Command { sfixed64 epoch = 1; uint32 mode = 2; } // the mode to set, at most 65535
 message Failure { sfixed64 epoch = 1; oneof part { double array = 2; double battery = 3; // the fraction kept, in [0, 1)
-  bool transmitter = 4; bool thruster = 5; } } // true: the part fails
+  bool transmitter = 4; bool thruster = 5; // true: the part fails
+  uint32 wheel = 6; uint32 couple = 7; } } // an index into the control's wheels or couples, at most 255
 message Event { uint32 spacecraft = 1; Axes axes = 2;
   oneof event { Maneuver maneuver = 3; Burn burn = 4; Command command = 5; Failure failure = 6; } }
 message Input { oneof input { Estimate estimate = 1; Observe observe = 2; Event schedule = 3; Event cancel = 4; } }

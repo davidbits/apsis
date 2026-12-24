@@ -42,6 +42,9 @@ pub enum WireError {
     /// A command's mode does not fit a `u16`.
     #[error("Command.mode is over 65535")]
     Mode,
+    /// A failure's wheel or couple index does not fit a `u8`.
+    #[error("{0} is over 255")]
+    Index(&'static str),
     /// A failure's fraction is not in [0, 1).
     #[error("{0} must be in [0, 1)")]
     Fraction(&'static str),
@@ -177,11 +180,14 @@ fn event(e: &proto::Event) -> Result<Event, WireError> {
                     (0.0..1.0).contains(&x).then_some(x).ok_or(WireError::Fraction(field))
                 })
             };
+            let index = |field, i| u8::try_from(i).map_err(|_| WireError::Index(field));
             let failure = match f.part.ok_or(WireError::Missing("Failure.part"))? {
                 Part::Array(x) => Failure::Array(fraction("Failure.array", x)?),
                 Part::Battery(x) => Failure::Battery(fraction("Failure.battery", x)?),
                 Part::Transmitter(true) => Failure::Transmitter,
                 Part::Thruster(true) => Failure::Thruster,
+                Part::Wheel(i) => Failure::Wheel(index("Failure.wheel", i)?),
+                Part::Couple(i) => Failure::Couple(index("Failure.couple", i)?),
                 Part::Transmitter(false) => return Err(WireError::Flag("Failure.transmitter")),
                 Part::Thruster(false) => return Err(WireError::Flag("Failure.thruster")),
             };

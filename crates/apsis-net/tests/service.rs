@@ -310,6 +310,8 @@ fn invalid() -> Vec<(&'static str, proto::Input)> {
         ("Failure.battery", cf(Some(Part::Battery(f64::INFINITY)))),
         ("Failure.transmitter", cf(Some(Part::Transmitter(false)))),
         ("Failure.thruster", cf(Some(Part::Thruster(false)))),
+        ("Failure.wheel", cf(Some(Part::Wheel(256)))),
+        ("Failure.couple", cf(Some(Part::Couple(256)))),
         ("Estimate.state", ce(|x| x.state = None)),
         ("State.frame", ce(|x| x.state.as_mut().expect("state").frame = None)),
         ("Observe.frame", co(|x| x.frame = None)),
@@ -370,6 +372,10 @@ fn a_valid_command_and_failure_decode_to_their_events() {
         (fail(Part::Battery(0.0)), Event::Failure(id, epoch, Failure::Battery(0.0))),
         (fail(Part::Transmitter(true)), Event::Failure(id, epoch, Failure::Transmitter)),
         (fail(Part::Thruster(true)), Event::Failure(id, epoch, Failure::Thruster)),
+        (fail(Part::Wheel(0)), Event::Failure(id, epoch, Failure::Wheel(0))),
+        (fail(Part::Wheel(255)), Event::Failure(id, epoch, Failure::Wheel(255))),
+        (fail(Part::Couple(0)), Event::Failure(id, epoch, Failure::Couple(0))),
+        (fail(Part::Couple(255)), Event::Failure(id, epoch, Failure::Couple(255))),
     ];
     let (s, session, file, rt, mut client) = live("decode");
     rt.block_on(async {
