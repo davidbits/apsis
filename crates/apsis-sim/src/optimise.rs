@@ -544,8 +544,13 @@ impl<'a> Search<'a> {
         let xs: Vec<_> = free.iter().map(|&j| (0..x.len()).map(|k| back(j, k)).collect()).collect();
         let Some(out) = self.batch(&xs) else { return self.stopped() };
         let same = out.into_iter().map(checked).collect::<Result<Vec<_>, _>>().is_ok_and(|f| {
-            let slope = |i: usize, c: usize| (values[i] - f[c][i]) / h(free[c]);
-            !apart(p, &jac.select_columns(&free), &Mat::from_fn(values.len(), free.len(), slope), l)
+            // A column not retaken stays as it is: no difference, but in the row's norm.
+            let mut other = jac.clone();
+            for (&j, f) in free.iter().zip(&f) {
+                let rise = Col::from_column_slice(values) - Col::from_column_slice(f);
+                other.set_column(j, &(rise / h(j)));
+            }
+            !apart(p, jac, &other, l)
         });
         if same { Status::Converged } else { Status::Stalled }
     }
