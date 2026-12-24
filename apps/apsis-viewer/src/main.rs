@@ -7,11 +7,16 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let done = match args.as_slice() {
         [] => gui::run().map_err(|error| error.to_string()),
-        [flag, file, rest @ ..] if flag == "--picture" => match size(rest) {
-            Some(size) => write(file, size).map_err(|error| error.to_string()),
-            None => return usage(),
-        },
-        _ => return usage(),
+        [flag, file, rest @ ..]
+            if flag == "--picture"
+                && let Some(size) = size(rest) =>
+        {
+            write(file, size).map_err(|error| error.to_string())
+        }
+        _ => {
+            eprintln!("usage: apsis-viewer [--picture <file.png> [<width> <height>]]");
+            return ExitCode::from(2);
+        }
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -33,9 +38,4 @@ fn size(args: &[OsString]) -> Option<[u32; 2]> {
 
 fn write(file: &OsString, size: [u32; 2]) -> Result<(), picture::PictureError> {
     Ok(std::fs::write(file, picture::render(&mut App::new(), size)?)?)
-}
-
-fn usage() -> ExitCode {
-    eprintln!("usage: apsis-viewer [--picture <file.png> [<width> <height>]]");
-    ExitCode::from(2)
 }

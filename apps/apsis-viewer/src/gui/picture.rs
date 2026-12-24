@@ -127,8 +127,7 @@ fn draw(
     buffer.map_async(wgpu::MapMode::Read, .., |_| {});
     device.poll(wgpu::PollType::wait_indefinitely())?;
     let mapped = buffer.get_mapped_range(..)?;
-    let lines = mapped.chunks(row as usize);
-    Ok(lines.flat_map(|line| &line[..width as usize * 4]).copied().collect())
+    Ok(mapped.chunks(row as usize).flat_map(|line| &line[..width as usize * 4]).copied().collect())
 }
 
 #[cfg(test)]
