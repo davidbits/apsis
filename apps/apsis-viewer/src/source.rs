@@ -100,3 +100,46 @@ impl Live {
         thread.join().expect("the twin thread does not panic")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use apsis_io::scenario::{Format, parse};
+    use std::time::{Duration, Instant};
+    use tokio::sync::watch;
+
+    /// Polls until the latest plan's prediction is shown; the bound only stops a hang.
+    fn predicted(live: &mut Live) -> Arc<Prediction> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            live.poll();
+            if let Some(prediction) = live.shown.prediction.clone().filter(|_| !live.shown.stale) {
+                return prediction;
+            }
+            assert!(Instant::now() < deadline, "no prediction");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn an_old_prediction_is_stale_until_the_new_one_is_taken() {
+        let text = include_str!("../../../scenarios/leo-24h.toml");
+        let null = File::create("/dev/null").expect("opens");
+        let mut live = Live::open(parse(text, Format::Toml).expect("valid"), null).1;
+        let (old, first) = (predicted(&mut live), live.shown.plan.1);
+        // Holds `poll` at the old prediction, however soon the predictor publishes the new one.
+        let (_, held) = watch::channel(Some(old.clone()));
+        let real = std::mem::replace(&mut live.session.prediction, held);
+        let input = Input::Cancel(live.shown.plan.0.schedule.events()[0]);
+        live.submit(input).expect("room").blocking_recv().expect("answered").expect("accepted");
+        live.poll();
+        assert!(live.shown.stale);
+        assert_eq!(live.shown.prediction.as_ref().map(|p| p.provenance), Some(old.provenance));
+        assert_eq!(live.shown.predicted.as_ref().map(|p| p.1), Some(first));
+        live.session.prediction = real;
+        let new = predicted(&mut live).provenance.origin.plan;
+        assert_eq!(Ok(new), digest(&live.shown.plan.0, &()));
+        assert_eq!(live.shown.predicted.as_ref().map(|p| p.1), Some(live.shown.plan.1));
+        live.close().expect("recorded");
+    }
+}
