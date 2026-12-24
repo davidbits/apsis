@@ -1,0 +1,19 @@
+title = "A couple's pulse ends at its cut"
+agent = "numerics-engineer"
+owns = ["crates/apsis-core/src/control.rs", "crates/apsis-core/tests/control_law.rs"]
+max_lines = 40
+goal = """
+ADR 0053, "Amendment: the loop", task L1 (read its last bullet, "L1", and item 3 of "Amendment: the
+controller"). `Controller::drive` lights couple j if on_j > `from` - t_k. After the cut at t_k + on_j that
+difference rounds below on_j in about half of random pulses, and the couple stays lit to the end of the hold.
+The test becomes t_k + on_j > `from`, the sum the cut itself uses. No tolerance: a 1 ns remainder must still
+fire. Add the regression row to `tests/control_law.rs` beside its `drive` test: t_k 18, on 0.025831106, d 1 N m,
+the piece 18.025831106 to 19 has couples 0, and the piece before it 1 N m ending at the cut. Amend the sentence
+of item 3 of "Amendment: the controller" only if the ADR is yours to touch: it is not; the loop's amendment
+already records the change.
+"""
+accept = [
+  "the regression row fails on main and passes on the branch; every other test of control_law.rs is unchanged and passes",
+  "cargo xtask mutants reports no missed mutant in the changed line, or the miss is explained",
+  "cargo xtask verify passes on task/T-0386",
+]
