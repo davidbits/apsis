@@ -12,7 +12,9 @@ use eframe::egui::{
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use std::path::Path;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use window::{ask, button, caption, click, field, press, showing, strip_says, timeline, type_over};
 
@@ -296,8 +298,96 @@ fn named_workspaces_are_kept_in_their_file_and_a_bad_file_is_left_as_it_is() {
     let mut window = showing(equipped("panels_kept"), 0.0);
     let error = window.state_mut().keep(file.clone()).expect_err("refused");
     assert!(error.starts_with("cannot read the workspaces "), "{error}");
-    window.state_mut().perform("save workspace mine").expect("kept in memory");
+    let error = window.state_mut().perform("save workspace mine").expect_err("not kept");
+    assert!(error.starts_with("the workspaces are not kept: cannot read "), "{error}");
     assert_eq!(std::fs::read_to_string(&file).expect("there"), "[{");
+}
+
+/// An empty directory of the test's own.
+fn directory(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    // Of the run of this test before.
+    let _absent = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("creates");
+    dir
+}
+
+#[test]
+fn a_default_file_that_cannot_be_read_is_told_in_the_strip_and_left_as_it_is() {
+    let file = directory("panels_default").join("workspaces.json");
+    std::fs::write(&file, "[{").expect("writes");
+    let mut window = showing(equipped("panels_default_run"), 0.0);
+    window.state_mut().keep_default(file.clone());
+    window.run_steps(2);
+    assert!(strip_says(&window, "cannot read the workspaces "));
+    window.get_by_label("Workspace: Flight");
+    // What is done next is not refused for it, and does not hide it.
+    window.state_mut().perform("workspace plots").expect("comes with the viewer");
+    window.run_steps(2);
+    window.get_by_label("Workspace: Plots");
+    assert!(strip_says(&window, "cannot read the workspaces "));
+    ask(&mut window, "save workspace mine");
+    press(&mut window, Modifiers::NONE, Key::Enter);
+    assert!(strip_says(&window, "the workspaces are not kept: cannot read "));
+    assert_eq!(std::fs::read_to_string(&file).expect("there"), "[{");
+}
+
+#[test]
+fn a_save_replaces_the_file_whole_and_one_that_fails_leaves_it() {
+    let dir = directory("panels_replaced");
+    let (file, before) = (dir.join("workspaces.json"), dir.join("before.json"));
+    let mut window = showing(equipped("panels_replaced_run"), 0.0);
+    window.state_mut().keep(file.clone()).expect("nothing there yet");
+    window.state_mut().perform("save workspace first").expect("kept");
+    let first = std::fs::read(&file).expect("there");
+    // Another name of the same file: a write in place would show in it.
+    std::fs::hard_link(&file, &before).expect("links");
+    window.state_mut().perform("save workspace second").expect("kept");
+    assert_eq!(std::fs::read(&before).expect("there"), first);
+    let second = std::fs::read(&file).expect("there");
+    assert_ne!(second, first);
+    assert_eq!(std::fs::read_dir(&dir).expect("lists").count(), 2);
+
+    // No new file can be made here, though the old one could be written over.
+    let mode = |mode| std::fs::set_permissions(&dir, Permissions::from_mode(mode)).expect("owned");
+    mode(0o555);
+    let error = window.state_mut().perform("save workspace third").expect_err("unwritable");
+    mode(0o755);
+    assert!(error.starts_with("the workspaces are not kept in "), "{error}");
+    assert_eq!(std::fs::read(&file).expect("there"), second);
+    // Nor is there a directory under a file.
+    let mut window = showing(equipped("panels_unwritable_run"), 0.0);
+    window.state_mut().keep(dir.join("none/workspaces.json")).expect("nothing there yet");
+    std::fs::write(dir.join("none"), "").expect("writes");
+    ask(&mut window, "save workspace mine");
+    press(&mut window, Modifiers::NONE, Key::Enter);
+    assert!(strip_says(&window, "the workspaces are not kept in "));
+}
+
+#[test]
+fn a_key_brings_a_panel_forward_from_behind_a_tab_before_it_hides_it() {
+    let mut window = showing(equipped("panels_behind"), 0.0);
+    window.set_size(vec2(1400.0, 900.0));
+    window.run_steps(3);
+    let inspector = |window: &Harness<App>| window.query_by_label("Look at").is_some();
+    let objects = |window: &Harness<App>| {
+        window.query_all_by_role_and_label(Role::TextInput, "Filter").count() == 1
+    };
+    let on_show = |window: &Harness<App>| (objects(window), inspector(window));
+    assert_eq!(on_show(&window), (false, true));
+    for (key, shown) in [
+        (Key::O, (true, false)),
+        (Key::I, (false, true)),
+        (Key::O, (true, false)),
+        // Now it is hidden, and leaves its place to the other.
+        (Key::O, (false, true)),
+        (Key::I, (false, false)),
+        (Key::O, (true, false)),
+    ] {
+        press(&mut window, Modifiers::NONE, key);
+        window.run_steps(2);
+        assert_eq!(on_show(&window), shown, "{key:?}");
+    }
 }
 
 #[test]

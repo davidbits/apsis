@@ -206,13 +206,24 @@ impl App {
     pub fn perform(&mut self, text: &str) -> Result<(), String> {
         let show = self.show.as_mut().ok_or("no run loaded")?;
         let target = show.find(text, false).into_iter().next();
-        show.go(target.ok_or_else(|| show.nothing(text))?);
-        show.refused.take().map_or(Ok(()), Err)
+        let target = target.ok_or_else(|| show.nothing(text))?;
+        // One from before is not of this.
+        let before = show.refused.take();
+        show.go(target);
+        if let Some(why) = std::mem::replace(&mut show.refused, before) { Err(why) } else { Ok(()) }
     }
 
     /// Keeps the named workspaces in `file`, and offers those that are in it.
     pub fn keep(&mut self, file: PathBuf) -> Result<(), String> {
         self.show.as_mut().map_or(Ok(()), |show| show.dock.keep(file))
+    }
+
+    /// Keeps the named workspaces in `file`, which the user did not name: when it cannot be read, the strip says why, and
+    /// there are only those that come with the viewer.
+    pub fn keep_default(&mut self, file: PathBuf) {
+        if let Some(show) = &mut self.show {
+            show.refused = show.dock.keep(file).err();
+        }
     }
 
     /// Prepares `renderer`, egui's, to draw the run in a pass with colours in `format`; without it the viewport has

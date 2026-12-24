@@ -136,9 +136,10 @@ fn open(args: &Args, file: &Path, out: &Output) -> Result<App> {
             marks[first.with_context(|| format!("--event {text}: no such event from then on"))?].at;
     }
     let mut app = App::open(run, at, aim);
-    let own = args.picture.is_none().then(|| Some(home()?.join("apsis/viewer-workspaces.json")));
-    if let Some(file) = args.workspaces.clone().or(own.flatten()) {
-        app.keep(file).map_err(|why| anyhow!(why))?;
+    if let Some(file) = &args.workspaces {
+        app.keep(file.clone()).map_err(|why| anyhow!(why))?;
+    } else if let Some(home) = home().filter(|_| args.picture.is_none()) {
+        app.keep_default(home.join("apsis/viewer-workspaces.json"));
     }
     for text in &args.asked {
         app.perform(text).map_err(|why| anyhow!("--do {text}: {why}"))?;

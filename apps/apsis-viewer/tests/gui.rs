@@ -429,6 +429,8 @@ fn the_strip_is_one_line_however_narrow_the_window() {
     let top = window.get_by_role(Role::Image).rect().min.y;
     window.set_size(vec2(1100.0, 700.0));
     window.run_steps(3);
+    // The narrow layout is the workspace's own, not a change to it.
+    window.get_by_label("Flight");
     assert_eq!(window.get_by_role(Role::Image).rect().min.y, top);
 }
 

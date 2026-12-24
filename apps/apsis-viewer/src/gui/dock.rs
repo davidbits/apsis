@@ -1,5 +1,6 @@
 //! The panels, tiled around the scene, and the workspaces that keep their layouts (ADR 0059 item 1).
-use std::path::PathBuf;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use egui::{Color32, Id, WidgetText};
@@ -92,8 +93,8 @@ pub struct Dock {
     /// The viewports in the tree when the panels were last drawn, as they borrow it then.
     pub shown: Vec<usize>,
     saved: Vec<Workspace>,
-    /// Where they are kept.
-    file: Option<PathBuf>,
+    /// Where they are kept, or why they are not; `None` when nobody asked.
+    file: Option<Result<PathBuf, String>>,
 }
 
 /// `pane` with its own tab.
@@ -128,18 +129,16 @@ fn built_in(name: &str, width: Width, second: Quantity) -> Tree<Pane> {
             let row = [(map, 0.31), (scene, 0.69)];
             vec![(split(&mut tiles, LinearDir::Horizontal, &row), 0.82)]
         }
+    } else if width == Width::Narrow {
+        vec![(scene, 0.835)]
     } else {
-        let row = match width {
-            Width::Wide => {
-                let [objects, inspector] =
-                    [Pane::Objects, Pane::Inspector].map(|pane| tabbed(&mut tiles, pane));
-                vec![(objects, 0.105), (scene, 0.655), (inspector, 0.24)]
-            }
-            Width::Merged => {
-                let both = [Pane::Inspector, Pane::Objects].map(|pane| tiles.insert_pane(pane));
-                vec![(scene, 0.72), (tiles.insert_tab_tile(both.to_vec()), 0.28)]
-            }
-            Width::Narrow => vec![(scene, 1.0)],
+        let row = if width == Width::Wide {
+            let [objects, inspector] =
+                [Pane::Objects, Pane::Inspector].map(|pane| tabbed(&mut tiles, pane));
+            vec![(objects, 0.105), (scene, 0.655), (inspector, 0.24)]
+        } else {
+            let both = [Pane::Inspector, Pane::Objects].map(|pane| tiles.insert_pane(pane));
+            vec![(scene, 0.72), (tiles.insert_tab_tile(both.to_vec()), 0.28)]
         };
         vec![(split(&mut tiles, LinearDir::Horizontal, &row), 0.835)]
     };
@@ -168,6 +167,19 @@ fn read(bytes: &[u8]) -> Result<Vec<Workspace>, String> {
     let refused = |w: &Workspace| Err(format!("{} has over {VIEWS} viewports", w.name));
     strange.map_or(Ok(()), refused)?;
     Ok(saved)
+}
+
+/// Puts `bytes` in `file` whole or not at all: a write that is cut short leaves what was there.
+fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    // A link stays one: what it leads to is replaced.
+    let file = file.canonicalize().unwrap_or_else(|_| file.to_owned());
+    let dir = file.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut new = tempfile::NamedTempFile::new_in(dir)?;
+    new.write_all(bytes)?;
+    new.as_file().sync_all()?;
+    new.persist(file)?;
+    Ok(())
 }
 
 impl Dock {
@@ -237,35 +249,37 @@ impl Dock {
     }
 
     fn write(&self) -> Result<(), String> {
-        let Some(file) = &self.file else { return Ok(()) };
-        let kept = serde_json::to_vec(&self.saved).map_err(|e| e.to_string());
-        let made = file.parent().map_or(Ok(()), std::fs::create_dir_all);
-        let written = made
-            .map_err(|e| e.to_string())
-            .and_then(|()| std::fs::write(file, kept?).map_err(|e| e.to_string()));
+        let file = match &self.file {
+            None => return Ok(()),
+            Some(Err(why)) => return Err(format!("the workspaces are not kept: {why}")),
+            Some(Ok(file)) => file,
+        };
+        let kept = serde_json::to_vec(&self.saved).map_err(io::Error::from);
+        let written = kept.and_then(|kept| replace(file, &kept));
         written.map_err(|why| format!("the workspaces are not kept in {}: {why}", file.display()))
     }
 
     /// Reads the workspaces kept in `file`, if there is one, and keeps them there from now on. A file that cannot be
-    /// read is left as it is.
+    /// read is left as it is, and nothing is kept.
     pub fn keep(&mut self, file: PathBuf) -> Result<(), String> {
-        let refused = |why: String| format!("cannot read the workspaces {}: {why}", file.display());
-        match std::fs::read(&file) {
-            Ok(bytes) => self.saved = read(&bytes).map_err(refused)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(refused(error.to_string())),
-        }
-        self.file = Some(file);
-        Ok(())
+        let saved = match std::fs::read(&file) {
+            Ok(bytes) => read(&bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+            Err(error) => Err(error.to_string()),
+        };
+        let refused = |why| format!("cannot read the workspaces {}: {why}", file.display());
+        let kept = saved.map(|saved| self.saved = saved).map_err(refused);
+        self.file = Some(kept.clone().map(|()| file));
+        kept
     }
 
-    /// Whether `pane` is on show.
+    /// Whether `pane` is on show: not dismissed, and not behind another's tab.
     pub fn shows(&self, pane: Pane) -> bool {
-        let tiles = &self.tree.tiles;
-        tiles.find_pane(&pane).is_some_and(|id| tiles.is_visible(id))
+        let id = self.tree.tiles.find_pane(&pane);
+        id.is_some_and(|id| self.tree.active_tiles().contains(&id))
     }
 
-    /// Dismisses `pane`, or summons it to where it was, or to its side of the scene.
+    /// Dismisses `pane` when it is on show, or brings it forward, to where it was, or to its side of the scene.
     pub fn toggle(&mut self, pane: Pane) {
         let shown = self.shows(pane);
         if let Some(id) = self.tree.tiles.find_pane(&pane) {
@@ -527,8 +541,9 @@ mod tests {
     #[test]
     fn the_side_columns_go_by_the_width_unless_the_layout_was_changed() {
         let mut dock = Dock::new(Quantity::Speed);
+        // At 1599 points the objects are behind the inspector.
         for (width, objects, inspector) in
-            [(1599.0, true, true), (1199.0, false, false), (1600.0, true, true)]
+            [(1599.0, false, true), (1199.0, false, false), (1600.0, true, true)]
         {
             dock.fit(width);
             assert_eq!(
