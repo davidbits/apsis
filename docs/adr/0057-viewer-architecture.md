@@ -56,7 +56,11 @@ false` (ADR 0050), so `world_at` skips a maneuver when the earlier sample's heal
 `Failure::Thruster` for the craft in (t0, tb], or when the mode at tb, the earlier sample's moved by the plan's
 `Command`s in (t0, tb], has `thrust = false`. Known limit until E2: a mode a rule changes inside the interval is not in
 the plan, and that one interval is drawn off by up to dv h/8. `world_at` is given the plan its samples came from, never
-a newer one (V3: while `stale`, the plan kept with the prediction). **Ahead**: at the last sample the cursor stops and the panel says why (end of plan, or `stop`);
+a newer one (V3: while `stale`, the plan kept with the prediction). Measured by T-0362's validation (400
+random plans against 1 s runs; e to 0.7; 30, 60, 120 s output): coasting and inertial or body impulses within 0.98 of
+the derived bound, attitude within 4.8e-9 rad; a skipped maneuver taken out cost 75.001 m and 5 m/s, hence the rule.
+Kept, as the turned RTN axes are approximate: a single RTN impulse on an eccentric orbit up to 0.15 m over a 2.8 m
+bound; an RTN impulse after another in the same interval up to 2.0 m over (the axes ignore the first). **Ahead**: at the last sample the cursor stops and the panel says why (end of plan, or `stop`);
 nothing is extrapolated. While a new plan is predicted the old one stays, marked stale. **Seek and rewind** are a binary
 search over samples: nothing is propagated and no snapshot read. On a recorded run (ADR 0022) the span is the file's. In
 a live session an accepted estimate restarts the plan at its epoch: the viewer keeps the older samples as `past`, drawn
