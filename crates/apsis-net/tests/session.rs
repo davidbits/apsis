@@ -6,7 +6,7 @@ use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::{force::Segment, propagator::EventFunction};
 use apsis_io::{scenario::*, session::*};
 use apsis_net::session::{CAPACITY, Drafted, Parts, Prediction, Session, spawn};
-use apsis_sim::constraint::{Constraint, Level, Limit, Violation};
+use apsis_sim::constraint::{Constraint, Level, Limit, Violation, margin};
 use apsis_sim::optimise::Element;
 use apsis_sim::snapshot::SnapshotError;
 use apsis_sim::subsystem::Change;
@@ -417,8 +417,12 @@ fn a_plan_that_fails_before_its_second_sample_lists_the_bands_broken_at_its_firs
     let orbit = scenario().plan.world.state().spacecraft[0].orbit;
     m.epoch = orbit.epoch + 30 * Unit::Second;
     let overflows = Event::Maneuver(id, m);
-    // The first is met, and only the second is broken.
-    let bands = || bounded(&[CEILING, (f64::NEG_INFINITY, 0.0)]);
+    let under = |max: f64| (f64::NEG_INFINITY, max);
+    let world = scenario().plan.world.state().clone();
+    let Limit::Band(level, ..) = bounded(&[CEILING]).constraints[0].limit else { unreachable!() };
+    let bound = -margin(&level, f64::NEG_INFINITY, 0.0, id, &world).expect("an orbit");
+    // Only the second is broken: a level on its bound is met.
+    let bands = || bounded(&[CEILING, under(0.0), under(bound)]);
     let own = run_on(bands(), "open-first", &[Input::Schedule(overflows)]).parts;
     let session = spawn(bands(), File::create("/dev/null").expect("opens"));
     let edit = Edit { remove: vec![], add: vec![overflows] };
