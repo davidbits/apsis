@@ -201,8 +201,8 @@ fn fill(session: &Session) -> Vec<Input> {
         Input::Cancel(Event::Maneuver(SpacecraftId(0), m))
     };
     let queued: Vec<_> = (0..).take(CAPACITY).map(make).collect();
-    for &input in &queued {
-        session.inputs.try_send((input, None)).expect("room");
+    for input in &queued {
+        session.inputs.try_send((input.clone(), None)).expect("room");
     }
     queued
 }
@@ -227,8 +227,8 @@ fn outcomes_over_grpc_equal_the_folded_record() {
     });
     let frames = finish(rt, client, session, &file, &s);
     assert_eq!(
-        frames.iter().map(|f| f.0).collect::<Vec<_>>(),
-        script.iter().map(|x| x.1).collect::<Vec<_>>()
+        frames.iter().map(|f| f.0.clone()).collect::<Vec<_>>(),
+        script.iter().map(|x| x.1.clone()).collect::<Vec<_>>()
     );
     let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
     let folded: Vec<_> = frames
@@ -358,7 +358,7 @@ fn an_invalid_message_is_invalid_argument_naming_its_field_and_is_not_recorded()
         submit(&mut client, valid).await;
     });
     let frames = finish(rt, client, session, &file, &s);
-    assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), [expected]);
+    assert_eq!(frames.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), [expected]);
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn a_valid_command_and_failure_decode_to_their_events() {
     });
     let frames = finish(rt, client, session, &file, &s);
     let want: Vec<_> = cases.iter().map(|c| Input::Schedule(c.1)).collect();
-    assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), want);
+    assert_eq!(frames.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), want);
 }
 
 fn fail(part: Part) -> Ev {

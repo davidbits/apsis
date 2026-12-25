@@ -86,9 +86,9 @@ fn run_on(s: Scenario, name: &str, inputs: &[Input]) -> Done {
     let session = spawn(s, File::create(&path).expect("creates"));
     let (estimate, prediction) = (session.estimate.clone(), session.prediction.clone());
     let mut replies = vec![];
-    for &input in inputs {
+    for input in inputs {
         let (reply, outcome) = tokio::sync::oneshot::channel();
-        session.inputs.blocking_send((input, Some(reply))).expect("session runs");
+        session.inputs.blocking_send((input.clone(), Some(reply))).expect("session runs");
         replies.push(outcome);
     }
     let replies = replies.into_iter().map(|r| r.blocking_recv().expect("answered")).collect();
@@ -112,7 +112,7 @@ fn replies_carry_the_digest_or_the_error_and_the_record_folds_to_them() {
     let done = run("replies", &inputs());
     let s = scenario();
     let frames = recorded(&s, &done.path);
-    assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), inputs());
+    assert_eq!(frames.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), inputs());
     let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
     for ((input, recorded), reply) in frames.iter().zip(&done.replies) {
         let folded = twin.apply(input).map(|()| digest(twin.plan(), &s.physics).expect("ok"));
@@ -291,7 +291,10 @@ fn a_prediction_carries_the_events_after_its_last_sample() {
 fn a_full_channel_loses_nothing() {
     let all: Vec<_> = (100..).take(CAPACITY + 200).map(maneuver).collect();
     let done = run("full", &all);
-    assert_eq!(recorded(&scenario(), &done.path).iter().map(|f| f.0).collect::<Vec<_>>(), all);
+    assert_eq!(
+        recorded(&scenario(), &done.path).iter().map(|f| f.0.clone()).collect::<Vec<_>>(),
+        all
+    );
 }
 
 #[test]
@@ -372,7 +375,7 @@ fn hold(session: &Session) -> (Sender<()>, Answer) {
     let (reply, mut answer) = oneshot::channel();
     assert!(Pin::new(&mut answer).poll(&mut Context::from_waker(&waker)).is_pending());
     let plan = session.estimate.borrow().clone();
-    let edits = vec![inputs()[1], inputs()[1]];
+    let edits = vec![inputs()[1].clone(), inputs()[1].clone()];
     session.questions.send(Question { plan, edits, reply }).expect("session runs");
     waiting.recv().expect("held");
     (release, answer)
@@ -422,7 +425,7 @@ fn questions_change_neither_the_record_nor_what_is_published() {
 fn a_refused_edit_is_answered_with_its_error() {
     let session = quiet();
     // The second removal of the filed burn finds none.
-    let answer = ask(&session, &[inputs()[1], inputs()[1], maneuver(5000)]);
+    let answer = ask(&session, &[inputs()[1].clone(), inputs()[1].clone(), maneuver(5000)]);
     let refused = answer.blocking_recv().expect("answered").err();
     assert_eq!(refused, Some(RunError::Branch(BranchError::NoSuchEvent)));
     end(session);
@@ -591,7 +594,8 @@ fn estimates_faster_than_a_prediction_still_publish_each_plans_start() {
 #[test]
 fn a_replayed_record_gives_the_same_predictions() {
     let first = run("replayed", &inputs());
-    let frames: Vec<_> = recorded(&scenario(), &first.path).into_iter().map(|f| f.0).collect();
+    let frames: Vec<_> =
+        recorded(&scenario(), &first.path).into_iter().map(|f| f.0.clone()).collect();
     let again = run("replay", &frames);
     assert_eq!(format!("{:?}", again.parts), format!("{:?}", first.parts));
 }
@@ -669,6 +673,33 @@ fn an_outdated_predictions_outcomes_are_not_in_its_successors() {
     let (reply, outcome) = oneshot::channel();
     session.inputs.blocking_send((Input::Cancel(early), Some(reply))).expect("session runs");
     outcome.blocking_recv().expect("answered").expect("accepted");
+    release.send(()).expect("held");
+    drop((waiting, release));
+    let published = end(session).expect("finished");
+    let left = scheduled().plan.schedule.events()[1..].iter().map(Event::epoch).collect::<Vec<_>>();
+    assert_eq!(published.outcomes.iter().map(|o| o.start).collect::<Vec<_>>(), left);
+}
+
+#[test]
+fn an_accepted_edit_cancels_the_running_fork_and_predicts_the_edited_plan() {
+    let (held, waiting) = channel();
+    let (release, released) = channel();
+    let mut s = scheduled();
+    let early = s.plan.schedule.events()[0];
+    let function = Box::new(Gate(Mutex::new((0, held, released))));
+    s.detectors = vec![vec![Detector { id: 0, function }]];
+    let session = spawn(s, File::create("/dev/null").expect("opens"));
+    waiting.recv().expect("held");
+    let (reply, outcome) = oneshot::channel();
+    let edit = Input::Edit(Edit { remove: vec![early], add: vec![] });
+    session.inputs.blocking_send((edit, Some(reply))).expect("session runs");
+    outcome.blocking_recv().expect("answered").expect("accepted");
+    let edited = digest(&session.estimate.borrow().0, &()).expect("serialises");
+    release.send(()).expect("held");
+    // The next hold is in the edited plan's run; uncancelled, the old one would still be under way.
+    waiting.recv().expect("held");
+    let under_way = session.prediction.borrow().last().expect("a part").provenance.origin.plan;
+    assert_eq!(under_way, edited);
     release.send(()).expect("held");
     drop((waiting, release));
     let published = end(session).expect("finished");

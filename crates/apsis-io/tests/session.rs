@@ -38,7 +38,7 @@ fn fold(s: &Scenario, inputs: impl IntoIterator<Item = Input>) -> Vec<Frame> {
     let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
     let mut digest_of =
         |i| twin.apply(&i).ok().map(|()| digest(twin.plan(), &s.physics).expect("serialises"));
-    inputs.into_iter().map(|i| (i, digest_of(i))).collect()
+    inputs.into_iter().map(|i| (i.clone(), digest_of(i))).collect()
 }
 
 fn recorded(s: &Scenario) -> Vec<Frame> {
@@ -117,5 +117,5 @@ fn folding_a_record_through_a_new_twin_reproduces_every_digest() {
     let s = scenario();
     let frames = load(&s, &write(&s, &recorded(&s))).expect("reads");
     assert_eq!(frames.iter().filter(|(_, d)| d.is_none()).count(), 2);
-    assert_eq!(fold(&s, frames.iter().map(|f| f.0)), frames);
+    assert_eq!(fold(&s, frames.iter().map(|f| f.0.clone())), frames);
 }

@@ -48,7 +48,7 @@ fn predicted(live: &mut Live) -> Parts {
 }
 
 fn accept(live: &Live, input: &Input) -> [u8; 32] {
-    live.submit(*input).expect("room").blocking_recv().expect("answered").expect("accepted")
+    live.submit(input.clone()).expect("room").blocking_recv().expect("answered").expect("accepted")
 }
 
 /// An inertial impulse along x, 5000 s after the shown plan's start.

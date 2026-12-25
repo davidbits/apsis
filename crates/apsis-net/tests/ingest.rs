@@ -200,7 +200,7 @@ fn a_recorded_file_session_replays_to_its_recorded_digests() {
     let (_, frames) = ingested("replay.rec", file);
     let inputs: Vec<_> =
         lines.iter().zip(0..).map(|(l, k)| parse(l.as_bytes(), k).expect("valid").input).collect();
-    assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), inputs);
+    assert_eq!(frames.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), inputs);
     let s = scenario();
     let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
     for (input, recorded) in &frames {

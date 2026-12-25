@@ -91,7 +91,7 @@ impl Submitted {
     }
 
     fn send(&mut self, live: &Live) {
-        self.state = match live.submit(self.input).map(|reply| self.reply = Some(reply)) {
+        self.state = match live.submit(self.input.clone()).map(|reply| self.reply = Some(reply)) {
             Ok(()) => State::Waiting,
             Err(TrySendError::Full(_)) => State::NotSent,
             Err(TrySendError::Closed(_)) => State::Closed,
@@ -140,7 +140,7 @@ mod tests {
         scenario.plan.schedule = Schedule::new([vec![burn; 5000], vec![old]].concat());
         let (mut unread, record) = io::pipe().expect("a pipe");
         let mut live = Live::open(scenario, File::from(OwnedFd::from(record))).1;
-        while live.submit(absent).is_ok() {}
+        while live.submit(absent.clone()).is_ok() {}
         let (answer, reply) = oneshot::channel();
         answer.send(Ok([0; 32])).expect("held");
         let mut submitted = edit(old, reply);

@@ -501,7 +501,7 @@ impl Live {
             }
         } else if self.shown.latest().ended()
             && let Some(input) = self.feed.waiting.as_slice().first()
-            && let Ok(answer) = self.submit(*input)
+            && let Ok(answer) = self.submit(input.clone())
         {
             self.feed.waiting.next();
             self.feed.sent += 1;

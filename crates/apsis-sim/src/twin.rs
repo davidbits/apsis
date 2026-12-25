@@ -16,8 +16,25 @@ use hifitime::{Duration, Epoch, TimeScale, Unit};
 use nalgebra::Matrix6;
 use serde::{Deserialize, Serialize};
 
+/// Events replaced at once.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    /// Taken out first, each the first scheduled event equal to it.
+    pub remove: Vec<Event>,
+    /// Scheduled after the removals.
+    pub add: Vec<Event>,
+}
+
+impl Edit {
+    /// The edit that removes what this one adds and adds what it removes.
+    #[must_use]
+    pub fn inverse(&self) -> Self {
+        Self { remove: self.add.clone(), add: self.remove.clone() }
+    }
+}
+
 /// What the twin is told, in the order it arrives.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Input {
     /// A new estimate of a spacecraft at the estimate's epoch.
     Estimate(SpacecraftId, EstimatedState),
@@ -27,6 +44,8 @@ pub enum Input {
     Cancel(Event),
     /// An observation of a spacecraft at its reception epoch (ADR 0045).
     Observe(SpacecraftId, Observation),
+    /// Replaces events, whole or not at all; refused too if [`Twin::fork`] would refuse the plan after it.
+    Edit(Edit),
 }
 
 /// The current plan with what runs it.
@@ -141,6 +160,18 @@ impl<'a> Twin<'a> {
                 events.remove(i);
                 Ok(())
             }),
+            Input::Edit(edit) => {
+                let before = self.plan.schedule.clone();
+                let removals = edit.remove.iter().map(|&e| Input::Cancel(e));
+                let done = removals
+                    .chain(edit.add.iter().map(|&e| Input::Schedule(e)))
+                    .try_for_each(|i| self.apply(&i))
+                    .and_then(|()| self.fork().map(drop));
+                if done.is_err() {
+                    self.plan.schedule = before;
+                }
+                done
+            }
         }
     }
 

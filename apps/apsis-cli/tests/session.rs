@@ -26,9 +26,9 @@ fn recorded(s: &Scenario) -> Vec<Frame> {
     let mut plan_after =
         |i| twin.apply(&i).ok().map(|()| digest(twin.plan(), &s.physics).expect("serialises"));
     let estimate = EstimatedState { state: orbit, covariance, provenance: Provenance::Given };
-    [Input::Estimate(id, estimate), filed, filed, Input::Schedule(burn)]
+    [Input::Estimate(id, estimate), filed.clone(), filed, Input::Schedule(burn)]
         .into_iter()
-        .map(|i| (i, plan_after(i)))
+        .map(|i| (i.clone(), plan_after(i)))
         .collect()
 }
 

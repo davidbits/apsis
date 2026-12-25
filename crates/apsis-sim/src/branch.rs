@@ -5,6 +5,7 @@ use crate::constraint::Constraint;
 use crate::control::Loop;
 use crate::run::{Detector, PairDetector, Plan, Run, RunCheckpoint, RunError, retaken, segment_at};
 use crate::schedule::{Event, Schedule, et};
+use crate::twin::Edit;
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World};
 use apsis_core::force::ForceModel;
 use apsis_core::subsystem::Environment;
@@ -82,7 +83,7 @@ impl<'a> Branch<'a> {
     }
 
     /// Edits the events at `epoch`, which must be in (t0, end]; the branch changes from there.
-    fn edit(
+    fn change_at(
         &mut self,
         epoch: Epoch,
         change: impl FnOnce(&mut Vec<Event>) -> Result<(), BranchError>,
@@ -99,7 +100,7 @@ impl<'a> Branch<'a> {
 
     /// Adds `event`.
     pub fn schedule(&mut self, event: Event) -> Result<(), BranchError> {
-        self.edit(event.epoch(), |events| {
+        self.change_at(event.epoch(), |events| {
             events.push(event);
             Ok(())
         })
@@ -107,10 +108,21 @@ impl<'a> Branch<'a> {
 
     /// Removes the first scheduled event equal to `event`.
     pub fn cancel(&mut self, event: &Event) -> Result<(), BranchError> {
-        self.edit(event.epoch(), |events| {
+        self.change_at(event.epoch(), |events| {
             events.remove(events.iter().position(|e| e == event).ok_or(BranchError::NoSuchEvent)?);
             Ok(())
         })
+    }
+
+    /// [`Branch::cancel`]s the edit's removals, then [`Branch::schedule`]s its additions; a refusal changes nothing.
+    pub fn edit(&mut self, edit: &Edit) -> Result<(), BranchError> {
+        let before = (self.plan.schedule.clone(), self.provenance);
+        let done = (edit.remove.iter().try_for_each(|e| self.cancel(e)))
+            .and_then(|()| edit.add.iter().try_for_each(|&e| self.schedule(e)));
+        if done.is_err() {
+            (self.plan.schedule, self.provenance) = before;
+        }
+        done
     }
 
     /// Ends the branch at `end`, which is after t0 and not before a scheduled event.
@@ -207,6 +219,24 @@ impl<'a> Branch<'a> {
     pub fn constrain(&mut self, c: &'a [Constraint]) {
         self.constraints = c;
         self.at.constraints.clear();
+    }
+
+    /// Stops propagating every covariance; the orbits keep their bits (ADR 0036).
+    ///
+    /// # Panics
+    /// Never: the fork has one track for each spacecraft of the plan.
+    pub fn without_covariance(&mut self) {
+        for (id, s) in (0..).map(SpacecraftId).zip(&mut self.at.world.spacecraft) {
+            s.covariance = None;
+            self.plan.world.spacecraft_mut(id).expect("one track each").covariance = None;
+        }
+        self.at.spacecraft.iter_mut().for_each(|t| t.step_start.phi = None);
+    }
+
+    /// The plan the branch runs.
+    #[must_use]
+    pub fn plan(&self) -> &Plan {
+        &self.plan
     }
 
     /// Where the branch came from; read before [`Branch::start`].

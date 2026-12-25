@@ -1,6 +1,7 @@
 //! Branches forked from a run (ADR 0035) equal the run itself, bit for bit, on three spacecraft with burns and a pair.
 
 use apsis_core::attitude::{Attitude, MassProperties};
+use apsis_core::estimate::Covariance;
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver as Burn};
 use apsis_core::propagator::{Integrator, Method};
@@ -11,10 +12,11 @@ use apsis_core::{
 use apsis_sim::branch::{Branch, BranchError, Provenance};
 use apsis_sim::run::{PairDetector, Plan, Run, RunError, StateEvent};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::snapshot::{read, write};
+use apsis_sim::snapshot::{digest, read, write};
+use apsis_sim::twin::Edit;
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
-use nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3};
 use std::{env, path::Path, sync::Arc, thread};
 
 const MU: f64 = 3.986004418e14;
@@ -247,4 +249,67 @@ fn configure_refuses_subsystems_added_without_a_state() {
     let (mut b, untouched) = (run.fork().expect("after a sample"), run.fork().expect("fork"));
     assert_eq!(b.configure(SpacecraftId(0), config, 0.0), Err(BranchError::Spacecraft));
     assert_eq!(branch_drain(b), branch_drain(untouched));
+}
+
+/// A fork of `plan` after three samples, the last at 20 min.
+fn forked(plan: Plan, f: &[Vec<Box<dyn ForceModel>>]) -> Branch<'_> {
+    let mut run = Run::new(plan, f, &[], &[]).expect("valid plan");
+    (0..3).for_each(|_| _ = run.next_sample().expect("propagates"));
+    run.fork().expect("after a sample")
+}
+
+fn impulse(at: hifitime::Duration) -> Event {
+    let burn = Burn { epoch: start() + at, delta_v: [0.0, 5.0, 0.0].into(), axes: Axes::Rtn };
+    Event::Maneuver(SpacecraftId(0), burn)
+}
+
+#[test]
+fn an_edited_branch_is_the_run_of_the_plan_written_so_from_its_earliest_epoch() {
+    let (f, base) = (forces(), plan(10.0));
+    let [first, second] = base.schedule.events() else { panic!("two maneuvers") };
+    let (early, late) = (impulse(30 * Unit::Minute), impulse(2 * Unit::Hour));
+    let mut b = forked(base.clone(), &f);
+    b.edit(&Edit { remove: vec![*first], add: vec![late, early] }).expect("inside");
+    let hand = Plan { schedule: Schedule::new(vec![*second, late, early]), ..base };
+    assert_eq!(digest(b.plan(), &MU).ok(), digest(&hand, &MU).ok());
+    assert_eq!(b.provenance().until, Some(early.epoch()));
+    assert_eq!(branch_drain(b), branch_drain(forked(hand, &f)));
+}
+
+#[test]
+fn an_edit_with_one_refused_part_leaves_the_branch_unchanged() {
+    let (f, base) = (forces(), plan(10.0));
+    let first = base.schedule.events()[0];
+    let (early, past) = (impulse(30 * Unit::Minute), impulse(7 * Unit::Hour));
+    for (remove, add, error) in [
+        (vec![first, early], vec![], BranchError::NoSuchEvent),
+        (vec![first], vec![early, past], BranchError::Outside),
+    ] {
+        let mut b = forked(base.clone(), &f);
+        assert_eq!(b.edit(&Edit { remove, add }), Err(error));
+        assert_eq!(digest(b.plan(), &MU).ok(), digest(&base, &MU).ok());
+        assert_eq!(b.provenance().until, None);
+        assert_eq!(branch_drain(b), branch_drain(forked(base.clone(), &f)));
+    }
+}
+
+#[test]
+fn without_covariance_keeps_the_orbits_bits_through_a_maneuver() {
+    let (f, mut with) = (forces(), plan(10.0));
+    let mut state = with.world.state().clone();
+    let covariance = Covariance::new(&(Matrix6::identity() * 1e4)).expect("positive definite");
+    state.spacecraft.iter_mut().for_each(|s| s.covariance = Some(covariance));
+    with.world = World::new(with.world.config().clone(), state).expect("lengths");
+    let mut b = forked(with.clone(), &f);
+    b.without_covariance();
+    assert!(b.plan().world.state().spacecraft.iter().all(|s| s.covariance.is_none()));
+    let (mut calls, mut end) = branch_drain(forked(with, &f));
+    for w in calls.iter_mut().filter_map(|c| c.0.as_mut()).chain([&mut end]) {
+        w.spacecraft.iter_mut().for_each(|s| assert!(s.covariance.take().is_some()));
+    }
+    // The samples alone do not tell: Phi integrated and unused gives the same ones.
+    let mut run = b.clone().start().expect("valid branch");
+    run.next_sample().expect("propagates");
+    assert!(run.checkpoint().spacecraft.iter().all(|t| t.step_start.phi.is_none()));
+    assert_eq!(branch_drain(b), (calls, end));
 }
