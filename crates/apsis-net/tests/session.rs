@@ -675,3 +675,17 @@ fn an_outdated_predictions_outcomes_are_not_in_its_successors() {
     let left = scheduled().plan.schedule.events()[1..].iter().map(Event::epoch).collect::<Vec<_>>();
     assert_eq!(published.outcomes.iter().map(|o| o.start).collect::<Vec<_>>(), left);
 }
+
+#[test]
+fn a_plan_that_cannot_fork_says_why_in_its_only_part() {
+    let s = scheduled();
+    let Event::Burn(id, burn) = s.plan.schedule.events()[1] else { panic!("the burn") };
+    // Burns of one spacecraft must not overlap, which `Schedule` does not check.
+    let second = Event::Burn(id, FiniteBurn { start: burn.start + 60 * Unit::Second, ..burn });
+    let done = run_on(s, "no-fork", &[Input::Schedule(second)]);
+    assert!(done.replies[0].is_ok(), "{:?}", done.replies);
+    let [part] = &done.parts[..] else { panic!("{} parts", done.parts.len()) };
+    assert_eq!(part.stop, Some(Err(RunError::InvalidPlan)));
+    assert_eq!(part.provenance.origin.plan, digest(&done.estimate.0, &()).expect("serialises"));
+    assert!(part.samples.is_empty() && part.least.is_empty());
+}

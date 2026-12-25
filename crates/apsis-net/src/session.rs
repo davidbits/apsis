@@ -4,7 +4,7 @@
 //! A third thread answers [`Question`]s, which the twin thread and the record never see.
 
 use apsis_io::{scenario::Scenario, session::Recorder};
-use apsis_sim::branch::{Branch, Provenance};
+use apsis_sim::branch::{Branch, Origin, Provenance};
 use apsis_sim::constraint::{Constraint, Violation};
 use apsis_sim::run::{Plan, RunError, StateEvent};
 use apsis_sim::schedule::Outcome;
@@ -31,6 +31,9 @@ pub type Reply = oneshot::Sender<Result<[u8; 32], RunError>>;
 /// The parts of one prediction published so far, in order; empty before the first.
 pub type Parts = Arc<[Arc<Prediction>]>;
 
+/// A plan's fork, or the one part that says why it has none.
+type Fork<'a> = Result<Branch<'a>, Box<Prediction>>;
+
 /// What a part adds to one fork of a plan, drained: samples and state events after the part before, or from the fork
 /// on. A part closes when it holds 1/32 of the samples before it, at least 1 and at most 1024, or the run ends.
 #[derive(Debug)]
@@ -47,7 +50,8 @@ pub struct Prediction {
     /// Each constraint's least margin of the run up to this part's end, in its unit, and its epoch, in that list's
     /// order; empty when `stop` is an error.
     pub least: Vec<Option<(f64, Epoch)>>,
-    /// How the run ended, in the last part only; never [`RunError::Cancelled`], no part follows that.
+    /// How the run ended, or why the plan has no fork, in the last part only; never [`RunError::Cancelled`], no part
+    /// follows that.
     pub stop: Option<Result<(), RunError>>,
     /// The subsystem changes from the fork on, in the run's order; empty without subsystems. Not sent over the wire yet.
     pub changes: Vec<Change>,
@@ -101,7 +105,7 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
     let scenario = Arc::new(scenario);
     let shared = scenario.clone();
     let thread = thread::spawn(move || {
-        let (forks, drained) = channel::<(Branch, Arc<AtomicBool>)>();
+        let (forks, drained) = channel::<(Fork, Arc<AtomicBool>)>();
         let (s, ended) = (&*shared, &AtomicBool::new(false));
         thread::scope(move |scope| {
             let _end = End(ended, wake, start);
@@ -118,13 +122,13 @@ fn serve<'a, W: Write>(
     s: &'a Scenario,
     record: W,
     mut taken: mpsc::Receiver<(Input, Option<Reply>)>,
-    forks: &Sender<(Branch<'a>, Arc<AtomicBool>)>,
+    forks: &Sender<(Fork<'a>, Arc<AtomicBool>)>,
     estimate_out: &watch::Sender<Arc<(Plan, [u8; 32])>>,
 ) -> Result<(), SnapshotError> {
     let mut record = Recorder::new(record, &s.plan, &s.physics)?;
     let mut twin = twin(s, s.plan.clone());
     let mut running = Arc::<AtomicBool>::default();
-    post(&mut running, twin.fork(), forks);
+    post(&mut running, fork(&twin), forks);
     let ended = (|| {
         while let Some((input, reply)) = taken.blocking_recv() {
             let outcome = twin
@@ -134,7 +138,7 @@ fn serve<'a, W: Write>(
             record.append(&input, accepted)?;
             if let Some(plan) = accepted {
                 estimate_out.send_replace(Arc::new((twin.plan().clone(), plan)));
-                post(&mut running, twin.fork(), forks);
+                post(&mut running, fork(&twin), forks);
             }
             // Last: a client that has its reply sees the estimate its request produced.
             if let Some(reply) = reply {
@@ -155,38 +159,58 @@ fn twin(s: &Scenario, plan: Plan) -> Twin<'_> {
         .with_environment(&s.environment)
 }
 
-/// Cancels the running fork for a new plan, then queues the new plan's `fork`, if it has one.
+/// The fork of the twin's plan.
+fn fork<'a>(twin: &Twin<'a>) -> Fork<'a> {
+    twin.fork().map_err(|e| {
+        // `Origin`'s digest, of the plan alone.
+        let plan = digest(twin.plan(), &()).expect("a plan serialises");
+        let provenance = Provenance { origin: Origin { plan, fork: None }, until: None };
+        Box::new(Prediction { stop: Some(Err(e)), ..empty(provenance) })
+    })
+}
+
+/// Cancels the running fork for a new plan, then queues the new plan's.
 fn post<'a>(
     running: &mut Arc<AtomicBool>,
-    fork: Result<Branch<'a>, RunError>,
-    forks: &Sender<(Branch<'a>, Arc<AtomicBool>)>,
+    fork: Fork<'a>,
+    forks: &Sender<(Fork<'a>, Arc<AtomicBool>)>,
 ) {
     running.store(true, Relaxed);
-    if let Ok(fork) = fork {
-        *running = Arc::default();
-        let _ = forks.send((fork, running.clone()));
-    }
+    *running = Arc::default();
+    let _ = forks.send((fork, running.clone()));
 }
 
 /// Drains each fork in order, publishing its parts until the twin cancels it for a newer plan.
 fn predict<'a>(
-    forks: Receiver<(Branch<'a>, Arc<AtomicBool>)>,
+    forks: Receiver<(Fork<'a>, Arc<AtomicBool>)>,
     constraints: &'a [Constraint],
     out: &watch::Sender<Parts>,
 ) {
-    for (branch, cancel) in forks {
+    for (fork, cancel) in forks {
         let mut parts = vec![];
-        grow(
-            branch,
-            constraints,
-            &cancel,
-            true,
-            || (),
-            |part| {
-                parts.push(Arc::new(part));
-                out.send_replace(parts.as_slice().into());
-            },
-        );
+        let mut publish = |part| {
+            parts.push(Arc::new(part));
+            out.send_replace(parts.as_slice().into());
+        };
+        match fork {
+            Ok(branch) => grow(branch, constraints, &cancel, true, || (), publish),
+            Err(refused) => publish(*refused),
+        }
+    }
+}
+
+/// A part of a prediction from `provenance` with nothing in it.
+fn empty(provenance: Provenance) -> Prediction {
+    Prediction {
+        provenance,
+        samples: vec![],
+        events: vec![],
+        violations: vec![],
+        least: vec![],
+        stop: None,
+        changes: vec![],
+        outcomes: Some(vec![]),
+        last: None,
     }
 }
 
@@ -202,18 +226,7 @@ fn grow<'a>(
 ) {
     branch.constrain(constraints);
     let provenance = branch.provenance();
-    let empty = || Prediction {
-        provenance,
-        samples: vec![],
-        events: vec![],
-        violations: vec![],
-        least: vec![],
-        stop: None,
-        changes: vec![],
-        outcomes: Some(vec![]),
-        last: None,
-    };
-    let (mut part, mut out) = (empty(), 0);
+    let (mut part, mut out) = (empty(provenance), 0);
     let stop = (|| {
         let mut run = branch.start()?;
         run.cancel_on(cancel);
@@ -230,7 +243,7 @@ fn grow<'a>(
             if split && part.samples.len() >= (out / 32).clamp(1, 1024) {
                 part.least = run.least();
                 out += part.samples.len();
-                publish(std::mem::replace(&mut part, empty()));
+                publish(std::mem::replace(&mut part, empty(provenance)));
             }
         }
         part.events.extend_from_slice(run.events());
@@ -308,7 +321,7 @@ mod tests {
         let s = scenario();
         let twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
         let (forks, drained) = channel();
-        forks.send((twin.fork().expect("forks"), Arc::new(AtomicBool::new(true)))).expect("open");
+        forks.send((fork(&twin), Arc::new(AtomicBool::new(true)))).expect("open");
         drop(forks);
         let (out, published) = watch::channel(Parts::default());
         predict(drained, &[], &out);
@@ -319,9 +332,9 @@ mod tests {
     fn a_fork_with_its_flag_clear_publishes_its_prediction() {
         let s = scenario();
         let twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
-        let (fork, (forks, drained)) = (twin.fork().expect("forks"), channel());
-        let provenance = fork.provenance();
-        forks.send((fork, Arc::default())).expect("open");
+        let (branch, (forks, drained)) = (twin.fork().expect("forks"), channel());
+        let provenance = branch.provenance();
+        forks.send((Ok(branch), Arc::default())).expect("open");
         drop(forks);
         let (out, published) = watch::channel(Parts::default());
         predict(drained, &[], &out);
@@ -369,22 +382,13 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_without_a_fork_still_cancels_the_running_one() {
-        let (forks, queued) = channel();
-        let mut running = Arc::<AtomicBool>::default();
-        let old = running.clone();
-        post(&mut running, Err(RunError::InvalidPlan), &forks);
-        assert!(old.load(Relaxed) && Arc::ptr_eq(&old, &running) && queued.try_recv().is_err());
-    }
-
-    #[test]
     fn a_new_fork_cancels_the_old_flag_and_runs_under_its_own() {
         let s = scenario();
         let twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
         let (forks, queued) = channel();
         let mut running = Arc::<AtomicBool>::default();
         let old = running.clone();
-        post(&mut running, twin.fork(), &forks);
+        post(&mut running, fork(&twin), &forks);
         let (_, flag) = queued.try_recv().expect("queued");
         assert!(old.load(Relaxed) && !flag.load(Relaxed) && Arc::ptr_eq(&flag, &running));
     }
@@ -395,7 +399,7 @@ mod tests {
         let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
         let (forks, drained) = channel();
         let mut running = Arc::<AtomicBool>::default();
-        post(&mut running, twin.fork(), &forks);
+        post(&mut running, fork(&twin), &forks);
         twin.apply(&Input::Cancel(s.plan.schedule.events()[0])).expect("accepted");
         let second = twin.fork().expect("forks");
         let provenance = second.provenance();
