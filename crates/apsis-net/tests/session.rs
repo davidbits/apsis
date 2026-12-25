@@ -798,19 +798,23 @@ fn with_every_reader_dropped_the_prediction_is_cancelled_and_the_record_is_whole
     assert_eq!(std::fs::read(path).expect("reads"), std::fs::read(read.path).expect("reads"));
 }
 
+/// `leo-24h` on the ephemeris, with `entries` before its spacecraft.
+fn on_ephemeris(entries: &str) -> Scenario {
+    let eph = "ephemeris = { kernels = [\"de440s\", \"earth_bpc\"], gm = \"gm_de440\", pck = \"pck00011\" }";
+    let toml = include_str!("../../../scenarios/leo-24h.toml")
+        .replace(", mu_m3_s2 = 3.986004418e14", "")
+        .replacen("[[spacecraft]]", &format!("{eph}\n{entries}\n[[spacecraft]]"), 1);
+    parse(&toml, Format::Toml).expect("valid")
+}
+
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn no_part_lists_an_eclipse_as_too_long_that_ends_within_its_limit() {
     let eclipsed = |limit: f64| {
-        let entry = format!(
-            "ephemeris = {{ kernels = [\"de440s\", \"earth_bpc\"], gm = \"gm_de440\", pck = \"pck00011\" }}\n\
-             constraints = [{{ eclipse = {{ name = \"e\", spacecraft = \"leo\", body = 399, shadow = \"penumbra\", \
-             at_most_s = {limit} }} }}]\n[[spacecraft]]"
-        );
-        let toml = include_str!("../../../scenarios/leo-24h.toml")
-            .replace(", mu_m3_s2 = 3.986004418e14", "")
-            .replacen("[[spacecraft]]", &entry, 1);
-        parse(&toml, Format::Toml).expect("valid")
+        on_ephemeris(&format!(
+            "constraints = [{{ eclipse = {{ name = \"e\", spacecraft = \"leo\", body = 399, \
+             shadow = \"penumbra\", at_most_s = {limit} }} }}]"
+        ))
     };
     let violations = |limit| {
         let s = eclipsed(limit);
@@ -834,4 +838,17 @@ fn no_part_lists_an_eclipse_as_too_long_that_ends_within_its_limit() {
     let parts = run_on(eclipsed(limit), "eclipse-half", &[]).parts;
     let inside = listed_while_under_way(&parts, &violations(limit), 300 * Unit::Second);
     assert!(inside.iter().sum::<usize>() > 0, "{inside:?}");
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn no_part_lists_a_daily_contact_as_open() {
+    // A whole day of contact with one station: every stretch without it counts against the window.
+    let entries = "stations = [{ name = \"turin\", latitude_deg = 45.0, longitude_deg = 7.5, height_m = 300.0, \
+        min_elevation_deg = 0.0 }]\n\
+        constraints = [{ contact = { name = \"c\", spacecraft = \"leo\", stations = [\"turin\"], \
+        at_least_s = 86400.0 } }]";
+    let parts = run_on(on_ephemeris(entries), "contact", &[]).parts;
+    assert!(parts.iter().any(|p| !p.violations.is_empty()), "the day is judged, and broken");
+    assert!(parts.iter().all(|p| p.open.is_empty()));
 }
