@@ -1,7 +1,7 @@
 title = "Outcomes as flown, margins and power as plots: the run's files and the session read whole"
 agent = "builder"
 tier = "surface"
-owns = ["apps/apsis-viewer/**", "scenarios/**"]
+owns = ["apps/apsis-viewer/**"]
 goal = """
 ADR 0057, tasks R7 and V9 (the second half of ADR 0059's step 5). The viewer stops deriving what the engine
 now gives. Read ADR 0057's "Amendment: the run's files" whole (its item 2 and the paragraph "R7 removes"
@@ -20,8 +20,9 @@ What a user meets after it:
   `covariance.csv`. The cursor, pan and extremes behave as the plots of step 3 do.
 - `Scene::environment` for a run's files; a session keeps its own.
 - At one epoch a `Change` holds over a `Command` (the reverse of today's order).
-Ship one scenario under `scenarios/` that has both violations and subsystem changes (the first half's
-pictures needed a scratch copy of `leo-power` with an energy constraint); the pictures use it.
+One scenario with both violations and subsystem changes (the first half's pictures needed a scratch copy
+of `leo-power` with an energy constraint) goes under `apps/apsis-viewer/tests/data/`, since a surface branch
+may not change `scenarios/`; the tests and pictures use it, and shipping it is a later task.
 Kept from the last review, measured there: the worst frame after a flood of 1e5 alerts and the worst idle
 frame stay inside the frame budget through `tests/common/cost.rs`; do not loosen those tests.
 Not in this task: editing a plan (step 6), the campaign's spread (step 7), acknowledging alerts, detached
@@ -31,6 +32,6 @@ outside the viewer.
 accept = [
   "tests through the interface for each point above: a skipped maneuver and a burn cut short shown as such from a run's files and from a session; an older run without outcomes; the plots' values equal `constraint::margin` and `subsystem::power` at the rows, bit for bit; the tie of a Change and a Command",
   "no identifier or label of the removed derivation is left (the report gives the grep)",
-  "pictures at 1920x1080 and 1000x700 of the shipped scenario: the timeline with outcomes, the margin and power plots with the cursor on a violation, and an older run saying what is not computed; the same arguments give the same bytes twice",
+  "pictures at 1920x1080 and 1000x700 of that scenario: the timeline with outcomes, the margin and power plots with the cursor on a violation, and an older run saying what is not computed; the same arguments give the same bytes twice",
   "the frame-budget tests pass unchanged; cargo xtask verify passes; the report gives every picture's path",
 ]
