@@ -17,7 +17,7 @@ use apsis_sim::optimise::{Bound, Condition, Control, Element, OptimiseError, Pro
 use apsis_sim::optimise::{Solution, Status, Variable, optimise};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Vector3, Vector6};
 use std::{collections::HashMap, num::NonZeroUsize, sync::LazyLock, sync::atomic::AtomicBool};
@@ -72,6 +72,7 @@ fn plan_with(orbits: &[&str], max_steps: usize, events: Vec<Event>, end: Epoch) 
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let state = |k| SpacecraftState {
         orbit: orbit(k),
@@ -80,6 +81,7 @@ fn plan_with(orbits: &[&str], max_steps: usize, events: Vec<Event>, end: Epoch) 
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     };
     let spacecraft = orbits.iter().copied().map(state).collect();
     let world =

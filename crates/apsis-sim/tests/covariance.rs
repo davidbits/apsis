@@ -8,7 +8,7 @@ use apsis_core::{frame::FrameId, state::CartesianState as State};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{read, write};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix6, Vector3, Vector6};
 use std::iter::from_fn;
@@ -101,6 +101,7 @@ fn plan(crafts: &[(State, Option<Covariance>)], events: &[Event], end: f64, outp
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let spacecraft = crafts
         .iter()
@@ -111,6 +112,7 @@ fn plan(crafts: &[(State, Option<Covariance>)], events: &[Event], end: f64, outp
             attitude: None,
             subsystems: None,
             control: None,
+            phase: Phase::Free,
         })
         .collect();
     Plan {

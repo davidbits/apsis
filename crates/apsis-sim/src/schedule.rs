@@ -1,6 +1,7 @@
 //! Time-ordered events applied to a run (ADR 0011), each naming its spacecraft (ADR 0015).
 
 use crate::world::SpacecraftId;
+use apsis_core::ascent::Firing;
 use apsis_core::maneuver::{FiniteBurn, ImpulsiveManeuver};
 use apsis_core::subsystem::Failure;
 use hifitime::{Duration, Epoch, TimeScale};
@@ -23,16 +24,31 @@ pub enum Event {
     Command(SpacecraftId, Epoch, u16),
     /// A permanent failure of that spacecraft at the epoch.
     Failure(SpacecraftId, Epoch, Failure),
+    /// A step of a launch at the epoch; the id is the stack's (ADR 0051).
+    Ascent(SpacecraftId, Epoch, Action),
+}
+
+/// What the stack of a launch does.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Action {
+    /// Starts the engine of the named craft of the stack.
+    Fire(SpacecraftId, Firing),
+    /// Stops the engine firing.
+    Shutdown,
+    /// Lets the named part go.
+    Separate(SpacecraftId),
+    /// Selects the steering programme of this index.
+    Steer(u32),
 }
 
 impl Event {
-    /// When the event happens: a maneuver's epoch, a burn's start, a command's or failure's epoch.
+    /// When the event happens: a burn's start, else the event's own epoch.
     #[must_use]
     pub fn epoch(&self) -> Epoch {
         match self {
             Self::Maneuver(_, m) => m.epoch,
             Self::Burn(_, b) => b.start,
-            Self::Command(_, t, _) | Self::Failure(_, t, _) => *t,
+            Self::Command(_, t, _) | Self::Failure(_, t, _) | Self::Ascent(_, t, _) => *t,
         }
     }
 
@@ -42,7 +58,8 @@ impl Event {
         let (Self::Maneuver(id, _)
         | Self::Burn(id, _)
         | Self::Command(id, ..)
-        | Self::Failure(id, ..)) = self;
+        | Self::Failure(id, ..)
+        | Self::Ascent(id, ..)) = self;
         *id
     }
 }
@@ -59,7 +76,8 @@ impl Schedule {
             let (Event::Maneuver(_, ImpulsiveManeuver { epoch: t, .. })
             | Event::Burn(_, FiniteBurn { start: t, .. })
             | Event::Command(_, t, _)
-            | Event::Failure(_, t, _)) = e;
+            | Event::Failure(_, t, _)
+            | Event::Ascent(_, t, _)) = e;
             *t = t.to_time_scale(TimeScale::ET);
         }
         events.sort_by_key(|e| et(e.epoch()));
@@ -107,13 +125,15 @@ pub enum Fate {
     Mode(u16),
     /// Not flown: the burn would have lasted under 1 ns.
     Empty,
+    /// Not flown: it, or the stack it was on, had hit the ground.
+    Grounded,
 }
 
 impl Fate {
     /// Whether the maneuver or burn was flown, if only in part.
     #[must_use]
     pub fn flown(self) -> bool {
-        !matches!(self, Self::Failed | Self::Mode(_) | Self::Empty)
+        !matches!(self, Self::Failed | Self::Mode(_) | Self::Empty | Self::Grounded)
     }
 }
 
@@ -152,6 +172,23 @@ mod tests {
         let f = Event::Failure(SpacecraftId(2), t, Failure::Thruster);
         assert_eq!((c.epoch(), c.spacecraft()), (t, SpacecraftId(1)));
         assert_eq!((f.epoch(), f.spacecraft()), (t, SpacecraftId(2)));
+    }
+
+    #[test]
+    fn an_ascent_step_is_the_stacks_ordered_in_et() {
+        let t = Epoch::from_et_seconds(20.0);
+        let utc = t.to_time_scale(TimeScale::UTC);
+        let a = Event::Ascent(SpacecraftId(4), utc, Action::Shutdown);
+        assert_eq!((a.epoch(), a.spacecraft()), (t, SpacecraftId(4)));
+        let (early, late) = (burn(10.0, 1.0), burn(30.0, 2.0));
+        let schedule = Schedule::new(vec![late, a, early]);
+        assert_eq!(schedule.events(), [early, a, late]);
+        assert_eq!(schedule.events()[1].epoch().time_scale, TimeScale::ET);
+    }
+
+    #[test]
+    fn a_grounded_maneuver_is_not_flown() {
+        assert!(!Fate::Grounded.flown());
     }
 
     #[test]

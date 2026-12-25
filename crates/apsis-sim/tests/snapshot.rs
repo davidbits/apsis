@@ -9,7 +9,7 @@ use apsis_core::{frame::FrameId, state::CartesianState as State};
 use apsis_sim::run::{Held, Plan, Run, RunCheckpoint};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{SnapshotError, VERSION, read, write};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix6, Vector3};
 use sha2::{Digest, Sha256};
@@ -43,6 +43,7 @@ fn plan(dry: f64, burn_start: Epoch) -> Plan {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     });
     let spacecraft = orbits.map(|orbit| SpacecraftState {
         orbit,
@@ -51,6 +52,7 @@ fn plan(dry: f64, burn_start: Epoch) -> Plan {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     });
     let thrust = Thrust { force: [10.0, 400.0, -50.0].into(), isp: 300.0, axes: Axes::Rtn };
     let burn = FiniteBurn { start: burn_start, duration: 300 * Unit::Second, thrust };
@@ -211,9 +213,9 @@ fn a_controllers_sample_and_state_round_trip_bit_for_bit() {
 }
 
 #[test]
-fn version_21_is_written_and_versions_1_to_20_are_refused() {
-    assert_eq!(VERSION, 21);
-    for v in 1..21 {
+fn version_22_is_written_and_versions_1_to_21_are_refused() {
+    assert_eq!(VERSION, 22);
+    for v in 1..22 {
         let got = rejection(&with_version(&mid_burn(), v));
         assert!(matches!(got, SnapshotError::UnsupportedVersion(w) if w == v), "{v}: {got:?}");
     }

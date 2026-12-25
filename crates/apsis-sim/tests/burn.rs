@@ -7,7 +7,7 @@ use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{frame::FrameId, propagator::propagate, state::CartesianState as State};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
 use std::{
@@ -71,6 +71,7 @@ fn plan(orbits: &[State], dry: f64, prop: f64, end: f64, events: Vec<Event>) -> 
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     });
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState {
         orbit,
@@ -79,6 +80,7 @@ fn plan(orbits: &[State], dry: f64, prop: f64, end: f64, events: Vec<Event>) -> 
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     });
     let state = WorldState { spacecraft: spacecraft.collect() };
     Plan {

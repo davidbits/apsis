@@ -17,7 +17,7 @@ use apsis_sim::branch::BranchError;
 use apsis_sim::run::{Plan, Run, RunCheckpoint, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::subsystem::{Change, Crossing};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Vector3, Vector6};
 use std::{env, path::Path, sync::Arc};
@@ -95,6 +95,7 @@ fn plan(crafts: &[Craft], end: f64, output: f64, events: Vec<Event>) -> Plan {
         mass_properties: None,
         subsystems: s.as_ref().map(|s| s.0.clone()),
         control: None,
+        vehicle: None,
     });
     let spacecraft = crafts.iter().map(|&(orbit, ref s)| SpacecraftState {
         orbit,
@@ -103,6 +104,7 @@ fn plan(crafts: &[Craft], end: f64, output: f64, events: Vec<Event>) -> Plan {
         attitude: None,
         subsystems: s.as_ref().map(|s| s.1),
         control: None,
+        phase: Phase::Free,
     });
     let world = World::new(config.collect(), WorldState { spacecraft: spacecraft.collect() });
     let start = crafts[0].0.epoch;

@@ -11,7 +11,7 @@ use apsis_core::state::CartesianState;
 use apsis_sim::run::Plan;
 use apsis_sim::schedule::Schedule;
 use apsis_sim::twin::{Input, Twin};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix6, Vector3, Vector6};
 use std::sync::LazyLock;
@@ -46,6 +46,7 @@ fn twin(x: &[f64], end: f64) -> Twin<'static> {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     };
     let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
     let integrator = Integrator { method, max_steps: 1_000_000 };
@@ -59,6 +60,7 @@ fn twin(x: &[f64], end: f64) -> Twin<'static> {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let world = World::new(vec![config].into(), WorldState { spacecraft: vec![prior] });
     let (end, output) = (at(end), 3600 * Unit::Second);

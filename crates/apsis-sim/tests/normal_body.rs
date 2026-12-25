@@ -36,7 +36,7 @@ use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{read, write};
 use apsis_sim::subsystem::{Change, Crossing, power};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector3};
 use std::{env, f64::consts::PI, iter::from_fn, path::Path, sync::Arc};
@@ -189,6 +189,7 @@ fn craft(
         attitude: Some(Attitude { orientation, rate }),
         subsystems: Some(z),
         control: control.as_ref().map(|_| held),
+        phase: Phase::Free,
     };
     let config = SpacecraftConfig {
         name: "s".into(),
@@ -199,6 +200,7 @@ fn craft(
         mass_properties: Some(MassProperties::new(inertia, Matrix3::zeros()).expect("physical")),
         subsystems: Some(subsystems),
         control,
+        vehicle: None,
     };
     (config, state)
 }

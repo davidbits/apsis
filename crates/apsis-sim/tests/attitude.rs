@@ -10,7 +10,7 @@ use apsis_core::{frame::FrameId, state::CartesianState as State};
 use apsis_sim::run::{Plan, Run, RunCheckpoint};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{read, write};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3};
 use std::{fmt::Debug, iter::from_fn};
@@ -80,6 +80,7 @@ fn plan(crafts: &[(f64, bool)], on: (bool, bool)) -> Plan {
         mass_properties: spin.then(mass_properties),
         subsystems: None,
         control: None,
+        vehicle: None,
     });
     let state = |&(r, spin): &(f64, bool)| SpacecraftState {
         orbit: orbit(r),
@@ -88,6 +89,7 @@ fn plan(crafts: &[(f64, bool)], on: (bool, bool)) -> Plan {
         attitude: spin.then(tumble),
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     };
     let world = WorldState { spacecraft: crafts.iter().map(state).collect() };
     Plan {

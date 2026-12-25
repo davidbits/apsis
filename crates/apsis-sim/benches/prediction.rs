@@ -17,7 +17,7 @@ use apsis_sim::branch::predict;
 use apsis_sim::campaign::{Campaign, Scale, Variation, record};
 use apsis_sim::run::{Detector, Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use criterion::{Criterion, criterion_group, criterion_main};
 use hifitime::{Duration, Unit};
 use nalgebra::{Matrix6, Vector6};
@@ -50,6 +50,7 @@ fn plan(mu: f64, covariance: Covariance) -> Plan {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     };
     let config = SpacecraftConfig {
         name: "leo".into(),
@@ -63,6 +64,7 @@ fn plan(mu: f64, covariance: Covariance) -> Plan {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let maneuver = ImpulsiveManeuver {
         epoch: at("2025-06-01T14:00:00Z"),

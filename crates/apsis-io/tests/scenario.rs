@@ -20,7 +20,7 @@ use apsis_sim::optimise::{
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::digest;
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix6, Vector3};
 use std::{fs, path::Path, sync::Arc};
@@ -160,6 +160,7 @@ fn leo_fixture_fields_equal_the_adr_values() {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     assert_eq!(s.plan.world.config().to_vec(), [config]);
     let state = SpacecraftState {
@@ -169,6 +170,7 @@ fn leo_fixture_fields_equal_the_adr_values() {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     };
     assert_eq!(s.plan.world.state().spacecraft, [state]);
     assert_eq!(s.plan.schedule.events(), [leo_maneuver(0)]);
@@ -193,6 +195,7 @@ fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     }]);
     let state = vec![SpacecraftState {
         orbit: leo_orbit(),
@@ -201,6 +204,7 @@ fn leo_run_starts_and_its_first_samples_equal_the_plan_built_by_hand() {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     }];
     let by_hand = Plan {
         world: World::new(config, WorldState { spacecraft: state }).unwrap(),
@@ -295,6 +299,7 @@ fn geo_pair_toml_and_json_load_to_equal_plans_with_the_ephemeris_gm() {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let names = [config("geo-a", 1500.0), config("geo-b", 2000.0)];
     assert_eq!(toml.plan.world.config().to_vec(), names);
@@ -897,8 +902,8 @@ fn a_process_noise_that_is_negative_or_not_finite_is_refused() {
 
 // SHA-256 of `snapshot::digest(plan, physics)` of leo-24h.toml. A change here means the encoded plan changed: bump `snapshot::VERSION`.
 const LEO_DIGEST: [u8; 32] = [
-    191, 184, 45, 28, 199, 115, 127, 51, 180, 102, 137, 82, 61, 34, 203, 39, 62, 132, 130, 65, 20,
-    5, 51, 145, 8, 185, 43, 23, 209, 205, 37, 141,
+    169, 88, 32, 135, 164, 143, 138, 85, 57, 238, 92, 141, 237, 132, 78, 81, 49, 56, 140, 73, 139,
+    67, 218, 124, 193, 88, 244, 35, 33, 34, 152, 98,
 ];
 
 #[test]
@@ -1145,7 +1150,7 @@ fn moved(events: &mut [Event], i: usize, ns: i128) {
             b.duration = Duration::from_total_nanoseconds(1_000_039_352);
             b.thrust.force = changed(b.thrust.force);
         }
-        Event::Command(..) | Event::Failure(..) => panic!("not written"),
+        Event::Command(..) | Event::Failure(..) | Event::Ascent(..) => panic!("not written"),
     }
 }
 

@@ -8,7 +8,7 @@ use apsis_core::{frame::FrameId, state::CartesianState};
 use apsis_sim::branch::{Branch, BranchError, predict};
 use apsis_sim::run::{Plan, Run, RunError, StateEvent};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -44,6 +44,7 @@ fn config() -> SpacecraftConfig {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     }
 }
 
@@ -61,6 +62,7 @@ fn plan() -> Plan {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     });
     let configs = vec![config(), config(), config()];
     let world =

@@ -18,7 +18,7 @@ use apsis_sim::optimise::Element;
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::subsystem::{Power, power};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
 use std::{env, path::Path, sync::Arc};
@@ -69,6 +69,7 @@ fn row(orbit: State, subsystems: Option<SubsystemState>) -> SpacecraftState {
         attitude: None,
         subsystems,
         control: None,
+        phase: Phase::Free,
     }
 }
 
@@ -90,6 +91,7 @@ fn plan(
         mass_properties: None,
         subsystems: subsystems.clone(),
         control: None,
+        vehicle: None,
     });
     let spacecraft = crafts.iter().map(|c| c.1).collect();
     let world = World::new(config.collect(), WorldState { spacecraft });

@@ -16,7 +16,7 @@ use apsis_sim::branch::{Branch, predict};
 use apsis_sim::campaign::{Campaign, Outcome, Variation, record, summarize};
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::Schedule;
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Cholesky, Matrix6, Vector3, Vector6};
 use std::sync::atomic::AtomicBool;
@@ -58,6 +58,7 @@ fn plan(with_p: bool) -> Plan {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let covariance = with_p.then(|| Covariance::new(&p()).expect("positive definite"));
     let spacecraft = vec![SpacecraftState {
@@ -67,6 +68,7 @@ fn plan(with_p: bool) -> Plan {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     }];
     let world = World::new(vec![config].into(), WorldState { spacecraft }).expect("lengths");
     let period = std::f64::consts::TAU * (R.powi(3) / MU).sqrt() * Unit::Second;

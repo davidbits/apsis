@@ -230,7 +230,7 @@ fn event_word(s: &Scenario, id: SpacecraftId, index: usize) -> Option<&'static s
     let words = s.plan.schedule.events().iter().filter_map(|e| match e {
         Event::Maneuver(c, _) => Some((*c, "maneuver")),
         Event::Burn(c, _) => Some((*c, "burn")),
-        Event::Command(..) | Event::Failure(..) => None,
+        Event::Command(..) | Event::Failure(..) | Event::Ascent(..) => None,
     });
     words.filter(|w| w.0 == id).nth(index).map(|w| w.1)
 }
@@ -251,6 +251,7 @@ fn fate_word(fate: Fate, modes: &[Mode]) -> Option<String> {
         Fate::Failed => "skipped:thruster",
         Fate::Mode(j) => return Some(format!("skipped:mode:{}", modes.get(usize::from(j))?.name)),
         Fate::Empty => "skipped:propellant",
+        Fate::Grounded => "skipped:grounded",
     };
     Some(word.into())
 }

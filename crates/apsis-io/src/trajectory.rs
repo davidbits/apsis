@@ -10,7 +10,7 @@ use apsis_sim::constraint::{Level, Violation};
 use apsis_sim::optimise::Element;
 use apsis_sim::run::StateEvent;
 use apsis_sim::subsystem::{Change, Crossing};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix6, Quaternion, UnitQuaternion, Vector3};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
@@ -126,6 +126,7 @@ fn sample(frame: FrameId, et_ns: i64, v: [f64; 7], a: Option<[f64; 7]>) -> Space
         }),
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     }
 }
 

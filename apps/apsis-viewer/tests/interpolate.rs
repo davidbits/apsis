@@ -12,7 +12,7 @@ use apsis_core::{frame::FrameId, state::CartesianState};
 use apsis_io::scenario;
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_viewer::interpolate::{Drawn, world_at};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3, Vector6};
@@ -75,6 +75,7 @@ fn plan(crafts: &[(f64, bool)], end: f64, events: Vec<Event>) -> Plan {
         mass_properties: spins.then_some(inertia),
         subsystems: None,
         control: None,
+        vehicle: None,
     });
     let spacecraft = crafts.iter().map(|&(r, spins)| {
         let (v, i) = (1.005 * (MU / r).sqrt(), 51.6_f64.to_radians());
@@ -92,6 +93,7 @@ fn plan(crafts: &[(f64, bool)], end: f64, events: Vec<Event>) -> Plan {
             attitude: spins.then(spin),
             subsystems: None,
             control: None,
+            phase: Phase::Free,
         }
     });
     let state = WorldState { spacecraft: spacecraft.collect() };

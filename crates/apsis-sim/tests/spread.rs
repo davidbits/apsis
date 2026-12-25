@@ -15,7 +15,7 @@ use apsis_sim::branch::{Branch, predict};
 use apsis_sim::campaign::{Campaign, Outcome, Spread, Variation, record, record_each, summarize};
 use apsis_sim::run::{Detector, Plan, Run};
 use apsis_sim::schedule::Schedule;
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Matrix6, Vector3, Vector6};
 use std::num::NonZeroUsize;
@@ -75,6 +75,7 @@ fn plan(with_p: bool, end: Duration) -> Plan {
             attitude: None,
             subsystems: None,
             control: None,
+            phase: Phase::Free,
         }
     };
     let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
@@ -87,6 +88,7 @@ fn plan(with_p: bool, end: Duration) -> Plan {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let state = WorldState { spacecraft: vec![craft(0), craft(1)] };
     let world = World::new(vec![config; 2].into(), state).expect("lengths");

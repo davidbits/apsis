@@ -8,7 +8,7 @@ use apsis_core::propagator::{Integrator, Method};
 use apsis_core::{sight::LineOfSight, state::CartesianState as State};
 use apsis_sim::run::{PairDetector, Plan, Run, RunCheckpoint, RunError, StateEvent};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::Vector3;
 use std::{env, f64::consts::PI, fmt::Debug, path::Path, sync::Arc};
@@ -62,7 +62,7 @@ fn plan(orbits: &[State], end: Duration) -> Plan {
     let method = Method::Dop853 { rtol: 1e-13, atol: 1e-13 };
     let integrator = Integrator { method, max_steps: 1_000_000 };
     #[rustfmt::skip]
-    let one = SpacecraftConfig { name: "s".into(), dry_mass: 800.0, drag: None, radiation: None, integrator, mass_properties: None, subsystems: None, control: None, };
+    let one = SpacecraftConfig { name: "s".into(), dry_mass: 800.0, drag: None, radiation: None, integrator, mass_properties: None, subsystems: None, control: None, vehicle: None, };
     let config: Arc<[_]> = orbits.iter().map(|_| one.clone()).collect();
     let spacecraft = (orbits.iter()).map(|&orbit| SpacecraftState {
         orbit,
@@ -71,6 +71,7 @@ fn plan(orbits: &[State], end: Duration) -> Plan {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     });
     Plan {
         #[rustfmt::skip]

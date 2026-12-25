@@ -9,7 +9,9 @@ use apsis_sim::optimise::{Bound, Condition, Control, Element, OptimiseError, Pro
 use apsis_sim::optimise::{Solution, Status, Variable, optimise};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig as Cfg, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{
+    Phase, SpacecraftConfig as Cfg, SpacecraftId, SpacecraftState, World, WorldState,
+};
 use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
 use std::{f64::consts::PI, num::NonZeroUsize, sync::LazyLock};
@@ -72,10 +74,19 @@ fn plan(orbits: &[State], events: Vec<Event>, end: f64) -> Plan {
         mass_properties,
         subsystems,
         control: None,
+        vehicle: None,
     };
     let spacecraft = orbits.iter().map(|&orbit| {
         let (propellant_mass, covariance, attitude, subsystems) = (200.0, None, None, None);
-        SpacecraftState { orbit, propellant_mass, covariance, attitude, subsystems, control: None }
+        SpacecraftState {
+            orbit,
+            propellant_mass,
+            covariance,
+            attitude,
+            subsystems,
+            control: None,
+            phase: Phase::Free,
+        }
     });
     let state = WorldState { spacecraft: spacecraft.collect() };
     let world = World::new(vec![c; orbits.len()].into(), state).expect("lengths");

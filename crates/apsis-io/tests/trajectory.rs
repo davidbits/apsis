@@ -10,7 +10,7 @@ use apsis_io::trajectory::{
     write_subsystems_csv,
 };
 use apsis_sim::subsystem::{Change, Crossing};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use proptest::prelude::*;
@@ -41,6 +41,7 @@ fn state(et_ns: i64, frame: FrameId, v: [f64; 7]) -> SpacecraftState {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     }
 }
 
@@ -427,6 +428,7 @@ fn craft() -> [SpacecraftConfig; 2] {
         mass_properties: None,
         subsystems,
         control: None,
+        vehicle: None,
     };
     [craft("bare", None), craft("leo", Some(subsystems))]
 }

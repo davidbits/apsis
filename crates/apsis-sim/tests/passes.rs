@@ -10,7 +10,7 @@ use apsis_core::{kepler, state::CartesianState as State};
 use apsis_sim::constraint::{Constraint, Limit, Violation};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::Schedule;
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::Vector3;
 use std::{env, f64::consts::PI, path::Path, sync::Arc};
@@ -57,6 +57,7 @@ fn plan(s: State, end: f64) -> Plan {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let sc = SpacecraftState {
         orbit: s,
@@ -65,6 +66,7 @@ fn plan(s: State, end: f64) -> Plan {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     };
     let world = World::new([config].into(), WorldState { spacecraft: vec![sc] });
     let (end, output) = (s.epoch + Duration::from_seconds(end), Duration::from_seconds(60.0));

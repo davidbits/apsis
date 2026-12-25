@@ -13,7 +13,7 @@ use apsis_sim::branch::Branch;
 use apsis_sim::branch::BranchError::{NoSuchEvent, Output, Outside, Spacecraft};
 use apsis_sim::run::{Detector, PairDetector, Plan, Run, StateEvent};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Vector3, Vector6};
 use std::{env, path::Path, sync::Arc, sync::LazyLock};
@@ -48,6 +48,7 @@ fn config(drag: Option<DragArea>) -> SpacecraftConfig {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     }
 }
 
@@ -80,6 +81,7 @@ fn plan(add: &[Event], remove: &[Event]) -> Plan {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     });
     let drag = Some(DragArea { coefficient: 2.2, area: 10.0 });
     let configs = vec![config(drag), config(None), config(None)];

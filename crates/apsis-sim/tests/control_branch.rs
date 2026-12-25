@@ -27,7 +27,7 @@ use apsis_sim::random::Draws;
 use apsis_sim::run::{Held, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::twin::{Input, Twin};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Matrix3, Matrix6, Rotation3, UnitQuaternion, Vector3, Vector6};
 use std::num::NonZeroUsize;
@@ -120,6 +120,7 @@ fn craft(control: Control, orientation: UnitQuaternion<f64>, momentum: [f64; 6])
         mass_properties: Some(MassProperties::new(inertia(), Matrix3::zeros()).expect("physical")),
         subsystems: None,
         control: Some(control),
+        vehicle: None,
     };
     let state = SpacecraftState {
         orbit: orbit(),
@@ -128,6 +129,7 @@ fn craft(control: Control, orientation: UnitQuaternion<f64>, momentum: [f64; 6])
         attitude: Some(Attitude { orientation, rate: Vector3::zeros() }),
         subsystems: None,
         control: Some(ControlState { momentum, propellant: 1.0, dumping: false }),
+        phase: Phase::Free,
     };
     (config, state)
 }

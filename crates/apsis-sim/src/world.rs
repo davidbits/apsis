@@ -1,5 +1,6 @@
 //! The simulated world: immutable configuration and mutable state per spacecraft (ADR 0013).
 
+use apsis_core::ascent::Vehicle;
 use apsis_core::atmosphere::DragArea;
 use apsis_core::attitude::{Attitude, MassProperties};
 use apsis_core::control::{Control, ControlState};
@@ -34,6 +35,19 @@ pub struct SpacecraftConfig {
     pub subsystems: Option<Subsystems>,
     /// Attitude control (ADR 0053); `None`: no controller. It needs mass properties.
     pub control: Option<Control>,
+    /// The launch vehicle of which this craft is the stack (ADR 0051); `None`: it launches nothing.
+    pub vehicle: Option<Vehicle>,
+}
+
+/// Where a craft is in a launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    /// Flying on its own.
+    Free,
+    /// Part of the stack of this id.
+    Attached(SpacecraftId),
+    /// On the ground, after a fall.
+    Impacted,
 }
 
 /// Changing state of a spacecraft.
@@ -51,6 +65,8 @@ pub struct SpacecraftState {
     pub subsystems: Option<SubsystemState>,
     /// Wheel momenta, thruster propellant and dumping at the state's epoch; `None` without a control.
     pub control: Option<ControlState>,
+    /// Flying, part of a stack, or on the ground.
+    pub phase: Phase,
 }
 
 /// The whole mutable world: the snapshot.
@@ -159,6 +175,7 @@ mod tests {
                 attitude: None,
                 subsystems: None,
                 control: None,
+                phase: Phase::Free,
             };
             n
         ];
@@ -171,6 +188,7 @@ mod tests {
             mass_properties: None,
             subsystems: None,
             control: None,
+            vehicle: None,
         });
         World::new(config.collect(), WorldState { spacecraft }).unwrap()
     }

@@ -26,7 +26,7 @@ use apsis_core::subsystem::{
 use apsis_sim::constraint::{Constraint, Level, Limit};
 use apsis_sim::run::{Plan, Run, RunCheckpoint};
 use apsis_sim::schedule::{Event, Fate, Outcome, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
 use std::{env, path::Path, sync::Arc};
@@ -82,6 +82,7 @@ fn plan(propellant: &[f64], end: i64, events: Vec<Event>) -> Plan {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     });
     let frame = FrameId { centre: 10, orientation: 1 };
     let mut radius = 6.878e6;
@@ -96,6 +97,7 @@ fn plan(propellant: &[f64], end: i64, events: Vec<Event>) -> Plan {
             attitude: None,
             subsystems: None,
             control: None,
+            phase: Phase::Free,
         }
     });
     let state = WorldState { spacecraft: spacecraft.collect() };

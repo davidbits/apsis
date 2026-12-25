@@ -127,6 +127,7 @@ fn force(term: &ForceTerm) -> String {
         ForceTerm::GravityField { degree, order, .. } => format!("gravity field {degree}x{order}"),
         ForceTerm::Drag { .. } => "drag".into(),
         ForceTerm::SolarRadiation => "solar radiation".into(),
+        ForceTerm::Ascent => "ascent".into(),
     }
 }
 

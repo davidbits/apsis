@@ -17,7 +17,7 @@
 use crate::branch::{Branch, BranchError, Origin, Provenance};
 use crate::constraint::{Call, Constraint, Fold, Level, Limit, Tally, Violation};
 use crate::control::{Loop, bit, first, has, holds};
-use crate::schedule::{Event, Fate, Outcome, Schedule, et};
+use crate::schedule::{Action, Event, Fate, Outcome, Schedule, et};
 use crate::subsystem::{Bus, Change, Health, Sky, Sub, contact, fixed, valid, value};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
@@ -65,6 +65,20 @@ pub struct Plan {
     /// Events, applied in schedule order to the spacecraft each names.
     pub schedule: Schedule,
 }
+
+impl Plan {
+    /// When part `id` leaves its stack; `None` if the schedule never separates it.
+    #[must_use]
+    pub fn separation(&self, id: SpacecraftId) -> Option<Epoch> {
+        self.schedule.events().iter().find_map(|e| match *e {
+            Event::Ascent(_, t, Action::Separate(part)) if part == id => Some(t),
+            _ => None,
+        })
+    }
+}
+
+/// [`StateEvent::detector`] of a craft's fall to the ground (ADR 0051).
+pub const IMPACT: u32 = u32::MAX;
 
 /// A controller's sample in force (ADR 0053).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,7 +141,8 @@ pub enum RunError {
     /// in the world or one spacecraft twice, or a spacecraft's subsystems, their state, its environment, its
     /// commands or its failures are refused (ADR 0050, "Amendment: the integration", item 8), or its control, that
     /// control's state, hold or failures (ADR 0053, "Amendment: the loop", item 3): an id from 4095 on, no environment; or
-    /// an array has a `normal_body` without a control or off unit by 1e-9.
+    /// an array has a `normal_body` without a control or off unit by 1e-9; or a spacecraft has a `vehicle` or an event
+    /// is [`Event::Ascent`], which no run flies yet.
     #[error("invalid plan")]
     InvalidPlan,
     /// The propagator failed.
@@ -933,7 +948,7 @@ fn flyable(events: &[Event], orbit: &SpacecraftState, config: &SpacecraftConfig)
     let body = events.iter().any(|e| match e {
         Event::Maneuver(_, m) => unfit(m.axes, false),
         Event::Burn(_, b) => unfit(b.thrust.axes, true),
-        Event::Command(..) | Event::Failure(..) => false,
+        Event::Command(..) | Event::Failure(..) | Event::Ascent(..) => false,
     });
     !(overlap || body || (!burns.is_empty() && config.dry_mass <= 0.0))
 }
@@ -997,11 +1012,18 @@ fn track<'a>(
     })
 }
 
+/// Whether `plan` has a vehicle or an ascent's step, which no run flies yet.
+fn launches(plan: &Plan) -> bool {
+    plan.world.config().iter().any(|c| c.vehicle.is_some())
+        || plan.schedule.events().iter().any(|e| matches!(e, Event::Ascent(..)))
+}
+
 /// Whether a run accepts the environments, and each spacecraft's subsystems and acts with its own (ADR 0050, item 8;
-/// ADR 0053, "Amendment: the loop", item 3).
+/// ADR 0053, "Amendment: the loop", item 3); no plan that [`launches`].
 fn equipped(plan: &Plan, environment: &[Environment]) -> bool {
     let crafts = plan.world.state().spacecraft.iter().zip(plan.world.config().iter());
-    (environment.is_empty() || environment.len() == crafts.len())
+    !launches(plan)
+        && (environment.is_empty() || environment.len() == crafts.len())
         && crafts.enumerate().all(|(i, (s, craft))| {
             let own = plan.schedule.events().iter().filter(|a| a.spacecraft().0 as usize == i);
             if !own.clone().all(|a| has(craft.control.as_ref(), a)) {
@@ -1416,7 +1438,7 @@ mod tests {
     use crate::campaign::Campaign;
     use crate::subsystem::power;
     use crate::twin::{Input, Twin};
-    use crate::world::{SpacecraftConfig, SpacecraftState};
+    use crate::world::{Phase, SpacecraftConfig, SpacecraftState};
     use apsis_core::attitude::MassProperties;
     use apsis_core::control::{Control, Couple, Dump, Law, Sensors, Target, Wheel};
     use apsis_core::estimate::{Covariance, EstimatedState};
@@ -1457,6 +1479,7 @@ mod tests {
             mass_properties: None,
             subsystems: None,
             control: None,
+            vehicle: None,
         });
         let spacecraft = vec![
             SpacecraftState {
@@ -1466,6 +1489,7 @@ mod tests {
                 attitude: None,
                 subsystems: None,
                 control: None,
+                phase: Phase::Free,
             };
             2
         ];
@@ -1522,6 +1546,7 @@ mod tests {
             mass_properties: None,
             subsystems: Some(Subsystems { modes: vec![mode], ..parts }),
             control: None,
+            vehicle: None,
         };
         let (propellant_mass, covariance, attitude) = (0.0, None, None);
         let state = SpacecraftState {
@@ -1531,6 +1556,7 @@ mod tests {
             attitude,
             subsystems,
             control: None,
+            phase: Phase::Free,
         };
         let world = World::new([config].into(), WorldState { spacecraft: vec![state] });
         let failure =

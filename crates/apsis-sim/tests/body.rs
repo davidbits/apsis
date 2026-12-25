@@ -8,7 +8,7 @@ use apsis_core::propagator::{Checkpoint, Integrator, Method, Propagator, RawAtti
 use apsis_core::{frame::FrameId, state::CartesianState as State};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3};
 use std::iter::from_fn;
@@ -67,6 +67,7 @@ fn plan(crafts: &[bool], (burn_on, impulse_on): (bool, bool)) -> Plan {
         mass_properties: spin.then(mass_properties),
         subsystems: None,
         control: None,
+        vehicle: None,
     });
     let state = |&spin: &bool| SpacecraftState {
         orbit: orbit(),
@@ -75,6 +76,7 @@ fn plan(crafts: &[bool], (burn_on, impulse_on): (bool, bool)) -> Plan {
         attitude: spin.then(tumble),
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     };
     let world = WorldState { spacecraft: crafts.iter().map(state).collect() };
     let (b, i) = (Event::Burn(ID, burn()), Event::Maneuver(ID, impulse()));
@@ -144,6 +146,7 @@ fn chain(burn_on: bool, impulse: Option<Impulse>) -> (Vec<String>, Vec<Attitude>
                 attitude,
                 subsystems: None,
                 control: None,
+                phase: Phase::Free,
             };
             out.push(format!("{state:?}"));
         }

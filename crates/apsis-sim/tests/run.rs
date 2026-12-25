@@ -7,7 +7,7 @@ use apsis_core::subsystem::{Failure, Mode, SubsystemState, Subsystems};
 use apsis_core::{frame::FrameId, kepler, state::CartesianState as State};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::Vector3;
 use std::{ops::Range, slice::from_ref, sync::Arc};
@@ -60,6 +60,7 @@ fn world(orbits: &[State], method: Method) -> World {
             mass_properties: None,
             subsystems: None,
             control: None,
+            vehicle: None,
         })
         .collect();
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState {
@@ -69,6 +70,7 @@ fn world(orbits: &[State], method: Method) -> World {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     });
     World::new(config, WorldState { spacecraft: spacecraft.collect() }).expect("equal lengths")
 }

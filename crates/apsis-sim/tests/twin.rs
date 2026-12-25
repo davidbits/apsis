@@ -21,7 +21,7 @@ use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{digest, read, write};
 use apsis_sim::subsystem::{Change, Crossing, Crossing::Empty, Crossing::Full};
 use apsis_sim::twin::{Edit, Input, Twin};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix6, Vector3};
 use std::{path::Path, sync::Arc};
@@ -63,6 +63,7 @@ fn plan(events: Vec<Event>) -> Plan {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     });
     let method = Method::Dop853 { rtol: 1e-12, atol: 1e-12 };
     let config = SpacecraftConfig {
@@ -74,6 +75,7 @@ fn plan(events: Vec<Event>) -> Plan {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let world =
         World::new([config.clone(), config].into(), WorldState { spacecraft: spacecraft.into() });

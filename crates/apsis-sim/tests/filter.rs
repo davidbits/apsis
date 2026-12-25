@@ -13,7 +13,7 @@ use apsis_sim::schedule::Schedule;
 use apsis_sim::snapshot::digest;
 use apsis_sim::twin::{Input, Twin};
 use apsis_sim::world::{
-    SpacecraftConfig as Config, SpacecraftId, SpacecraftState, World, WorldState,
+    Phase, SpacecraftConfig as Config, SpacecraftId, SpacecraftState, World, WorldState,
 };
 use hifitime::{Epoch, Unit};
 use nalgebra::{Cholesky, Matrix6, Vector3, Vector6};
@@ -73,6 +73,7 @@ fn pair(crafts: &[(State, Option<Covariance>)]) -> Plan {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let state = |&(orbit, covariance)| SpacecraftState {
         orbit,
@@ -81,6 +82,7 @@ fn pair(crafts: &[(State, Option<Covariance>)]) -> Plan {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     };
     let spacecraft = crafts.iter().map(state).collect();
     let world = World::new(vec![c; crafts.len()].into(), WorldState { spacecraft });

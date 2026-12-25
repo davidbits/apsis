@@ -684,7 +684,7 @@ impl<'a> Craft<'a> {
                     let tried = self.tried(Kind::Maneuver, &what, m.epoch, self.skipped(m.epoch));
                     return Some(Event { push: Some((m.delta_v, m.axes)), ..tried });
                 }
-                Scheduled::Burn(..) => return None,
+                Scheduled::Burn(..) | Scheduled::Ascent(..) => return None,
                 Scheduled::Command(_, _, mode) => {
                     (Kind::Command, format!("mode {}", self.mode(mode)))
                 }

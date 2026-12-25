@@ -8,7 +8,7 @@ use apsis_sim::constraint::{Constraint, Level, Limit, Tally, Violation};
 use apsis_sim::optimise::Element;
 use apsis_sim::run::{Detector, Plan, Run, RunCheckpoint, RunError, StateEvent};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Vector3, Vector6};
 use std::f64::consts::PI;
@@ -59,6 +59,7 @@ fn plan(orbits: &[State], end: f64, method: Method, events: Vec<Event>) -> Plan 
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let spacecraft = orbits.iter().map(|&orbit| SpacecraftState {
         orbit,
@@ -67,6 +68,7 @@ fn plan(orbits: &[State], end: f64, method: Method, events: Vec<Event>) -> Plan 
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     });
     let state = WorldState { spacecraft: spacecraft.collect() };
     let world = World::new(vec![config; orbits.len()].into(), state).expect("lengths");

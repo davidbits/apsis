@@ -12,7 +12,7 @@ use apsis_sim::optimise::{Control, Problem, Variable, optimise};
 use apsis_sim::run::{Detector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::twin::{Input, Twin};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::TimeScale::{ET, TAI, TDB, UTC};
 use hifitime::{Epoch, TimeScale, Unit};
 use nalgebra::{Matrix6, Vector3, Vector6};
@@ -52,6 +52,7 @@ fn plan(start: Epoch, end: Epoch, events: Vec<Event>) -> Plan {
         mass_properties: None,
         subsystems: None,
         control: None,
+        vehicle: None,
     };
     let state = SpacecraftState {
         orbit,
@@ -60,6 +61,7 @@ fn plan(start: Epoch, end: Epoch, events: Vec<Event>) -> Plan {
         attitude: None,
         subsystems: None,
         control: None,
+        phase: Phase::Free,
     };
     let world = World::new([config].into(), WorldState { spacecraft: vec![state] });
     Plan {
