@@ -35,7 +35,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `cargo xtask staged` refuses a contract that owns a literal path in no directory; a new directory is
   owned as `<new directory>/**`). T-0413's ten findings are in **T-0425** (builder; dispatch when no task
   owns a viewer file: after T-0424) with, added since: two missed mutants of `Live::advance` in the
-  viewer's `source.rs` (no test tells `true` from `false`), and reading `Prediction::open`. Merges since: 0.
+  viewer's `source.rs` (no test tells `true` from `false`), and reading `Prediction::open`. Merges since: 1 (T-0429).
  (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -144,6 +144,14 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   to lift the refusal of a body-axes burn on a craft with covariance, so a draft could show an edit the
   commit refuses: a test of that case); T-0406 (L14) and A2 after T-0424; **T-0425** after T-0424; V9 with
   R7 after it; A3 after A2; A4 after A3.
+- **S6 is merged** (T-0429, reviewed): `apsis monte-carlo` writes `<stem>.spread.csv` (first line
+  `# apsis-spread <version> <snapshot version> <digest> <centre> <orientation> <n>`; frame and n added to
+  the ADR's columns), `apsis-io` `campaign::{write_spread_csv, read_spread, Spreads, SpreadRow}`; a failing
+  nominal run is named as such; the run files' helpers (`upper`, `covariance_columns`, `digest`,
+  `plan_header`) are shared in the crate. The viewer reads it in step 7.
+- **S3 is open**: T-0430 (tests, reviewed, corrected once on the model worker's report: a draft has no
+  covariance; the cancel guard is `4 * HOLD`) under **T-0431** (numerics-engineer, running). Decided,
+  reversible: `Drafts` is `Default`, a handle to no session.
 - **R5 is merged** (T-0421, reviewed): a run writes `outcomes.csv` and `covariance.csv`; `--from` reads
   them and refuses covariance rows whose epochs differ from the samples; `replay` compares outcomes, not
   `covariance.csv` (the ADR does not ask); an older run without outcomes reads as `None`, `--from` on it
