@@ -17,7 +17,7 @@ use crate::branch::{Branch, BranchError, Origin, Provenance};
 use crate::constraint::{Call, Constraint, Fold, Level, Limit, Tally, Violation};
 use crate::control::{Loop, bit, first, has, holds};
 use crate::schedule::{Event, Fate, Outcome, Schedule, et};
-use crate::subsystem::{Bus, Change, Health, Sky, Sub, valid, value};
+use crate::subsystem::{Bus, Change, Health, Sky, Sub, contact, valid, value};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
 use apsis_core::control::{Command, ControlState};
@@ -326,7 +326,7 @@ fn sub_at(acts: &[Event], at: &SpacecraftCheckpoint) -> Option<Sub> {
 
 /// What `e` gives a craft at y = [r; v], `t` s past `s.epoch`; NaN for the Sun if it is lost, and for RTN axes
 /// that a rectilinear orbit does not define.
-fn sky(e: &Environment, s: &Segment, t: f64, y: &Vector6<f64>) -> Sky {
+pub(crate) fn sky(e: &Environment, s: &Segment, t: f64, y: &Vector6<f64>) -> Sky {
     let (position, velocity) = (y.fixed_rows::<3>(0).into(), y.fixed_rows::<3>(3).into());
     let orbit = CartesianState { epoch: s.epoch, frame: s.frame, position, velocity };
     let (sun, lit) = e.sunlight.at(s, t, y).unwrap_or((Vector3::repeat(f64::NAN), f64::NAN));
@@ -665,10 +665,7 @@ impl Track<'_> {
         }
         let path = RefCell::new(&mut self.propagator);
         let y = |t| path.borrow_mut().interpolate(t);
-        let contact = |t| {
-            let y = y(t)?;
-            Ok(e.stations.iter().any(|g| g.value(&seg, t, &y) >= 0.0))
-        };
+        let contact = |t| Ok(contact(e, &seg, t, &y(t)?));
         let (bus, mut subs) = (Bus { config, id: self.id, epoch: seg.epoch }, vec![start]);
         self.suns.clear();
         let sky = |t| {

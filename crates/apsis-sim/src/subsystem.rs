@@ -8,15 +8,16 @@
 //! "Notes on the spread between tolerances").
 #![expect(clippy::float_cmp, reason = "held bounds and tied roots are bit-exact conditions")]
 
-use crate::run::RunError;
-use crate::schedule::Event;
-use crate::world::SpacecraftId;
+use crate::run::{Plan, RunError, sky};
+use crate::schedule::{Event, et};
+use crate::world::{SpacecraftId, SpacecraftState};
 use Crossing::{Empty, Full};
-use apsis_core::propagator::{PropagationError, roots};
+use apsis_core::force::Segment;
+use apsis_core::propagator::{EventFunction, PropagationError, roots};
 use apsis_core::subsystem::Quantity::{self, Data, Energy, Temperature};
-use apsis_core::subsystem::{Battery, Failure, SubsystemState, Subsystems};
+use apsis_core::subsystem::{Battery, Environment, Failure, SubsystemState, Subsystems};
 use hifitime::{Duration, Epoch};
-use nalgebra::{Matrix3, Vector3};
+use nalgebra::{Matrix3, Vector3, Vector6};
 
 type Res<T> = Result<T, PropagationError>;
 
@@ -234,10 +235,8 @@ impl Bus<'_> {
         let mut read = |t| if self.seen() { sky(t) } else { Ok(dark) };
         let s = [read(sub.t)?, read(mid)?, read(t)?];
         let simpson = |r: [f64; 3]| h / 6.0 * (r[0] + 4.0 * r[1] + r[2]);
-        let energy = z.energy.zip(c.battery).map(|(e, b)| {
-            let full = sub.health.battery * b.capacity;
-            e + simpson(s.map(|s| hold(b.rate(self.net(sub, &s)[1]), e, full)))
-        });
+        let energy = z.energy.zip(c.battery);
+        let energy = energy.map(|(e, b)| e + simpson(s.map(|s| self.stored(sub, &s, e, b))));
         let data = z
             .data
             .zip(c.storage.as_ref())
@@ -266,13 +265,18 @@ impl Bus<'_> {
         c.storage.as_ref().filter(|_| works).map_or((0.0, 0.0), |s| (s.power, s.rate))
     }
 
-    /// nu n . s, m, and the net power `P_n`, W, under the sky `s` from `sub` (item 2).
-    fn net(&self, sub: &Sub, s: &Sky) -> [f64; 2] {
+    /// E' of the energy `e` in the battery `b`, W, under the sky `s` from `sub` (item 2).
+    fn stored(&self, sub: &Sub, s: &Sky, e: f64, b: Battery) -> f64 {
+        hold(b.rate(self.net(sub, s)[1]), e, sub.health.battery * b.capacity)
+    }
+
+    /// nu n . s, m, the net power `P_n`, W, and the array's, W, under the sky `s` from `sub` (item 2).
+    fn net(&self, sub: &Sub, s: &Sky) -> [f64; 3] {
         let mode = &self.config.modes[usize::from(sub.z.mode)];
         let n = mode.pointing.map_or_else(|| s.sun.normalize(), |p| s.rtn * p);
         let solar =
             self.config.array.map_or(0.0, |a| sub.health.array * a.power(&n, &s.sun, s.lit));
-        [s.lit * n.dot(&s.sun), solar - mode.load - self.downlink(sub).0]
+        [s.lit * n.dot(&s.sun), solar - mode.load - self.downlink(sub).0, solar]
     }
 
     /// The first kink of E' from `sub` to `end`: where nu n . s or `P_n` changes sign between the skies RK4 reads.
@@ -384,6 +388,48 @@ impl Bus<'_> {
         log.changes.push(Change { spacecraft: self.id, epoch, crossing: x, mode: z.mode });
         Ok(())
     }
+}
+
+/// The power of a spacecraft's array and battery at one row, W; `None` for a part it lacks, NaN if the Sun is lost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Power {
+    /// From the array.
+    pub array: Option<f64>,
+    /// Into the battery, efficiencies included: the rate of its energy, 0 while held full or empty.
+    pub battery: Option<f64>,
+}
+
+/// The power of `id` at its recorded row `s` of a run of `plan` in its environment `e`; `None` without subsystems.
+#[must_use]
+pub fn power(plan: &Plan, id: SpacecraftId, e: &Environment, s: &SpacecraftState) -> Option<Power> {
+    let craft = plan.world.config().get(id.0 as usize)?;
+    let (config, z) = craft.subsystems.as_ref().zip(s.subsystems)?;
+    let (epoch, y) = (s.orbit.epoch, s.orbit.to_vector());
+    let failures = plan.schedule.events().iter().filter_map(|x| match *x {
+        Event::Failure(i, u, f) if i == id && et(u) <= et(epoch) => Some(f),
+        _ => None,
+    });
+    let segment = Segment {
+        epoch,
+        frame: s.orbit.frame,
+        // Neither the Sun nor a station reads it.
+        mass: craft.dry_mass,
+        thrust: None,
+        drag: None,
+        radiation: None,
+        inertia: None,
+        flight: None,
+    };
+    let health = Health::of(&failures.collect::<Vec<_>>());
+    let sub = Sub { t: 0.0, z, health, contact: contact(e, &segment, 0.0, &y) };
+    let (bus, sky) = (Bus { config, id, epoch }, sky(e, &segment, 0.0, &y));
+    let battery = z.energy.zip(config.battery).map(|(e, b)| bus.stored(&sub, &sky, e, b));
+    Some(Power { array: config.array.map(|_| bus.net(&sub, &sky)[2]), battery })
+}
+
+/// Whether a station of `e` sees a craft at y = [r; v], `t` s past `s.epoch`.
+pub(crate) fn contact(e: &Environment, s: &Segment, t: f64, y: &Vector6<f64>) -> bool {
+    e.stations.iter().any(|g| g.value(s, t, y) >= 0.0)
 }
 
 /// `z`'s `q`, J, bit or K; `None` without its part.
