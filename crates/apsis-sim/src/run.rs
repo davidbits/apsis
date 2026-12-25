@@ -1350,6 +1350,7 @@ impl<'a> Run<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::campaign::Campaign;
     use crate::twin::{Input, Twin};
     use crate::world::{SpacecraftConfig, SpacecraftState};
     use apsis_core::attitude::MassProperties;
@@ -1964,6 +1965,22 @@ mod tests {
                 assert_eq!(branch.held(id), run.held(id));
             }
         }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_campaign_sets_the_stream_in_the_config_of_its_branch() {
+        let ((f, e), id) = (around(), SpacecraftId(0));
+        let mut run = Run::with_subsystems(controlled(), &f, &[], &[], &e, None).expect("valid");
+        run.next_sample().expect("propagates");
+        let mut branch = run.fork().expect("at a sample");
+        let mut config = run.world().config()[0].clone();
+        config.control.as_mut().expect("controlled").law = Law::Damper { gain: 0.2 };
+        branch.configure(id, config.clone(), 0.0).expect("the same parts");
+        let campaign = Campaign { seed: 9, variations: vec![] };
+        campaign.apply(3, &run.plan.schedule, run.world(), &mut branch).expect("applies");
+        config.control.as_mut().expect("controlled").sensors.stream = 3;
+        assert_eq!(branch.plan.world.config()[0], config);
     }
 
     #[test]

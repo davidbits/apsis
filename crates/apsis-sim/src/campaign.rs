@@ -40,7 +40,8 @@ pub enum Variation {
     Start(usize, f64),
 }
 
-/// A Monte Carlo campaign: branch k draws its variations, in order, from `Draws::branch(seed, k)`.
+/// A Monte Carlo campaign: branch k draws its variations, in order, from `Draws::branch(seed, k)`, and its controlled
+/// spacecraft their sensor noise from stream k of their own seeds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Campaign {
     /// The campaign seed.
@@ -110,10 +111,22 @@ pub(crate) fn stage(
     Ok(())
 }
 
+/// The config of each controlled spacecraft of `b`, its sensor noise on stream `k`, and its propellant at the fork, kg.
+fn streamed(b: &Branch<'_>, k: u64) -> BTreeMap<SpacecraftId, (SpacecraftConfig, f64)> {
+    let crafts = b.plan.world.config().iter().zip(&b.at.world.spacecraft);
+    let streamed = (0..).map(SpacecraftId).zip(crafts).filter_map(|(id, (c, s))| {
+        let mut c = c.clone();
+        c.control.as_mut()?.sensors.stream = k;
+        Some((id, (c, s.propellant_mass)))
+    });
+    streamed.collect()
+}
+
 impl Campaign {
     /// Draws branch `k`'s inputs, all of them and in order, then applies them to `b`, forked at `at` from
     /// the run of the nominal schedule `s`: `displace`, `configure`, `cancel` and `schedule`, and empties its
-    /// constraint tallies. Returns the inputs, one column per drawn value. A refusal leaves `b` unchanged.
+    /// constraint tallies. Every controlled spacecraft of `b` is configured with the noise stream `k`, so one that is
+    /// burning at the fork is refused. Returns the inputs, one column per drawn value. A refusal leaves `b` unchanged.
     ///
     /// # Panics
     /// Never for a `Covariance`, which is positive definite by construction.
@@ -126,7 +139,7 @@ impl Campaign {
     ) -> Result<Vec<f64>, BranchError> {
         let mut draws = Draws::branch(self.seed, k);
         let (mut inputs, mut moves) = (vec![], vec![]);
-        let mut configs: BTreeMap<SpacecraftId, (SpacecraftConfig, f64)> = BTreeMap::new();
+        let mut configs = streamed(b, k);
         let mut events: BTreeMap<usize, Event> = BTreeMap::new();
         for v in &self.variations {
             match *v {
