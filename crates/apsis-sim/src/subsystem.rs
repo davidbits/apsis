@@ -12,6 +12,7 @@ use crate::run::{Plan, RunError, sky};
 use crate::schedule::{Event, et};
 use crate::world::{SpacecraftId, SpacecraftState};
 use Crossing::{Empty, Full};
+use apsis_core::attitude::Attitude;
 use apsis_core::force::Segment;
 use apsis_core::propagator::{EventFunction, PropagationError, roots};
 use apsis_core::subsystem::Quantity::{self, Data, Energy, Temperature};
@@ -57,12 +58,19 @@ pub struct Change {
 /// What the environment gives the subsystems at one time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sky {
-    /// The Sun from the spacecraft, m.
+    /// The Sun from the spacecraft, m, in the frame, or for an array with a `normal_body` in body axes.
     pub sun: Vector3<f64>,
     /// The visible fraction of the Sun's disc.
     pub lit: f64,
     /// Columns R, T, N in the frame.
     pub rtn: Matrix3<f64>,
+}
+
+impl Sky {
+    /// With its Sun, in the frame, turned into the body axes of `a`.
+    pub(crate) fn seen_from(self, a: &Attitude) -> Self {
+        Self { sun: a.orientation.inverse_transform_vector(&self.sun), ..self }
+    }
 }
 
 /// What the failures so far have left.
@@ -273,9 +281,13 @@ impl Bus<'_> {
     /// nu n . s, m, the net power `P_n`, W, and the array's, W, under the sky `s` from `sub` (item 2).
     fn net(&self, sub: &Sub, s: &Sky) -> [f64; 3] {
         let mode = &self.config.modes[usize::from(sub.z.mode)];
-        let n = mode.pointing.map_or_else(|| s.sun.normalize(), |p| s.rtn * p);
-        let solar =
-            self.config.array.map_or(0.0, |a| sub.health.array * a.power(&n, &s.sun, s.lit));
+        let array = self.config.array.as_ref();
+        let n = match (array.and_then(|a| a.normal_body), mode.pointing) {
+            (Some(n), _) => n,
+            (None, Some(p)) => s.rtn * p,
+            (None, None) => s.sun.normalize(),
+        };
+        let solar = array.map_or(0.0, |a| sub.health.array * a.power(&n, &s.sun, s.lit));
         [s.lit * n.dot(&s.sun), solar - mode.load - self.downlink(sub).0, solar]
     }
 
@@ -390,7 +402,8 @@ impl Bus<'_> {
     }
 }
 
-/// The power of a spacecraft's array and battery at one row, W; `None` for a part it lacks, NaN if the Sun is lost.
+/// The power of a spacecraft's array and battery at one row, W; `None` for a part it lacks, NaN if the Sun is lost, and
+/// both `None` for an array with a `normal_body` at a row without an attitude.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Power {
     /// From the array.
@@ -424,9 +437,18 @@ pub fn power(plan: &Plan, id: SpacecraftId, e: &Environment, s: &SpacecraftState
     };
     let health = Health::of(&failures.collect::<Vec<_>>());
     let sub = Sub { t: 0.0, z, health, contact: contact(e, &segment, 0.0, &y) };
-    let (bus, sky) = (Bus { config, id, epoch }, sky(e, &segment, 0.0, &y));
+    let (bus, mut sky) = (Bus { config, id, epoch }, sky(e, &segment, 0.0, &y));
+    if fixed(config) {
+        let Some(a) = &s.attitude else { return Some(Power { array: None, battery: None }) };
+        sky = sky.seen_from(a);
+    }
     let battery = z.energy.zip(config.battery).map(|(e, b)| bus.stored(&sub, &sky, e, b));
     Some(Power { array: config.array.map(|_| bus.net(&sub, &sky)[2]), battery })
+}
+
+/// Whether the array of `c` is fixed to the body.
+pub(crate) fn fixed(c: &Subsystems) -> bool {
+    c.array.as_ref().is_some_and(|a| a.normal_body.is_some())
 }
 
 /// Whether a station of `e` sees a craft at y = [r; v], `t` s past `s.epoch`.
@@ -462,8 +484,11 @@ pub(crate) fn valid<'e>(
     };
     // Changes travel the gap between the falling and the rising rules that set a mode.
     let sets = |rising| c.rules.iter().filter(move |r| r.rising == rising && r.mode.is_some());
-    c.array.is_none_or(|a| positive(a.area) && share(a.efficiency))
-        && c.battery.is_none_or(|b| positive(b.capacity) && share(b.charge) && share(b.discharge))
+    let unit = |v: Vector3<f64>, within: f64| (v.norm() - 1.0).abs() <= within;
+    // 1e-9: ADR 0053's body axes; 1e-12: item 8.
+    c.array.is_none_or(|a| {
+        positive(a.area) && share(a.efficiency) && a.normal_body.is_none_or(|n| unit(n, 1e-9))
+    }) && c.battery.is_none_or(|b| positive(b.capacity) && share(b.charge) && share(b.discharge))
         && c.storage
             .as_ref()
             .is_none_or(|s| positive(s.capacity) && least(s.rate) && least(s.power))
@@ -472,11 +497,9 @@ pub(crate) fn valid<'e>(
                 && share(n.absorptance)
                 && share(n.emissivity)
         })
-        && c.modes.iter().all(|m| {
-            // 1e-12: item 8.
-            let unit = m.pointing.is_none_or(|p| (p.norm() - 1.0).abs() <= 1e-12);
-            least(m.load) && least(m.data) && unit
-        })
+        && c.modes
+            .iter()
+            .all(|m| least(m.load) && least(m.data) && m.pointing.is_none_or(|p| unit(p, 1e-12)))
         && c.rules.iter().all(|r| has(r.quantity) && least(r.level) && r.mode.is_none_or(mode))
         && sets(true).all(|a| sets(false).all(|b| a.quantity != b.quantity || a.level > b.level))
         && acts.all(|e| match *e {
@@ -521,7 +544,7 @@ mod tests {
         pub(super) static COMPARED: Cell<usize> = const { Cell::new(0) };
     }
 
-    const ARRAY: Array = Array { area: 1.0, efficiency: 0.3 };
+    const ARRAY: Array = Array { normal_body: None, area: 1.0, efficiency: 0.3 };
 
     // One mode of `load` W on `ARRAY` and a battery of 1e6 J.
     fn array_and_battery(load: f64, pointing: Option<Vector3<f64>>) -> Subsystems {
@@ -650,6 +673,19 @@ mod tests {
         let past = [[-1.0, 0.0, 1.0], [5e5 + 1.0, 0.0, 1.0], [0.0, -1.0, 1.0], [0.0, 1001.0, 1.0]];
         assert_eq!(past.map(holds), [[false; 2]; 4]);
         assert_eq!([[0.0, 0.0, 0.0], [0.0, 0.0, -1.0]].map(holds), [[false; 2]; 2]);
+    }
+
+    #[test]
+    fn a_body_normal_is_unit_within_1e_9() {
+        // ADR 0053: a body axis off unit by 1e-9 is refused.
+        let accepts = |norm: f64| {
+            let normal_body = Some(Vector3::y() * norm);
+            let array = Some(Array { normal_body, ..ARRAY });
+            let c = Subsystems { array, ..array_and_battery(0.0, None) };
+            valid(&c, Epoch::from_et_seconds(0.0), [].iter())
+        };
+        let norms = [1.0 + 5e-10, 1.0 - 5e-10, 1.0 + 2e-9, 1.0 - 2e-9];
+        assert_eq!(norms.map(accepts), [true, true, false, false]);
     }
 
     #[test]

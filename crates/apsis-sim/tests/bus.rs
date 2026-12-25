@@ -39,7 +39,7 @@ const MODE: Mode = Mode {
 };
 // An array (A eta = 0.6 m^2) and a battery (kC 1e6 J, charge 0.9, discharge 0.8).
 const BASE: Subsystems = Subsystems {
-    array: Some(Array { area: 2.0, efficiency: 0.3 }),
+    array: Some(Array { normal_body: None, area: 2.0, efficiency: 0.3 }),
     battery: Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 }),
     storage: None,
     thermal: None,
@@ -777,7 +777,7 @@ fn an_array_turning_edge_on_is_integrated_up_to_the_kink_wherever_it_falls() {
     const W: f64 = 1.1e-3;
     const L: f64 = 203.272;
     let mut c = config(&[L]);
-    c.array = Some(Array { area: P / flux(), efficiency: 1.0 });
+    c.array = Some(Array { normal_body: None, area: P / flux(), efficiency: 1.0 });
     c.battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.844_70 });
     c.modes[0].pointing = Some(Vector3::x());
     let offsets = [0.5, 10.0, 28.506, 30.0, 45.0, 59.5, 60.0].map(|a| (a, 120.0));

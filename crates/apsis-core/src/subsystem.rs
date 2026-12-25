@@ -24,6 +24,8 @@ pub struct Array {
     pub area: f64,
     /// Sunlight to electrical power, in (0, 1].
     pub efficiency: f64,
+    /// Unit normal in body axes, whatever the mode's `pointing`, of a craft with a control; `None` follows the mode.
+    pub normal_body: Option<Vector3<f64>>,
 }
 
 impl Array {

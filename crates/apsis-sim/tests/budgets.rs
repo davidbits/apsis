@@ -186,7 +186,7 @@ fn worst(v: &Violation, worst: f64, tol: f64, at: f64) {
 /// 4e5 J. Mode 0 draws `load` W with the array along the orbit normal N, which faces away from this Sun
 /// (N . s = -0.22), so it gives exactly nothing; mode 1 draws nothing and faces the Sun.
 fn powered(capacity: f64, discharge: f64, load: f64, rules: Vec<Rule>) -> Craft {
-    let array = Some(Array { area: 0.3, efficiency: 1.0 });
+    let array = Some(Array { normal_body: None, area: 0.3, efficiency: 1.0 });
     let battery = Some(Battery { capacity, charge: 1.0, discharge });
     let modes = vec![mode(load, 0.0, Some(Vector3::z())), mode(0.0, 0.0, None)];
     let z = SubsystemState { energy: Some(4e5), ..NONE };
@@ -203,7 +203,7 @@ fn charged(e: &Ephemeris, from: f64, need: f64) -> f64 {
     let power = |t: f64| {
         let sun = e.state(10, EARTH, after(t)).expect("Sun").position;
         let s = sun - kepler::propagate(&orbit(T0), mu, t).position;
-        Array { area: 0.3, efficiency: 1.0 }.power(&s.normalize(), &s, 1.0)
+        Array { normal_body: None, area: 0.3, efficiency: 1.0 }.power(&s.normalize(), &s, 1.0)
     };
     (0..4).fold(from, |t, _| {
         let mean = (power(from) + 4.0 * power(f64::midpoint(from, t)) + power(t)) / 6.0;
@@ -405,7 +405,7 @@ fn rich() -> Craft {
         mode: Some(mode),
     };
     let subs = Subsystems {
-        array: Some(Array { area: 0.3, efficiency: 1.0 }),
+        array: Some(Array { normal_body: None, area: 0.3, efficiency: 1.0 }),
         battery: Some(Battery { capacity: 4e5, charge: 0.95, discharge: 0.95 }),
         storage: Some(Storage { capacity: 8e9, rate: 1e7, power: 30.0, stations: vec![turin()] }),
         thermal: Some(Thermal {
@@ -521,7 +521,8 @@ fn a_lost_sun_is_met_and_leaves_the_least_finite() {
     let t0 = 4_735_368_000.0 - 500.0;
     let mut full = powered(4e5, 1.0, 100.0, vec![]);
     full.0 = orbit(t0);
-    full.1.as_mut().expect("subsystems").0.array = Some(Array { area: 1e-30, efficiency: 1.0 });
+    full.1.as_mut().expect("subsystems").0.array =
+        Some(Array { normal_body: None, area: 1e-30, efficiency: 1.0 });
     let p = rk4(plan(&[full], 1000.0, vec![]), 30.0);
     let end = Epoch::from_et_seconds(t0) + Duration::from_seconds(510.0);
     let cs = [band(0, Quantity::Energy, -INF, 3e5)];

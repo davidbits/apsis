@@ -149,7 +149,7 @@ fn parts(array: Option<Array>, battery: Option<Battery>, modes: Vec<Mode>) -> Su
 }
 
 /// 2 m^2 at eta 0.3: `P` W at 1 AU.
-const ARRAY: Array = Array { area: 2.0, efficiency: 0.3 };
+const ARRAY: Array = Array { normal_body: None, area: 2.0, efficiency: 0.3 };
 
 /// Charges at 0.9, discharges at 0.8.
 fn battery(capacity: f64) -> Battery {
@@ -373,7 +373,7 @@ fn a_runs_full_and_empty_rows_have_no_battery_power() {
     // the bound; elsewhere E' = 0.9 P_n, or P_n / 0.8 below 0, P_n = the row's array power - 100 W.
     let e = ephemeris(&["DE440S"]);
     let env = [environment(&e, 399, &[])];
-    let array = Some(Array { area: 0.3, efficiency: 1.0 });
+    let array = Some(Array { normal_body: None, area: 0.3, efficiency: 1.0 });
     let c = parts(array, Some(battery(1e5)), vec![mode(100.0, None)]);
     let failure = Event::Failure(ID, after(1000.0), Failure::Battery(0.5));
     let p = plan(&[(Some(c), row(turin_orbit(), Some(energy(5e4))))], 6000.0, 60.0, vec![failure]);
@@ -414,7 +414,7 @@ fn energy_slope_between_rows_is_the_battery_power_at_them() {
     // v / c = 1e-4 rad, at cos 0.5 a change of 1e-4 tan 60 = 1.7e-4: 3e-4 relative.
     let e = ephemeris(&["DE440S"]);
     let env = [environment(&e, 399, &[])];
-    let array = Some(Array { area: 0.3, efficiency: 1.0 });
+    let array = Some(Array { normal_body: None, area: 0.3, efficiency: 1.0 });
     let c = parts(array, Some(battery(4e6)), vec![mode(100.0, Some(Vector3::x()))]);
     let p = plan(&[(Some(c), row(turin_orbit(), Some(energy(1e6))))], 2400.0, 5.0, vec![]);
     let read: Vec<_> = rows(&e, &p, &env)

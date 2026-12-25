@@ -1064,7 +1064,8 @@ fn fit(s: &SubsystemsSpec, key: &str, known: &[(&String, Station)]) -> Res<Fit> 
         check(a.normal_body.is_none(), format!("{key}.array.normal_body"), why)?;
         need("array.area_m2", a.area_m2, POSITIVE)?;
         need("array.efficiency", a.efficiency, SHARE)?;
-        Ok::<_, ScenarioError>(Array { area: a.area_m2, efficiency: a.efficiency })
+        let (area, efficiency) = (a.area_m2, a.efficiency);
+        Ok::<_, ScenarioError>(Array { normal_body: None, area, efficiency })
     };
     let battery = |b: &BatterySpec| {
         let (capacity, energy) = (b.capacity_wh * 3600.0, b.energy_wh * 3600.0);

@@ -380,7 +380,7 @@ fn powered(energy: f64, rules: &[(f64, bool, u16)], events: Vec<Event>) -> Plan 
     let bare = plan(events);
     let (mut config, mut state) = (bare.world.config().to_vec(), bare.world.state().clone());
     config[0].subsystems = Some(Subsystems {
-        array: Some(Array { area: 0.3, efficiency: 1.0 }),
+        array: Some(Array { normal_body: None, area: 0.3, efficiency: 1.0 }),
         battery: Some(Battery { capacity: 4e5, charge: 0.95, discharge: 0.95 }),
         storage: Some(Storage { capacity: 1e5, rate: 1e4, power: 0.0, stations: vec![station()] }),
         thermal: None,

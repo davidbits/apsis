@@ -114,7 +114,7 @@ fn subsystems() -> Subsystems {
     let (quantity, level) = (Quantity::Energy, 45.0 * 3600.0);
     let low = Rule { name: "low".into(), quantity, level, rising: false, mode: Some(1) };
     Subsystems {
-        array: Some(Array { area: 1.5, efficiency: 0.3 }),
+        array: Some(Array { normal_body: None, area: 1.5, efficiency: 0.3 }),
         battery: Some(Battery { capacity: 540_000.0, charge: 0.9, discharge: 0.9 }),
         storage: Some(Storage { capacity: 8e9, rate: 1e7, power: 30.0, stations: vec![] }),
         thermal: Some(Thermal {

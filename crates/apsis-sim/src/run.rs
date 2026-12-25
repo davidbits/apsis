@@ -9,7 +9,8 @@
 //! Constraints (ADR 0054) are cut on the same steps and overlaps and folded by the call that reaches a cut's end.
 //! Subsystems (ADR 0050) are integrated over each step once it is taken, on its dense output: they touch the orbit
 //! only by skipping maneuvers and burns and ending a burn. At one epoch their changes come first, then commands and
-//! failures, then maneuvers and burns, then the controller's sample, then the output's.
+//! failures, then maneuvers and burns, then the controller's sample, then the output's. With an array fixed to the body
+//! they are integrated over each piece of the attitude, on the attitude the craft has there (ADR 0053).
 //! A controlled craft's attitude follows each orbit step in pieces, cut at the controller's samples and its pulses' ends
 //! (ADR 0053, "Amendment: the loop", item 3); outside a step it is level with the orbit.
 
@@ -17,7 +18,7 @@ use crate::branch::{Branch, BranchError, Origin, Provenance};
 use crate::constraint::{Call, Constraint, Fold, Level, Limit, Tally, Violation};
 use crate::control::{Loop, bit, first, has, holds};
 use crate::schedule::{Event, Fate, Outcome, Schedule, et};
-use crate::subsystem::{Bus, Change, Health, Sky, Sub, contact, valid, value};
+use crate::subsystem::{Bus, Change, Health, Sky, Sub, contact, fixed, valid, value};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::attitude::Attitude;
 use apsis_core::control::{Command, ControlState};
@@ -45,6 +46,11 @@ use std::{
 /// Bound on the visible fraction of an interpolated Sun: a quadratic over a substep, h <= 60 s, errs by |jerk| h^3 / 125,
 /// 2e-6 m from the Earth and 0.2 m from Phobos, so by 1e-12 rad and 2e-10 of the disc.
 const SLACK: f64 = 1e-8;
+
+/// Most a craft with an array fixed to it turns in a substep of h s, rad: h w, and h sqrt(w') as its rate w changes. About
+/// what the RTN axes of a low orbit do in 60 s (ADR 0050). Simpson's rule on cos(angle) then errs by
+/// h^4 (w^4 + 6 w^2 w' + 3 w'^2) / 2880, at most TURN^4 / 288 = 8.4e-8 of the power.
+const TURN: f64 = 0.07;
 
 /// Everything that fixes a run's trajectories; the same plan is given to `Run::new` and `Run::resume`.
 #[derive(Clone, Debug, Serialize)]
@@ -119,7 +125,8 @@ pub enum RunError {
     /// names one without an attitude, a body-axes burn one with a covariance, a pair names a spacecraft not
     /// in the world or one spacecraft twice, or a spacecraft's subsystems, their state, its environment, its
     /// commands or its failures are refused (ADR 0050, "Amendment: the integration", item 8), or its control, that
-    /// control's state, hold or failures (ADR 0053, "Amendment: the loop", item 3): an id from 4095 on, no environment.
+    /// control's state, hold or failures (ADR 0053, "Amendment: the loop", item 3): an id from 4095 on, no environment; or
+    /// an array has a `normal_body` without a control or off unit by 1e-9.
     #[error("invalid plan")]
     InvalidPlan,
     /// The propagator failed.
@@ -290,6 +297,8 @@ struct Track<'a> {
     /// The substeps of the current step and its end; before the segment's first step, the segment's start.
     subs: Vec<Sub>,
     /// The Sun from the centre, m, at each time `operate` read it in the current step; `margins` puts them in time order.
+    /// Empty for an array fixed to the body: [`SLACK`] does not bound an interpolated attitude, so [`Track::bounds`] is
+    /// `None` and its margins are read exactly.
     suns: Vec<(f64, Vector3<f64>)>,
     /// Subsystem changes not yet delivered, in epoch order.
     changes: Vec<Change>,
@@ -331,6 +340,14 @@ pub(crate) fn sky(e: &Environment, s: &Segment, t: f64, y: &Vector6<f64>) -> Sky
     let orbit = CartesianState { epoch: s.epoch, frame: s.frame, position, velocity };
     let (sun, lit) = e.sunlight.at(s, t, y).unwrap_or((Vector3::repeat(f64::NAN), f64::NAN));
     Sky { sun, lit, rtn: rtn_to_inertial(&orbit).unwrap_or(Matrix3::repeat(f64::NAN)) }
+}
+
+/// `sky` seen from the attitude `p` has at `t` s in its step.
+#[expect(clippy::float_cmp, reason = "at the attitude's own time, take it as accepted")]
+fn turned(sky: Sky, p: &mut Propagator, t: f64) -> Res<Sky> {
+    let reached = p.heading().filter(|h| h.0 == t).map(|h| h.1);
+    let a = if reached.is_some() { reached } else { p.attitude(t)? };
+    Ok(a.map_or(sky, |a| sky.seen_from(&a)))
 }
 
 /// a <= b, counted in tests.
@@ -601,14 +618,24 @@ impl Track<'_> {
         if let Some((c, held)) = self.control.as_mut().zip(self.at.control) {
             c.restart(held);
         }
+        let mut rate = self.rate();
         let [mut attitude, orbit] = self.piece(craft)?;
         self.locate()?;
         // Before the later samples, which read the mode it finds.
+        let (body, mut cuts, mut last) =
+            (craft.subsystems.as_ref().is_some_and(fixed), vec![], None);
         if let Some(e) = self.environment {
-            self.operate(e, craft, orbit)?;
+            self.subs = sub_at(&self.acts, &self.at).into_iter().collect();
+            self.suns.clear();
+            cuts = self.cuts(e, craft)?;
+            self.operate(e, craft, &cuts, (if body { attitude } else { orbit }, rate), &mut last)?;
         }
         while attitude < orbit {
+            rate = self.rate();
             [attitude, _] = self.piece(craft)?;
+            if let Some(e) = self.environment.filter(|_| body) {
+                self.operate(e, craft, &cuts, (attitude, rate), &mut last)?;
+            }
         }
         if !self.constraints.is_empty() {
             self.margins(craft)?;
@@ -647,35 +674,67 @@ impl Track<'_> {
         Ok(())
     }
 
-    /// Integrates the subsystems over the step just taken, to `to` s, cut at the shadow's edges and the stations'
-    /// (ADR 0050).
-    fn operate(
-        &mut self,
-        e: &Environment,
-        craft: &SpacecraftConfig,
-        to: f64,
-    ) -> Result<(), RunError> {
-        let start = sub_at(&self.acts, &self.at);
-        let Some((config, start)) = craft.subsystems.as_ref().zip(start) else { return Ok(()) };
-        let (seg, mut cuts) = (self.at.segment, vec![]);
+    /// The shadow's edges and the stations' in the orbit's step just taken (ADR 0050).
+    fn cuts(&mut self, e: &Environment, craft: &SpacecraftConfig) -> Res<Vec<f64>> {
+        let (Some(config), mut cuts) = (&craft.subsystems, vec![]) else { return Ok(vec![]) };
         let lit = config.array.is_some() || config.thermal.is_some();
         let edges = e.sunlight.edges().iter().filter(|_| lit).map(|g| g as &dyn EventFunction);
         for g in edges.chain(e.stations.iter().map(|g| g as _)) {
             cuts.extend(self.propagator.locate(g)?.into_iter().map(|r| r.0));
         }
+        Ok(cuts)
+    }
+
+    /// The attitude's rate, rad/s; 0 without one.
+    fn rate(&self) -> Vector3<f64> {
+        self.propagator.heading().map_or(Vector3::zeros(), |h| h.1.rate)
+    }
+
+    /// Integrates the subsystems from their last substep to `to` s, in the step just taken, cut at `cuts` and, for an
+    /// array fixed to the body, at each [`TURN`] of the attitude's piece, which began at `rate` rad/s. `last` is the last
+    /// sky read for one in this step, at the end of its piece, where the next starts.
+    #[expect(clippy::float_cmp, reason = "a sky is read again at its own time")]
+    fn operate(
+        &mut self,
+        e: &Environment,
+        craft: &SpacecraftConfig,
+        cuts: &[f64],
+        (to, rate): (f64, Vector3<f64>),
+        last: &mut Option<(f64, Sky)>,
+    ) -> Result<(), RunError> {
+        let (Some(config), Some(start)) = (&craft.subsystems, self.subs.last()) else {
+            return Ok(());
+        };
+        let (seg, body, mut cuts) = (self.at.segment, fixed(config), cuts.to_vec());
+        if body {
+            // The loads are constant in a piece: its rate is greatest near an end, and changes evenly.
+            let end = self.rate();
+            let change = ((end - rate).norm() / (to - start.t)).sqrt();
+            let part = TURN / rate.norm().max(end.norm()).max(change);
+            let turns = (1..).map(|k| start.t + f64::from(k) * part);
+            cuts.extend(turns.take_while(|t| (start.t.next_up()..to).contains(t)));
+        }
         let path = RefCell::new(&mut self.propagator);
         let y = |t| path.borrow_mut().interpolate(t);
         let contact = |t| Ok(contact(e, &seg, t, &y(t)?));
-        let (bus, mut subs) = (Bus { config, id: self.id, epoch: seg.epoch }, vec![start]);
-        self.suns.clear();
+        let bus = Bus { config, id: self.id, epoch: seg.epoch };
+        // Apart from `last`: the middle is read before the start.
+        let before = *last;
         let sky = |t| {
+            if let Some((_, sky)) = before.filter(|l| l.0 == t) {
+                return Ok(sky);
+            }
             let y = y(t)?;
             let sky = sky(e, &seg, t, &y);
+            if body {
+                let sky = turned(sky, &mut path.borrow_mut(), t)?;
+                *last = Some((t, sky));
+                return Ok(sky);
+            }
             self.suns.push((t, sky.sun + y.fixed_rows::<3>(0)));
             Ok(sky)
         };
-        self.changes.extend(bus.advance(&mut subs, to, &cuts, &self.acts, sky, contact)?);
-        self.subs = subs;
+        self.changes.extend(bus.advance(&mut self.subs, to, &cuts, &self.acts, sky, contact)?);
         Ok(())
     }
 
@@ -695,7 +754,10 @@ impl Track<'_> {
         let Some((config, sub)) = craft.subsystems.as_ref().zip(self.sub(t)) else {
             return Ok(None);
         };
-        let sky = |t| Ok(sky(e, &seg, t, &self.propagator.interpolate(t)?));
+        let sky = |t| {
+            let sky = sky(e, &seg, t, &self.propagator.interpolate(t)?);
+            if fixed(config) { turned(sky, &mut self.propagator, t) } else { Ok(sky) }
+        };
         Ok(Some(Bus { config, id: self.id, epoch: seg.epoch }.at(&sub, t, sky)?))
     }
 
@@ -951,10 +1013,12 @@ fn equipped(plan: &Plan, environment: &[Environment]) -> bool {
             let start = (&s.orbit, None, None, None, None);
             let at = segment_at((&[], &[]), plan.end, start, craft, s.propellant_mass, None, 0);
             let stations = c.storage.as_ref().map_or(0, |s| s.stations.len());
-            environment.get(i).is_some_and(|e| {
-                e.stations.len() == stations
-                    && e.sunlight.at(&at.segment, 0.0, &at.step_start.y).is_some()
-            }) && valid(c, s.orbit.epoch, acts)
+            (craft.control.is_some() || !fixed(c))
+                && environment.get(i).is_some_and(|e| {
+                    e.stations.len() == stations
+                        && e.sunlight.at(&at.segment, 0.0, &at.step_start.y).is_some()
+                })
+                && valid(c, s.orbit.epoch, acts)
         })
 }
 
@@ -1366,7 +1430,7 @@ mod tests {
         propagator::{Integrator, Method, Piece},
     };
     use hifitime::Unit;
-    use std::{cell::Cell, path::Path};
+    use std::{cell::Cell, f64::consts::PI, path::Path};
 
     thread_local! {
         /// Calls of [`ordered`].
@@ -1515,7 +1579,7 @@ mod tests {
         };
         let (capacity, absorptance, emissivity) = (2e4, 0.3, 0.8);
         let node = Thermal { capacity, absorptance, emissivity, sun_area: 1.5, area: 1.5 };
-        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let array = Some(Array { normal_body: None, area: 1.0, efficiency: 0.3 });
         assert_eq!(cut(Subsystems { array, ..BARE }), [true; 4]);
         assert_eq!(cut(Subsystems { thermal: Some(node), ..BARE }), [true; 4]);
         assert_eq!(cut(BARE), [false; 4]);
@@ -1523,7 +1587,7 @@ mod tests {
 
     /// An array of 1 m^2 and a battery of 1e6 J.
     fn array_and_battery() -> Subsystems {
-        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let array = Some(Array { normal_body: None, area: 1.0, efficiency: 0.3 });
         let battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 });
         Subsystems { array, battery, storage: None, thermal: None, modes: vec![], rules: vec![] }
     }
@@ -1571,7 +1635,7 @@ mod tests {
         // there leaves E = k C = 5e5 J, above the 4.5e5 J of a C of 9e5 J.
         let (f, e) = around();
         let battery = |capacity| Some(Battery { capacity, charge: 1.0, discharge: 1.0 });
-        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let array = Some(Array { normal_body: None, area: 1.0, efficiency: 0.3 });
         let clip = Some((600.0, Failure::Battery(0.5)));
         for (failure, held, capacity, starts) in
             [(None, 1e6, 1e6, true), (clip, 5e5, 1e6, true), (clip, 5e5, 9e5, false)]
@@ -1597,7 +1661,7 @@ mod tests {
         // at most 7.7 km/s of 1.5e11 m: 1e-7 /s over 58 s (mid to mid), 408 W and 56 s: 0.13 J. Golden section alone
         // misses it at 13 % of failure times, these four among them, by 2 to 22 kJ and up to 54 s.
         let (f, e) = around();
-        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let array = Some(Array { normal_body: None, area: 1.0, efficiency: 0.3 });
         let battery = Some(Battery { capacity: 1e6, charge: 1.0, discharge: 1.0 });
         let constraints = [under_1e6_joules()];
         for u in [304.77, 315.5, 334.06, 355.52] {
@@ -1620,7 +1684,7 @@ mod tests {
     fn the_bounds_of_a_state_hold_it_and_a_margin_kept_is_exact() {
         // Through sunlight, both penumbrae and the umbra (above). SLACK either way of 408 W over 60 s: 4.9e-4 J apart.
         let (([forces], [e]), cs) = (around(), [under_1e6_joules()]);
-        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let array = Some(Array { normal_body: None, area: 1.0, efficiency: 0.3 });
         let battery = Some(Battery { capacity: 1e7, charge: 1.0, discharge: 1.0 });
         let plan = plan(Subsystems { array, battery, ..BARE }, None);
         let craft = &plan.world.config()[0];
@@ -1644,8 +1708,13 @@ mod tests {
     #[ignore = "dataset: de440s, gm_de440, pck00011"]
     fn a_state_has_no_bounds_without_the_sun_at_its_substeps_ends_and_middle() {
         let (([forces], [e]), cs) = (around(), [under_1e6_joules()]);
-        let plan =
-            plan(Subsystems { array: Some(Array { area: 1.0, efficiency: 0.3 }), ..BARE }, None);
+        let plan = plan(
+            Subsystems {
+                array: Some(Array { normal_body: None, area: 1.0, efficiency: 0.3 }),
+                ..BARE
+            },
+            None,
+        );
         let craft = &plan.world.config()[0];
         let mut track = track(&plan, 0, (&forces, &[], Some(&e)), None).expect("a track");
         track.constraints = &cs;
@@ -1691,7 +1760,7 @@ mod tests {
     #[test]
     #[ignore = "dataset: de440s, gm_de440, pck00011"]
     fn a_long_step_compares_times_and_margins_in_proportion_to_its_substeps() {
-        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let array = Some(Array { normal_body: None, area: 1.0, efficiency: 0.3 });
         let battery = Some(Battery { capacity: 1e9, charge: 1.0, discharge: 1.0 });
         let parts = Subsystems { array, battery, ..BARE };
         // A margin is read about 4 times a substep, twice by `pieces` and twice at its ends. A read halves the 6001
@@ -1938,6 +2007,88 @@ mod tests {
         assert_eq!((at.step_start.t, at.control.map(|h| h.next)), (1.0, Some(1)));
         let holds = &run.tracks[0].control.as_ref().expect("controlled").holds;
         assert_eq!(holds.iter().map(|h| h.next).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    /// A craft at rest 1 AU from the Sun, along -x, for `end` s from the normal of its array, 1 m^2 of eta 1, on the Sun
+    /// and turning at `rate` rad/s about z; `law` holds 10 s and its target is 2 rad off. With what it sees.
+    fn turning(law: Law, rate: f64, end: i64) -> (Plan, [Environment; 1]) {
+        let (_, [e]) = around();
+        let sunlight = Sunlight::new(e.sunlight.ephemeris().clone(), 10).expect("radii");
+        let mut plan = controlled();
+        let (mut craft, mut state) = (plan.world.config()[0].clone(), plan.world.state().clone());
+        let about_z = |angle| UnitQuaternion::from_scaled_axis(Vector3::z() * angle);
+        let c = craft.control.as_mut().expect("controlled");
+        (c.law, c.period, c.target) = (law, Unit::Second * 10, Target::Inertial(about_z(PI + 2.0)));
+        c.wheels.iter_mut().for_each(|w| w.torque = 10.0);
+        let (name, pointing) = (String::new(), None);
+        let mode = Mode { name, load: 0.0, data: 0.0, pointing, thrust: true, transmit: true };
+        craft.subsystems = Some(Subsystems {
+            array: Some(Array { area: 1.0, efficiency: 1.0, normal_body: Some(Vector3::x()) }),
+            battery: Some(Battery { capacity: 1e6, charge: 1.0, discharge: 1.0 }),
+            modes: vec![mode],
+            ..BARE
+        });
+        let s = &mut state.spacecraft[0];
+        s.orbit.frame = FrameId { centre: 10, orientation: 1 };
+        (s.orbit.position, s.orbit.velocity) = (Vector3::x() * 1.495_978_707e11, Vector3::zeros());
+        s.attitude = Some(Attitude { orientation: about_z(PI), rate: Vector3::z() * rate });
+        s.subsystems =
+            Some(SubsystemState { mode: 0, energy: Some(0.0), data: None, temperature: None });
+        plan.end = s.orbit.epoch + Unit::Second * end;
+        plan.world = World::new([craft].into(), state).expect("parts match");
+        (plan, [Environment { sunlight, stations: vec![] }])
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_body_array_is_integrated_as_finely_as_the_craft_turns() {
+        // One hold of `turning`, no load: E gains 1361.17 W times the integral of cos(angle), here by Simpson's rule in
+        // 10 ms. The damper's w' = -w0 / 10 s stops the craft in the hold; the regulator has w' = 2 wn^2 sin 1 from rest.
+        // Bound: `TURN`'s; uncut, up to 2e-3, 2e-4 and, for a turn of 0.03 rad under a changing rate, 4e-6. The last
+        // is steady but for 1e-9, and slow: not cut.
+        let regulator = Law::Regulator { bandwidth: 0.05, damping: 0.7 };
+        let speeding = 2.0 * 0.05_f64.powi(2) * 1_f64.sin();
+        let damper = Law::Damper { gain: 0.1 };
+        // The law, the rate at the start, rad/s, that rate's change, rad/s^2, and whether the last step is cut.
+        for (law, w, a, cut) in [
+            (damper, 0.1, -0.01, true),
+            (regulator, 0.0, speeding, true),
+            (damper, 0.006, -0.0006, true),
+            (Law::Damper { gain: 1e-9 }, 0.006, 0.0, false),
+        ] {
+            let ((plan, e), forces) = (turning(law, w, 10), [vec![]]);
+            let mut run =
+                Run::with_subsystems(plan, &forces, &[], &[], &e, None).expect("valid plan");
+            run.advance(run.plan.end).expect("propagates");
+            assert_eq!(run.tracks[0].subs.len() > 2, cut, "{w}");
+            let got = run.world().state().spacecraft[0].subsystems.and_then(|z| z.energy);
+            let cos = |k: u32| {
+                let t = f64::from(k) / 100.0;
+                (w * t + a * t * t / 2.0).cos()
+            };
+            let sum: f64 =
+                (0..500).map(|k| cos(2 * k) + 4.0 * cos(2 * k + 1) + cos(2 * k + 2)).sum();
+            let gain = 1_361.166_465_408_575_3 * sum / 300.0;
+            approx::assert_relative_eq!(got.expect("a battery"), gain, max_relative = 8.4e-8);
+        }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_later_hold_is_cut_by_the_change_of_its_own_rate() {
+        // The damper of 0.05 /s halves the rate in each hold of 10 s: from 0.003 to 0.0015 rad/s in the second, w' =
+        // 1.5e-4 rad/s^2, so the orbit's last step, which starts in it, has one cut, 0.07 / sqrt(w') = 5.715 476 066 s
+        // on. 1e-6 s: the rates' integration at 1e-12.
+        let ((plan, e), forces) = (turning(Law::Damper { gain: 0.05 }, 0.006, 20), [vec![]]);
+        let mut run = Run::with_subsystems(plan, &forces, &[], &[], &e, None).expect("valid plan");
+        run.advance(run.plan.end).expect("propagates");
+        let times: Vec<_> = run.tracks[0].subs.iter().map(|b| b.t).collect();
+        assert!(times[0] > 10.0, "{times:?}");
+        approx::assert_abs_diff_eq!(
+            times[..],
+            [times[0], times[0] + 5.715_476_066, 20.0],
+            epsilon = 1e-6
+        );
     }
 
     #[test]

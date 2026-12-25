@@ -25,7 +25,7 @@ fn flux(distance: f64) -> f64 {
 }
 
 // A unit `normal` is a precondition of `Array::power`: a non-unit normal is not tested.
-const ARRAY: Array = Array { area: 2.0, efficiency: 0.3 };
+const ARRAY: Array = Array { normal_body: None, area: 2.0, efficiency: 0.3 };
 
 /// Rows of (normal, Sun from the spacecraft, lit, power over the face-on power at 1 au).
 fn assert_power(rows: &[(Vector3<f64>, Vector3<f64>, f64, f64)]) {

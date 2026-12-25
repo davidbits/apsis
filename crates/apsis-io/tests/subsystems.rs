@@ -57,7 +57,7 @@ fn the_example_loads_to_its_subsystems_state_and_environment() {
     let s = ok(FILE);
     // 1 Wh = 3600 J: 150, 45 and 120 Wh are exactly 540 000, 162 000 and 432 000 J.
     let want = Subsystems {
-        array: Some(Array { area: 1.0, efficiency: 0.3 }),
+        array: Some(Array { normal_body: None, area: 1.0, efficiency: 0.3 }),
         battery: Some(Battery { capacity: 540_000.0, charge: 0.95, discharge: 0.95 }),
         storage: Some(Storage { capacity: 8e9, rate: 1e7, power: 30.0, stations: vec![turin()] }),
         thermal: Some(Thermal {
