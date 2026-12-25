@@ -188,7 +188,7 @@ fn battery(capacity: f64, charge: f64, discharge: f64) -> Battery {
     Battery { capacity, charge, discharge }
 }
 
-fn array(area: f64, efficiency: f64) -> Array { normal_body: None,
+fn array(area: f64, efficiency: f64) -> Array {
     Array { normal_body: None, area, efficiency }
 }
 
