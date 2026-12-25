@@ -1,6 +1,9 @@
 title = "A session says why no prediction comes, what is open in a part, and stops when its inputs close"
 agent = "implementer"
-owns = ["crates/apsis-net/src/session.rs", "crates/apsis-net/tests/session.rs", "apps/apsis-viewer/src/source.rs"]
+owns = [
+  "crates/apsis-net/src/session.rs", "crates/apsis-net/src/wire.rs", "crates/apsis-net/tests/session.rs",
+  "apps/apsis-viewer/src/source.rs", "apps/apsis-viewer/tests/live.rs",
+]
 goal = """
 Three things the viewer's live twin (T-0413) could not get from the session, found by its builder and the
 batch review. Read ADR 0057's "Amendment: the live session", item 1 (a prediction as its parts; `stop`) and
@@ -15,9 +18,15 @@ dispatched while another task owns `session.rs` or the viewer's `source.rs`.
    violations open at its end with their begin and worst so far. If `apsis_sim::Run` does not give them
    (look at `Run::violations`, `constraint.rs` `Fold` and `Tally`), report `BLOCKED` with the exact accessor
    the run would need: that is a core task on `apsis-sim`, not yours.
-3. The session cancels a fork only on a record error: when its inputs close while a prediction grows, the
-   fork runs to its end and whoever joins the session's thread waits for it. Cancel the fork when the inputs
-   close; the record is still flushed and keeps its bytes.
+3. The session cancels a fork only on a record error, so whoever joins its thread after the window closes
+   waits for a whole prediction. Decided by the lead after your first report: closing the inputs does not
+   cancel (a client that sends an estimate and closes still gets its prediction: `tests/service.rs` and the
+   CLI rely on it and stay unchanged). The fork is cancelled when nobody can read it any more: every reader
+   of the predictions is dropped. The record is still flushed and keeps its bytes. The viewer then drops its
+   reader before it joins (T-0425's item 8).
+`wire.rs` and the viewer's `tests/live.rs` are yours only for the `Prediction` literals a new field breaks.
+A unit test that asserted the old silence of a plan without a fork may change to assert the error part, but
+keep its other assertion (the running fork is still cancelled).
 The viewer's `source.rs` is yours only for what a changed type breaks. The pinned `RECORD` keeps its bytes;
 `proto/apsis.proto` does not change.
 """
