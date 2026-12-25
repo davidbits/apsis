@@ -902,22 +902,23 @@ fn de<T: DeserializeOwned>(text: &str, format: Format) -> Res<T> {
     })
 }
 
+/// Whether `from` to `to` is within the run. In ET, as the run compares: `Epoch`'s order ties some ET epochs 1 ns
+/// apart, and an end is a sum, which can be one.
+fn inside(run: (Epoch, Epoch), from: Epoch, to: Epoch) -> bool {
+    run.0.to_et_duration() <= from.to_et_duration() && to.to_et_duration() <= run.1.to_et_duration()
+}
+
 const BODY_NEEDS: &str = "body axes need an attitude";
 
 /// The maneuvers and burns of spacecraft `n` as events, each inside the run `[start, end]`.
 fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
     let id = SpacecraftId(u32::try_from(n).map_err(|_| RunError::InvalidPlan)?);
-    // In ET, as the run compares: `Epoch`'s order ties some ET epochs 1 ns apart, and `end` is a sum, which can be one.
-    let inside = |from: Epoch, to: Epoch| {
-        run.0.to_et_duration() <= from.to_et_duration()
-            && to.to_et_duration() <= run.1.to_et_duration()
-    };
     let mut events = vec![];
     for (i, m) in s.maneuvers.iter().enumerate() {
         let key = format!("spacecraft[{n}].maneuvers[{i}]");
         let epoch = utc(format!("{key}.epoch_utc"), &m.epoch_utc)?;
         check(m.delta_v_m_s.norm().is_finite(), format!("{key}.delta_v_m_s"), "must be finite")?;
-        check(inside(epoch, epoch), format!("{key}.epoch_utc"), "is outside the run")?;
+        check(inside(run, epoch, epoch), format!("{key}.epoch_utc"), "is outside the run")?;
         check(m.axes != Axes::Body || s.attitude.is_some(), format!("{key}.axes"), BODY_NEEDS)?;
         let maneuver = ImpulsiveManeuver { epoch, delta_v: m.delta_v_m_s, axes: m.axes };
         events.push(Event::Maneuver(id, maneuver));
@@ -934,7 +935,7 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
         check(positive(b.thrust_n.norm()), format!("{key}.thrust_n"), "must be finite, nonzero")?;
         let duration = Duration::from_seconds(b.duration_s);
         let stop = start + duration;
-        check(inside(start, stop), &key, "is outside the run")?;
+        check(inside(run, start, stop), &key, "is outside the run")?;
         let (from, to) = (start.to_et_duration(), stop.to_et_duration());
         check(burns.iter().all(|&(a, z)| z <= from || to <= a), &key, "overlaps an earlier burn")?;
         burns.push((from, to));
@@ -942,6 +943,13 @@ fn events(s: &Spacecraft, n: usize, run: (Epoch, Epoch)) -> Res<Vec<Event>> {
         events.push(Event::Burn(id, FiniteBurn { start, duration, thrust }));
     }
     Ok(events)
+}
+
+/// The [qx, qy, qz, qw] at `key`.
+fn quaternion(q: Vector4<f64>, key: String) -> Res<UnitQuaternion<f64>> {
+    // A norm that is not finite fails too.
+    check((q.norm() - 1.0).abs() <= 1e-6, key, "must be finite with norm 1 within 1e-6")?;
+    Ok(UnitQuaternion::from_quaternion(Quaternion::from_vector(q)))
 }
 
 /// A spacecraft's mass properties and attitude: both or neither, each number finite.
@@ -974,11 +982,9 @@ fn attitude(s: &Spacecraft, key: &str) -> Res<Option<(MassProperties, Attitude)>
     };
     let mass = MassProperties::new(tensor(dry, "inertia_kg_m2")?, per_kg)
         .map_err(|e| invalid(format!("{key}.inertia_kg_m2"), reason(e)))?;
-    let (q, w) = (a.quaternion, a.rate_deg_s);
-    let unit = q.iter().all(|x| x.is_finite()) && (q.norm() - 1.0).abs() <= 1e-6;
-    check(unit, format!("{key}.attitude.quaternion"), "must be finite with norm 1 within 1e-6")?;
+    let w = a.rate_deg_s;
+    let orientation = quaternion(a.quaternion, format!("{key}.attitude.quaternion"))?;
     check(w.iter().all(|x| x.is_finite()), format!("{key}.attitude.rate_deg_s"), "must be finite")?;
-    let orientation = UnitQuaternion::from_quaternion(Quaternion::from_vector(q));
     Ok(Some((mass, Attitude { orientation, rate: w.map(f64::to_radians) })))
 }
 
