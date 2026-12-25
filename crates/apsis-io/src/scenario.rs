@@ -8,7 +8,7 @@ use apsis_core::atmosphere::{
 };
 use apsis_core::attitude::{Attitude, InertiaError, MassProperties};
 use apsis_core::control::{
-    self, ControlState, Controller, Couple, Dump, Law, Sensors, Target, Wheel,
+    self, Axis, ControlState, Controller, Couple, Direction, Dump, Law, Sensors, Target, Wheel,
 };
 use apsis_core::elements::{KeplerianElements, to_cartesian};
 use apsis_core::ephemeris::{Body, Ephemeris, EphemerisError};
@@ -36,7 +36,7 @@ use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Matrix6, Quaternion, UnitQuaternion, Vector3, Vector4};
-use serde::{Deserialize, Serialize, de::DeserializeOwned, de::IgnoredAny};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::f64::consts::{PI, TAU};
 use std::mem::discriminant;
 use std::ops::{IndexMut, Range};
@@ -691,7 +691,25 @@ struct DamperSpec {
 enum TargetSpec {
     Inertial(Vector4<f64>),
     Rtn(Vector4<f64>),
+    Align(Pair<ToSpec>, Pair<ToSpec>),
+    Mode(Pair<ToSpec>),
     Slew(Vector4<f64>, Vector4<f64>, String, f64),
+}
+
+/// An item of `[axis, to]`: the axis reads as a `Vector`, which as `to` is a direction in the frame.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToSpec {
+    Vector(Vector3<f64>),
+    Named(NamedSpec),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NamedSpec {
+    Sun,
+    Rtn(Vector3<f64>),
+    Station(String),
 }
 
 #[derive(Deserialize)]
@@ -763,7 +781,7 @@ struct SubsystemsSpec {
 struct ArraySpec {
     area_m2: f64,
     efficiency: f64,
-    normal_body: Option<IgnoredAny>,
+    normal_body: Option<Vector3<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -1151,15 +1169,16 @@ const LEAST: Bound = (|x| x.is_finite() && x >= 0.0, "must be finite, >= 0");
 type Fit = (Subsystems, SubsystemState);
 
 /// The `subsystems` table at `key` in SI, refused as far as the file alone tells (ADR 0050).
-fn fit(s: &SubsystemsSpec, key: &str, known: &[(&String, Station)]) -> Res<Fit> {
+fn fit(s: &SubsystemsSpec, key: &str, controlled: bool, known: &[(&String, Station)]) -> Res<Fit> {
     let need = |k: &str, x, (ok, why): Bound| check(ok(x), format!("{key}.{k}"), why);
     let array = |a: &ArraySpec| {
-        let why = "is not supported (ADR 0049)";
-        check(a.normal_body.is_none(), format!("{key}.array.normal_body"), why)?;
+        let own = format!("{key}.array.normal_body");
+        check(controlled || a.normal_body.is_none(), &own, "needs a control (ADR 0053)")?;
+        let normal_body = a.normal_body.map(|n| unit(n, own)).transpose()?;
         need("array.area_m2", a.area_m2, POSITIVE)?;
         need("array.efficiency", a.efficiency, SHARE)?;
         let (area, efficiency) = (a.area_m2, a.efficiency);
-        Ok::<_, ScenarioError>(Array { normal_body: None, area, efficiency })
+        Ok::<_, ScenarioError>(Array { normal_body, area, efficiency })
     };
     let battery = |b: &BatterySpec| {
         let (capacity, energy) = (b.capacity_wh * 3600.0, b.energy_wh * 3600.0);
@@ -1347,6 +1366,8 @@ fn rules(specs: &[RuleSpec], key: &str, modes: &[Mode], has: [bool; 3]) -> Res<V
 
 /// A spacecraft's controller and what it holds at the start.
 type Steer = (control::Control, ControlState);
+/// The ephemeris, the run's frame and its span.
+type Sky<'a> = (&'a Arc<Ephemeris>, FrameId, (Epoch, Epoch));
 
 /// `v`, a unit vector within the 1e-9 of `ControlError::Axis`.
 fn unit(v: Vector3<f64>, key: String) -> Res<Vector3<f64>> {
@@ -1381,12 +1402,50 @@ fn law(l: &LawSpec, key: &str) -> Res<(Duration, Law)> {
     Ok((period, law))
 }
 
-/// The `target` at `key`, in a run over `span`.
-fn target(t: &TargetSpec, key: &str, span: (Epoch, Epoch)) -> Res<Target> {
+/// The `target` at `key`; `normal` is the array's.
+fn target(
+    t: &TargetSpec,
+    key: &str,
+    normal: Option<Vector3<f64>>,
+    known: &[(&String, Station)],
+    (e, frame, span): Sky,
+) -> Res<Target> {
     let attitude = |q: &Vector4<f64>| quaternion(*q, key.into());
+    let direction = |to: &ToSpec| -> Res<Direction> {
+        Ok(match to {
+            ToSpec::Vector(u) => Direction::Frame(unit(*u, key.into())?),
+            ToSpec::Named(NamedSpec::Sun) => Direction::Sun,
+            ToSpec::Named(NamedSpec::Rtn(u)) => Direction::Rtn(unit(*u, key.into())?),
+            ToSpec::Named(NamedSpec::Station(name)) => {
+                let found = known.iter().find(|k| k.0 == name);
+                let found = found.ok_or_else(|| invalid(key, "names no station"))?;
+                earth_covered(e, frame, span, key.into())?;
+                Direction::Station(found.1.clone())
+            }
+        })
+    };
+    let axis = |Pair(body, to): &Pair<ToSpec>| match body {
+        ToSpec::Vector(b) => Ok(Axis { body: unit(*b, key.into())?, to: direction(to)? }),
+        ToSpec::Named(_) => Err(invalid(key, "an axis must start with a body vector")),
+    };
+    // The bound of `ControlError::Axis`.
+    let apart = |a: &Vector3<f64>, b: &Vector3<f64>| {
+        check(a.cross(b).norm() >= 1e-6, key, "its body axes must not be parallel")
+    };
     Ok(match t {
         TargetSpec::Inertial(q) => Target::Inertial(attitude(q)?),
         TargetSpec::Rtn(q) => Target::Rtn(attitude(q)?),
+        TargetSpec::Align(a, b) => {
+            let (a, b) = (axis(a)?, axis(b)?);
+            apart(&a.body, &b.body)?;
+            Target::Align(a, b)
+        }
+        TargetSpec::Mode(b) => {
+            let n = normal.ok_or_else(|| invalid(key, "mode needs the array's normal_body"))?;
+            let b = axis(b)?;
+            apart(&n, &b.body)?;
+            Target::Mode(n, b)
+        }
         TargetSpec::Slew(from, to, start, duration) => {
             let (start, duration) = (utc(key.into(), start)?, seconds(*duration, key.into())?);
             check(inside(span, start, start + duration), key, "its slew is outside the run")?;
@@ -1422,12 +1481,13 @@ fn couple(c: &CoupleSpec, key: &str) -> Res<Couple> {
 }
 
 /// The control `c` of the spacecraft `s` at `key`, in SI, refused where the run would refuse it without a key
-/// (ADR 0053).
+/// (ADR 0053); `normal` is its array's.
 fn steer(
     c: &ControlSpec,
     (s, key): (&Spacecraft, &str),
-    e: &Arc<Ephemeris>,
-    span: (Epoch, Epoch),
+    normal: Option<Vector3<f64>>,
+    known: &[(&String, Station)],
+    sky: Sky,
 ) -> Res<Steer> {
     let (mass, body) = attitude(s, key)?
         .ok_or_else(|| invalid(format!("{key}.control"), "needs inertia_kg_m2 and attitude"))?;
@@ -1435,7 +1495,7 @@ fn steer(
     let at = |k: &str| format!("{key}.{k}");
     let need = |k: &str, x, (ok, why): Bound| check(ok(x), at(k), why);
     let (period, law) = law(&c.law, &at("law"))?;
-    let target = target(&c.target, &at("target"), span)?;
+    let target = target(&c.target, &at("target"), normal, known, sky)?;
     let z = &c.sensors;
     need("sensors.attitude_deg", z.attitude_deg, LEAST)?;
     need("sensors.rate_deg_s", z.rate_deg_s, LEAST)?;
@@ -1466,7 +1526,7 @@ fn steer(
     let dump = c.dump.as_ref().map(|d| Dump { above: d.above, below: d.below, gain: d.gain_s });
     let control = control::Control { period, law, target, sensors, wheels, couples, dump };
     let why = "its actuators must span three axes and leave a positive definite dry inertia";
-    Controller::new(Arc::clone(e), control.clone(), &mass).map_err(|_| invalid(&key, why))?;
+    Controller::new(Arc::clone(sky.0), control.clone(), &mass).map_err(|_| invalid(&key, why))?;
     let momentum = std::array::from_fn(|i| held.get(i).copied().unwrap_or(0.0));
     Ok((control, ControlState { momentum, propellant: c.rcs_propellant_kg, dumping: false }))
 }
@@ -1493,17 +1553,18 @@ fn equipment(
             return Err(invalid(format!("{key}.{k}"), "needs subsystems"));
         }
         let fit = (s.subsystems.as_ref())
-            .map(|x| fit(x, &format!("{key}.subsystems"), &known))
+            .map(|x| fit(x, &format!("{key}.subsystems"), s.control.is_some(), &known))
             .transpose()?;
         if let Some(fit) = &fit {
             events.extend(acts(s, n, fit, (start, end))?);
             first.get_or_insert(format!("{key}.subsystems"));
         }
+        let normal = fit.as_ref().and_then(|x| x.0.array?.normal_body);
         let steer = |c| {
             let own = format!("{key}.control");
             let e = ephemeris.ok_or_else(|| invalid(&own, "needs an ephemeris"))?;
             first.get_or_insert(own);
-            steer(c, (s, &key), e, (start, end))
+            steer(c, (s, &key), normal, &known, (e, frame, (start, end)))
         };
         Ok((fit, s.control.as_ref().map(steer).transpose()?))
     };
@@ -2880,6 +2941,123 @@ mod tests {
                 let Err(err) = parse(&text, format) else { panic!("{text}") };
                 assert!(matches!(&err, ScenarioError::Invalid { key, .. } if key == want), "{err}");
             }
+        }
+    }
+
+    const CONTROLLED: &str = r#"schema = 2
+epoch_utc = "2025-03-20T00:00:00Z"
+duration_s = 600.0
+output_step_s = 60.0
+frame_orientation = 1
+central_body = { naif_id = 399 }
+forces = ["point_mass"]
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+stations = [{ name = "turin", latitude_deg = 45.0, longitude_deg = 7.5, height_m = 300.0, min_elevation_deg = 5.0 }]
+integrator.rk4 = { step_s = 10.0 }
+[[spacecraft]]
+name = "leo"
+dry_mass_kg = 500.0
+propellant_mass_kg = 0.0
+initial_state.cartesian = { position_m = [7e6, 0, 0], velocity_m_s = [0, 7500, 0] }
+inertia_kg_m2 = [[100, 0, 0], [0, 150, 0], [0, 0, 200]]
+attitude = { quaternion = [0, 0, 0, 1], rate_deg_s = [0, 0, 0] }
+[spacecraft.control]
+law = { period_s = 0.5, damper = { gain_s = 0.1 } }
+target = { mode = [[1, 0, 0], { station = "turin" }] }
+sensors = { attitude_deg = 0, rate_deg_s = 0, bias_deg_s = [0, 0, 0], seed = 7 }
+wheels = [
+  { axis = [1, 0, 0], inertia_kg_m2 = 0.05, torque_n_m = 0.2, speed_rpm = 6000, speed0_rpm = 0 },
+  { axis = [0, 1, 0], inertia_kg_m2 = 0.05, torque_n_m = 0.2, speed_rpm = 6000, speed0_rpm = 0 },
+  { axis = [0, 0, 1], inertia_kg_m2 = 0.05, torque_n_m = 0.2, speed_rpm = 6000, speed0_rpm = 0 },
+]
+rcs_propellant_kg = 0
+[spacecraft.subsystems]
+array = { area_m2 = 1.0, efficiency = 0.3, normal_body = [0, 0, 1] }
+modes = [{ name = "nominal" }]
+"#;
+
+    fn edited(from: &str, to: &str) -> String {
+        assert!(CONTROLLED.contains(from), "fixture lacks `{from}`");
+        CONTROLLED.replacen(from, to, 1)
+    }
+
+    // The refusals `tests/control.rs` has no row for.
+    #[test]
+    #[ignore = "dataset: de440s, earth_bpc"]
+    fn a_control_is_refused_at_its_key_where_the_adr_names_no_row() {
+        let damper = "damper = { gain_s = 0.1 }";
+        let both = format!("{damper}, regulator = {{ bandwidth_rad_s = 0.05, damping = 0.7 }}");
+        let target = "mode = [[1, 0, 0], { station = \"turin\" }]";
+        for (from, to, key) in [
+            ("period_s = 0.5", "period_s = 1e-10", "control.law.period_s"),
+            (&format!(", {damper}"), "", "control.law"),
+            (damper, &both, "control.law"),
+            (target, "mode = [\"sun\", \"sun\"]", "control.target"),
+            (target, "mode = [[0, 0, 1], \"sun\"]", "control.target"),
+            (
+                target,
+                "slew = [[0, 0, 0, 1], [0, 0, 0, 1], \"2025-03-20T00:01:00Z\", 1e-10]",
+                "control.target",
+            ),
+            (", \"earth_bpc\"", "", "control.target"),
+            (
+                "normal_body = [0, 0, 1]",
+                "normal_body = [0, 0, 1.1]",
+                "subsystems.array.normal_body",
+            ),
+        ] {
+            let Err(err) = parse(&edited(from, to), Format::Toml) else { panic!("{to}: accepted") };
+            let want = format!("spacecraft[0].{key}");
+            assert!(
+                matches!(&err, ScenarioError::Invalid { key, .. } if *key == want),
+                "{to}: {err}"
+            );
+        }
+    }
+
+    // DE440s ends in 2150: the controller would find no Sun, and command nothing.
+    #[test]
+    #[ignore = "dataset: de440s, earth_bpc"]
+    fn a_control_without_subsystems_needs_the_sun_over_the_run() {
+        let bare = CONTROLLED.split_once("[spacecraft.subsystems]").expect("subsystems").0;
+        let bare =
+            bare.replace("mode = [[1, 0, 0], { station = \"turin\" }]", "rtn = [0, 0, 0, 1]");
+        assert!(parse(&bare, Format::Toml).is_ok());
+        let late = bare.replace("2025-03-20", "2160-03-20");
+        let Err(err) = parse(&late, Format::Toml) else { panic!("accepted") };
+        let at = "spacecraft[0].control";
+        assert!(matches!(&err, ScenarioError::Invalid { key, .. } if key == at), "{err}");
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, earth_bpc"]
+    fn a_control_on_the_second_craft_gives_every_craft_an_environment() {
+        let bare = "[[spacecraft]]\nname = \"bare\"\ndry_mass_kg = 1.0\npropellant_mass_kg = 0.0\n\
+                    initial_state.cartesian = { position_m = [7e6, 0, 0], velocity_m_s = [0, 7500, 0] }\n";
+        let s = parse(&edited("[[spacecraft]]", &format!("{bare}[[spacecraft]]")), Format::Toml);
+        let s = s.unwrap_or_else(|e| panic!("{e}"));
+        let controlled: Vec<_> =
+            s.plan.world.config().iter().map(|c| c.control.is_some()).collect();
+        assert_eq!((controlled, s.environment.len()), (vec![false, true], 2));
+    }
+
+    #[test]
+    fn a_list_of_a_target_with_an_item_too_many_is_refused() {
+        let slew = "[0, 0, 0, 1], [0, 0, 0, 1], \"2025-03-20T00:01:00Z\", 90.0";
+        let axis = "[1, 0, 0], \"sun\"";
+        for (fits, long) in [
+            (format!("slew = [{slew}]"), format!("slew = [{slew}, 0]")),
+            (format!("mode = [{axis}]"), format!("mode = [{axis}, 0]")),
+            (format!("align = [[{axis}], [{axis}]]"), format!("align = [[{axis}], [{axis}, 0]]")),
+        ] {
+            let json = |t: &str| {
+                serde_json::to_string(&toml::from_str::<toml::Value>(t).unwrap()).unwrap()
+            };
+            let reads = |t: &str| {
+                let toml = toml::from_str::<TargetSpec>(t).is_ok();
+                (toml, serde_json::from_str::<TargetSpec>(&json(t)).is_ok())
+            };
+            assert_eq!((reads(&fits), reads(&long)), ((true, true), (false, false)), "{long}");
         }
     }
 }
