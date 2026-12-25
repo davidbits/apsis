@@ -255,6 +255,25 @@ fn fate_word(fate: Fate, modes: &[Mode]) -> Option<String> {
     Some(word.into())
 }
 
+fn encode_outcomes(s: &Scenario, outcomes: &[Outcome]) -> Result<Vec<u8>, TrajectoryError> {
+    let (version, digest) = (snapshot::VERSION, digest(s)?);
+    let mut bytes =
+        format!("{OUTCOMES_TAG} {OUTCOMES_VERSION} {version} {digest}\n{OUTCOME_COLUMNS}\n")
+            .into_bytes();
+    let mut csv = csv::Writer::from_writer(&mut bytes);
+    for o in outcomes {
+        let unknown = || TrajectoryError::UnknownName(format!("{o:?}"));
+        let craft = s.plan.world.config().get(o.spacecraft.0 as usize).ok_or_else(unknown)?;
+        let event = event_word(s, o.spacecraft, o.index).ok_or_else(unknown)?;
+        let fate = fate_word(o.fate, modes(s, o.spacecraft)).ok_or_else(unknown)?;
+        let (start, end) = (trajectory::et_ns(o.start)?, trajectory::et_ns(o.end)?);
+        csv.serialize((&craft.name, o.index, event, start, end, fate))?;
+    }
+    csv.flush()?;
+    drop(csv);
+    Ok(bytes)
+}
+
 fn decode_outcomes(s: &Scenario, input: impl Read) -> Result<Outcomes, TrajectoryError> {
     let text = trajectory::whole(input)?;
     let first = text.lines().next().and_then(|l| l.strip_prefix(OUTCOMES_TAG));
@@ -324,11 +343,16 @@ pub struct Product {
     pub least: Vec<Option<(f64, Epoch)>>,
     /// Mode changes.
     pub changes: Vec<Change>,
+    /// How each maneuver and burn decided so far went, by end epoch.
+    pub outcomes: Vec<Outcome>,
 }
 
 /// Writes every file of `p` except snapshots, replacing existing ones.
 pub fn write_tracks(out: &Output, s: &Scenario, p: &Product) -> Result<(), RecordError> {
-    let mut files = vec![(events_path(out), encode_events(s, &p.events)?)];
+    let mut files = vec![
+        (events_path(out), encode_events(s, &p.events)?),
+        (outcomes_path(out), encode_outcomes(s, &p.outcomes)?),
+    ];
     let craft = s.plan.world.config();
     for (c, states) in craft.iter().zip(&p.tracks) {
         files.push((track_path(out, &c.name), encode(out, frame(s), states)?));

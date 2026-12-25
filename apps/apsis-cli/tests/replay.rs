@@ -49,6 +49,10 @@ fn events(out: &Path) -> PathBuf {
     out.with_extension("events.csv")
 }
 
+fn outcomes(out: &Path) -> PathBuf {
+    out.with_extension("outcomes.csv")
+}
+
 fn snp(out: &Path, k: u32) -> PathBuf {
     out.with_extension(format!("{k}.snp"))
 }
@@ -150,6 +154,7 @@ fn resume_rewrites_every_file_byte_identical_whether_the_record_holds_k_or_more(
                 let out = dir(&format!("resume_{ext}_{k}_{kept}")).join(format!("r.{ext}"));
                 fs::copy(snp(&src, k), snp(&out, k))?;
                 fs::copy(events(&src), events(&out))?;
+                fs::copy(outcomes(&src), outcomes(&out))?;
                 copy_head(&named(&src, "leo"), &named(&out, "leo"), kept);
                 let stdout = run(&scenario, &out, &["--from", text(&snp(&out, k))])?;
                 assert_eq!(stdout, want_stdout, "{ext} {k} {kept}");
@@ -257,6 +262,7 @@ fn from_is_refused_with_exit_1_and_no_file_changed() -> anyhow::Result<()> {
     for case in [&missing, &short] {
         fs::copy(&good, snp(&case.join("r.csv"), 40))?;
         fs::copy(events(&out), events(&case.join("r.csv")))?;
+        fs::copy(outcomes(&out), outcomes(&case.join("r.csv")))?;
     }
     copy_head(&named(&out, "leo"), &named(&short.join("r.csv"), "leo"), 39);
     assert_refused(&missing, &scenario, &snp(&missing.join("r.csv"), 40), "record missing");
@@ -306,6 +312,7 @@ fn geo_pair_resumes_mid_burn_in_a_second_process_and_is_refused_without_the_moon
             fs::copy(named(&src, n), named(&out, n))?;
         }
         fs::copy(events(&src), events(&out))?;
+        fs::copy(outcomes(&src), outcomes(&out))?;
         let from = snp(&out, 218);
         let resumed = cli(&["run", text(&geo), "--out", text(&out), "--from", text(&from)]);
         assert_eq!((resumed.status.code(), &resumed.stdout), (Some(0), &want_stdout), "{ext}");
@@ -404,6 +411,97 @@ fn replay_names_a_subsystems_or_changes_file_that_is_missing_or_does_not_parse()
             assert!(text.contains(&format!("error: {}: ", file.display())), "{text}");
         }
     }
+}
+
+/// The leo run with a covariance, an impulse at sample 20 and a burn that ends at sample 39, each the last
+/// sample of a snapshot, and a burn that ends with the run, after every snapshot.
+fn eventful(name: &str) -> anyhow::Result<PathBuf> {
+    let burn = |start: &str, duration: f64| {
+        format!(
+            "{{ start_utc = \"2025-06-01T12:{start}Z\", duration_s = {duration:?}, axes = \"rtn\", \
+             thrust_n = [0.0, 1.0, 0.0], isp_s = 300.0 }}"
+        )
+    };
+    let tail = format!(
+        "burns = [{}, {}]\ncovariance = [[100.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 100.0, 0.0, 0.0, 0.0, 0.0], \
+         [0.0, 0.0, 100.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.01, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.01, 0.0], \
+         [0.0, 0.0, 0.0, 0.0, 0.0, 0.01]]\n",
+        burn("04:50", 100.0),
+        burn("08:20", 100.0)
+    );
+    let mut edits = EDITS.to_vec();
+    edits[2].1 = "2025-06-01T12:03:20Z";
+    edits.push(("propellant_mass_kg = 0.0", "propellant_mass_kg = 10.0"));
+    let path = edited("leo-24h.toml", &edits, &dir(name).join("s.toml"))?;
+    fs::write(&path, fs::read_to_string(&path)? + &tail)?;
+    Ok(path)
+}
+
+/// The files `--from` needs, beside `out`.
+fn record_of(src: &Path, out: &Path, k: u32) -> anyhow::Result<()> {
+    for file in [events, outcomes, |p: &Path| p.with_extension("covariance.csv")] {
+        fs::copy(file(src), file(out))?;
+    }
+    fs::copy(snp(src, k), snp(out, k))?;
+    fs::copy(named(src, "leo"), named(out, "leo"))?;
+    Ok(())
+}
+
+#[test]
+fn from_and_replay_give_the_outcomes_and_covariance_of_the_uninterrupted_run() -> anyhow::Result<()>
+{
+    let scenario = eventful("eventful")?;
+    let src = dir("eventful_src").join("r.csv");
+    run(&scenario, &src, &["--snapshot-every", EVERY])?;
+    let rows: Vec<_> = fs::read_to_string(outcomes(&src))?
+        .lines()
+        .skip(2)
+        .filter_map(|l| l.rsplit(',').next().map(str::to_owned))
+        .collect();
+    assert_eq!(rows, ["applied", "burned:duration", "burned:duration"]);
+    let want = files(src.parent().expect("a directory"));
+    for k in KS {
+        let d = dir(&format!("eventful_{k}"));
+        let out = d.join("r.csv");
+        record_of(&src, &out, k)?;
+        run(&scenario, &out, &["--from", text(&snp(&out, k))])?;
+        for (path, bytes) in files(&d) {
+            let name = Path::new(&path).file_name().expect("name");
+            let whole = src.with_file_name(name);
+            let snapshot = whole.extension().is_some_and(|e| e == "snp");
+            assert!(snapshot || want[text(&whole)] == bytes, "{k} {path}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn from_names_a_missing_or_short_outcomes_or_covariance_file() -> anyhow::Result<()> {
+    let scenario = eventful("needs")?;
+    let src = dir("needs_src").join("r.csv");
+    run(&scenario, &src, &["--snapshot-every", EVERY])?;
+    let covariance = |p: &Path| p.with_extension("covariance.csv");
+    // The header lines and 39 of the 40 rows.
+    let short = |p: &Path| -> anyhow::Result<()> {
+        let head: Vec<_> = fs::read_to_string(p)?.lines().take(2 + 39).map(str::to_owned).collect();
+        Ok(fs::write(p, head.join("\n") + "\n")?)
+    };
+    for label in ["no_outcomes", "no_covariance", "short_covariance"] {
+        let d = dir(&format!("needs_{label}"));
+        let out = d.join("r.csv");
+        record_of(&src, &out, 40)?;
+        let file = if label == "no_outcomes" { outcomes(&out) } else { covariance(&out) };
+        if label == "short_covariance" {
+            short(&file)?;
+        } else {
+            fs::remove_file(&file)?;
+        }
+        assert_refused(&d, &scenario, &snp(&out, 40), label);
+        let o = cli(&["run", text(&scenario), "--out", text(&out), "--from", text(&snp(&out, 40))]);
+        let stderr = String::from_utf8(o.stderr)?;
+        assert!(stderr.contains(text(&file)), "{label}: {stderr}");
+    }
+    Ok(())
 }
 
 /// Point-mass spacecraft `a`, `b` and `c`, `a` and `c` with their own covariances, `b` with none, 61 samples

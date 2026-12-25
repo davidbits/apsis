@@ -15,8 +15,8 @@ use apsis_io::catalogue;
 use apsis_io::record::{
     Output, Product, changes_path, constraint_paths, covariance_path, encode, encode_changes,
     encode_constraints, encode_events, encode_subsystems, events_path, frame, has_subsystems,
-    names, read_changes, read_events, read_subsystems, read_track, read_violations,
-    subsystems_path, track_path, write_tracks,
+    names, outcomes_path, read_changes, read_events, read_outcomes, read_subsystems, read_track,
+    read_violations, subsystems_path, track_path, write_tracks,
 };
 use apsis_io::scenario::{self, Format, Scenario};
 use apsis_io::{campaign::event_columns, campaign::write_csv, trajectory};
@@ -322,6 +322,10 @@ fn load_record(s: &Scenario, out: &Output, k: usize, p: &mut Product) -> anyhow:
     let cut = p.tracks[0].last().map(|t| t.orbit.epoch);
     p.events = read_events(s, &events_path(out))?;
     p.events.retain(|e| cut.is_some_and(|c| e.state.epoch <= c));
+    let path = outcomes_path(out);
+    let recorded = read_outcomes(s, &path)?;
+    p.outcomes = recorded.with_context(|| format!("{} is missing", path.display()))?.rows;
+    p.outcomes.retain(|o| cut.is_some_and(|c| o.end <= c));
     if has_subsystems(s) {
         p.changes = read_changes(s, &changes_path(out))?;
         p.changes.retain(|x| cut.is_some_and(|c| x.epoch <= c));
@@ -348,6 +352,7 @@ fn propagate(
         violations: vec![],
         least: vec![],
         changes: vec![],
+        outcomes: vec![],
     };
     let at = match from {
         None => None,
@@ -374,6 +379,7 @@ fn propagate(
         p.events.extend_from_slice(run.events());
         p.violations.extend_from_slice(run.violations());
         p.changes.extend_from_slice(run.changes());
+        p.outcomes.extend_from_slice(run.outcomes());
         let now = (epoch - start.epoch).to_seconds();
         if let Some((e, _)) = due.filter(|&(_, d)| now >= d) {
             p.least = run.least();
@@ -389,6 +395,7 @@ fn propagate(
     p.events.extend_from_slice(run.events());
     p.violations.extend_from_slice(run.violations());
     p.changes.extend_from_slice(run.changes());
+    p.outcomes.extend_from_slice(run.outcomes());
     p.least = run.least();
     if p.tracks[0].last().is_some_and(|last| last.orbit.epoch < s.plan.end) {
         let last = run.finish()?;

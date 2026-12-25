@@ -176,7 +176,9 @@ fn a_run_without_detectors_leaves_the_two_header_lines_for_csv_and_bin() -> anyh
         assert_eq!(fs::read_to_string(events(&out))?, HEADER, "{ext}");
         let first = "1441 samples\nfinal leo 2025-06-02T12:00:00.";
         assert!(stdout.starts_with(first) && stdout.lines().count() == 2, "{ext}: {stdout}");
-        let want = [events(&out), named(&out, "leo")].map(|p| text(&p).to_owned());
+        let want = [events(&out), named(&out, "leo"), out.with_extension("outcomes.csv")];
+        let mut want = want.map(|p| text(&p).to_owned());
+        want.sort();
         assert!(files(parent(&out)).into_keys().eq(want), "{ext}: files written");
     }
     Ok(())
@@ -244,6 +246,7 @@ fn snapshots_change_nothing_and_a_second_process_resumes_mid_burn_byte_identical
             for n in SPACECRAFT {
                 fs::copy(named(&src, n), named(&out, n))?;
             }
+            fs::copy(src.with_extension("outcomes.csv"), out.with_extension("outcomes.csv"))?;
             fs::write(events(&out), encode(in_record))?;
             let o = cli(&["run", text(&s.scenario), "--out", text(&out), "--from", text(&to)]);
             assert_eq!(o.status.code(), Some(0), "{ext} {kept}");
@@ -285,6 +288,7 @@ fn a_line_of_sight_run_writes_the_other_spacecraft_by_name_and_resumes_byte_iden
         fs::copy(named(&src, n), named(&out, n))?;
     }
     fs::copy(events(&src), events(&out))?;
+    fs::copy(src.with_extension("outcomes.csv"), out.with_extension("outcomes.csv"))?;
     run(&crosslink, &out, &["--from", text(&to)])?;
     for (got, wanted) in [(events(&out), events(&want))]
         .into_iter()

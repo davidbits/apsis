@@ -39,6 +39,7 @@ fn written(s: &Scenario, name: &str, binary: bool) -> (Output, Product) {
         violations: vec![],
         least: vec![],
         changes: vec![],
+        outcomes: vec![],
     };
     while let Some(world) = run.next_sample().expect("runs") {
         p.tracks.iter_mut().zip(&world.spacecraft).for_each(|(t, s)| t.push(*s));

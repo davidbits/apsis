@@ -1,4 +1,4 @@
-//! A run's files (ADR 0022, 0024, 0050, 0054): each kind read back as written, their names, and the refusals.
+//! A run's files (ADR 0022, 0024, 0050, 0054, 0057): each kind read back as written, their names, and the refusals.
 
 use apsis_core::estimate::Covariance;
 use apsis_core::event::Shadow;
@@ -172,6 +172,7 @@ fn product(s: &Scenario) -> Product {
             change(0, 11.0, Crossing::Full(Quantity::Data), 1),
             change(1, 12.0, Crossing::Rule(0), 0),
         ],
+        outcomes: vec![],
     }
 }
 
@@ -203,6 +204,7 @@ fn every_file_of_two_spacecraft_is_named_after_the_output() {
         "r.changes.csv",
         "r.events.csv",
         "r.margins.csv",
+        "r.outcomes.csv",
         "r.s.csv",
         "r.s.subsystems.csv",
         "r.t.csv",
@@ -217,7 +219,7 @@ fn a_run_without_subsystems_or_constraints_writes_only_events_and_tracks() {
     let (s, out) = (scenario(), fresh("record_bare", false));
     let p = Product { tracks: vec![vec![sample(&s, 1)]], events: vec![], ..product(&s) };
     write_tracks(&out, &s, &p).expect("writes");
-    assert_eq!(files(&out), ["r.events.csv", "r.s.csv"]);
+    assert_eq!(files(&out), ["r.events.csv", "r.outcomes.csv", "r.s.csv"]);
 }
 
 #[test]
@@ -258,19 +260,6 @@ fn the_margins_file_holds_each_constraints_least_margin() {
         "# apsis-margins 1\nconstraint,spacecraft,unit,least,least_et_ns,violations\n\
          tilt,s,rad,-0.5,2000000000,1\nkeepout,t,m,-1.5,8000000000,1\n"
     );
-}
-
-#[test]
-fn a_sample_with_a_covariance_adds_the_covariance_file() {
-    let (s, out) = (scenario(), fresh("record_covariance", false));
-    let covariance = Covariance::pack(&nalgebra::Matrix6::identity());
-    let track =
-        vec![sample(&s, 1), SpacecraftState { covariance: Some(covariance), ..sample(&s, 2) }];
-    let p = Product { tracks: vec![track], events: vec![], ..product(&s) };
-    write_tracks(&out, &s, &p).expect("writes");
-    let file = fs::File::open(out.path.with_extension("covariance.csv")).expect("written");
-    let read = read_covariance_csv(file, &["s".to_owned()]).expect("reads");
-    assert_eq!(read, [(SpacecraftId(0), at(2.0), covariance)]);
 }
 
 /// `full_scenario` with, for `s`, eight impulses and a burn, and for `t` one impulse.
@@ -354,6 +343,15 @@ fn every_fate_word_reads_back() {
 }
 
 #[test]
+fn every_fate_is_written_as_its_word() {
+    let (s, out) = (scheduled(), fresh("record_outcomes", false));
+    let p = Product { outcomes: outcomes(), ..product(&s) };
+    write_tracks(&out, &s, &p).expect("writes");
+    let text = fs::read_to_string(out.path.with_extension("outcomes.csv")).expect("reads");
+    assert_eq!(text, expected(&s));
+}
+
+#[test]
 fn outcomes_of_another_digest_are_refused_unless_the_snapshot_version_differs() {
     let (s, path, text) = outcomes_file("record_digest");
     let other = text.replacen(&digest(&s), &"0".repeat(64), 1);
@@ -413,4 +411,33 @@ fn a_damaged_outcomes_file_is_refused_naming_the_file_and_line() {
     // Not a missing file, so not `None`.
     let under = path.join("outcomes.csv");
     assert!(read_outcomes(&s, &under).is_err());
+}
+
+#[test]
+fn an_outcome_that_names_nothing_in_the_scenario_is_not_written() {
+    let s = scheduled();
+    let first = outcomes()[0];
+    let cases = [
+        Outcome { spacecraft: SpacecraftId(2), ..first },
+        Outcome { index: 9, ..first },
+        Outcome { fate: Fate::Mode(2), ..first },
+    ];
+    for bad in cases {
+        let p = Product { outcomes: vec![bad], ..product(&s) };
+        let error = write_tracks(&fresh("record_bad_outcome", false), &s, &p).expect_err("refused");
+        assert!(matches!(error, RecordError::Encode(TrajectoryError::UnknownName(_))), "{error:?}");
+    }
+}
+
+#[test]
+fn a_sample_with_a_covariance_adds_the_covariance_file() {
+    let (s, out) = (scenario(), fresh("record_covariance", false));
+    let covariance = Covariance::pack(&nalgebra::Matrix6::identity());
+    let track =
+        vec![sample(&s, 1), SpacecraftState { covariance: Some(covariance), ..sample(&s, 2) }];
+    let p = Product { tracks: vec![track], events: vec![], ..product(&s) };
+    write_tracks(&out, &s, &p).expect("writes");
+    let file = fs::File::open(out.path.with_extension("covariance.csv")).expect("written");
+    let read = read_covariance_csv(file, &["s".to_owned()]).expect("reads");
+    assert_eq!(read, [(SpacecraftId(0), at(2.0), covariance)]);
 }
