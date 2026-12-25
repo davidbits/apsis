@@ -1,0 +1,35 @@
+title = "Tests of drafts in a session"
+agent = "test-author"
+owns = ["crates/apsis-net/tests/draft.rs"]
+goal = """
+ADR 0057, "Amendment: the live session", task S3t: the tests of drafts, written before the drafts exist.
+Read the whole amendment; item 3 ("Drafts") is what you test, the list "S3t" in item 7 is the rows, item 6
+the measurements. The exact API is the stub `tasks/T-0431.stub/crates/apsis-net/src/session.rs`
+(`Session::drafts`, `Drafts::open`, `Draft::set`, `Draft::drafted`, `Drafted`); `Edit`, `Input::Edit`,
+`Branch::edit` and `Branch::without_covariance` are merged (`apsis-sim` `twin.rs`, `branch.rs`). The
+session's existing tests (`crates/apsis-net/tests/session.rs`) show how a session is driven and held at a
+gate without wall-clock waits. The prototype at `/home/davidyoung/claude-scratch/apsis-T-0400/` is
+evidence, not code to copy.
+The rows, each by its behaviour, expected values from a plain `Run` or `Twin` of the edited plan, bit for bit:
+- a draft's samples from the fork on are the committed plan's (the plan after `Input::Edit` of the same
+  edit): orbit, levels, wheels; with constraints, `least` and the violations too, one begun before the fork;
+  with covariance in the plan the draft has none and the orbits keep their bits; with subsystems; with a
+  controller; an edit on a sample, between two samples, and before the session's first part is out;
+- a newer `set` wins: the answer left in `drafted` is for the last edit (`Drafted::edit`);
+- an estimate before the edit and after it: the draft is predicted again on the new plan (`Drafted::on`);
+  once an epoch of the edit is past, or an event it removes is gone, `outcome` is the refusal
+  (`Outside`, `NoSuchEvent`);
+- an edit the twin would refuse is refused with the same error `Twin::apply` gives, the unrunnable plan
+  included; and two cases the worker before you flagged, untested: an edit naming an unknown spacecraft,
+  and a body-axes burn on a craft with covariance (dropping the covariance must not make a draft show
+  what the commit refuses);
+- two drafts side by side do not disturb each other;
+- a dropped handle ends its thread, and the session's end ends every draft's: the session's thread joins;
+- the record of a session with drafts has the bytes of the same session without them.
+`Drafts::default()` belongs to no session: its draft is never answered (one row).
+Where the ADR does not decide, assume, test what you assume and list it in the file's header.
+"""
+accept = [
+  "the rows above in crates/apsis-net/tests/draft.rs, named by behaviour, no wall-clock wait, expected values from the engine's own plain run of the edited plan",
+  "no file under src/ and no existing test changed; cargo xtask verify passes on task/T-0430 (it lints the tests against the stub)",
+]
