@@ -4,8 +4,8 @@ owns = [
   "crates/apsis-core/src/estimate.rs",
   "crates/apsis-io/src/trajectory.rs", "crates/apsis-io/src/record.rs", "crates/apsis-io/src/scenario.rs",
   "crates/apsis-io/tests/record.rs", "crates/apsis-io/tests/trajectory.rs", "crates/apsis-io/tests/scenario.rs",
-  "crates/apsis-cli/src/lib.rs", "crates/apsis-cli/tests/replay.rs", "crates/apsis-cli/tests/events.rs",
-  "crates/apsis-cli/tests/predict.rs", "crates/apsis-cli/tests/constraints.rs",
+  "apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/replay.rs", "apps/apsis-cli/tests/events.rs",
+  "apps/apsis-cli/tests/predict.rs", "apps/apsis-cli/tests/constraints.rs",
   "apps/apsis-viewer/tests/files.rs", "apps/apsis-viewer/tests/common/mod.rs",
 ]
 goal = """
