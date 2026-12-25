@@ -19,11 +19,13 @@ viewer), take the nearest existing refusal or the neutral arm and list each in t
 the files A8, the viewer A11.
 Two pins move, as the ADR says, and only these: the snapshot's pinned bytes and `LEO_DIGEST`. Every other
 pinned byte, digest and record keeps its value: postcard writes a variant's index, the new variants and
-fields are last. A third pin that moves is a finding to report, not a value to update.
+fields are last. Decided after your report: `RECORD` in `crates/apsis-net/tests/session.rs` moves too, for
+the same cause as `LEO_DIGEST` (a record's frames hold the plan's digest, and the plan's encoding has the
+two new fields); state that cause in a comment at the pin. A fourth pin that moves is a finding to report.
 """
 accept = [
   "tests: `Plan::separation` for a part, a free craft and one never separated; a plan with a vehicle, and one with an Ascent event, refused as InvalidPlan by a run, by a branch's edit and by a twin; a snapshot of VERSION 21 refused by its version",
-  "every other test passes with no assertion changed but the two pins; the report lists every file changed outside the types' own, with its one reason, and every match arm chosen for a variant not yet reachable",
+  "every other test passes with no assertion changed but the three pins; the report lists every file changed outside the types' own, with its one reason, and every match arm chosen for a variant not yet reachable",
   "the prediction benchmark's instructions before and after, within 0.1 %",
   "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; cargo xtask verify passes on task/T-0433",
 ]
