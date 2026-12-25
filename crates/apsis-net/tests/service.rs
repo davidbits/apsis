@@ -489,6 +489,9 @@ fn predictions_arrive_part_by_part_and_a_late_client_gets_them_in_one_message() 
             assert_eq!((m.first, sent(&m)), (first, states(&parts[from..to])));
             assert_eq!((m.ended, m.stop.as_str()), (to == parts.len(), ""));
             append(&mut held, m);
+            // The same parts again add nothing: the next message read is the next part.
+            publish.send_replace(parts[..to].into());
+            settle().await;
         }
         let mut late = client.predictions(proto::Empty {}).await.expect("opens").into_inner();
         assert_eq!(late.message().await.expect("streams"), Some(held.clone()));
