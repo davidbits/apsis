@@ -532,10 +532,12 @@ fn a_twins_update_restarts_the_sample_grid_and_the_noise_and_keeps_the_momenta()
     let (s, held) = sample(&mut run).expect("the sample at the restart");
     let held = held.expect("holds");
     let at_restart = world.spacecraft[0].control.expect("controlled");
+    assert_ne!(at_restart.momentum, momentum);
     assert_eq!((held.next, held.state), (1, at_restart));
     let z = Draws::sensor(7, 1, ID, 0);
     let w_m = s.attitude.expect("attitude").rate + 1e-3 * Vector3::from_column_slice(&z[3..]);
     let torque = Vector3::from_column_slice(&held.command.torque[..3]);
+    // 1e-12 N m: ADR 0053's bound on the law (`control_law.rs`), far above the rounding of 0.02 N m.
     assert_abs_diff_eq!(
         torque,
         0.1 * (inertia() - Matrix3::identity() * 0.05) * w_m,
