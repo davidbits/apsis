@@ -32,7 +32,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0411 merge (d28c18bd; 2026-12-25, 1788 tests, none skipped), with
   its batch review (T-0405, T-0409): no finding; the palette's name index and the marks by index assume a
-  fixed event list, which T-0413 was told to rebuild under a live session. Merges since: 2 (T-0415 with T-0414; T-0417 with T-0416).
+  fixed event list, which T-0413 was told to rebuild under a live session. Merges since: 3 (T-0415 with T-0414; T-0417 with T-0416; T-0419 with T-0418).
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -134,12 +134,17 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
   `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0413** (builder, V8: the viewer's step 5, a live twin with predictions as they grow, the margin
-  board and alerts; pictures); **T-0418** (test-author, S5t) under **T-0419** (numerics-engineer, S5: `campaign::Spread`,
-  `record_each`; then `reviewer` and `numerics-validator`). **Everything else waits for T-0413 to leave
+  board and alerts; pictures); **Everything else waits for T-0413 to leave
   the viewer**, because each owns a viewer file: L10 with L11 (`Array` literals in 12 files, among them the
   viewer's `tests/common/mod.rs`; generate the stub by adding `normal_body: None` to every `Array {`
   literal), R5 (`Product` literals in the viewer's tests), S2 (`twin.rs`, `branch.rs`, the viewer's `command.rs`) and R6 (the viewer's
   `source.rs`) wait for T-0413.
+- **S5 is merged** (T-0418, T-0419; reviewed, validated): `campaign::Spread` (sums of d = branch - nominal;
+  588 kB a day at 1440 samples whatever the branches; adding 200 branches 2.25 ms) and `record_each`. For
+  S6 and the viewer: `add` panics on a branch whose length is not the nominal's (pass whole tracks); a
+  variance that should be 0 can round below zero, growing with the branches (1.3e-14 d^2 at 200, 7e-13 at
+  10 000, branches all off the nominal by d): clamp before a square root. `tests/spread.rs`'s header
+  states its false-failure rate a little low for new seeds (nearer 5e-4 than 4e-4); the seed is fixed.
 - **R3 and R4 are merged** (T-0416, T-0417; reviewed, validated): `constraint::margin` (4 to 68 ns a row)
   and `subsystem::power` (4.0 us a row; `None` for a mode the craft lacks, NaN when the Sun is lost) on a
   recorded row; `Tally::fold` orders a `Daily` window by ET. Accepted: `leo-constraints` + 0.77 %
