@@ -265,7 +265,7 @@ fn send(session: &Session, input: Input) {
     outcome.blocking_recv().expect("answered").expect("accepted");
 }
 
-/// Waits until the session's prediction of its latest plan is whole.
+/// Waits until the prediction of a session that has had no input is whole.
 fn predicted(session: &Session) {
     let mut prediction = session.prediction.clone();
     let whole = |p: &Parts| p.last().is_some_and(|p| p.stop.is_some());
@@ -412,6 +412,7 @@ fn an_empty_edit_is_answered_with_the_plans_own_samples() {
     end(session);
     let got = joined(&got);
     let (_, want) = plain(&watched(), watched().plan, start(&watched()));
+    assert_ne!(got.samples.len(), 0);
     let skipped = want.samples.len() - got.samples.len();
     assert_eq!(got.samples, want.samples[skipped..]);
     assert_eq!(got.least, want.least);
@@ -776,11 +777,11 @@ fn drafts_change_neither_the_record_nor_what_is_published() {
                 answer(draft, &add(Unit::Hour * 30, 1.0));
             }
         }
-        predicted(&session);
-        let published = session.prediction.borrow().clone();
-        let samples: Vec<_> = published.iter().flat_map(|p| p.samples.clone()).collect();
+        let prediction = session.prediction.clone();
         let estimate = session.estimate.borrow().1;
+        // The join drains the last plan's fork: a whole prediction before it may be an older plan's.
         end(session);
+        let samples: Vec<_> = prediction.borrow().iter().flat_map(|p| p.samples.clone()).collect();
         (std::fs::read(path).expect("reads"), estimate, samples)
     };
     assert_eq!(run("drafting", true), run("undrafted", false));
