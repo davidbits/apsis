@@ -15,7 +15,7 @@ use apsis_core::subsystem::Failure;
 use apsis_sim::constraint::Violation;
 use apsis_sim::run::{Plan, RunError, StateEvent};
 use apsis_sim::schedule::Event;
-use apsis_sim::twin::Input;
+use apsis_sim::twin::{Edit, Input};
 use apsis_sim::world::{SpacecraftId, SpacecraftState, WorldState};
 use hifitime::{Duration, Epoch, TimeScale::ET};
 use nalgebra::Matrix6;
@@ -156,6 +156,7 @@ fn event(e: &proto::Event) -> Result<Event, WireError> {
     let axes = match proto::Axes::try_from(e.axes) {
         Ok(proto::Axes::Inertial) => Axes::Inertial,
         Ok(proto::Axes::Rtn) => Axes::Rtn,
+        Ok(proto::Axes::Body) => Axes::Body,
         Err(_) => return Err(WireError::Axes(e.axes)),
     };
     let id = SpacecraftId(e.spacecraft);
@@ -203,7 +204,57 @@ pub(crate) fn input(i: &proto::Input) -> Result<Input, WireError> {
         Msg::Observe(o) => observe(o),
         Msg::Schedule(e) => event(e).map(Input::Schedule),
         Msg::Cancel(e) => event(e).map(Input::Cancel),
+        Msg::Edit(e) => edit(e).map(Input::Edit),
     }
+}
+
+pub(crate) fn edit(e: &proto::Edit) -> Result<Edit, WireError> {
+    let events = |v: &[proto::Event]| v.iter().map(event).collect::<Result<_, _>>();
+    Ok(Edit { remove: events(&e.remove)?, add: events(&e.add)? })
+}
+
+/// [`event`]'s inverse. A launch step has no message: it is refused as the event it cannot set.
+fn scheduled(e: &Event) -> Result<proto::Event, WireError> {
+    let framed = |a| match a {
+        Axes::Inertial => proto::Axes::Inertial,
+        Axes::Rtn => proto::Axes::Rtn,
+        Axes::Body => proto::Axes::Body,
+    };
+    let (id, axes, event) = match *e {
+        Event::Maneuver(id, m) => {
+            let delta_v = m.delta_v.as_slice().to_vec();
+            let message = proto::Maneuver { epoch: nanos(m.epoch)?, delta_v };
+            (id, framed(m.axes), Ev::Maneuver(message))
+        }
+        Event::Burn(id, b) => {
+            let message = proto::Burn {
+                start: nanos(b.start)?,
+                duration: i64::try_from(b.duration.total_nanoseconds())
+                    .map_err(|_| WireError::Epoch)?,
+                force: b.thrust.force.as_slice().to_vec(),
+                isp: Some(b.thrust.isp),
+            };
+            (id, framed(b.thrust.axes), Ev::Burn(message))
+        }
+        Event::Command(id, at, mode) => {
+            let message = proto::Command { epoch: nanos(at)?, mode: mode.into() };
+            (id, proto::Axes::Inertial, Ev::Command(message))
+        }
+        Event::Failure(id, at, failure) => {
+            let part = Some(match failure {
+                Failure::Array(x) => Part::Array(x),
+                Failure::Battery(x) => Part::Battery(x),
+                Failure::Transmitter => Part::Transmitter(true),
+                Failure::Thruster => Part::Thruster(true),
+                Failure::Wheel(i) => Part::Wheel(i.into()),
+                Failure::Couple(i) => Part::Couple(i.into()),
+            });
+            let message = proto::Failure { epoch: nanos(at)?, part };
+            (id, proto::Axes::Inertial, Ev::Failure(message))
+        }
+        Event::Ascent(..) => return Err(WireError::Missing("Event.event")),
+    };
+    Ok(proto::Event { spacecraft: id.0, axes: axes.into(), event: Some(event) })
 }
 
 pub(crate) fn outcome(reply: Result<[u8; 32], RunError>) -> proto::Outcome {
@@ -227,8 +278,16 @@ fn estimates<'a>(
     .collect()
 }
 
-pub(crate) fn plan((plan, digest): &(Plan, [u8; 32])) -> Result<proto::Plan, WireError> {
-    Ok(proto::Plan { digest: digest.to_vec(), spacecraft: estimates([plan.world.state()])? })
+pub(crate) fn plan(
+    (plan, digest): &(Plan, [u8; 32]),
+    start: &[u8; 32],
+) -> Result<proto::Plan, WireError> {
+    Ok(proto::Plan {
+        digest: digest.to_vec(),
+        spacecraft: estimates([plan.world.state()])?,
+        events: plan.schedule.events().iter().map(scheduled).collect::<Result<_, _>>()?,
+        start: start.to_vec(),
+    })
 }
 
 fn crossing(e: &StateEvent) -> Result<proto::Crossing, WireError> {

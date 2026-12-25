@@ -38,7 +38,7 @@ fn outcome_round_trips() {
 
 #[test]
 fn plan_round_trips() {
-    let m = Plan { digest: vec![1; 32], spacecraft: vec![estimate()] };
+    let m = Plan { digest: vec![1; 32], spacecraft: vec![estimate()], ..Plan::default() };
     assert_eq!(round_trip(&m), m);
 }
 
@@ -80,6 +80,18 @@ fn a_prediction_without_constraints_keeps_its_bytes() {
         &estimate().encode_length_delimited_to_vec(),
     ];
     assert_eq!(prediction().encode_to_vec(), want.concat());
+}
+
+#[test]
+fn an_older_message_without_the_new_fields_still_decodes() {
+    // A `Plan` of fields 1 and 2, and a `Prediction` of fields 1, 2 and 5: what the schema held before.
+    let digest = [&[0x0a, 32][..], &[1; 32]].concat();
+    let sample = estimate().encode_length_delimited_to_vec();
+    let plan = [&digest[..], &[0x12], &sample].concat();
+    let want = Plan { digest: vec![1; 32], spacecraft: vec![estimate()], ..Plan::default() };
+    assert_eq!(Plan::decode(plan.as_slice()), Ok(want));
+    let old = [&digest[..], &[0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0x2a], &sample].concat();
+    assert_eq!(Prediction::decode(old.as_slice()), Ok(prediction()));
 }
 
 #[test]

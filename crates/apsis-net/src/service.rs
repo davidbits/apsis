@@ -5,7 +5,7 @@ use crate::proto::twin_server::{Twin, TwinServer};
 use crate::proto::{Empty, Input, Outcome, Plan, Prediction, Sources};
 use crate::session::{self, Reply, Session};
 use crate::wire;
-use apsis_sim::run;
+use apsis_sim::{run, snapshot::digest};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
@@ -17,10 +17,15 @@ pub struct Service {
     inputs: mpsc::Sender<(apsis_sim::twin::Input, Option<Reply>)>,
     estimate: watch::Receiver<Arc<(run::Plan, [u8; 32])>>,
     prediction: watch::Receiver<session::Parts>,
+    /// The starting plan's digest.
+    start: [u8; 32],
     sources: Vec<(String, watch::Receiver<Health>)>,
 }
 
 /// The `Twin` service over `session`, with one `Source` per entry of `sources`, in order.
+///
+/// # Panics
+/// If the starting plan does not serialise.
 #[must_use]
 pub fn server(
     session: &Session,
@@ -30,6 +35,8 @@ pub fn server(
         inputs: session.inputs.clone(),
         estimate: session.estimate.clone(),
         prediction: session.prediction.clone(),
+        start: digest(&session.scenario.plan, &session.scenario.physics)
+            .expect("a plan serialises"),
         sources,
     })
 }
@@ -59,7 +66,9 @@ impl Twin for Service {
         &self,
         _: Request<Empty>,
     ) -> Result<Response<Self::EstimatesStream>, Status> {
-        let plans = WatchStream::new(self.estimate.clone()).map(|p| Ok(wire::plan(&p)?));
+        let start = self.start;
+        let plans =
+            WatchStream::new(self.estimate.clone()).map(move |p| Ok(wire::plan(&p, &start)?));
         Ok(Response::new(Box::pin(plans)))
     }
 

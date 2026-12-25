@@ -15,8 +15,10 @@ use apsis_net::proto::{event::Event as Ev, outcome::Outcome as Out, twin_client:
 use apsis_net::session::{CAPACITY, Drafts, Reply, Session, spawn};
 use apsis_net::wire::{self, WireError};
 use apsis_net::{ingest::Health, service};
-use apsis_sim::{branch::BranchError, run::*, schedule::Event, snapshot::digest};
-use apsis_sim::{twin::*, world::SpacecraftId};
+use apsis_sim::branch::BranchError;
+use apsis_sim::schedule::{Action, Event, Schedule};
+use apsis_sim::world::SpacecraftId;
+use apsis_sim::{run::*, snapshot::digest, twin::*};
 use hifitime::{Epoch, TimeScale, Unit};
 use nalgebra::{Matrix6, Vector3};
 use proptest::prelude::*;
@@ -417,6 +419,111 @@ fn a_refused_frame_or_an_unknown_spacecraft_is_an_outcome_and_is_recorded() {
     assert_eq!(outcomes, (refused.clone(), refused));
     let frames = finish(rt, client, session, &file, &s);
     assert_eq!(frames, [(moved_in, None), (Input::Schedule(stray_in), None)]);
+}
+
+/// Values whose bits a careless conversion loses.
+const TINY: f64 = f64::MIN_POSITIVE / 2.0;
+
+/// Every event a message can carry, each in a plan's schedule.
+fn every_event() -> Vec<Event> {
+    let (id, t) = (SpacecraftId(1), at(t0() + 4000 * SECOND));
+    let vector = Vector3::new(TINY, -0.0, 1.0);
+    let thrust = Thrust { force: vector, isp: 300.0, axes: Axes::Body };
+    let duration = 600 * Unit::Second;
+    let maneuver = |axes| ImpulsiveManeuver { epoch: t, delta_v: vector, axes };
+    let failures = [
+        Failure::Array(0.25),
+        Failure::Battery(0.5),
+        Failure::Transmitter,
+        Failure::Thruster,
+        Failure::Wheel(255),
+        Failure::Couple(255),
+    ];
+    let mut events = vec![
+        Event::Maneuver(id, maneuver(Axes::Inertial)),
+        Event::Maneuver(id, maneuver(Axes::Rtn)),
+        Event::Maneuver(id, maneuver(Axes::Body)),
+        Event::Burn(id, FiniteBurn { start: t, duration, thrust }),
+        Event::Command(id, t, u16::MAX),
+    ];
+    events.extend(failures.map(|f| Event::Failure(id, t, f)));
+    events
+}
+
+/// A session by hand whose latest plan schedules `events`.
+fn scheduling(events: Vec<Event>) -> (Session, Vec<u8>) {
+    let (mut session, _taken) = hand();
+    let mut plan = scenario().plan;
+    plan.schedule = Schedule::new(events);
+    session.estimate = watch::channel(Arc::new((plan, [5; 32]))).1;
+    let s = scenario();
+    (session, digest(&s.plan, &s.physics).expect("digests").to_vec())
+}
+
+#[test]
+fn a_plans_events_come_back_as_the_events_they_are_with_the_starting_plans_digest() {
+    let (session, start) = scheduling(every_event());
+    let want = session.estimate.borrow().0.schedule.events().to_vec();
+    let (rt, mut client) = connect(&session, vec![]);
+    let plan = rt.block_on(async {
+        let mut stream = client.estimates(proto::Empty {}).await.expect("opens").into_inner();
+        stream.message().await.expect("streams").expect("a plan")
+    });
+    assert_eq!((plan.digest, plan.start), (vec![5; 32], start));
+    // Sent back as an edit, they decode to the same events.
+    let (mut back, mut taken) = hand();
+    back.scenario = session.scenario.clone();
+    let (rt, mut client) = connect(&back, vec![]);
+    let got = rt.block_on(async {
+        let edit = proto::Edit { remove: plan.events, add: vec![] };
+        tokio::spawn(async move { submit(&mut client, msg(Msg::Edit(edit))).await });
+        taken.recv().await.expect("open").0
+    });
+    let Input::Edit(edit) = got else { panic!("{got:?}") };
+    assert_eq!(edit.remove, want);
+}
+
+#[test]
+fn a_launch_step_in_a_plan_is_refused_at_the_wire() {
+    let step = Event::Ascent(SpacecraftId(0), at(t0()), Action::Shutdown);
+    let (session, _) = scheduling(vec![step]);
+    let (rt, mut client) = connect(&session, vec![]);
+    let status = rt.block_on(async {
+        let mut stream = client.estimates(proto::Empty {}).await.expect("opens").into_inner();
+        stream.message().await.expect_err("refused")
+    });
+    assert_eq!(
+        (status.code(), status.message()),
+        (Code::InvalidArgument, "Event.event is missing")
+    );
+}
+
+/// The edit that drops the filed burn for a maneuver, as messages and as the edit they must become.
+fn an_edit(filed: proto::Event) -> (proto::Edit, Edit) {
+    let (m, em) = maneuver(1);
+    let remove = vec![scenario().plan.schedule.events()[0]];
+    (proto::Edit { remove: vec![filed], add: vec![m] }, Edit { remove, add: vec![em] })
+}
+
+/// The first of the plan's events as the service gives it.
+async fn filed(client: &mut Client) -> proto::Event {
+    let mut plans = client.estimates(proto::Empty {}).await.expect("opens").into_inner();
+    plans.message().await.expect("streams").expect("a plan").events.remove(0)
+}
+
+#[test]
+fn an_edit_sent_as_an_input_gives_the_plan_the_same_edit_gives_in_process() {
+    let (s, session, file, rt, mut client) = live("edit");
+    let (outcome, edit) = rt.block_on(async {
+        let (message, edit) = an_edit(filed(&mut client).await);
+        (submit(&mut client, msg(Msg::Edit(message))).await, edit)
+    });
+    let mut twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &s.process_noise);
+    twin.apply(&Input::Edit(edit.clone())).expect("accepted");
+    let want = digest(twin.plan(), &s.physics).expect("digests");
+    assert_eq!(outcome, Some(Out::Plan(want.to_vec())));
+    let frames = finish(rt, client, session, &file, &s);
+    assert_eq!(frames, [(Input::Edit(edit), Some(want))]);
 }
 
 fn origin(s: &Scenario, plan: &Plan) -> Vec<u8> {
