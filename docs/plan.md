@@ -32,7 +32,8 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0411 merge (d28c18bd; 2026-12-25, 1788 tests, none skipped), with
   its batch review (T-0405, T-0409): no finding; the palette's name index and the marks by index assume a
-  fixed event list, which T-0413 was told to rebuild under a live session. Merges since: 3 (T-0415 with T-0414; T-0417 with T-0416; T-0419 with T-0418).
+  fixed event list, which T-0413 was told to rebuild under a live session. Merges since: 4 (T-0415 with T-0414; T-0417 with T-0416; T-0419 with T-0418; T-0413, 3012 viewer
+  lines unread by a reviewer). **Batch check and review due at the next merge.**
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -133,12 +134,28 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Open: **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
-  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0413** (builder, V8: the viewer's step 5, a live twin with predictions as they grow, the margin
-  board and alerts; pictures); **Everything else waits for T-0413 to leave
-  the viewer**, because each owns a viewer file: L10 with L11 (`Array` literals in 12 files, among them the
-  viewer's `tests/common/mod.rs`; generate the stub by adding `normal_body: None` to every `Array {`
-  literal), R5 (`Product` literals in the viewer's tests), S2 (`twin.rs`, `branch.rs`, the viewer's `command.rs`) and R6 (the viewer's
-  `source.rs`) wait for T-0413.
+  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0420** (architect: "Amendment: the run" of ADR 0051, launch in the run as the engine
+  is now; tasks 5 to 11 of that ADR predate the controller, outcomes and the ET order and clash in names);
+  **T-0421** (implementer, R5: the run's files; then `reviewer`); **T-0422** (implementer, R6: outcomes in
+  a prediction's parts; then `reviewer`); **T-0423** (test-author, L10) under **T-0424** (numerics-engineer,
+  L11 `normal_body`; **after T-0421 has left `scenario.rs` and the viewer's `tests/common/mod.rs`: remake
+  the stub's copies first**; then `reviewer` and `numerics-validator`). Then: T-0406 (L14) after T-0424;
+  S2 after T-0422 (both own `apsis-net` `tests/session.rs`); the viewer's next task (V9 with R7) after
+  T-0421 and T-0422.
+- **Interface step 5, first half, is merged** (T-0413, 3012 lines, pictures read): a scenario without
+  `--out` opens a live session; the prediction grows as its parts arrive, an outdated one is marked until
+  its successor covers it; the margin board (B), the alert list (A; holds 1 000 000, then drops the earliest
+  and says so), now (N); arguments `--estimates`, `--record`, `--parts`. **For the next viewer task (V9 with
+  R7: margins and power as plots by `constraint::margin` and `subsystem::power`, burns as flown from the
+  outcomes, the derivation removed)**: at 1000 px wide the top strip is cut after "paused", so the
+  prediction's reach and the alert count show only in the panes; the 1e5-alert test was loosened to the
+  frame that brings the flood, best of ten (worst frames 17.8 to 27.5 ms under the whole suite's load, 8.6
+  to 13.7 ms alone): bound the worst frame again by doing less in it; not built: acknowledging alerts, the
+  5 s blink, sigma and covariance, detached windows; no shipped scenario has both violations and subsystem
+  changes (pictures used a scratch copy of leo-power with an energy constraint: ship one). The engine does
+  not publish: the begin of an open violation, or an open one less deep than an earlier; an error when a
+  plan cannot fork (the viewer gives up after 60 s of silence); plans accepted between two reads of the
+  `estimate` watch.
 - **S5 is merged** (T-0418, T-0419; reviewed, validated): `campaign::Spread` (sums of d = branch - nominal;
   588 kB a day at 1440 samples whatever the branches; adding 200 branches 2.25 ms) and `record_each`. For
   S6 and the viewer: `add` panics on a branch whose length is not the nominal's (pass whole tracks); a
