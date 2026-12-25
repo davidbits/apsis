@@ -117,29 +117,33 @@ fn added_rust_lines(dir: &Path, selection: &[&str]) -> Result<usize> {
     Ok(numstat.lines().filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok()).sum())
 }
 
-/// Fails if the contract owns a path in a directory the tree lacks: a mistyped path blocks its worker.
-fn owned_dirs_exist(root: &Path, contract: &str) -> Result<()> {
-    let task: Task = toml::from_str(&fs::read_to_string(root.join(contract))?)?;
+/// The owned paths in a directory the tree lacks: a mistyped path blocks its worker. A new directory is
+/// owned whole, by a pattern that ends in `/*` or `/**`.
+fn lost<'a>(root: &Path, owns: &'a [String]) -> Vec<&'a String> {
     let wild =
         |c: &std::path::Component| c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{']);
-    let lost: Vec<&String> = task
-        .owns
-        .iter()
-        .filter(|p| {
-            let parent = Path::new(p).parent().unwrap_or(Path::new(""));
-            !root.join(parent.components().take_while(|c| !wild(c)).collect::<PathBuf>()).is_dir()
-        })
-        .collect();
+    let new = |p: &str| p.ends_with("/*") || p.ends_with("/**");
+    let dir = |p: &str| {
+        let parent = Path::new(p).parent().unwrap_or(Path::new(""));
+        root.join(parent.components().take_while(|c| !wild(c)).collect::<PathBuf>()).is_dir()
+    };
+    owns.iter().filter(|p| !new(p) && !dir(p)).collect()
+}
+
+fn owned_dirs_exist(root: &Path, contract: &str) -> Result<()> {
+    let task: Task = toml::from_str(&fs::read_to_string(root.join(contract))?)?;
+    let lost = lost(root, &task.owns);
     ensure!(
         lost.is_empty(),
         "FAIL contract: {contract} owns paths in no directory of the tree: {lost:?}. \
-         Correct the path; a new directory is owned as `<existing parent>/**`."
+         Correct the path; a new directory is owned as `<new directory>/**`."
     );
     Ok(())
 }
 
 pub fn staged(root: &Path) -> Result<()> {
-    let contracts = ["diff", "--cached", "--name-only", "--diff-filter=AM", "--", "tasks/*.toml"];
+    let contracts =
+        ["diff", "--cached", "--name-only", "--diff-filter=AM", "--", ":(glob)tasks/*.toml"];
     for contract in git(root, &contracts)?.lines() {
         owned_dirs_exist(root, contract)?;
     }
@@ -429,7 +433,8 @@ fn worktree_of(root: &Path, branch: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{affected, check, interface};
+    use super::{affected, check, interface, lost};
+    use std::path::Path;
 
     #[test]
     fn affected_names_each_crate_once_and_gives_up_outside_them() {
@@ -442,6 +447,23 @@ mod tests {
         let grown = "Cargo.toml\nCargo.lock\n\napps/b/src/x.rs";
         assert_eq!(affected(grown, true), Some(vec!["b".to_owned()]));
         assert_eq!(affected("Cargo.toml\nxtask/src/main.rs", true), None);
+    }
+
+    #[test]
+    fn a_literal_path_in_a_missing_directory_is_lost_and_a_new_directory_owned_whole_is_not() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the workspace");
+        let owns = [
+            "crates/apsis-cli/{src/lib.rs,tests/{a,b}.rs}",
+            "crates/apsis-absent/src/lib.rs",
+            "apps/apsis-cli/{src/lib.rs,tests/{a,b}.rs}",
+            "crates/apsis-absent/**",
+            "crates/apsis-io/tests/data/absent/*",
+            "crates/apsis-net/tests/absent.rs",
+            "apps/apsis-viewer/**",
+            "Cargo.toml",
+        ]
+        .map(str::to_owned);
+        assert_eq!(lost(root, &owns), [&owns[0], &owns[1]]);
     }
 
     #[test]
