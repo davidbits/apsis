@@ -14,7 +14,8 @@
 //! - `Target::Mode` carries its own body vector, so the run does not ask it to equal `normal_body`, and `mode`
 //!   without `normal_body` is the scenario's refusal alone (`tests/control.rs` runs such a craft);
 //! - a constraint on the stored energy reads the same energy as the samples;
-//! - `subsystem::power` reads the attitude of the row; a row without one is not tested.
+//! - `subsystem::power` reads the attitude of the row, and of a row without one gives neither a power of the array
+//!   nor a rate of the battery.
 
 use approx::{assert_abs_diff_eq, assert_relative_eq};
 use apsis_core::attitude::{Attitude, MassProperties};
@@ -344,6 +345,20 @@ fn power_of_a_recorded_row_is_that_of_the_rows_attitude() {
 
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
+fn a_recorded_row_without_an_attitude_has_no_power_of_a_body_array() {
+    // The first row of a slew, the normal on the Sun: with its attitude `P`; without, neither power can be read, and
+    // the Sun-tracking normal's `P` would be a guess.
+    let env = scene();
+    let (p, _) = turning([0.0, PI / 3.0], 100.0, vec![]);
+    let row = trace(&p, &env).rows[0];
+    assert_relative_eq!(array_power(&p, &env[0], &row), P, max_relative = 1e-9);
+    let got = power(&p, ID, &env[0], &SpacecraftState { attitude: None, ..row });
+    assert_eq!(got.and_then(|x| x.array), None);
+    assert_eq!(got.and_then(|x| x.battery), None);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
 fn the_least_margin_of_the_energy_is_that_of_the_actual_attitude() {
     // Off from 120 to 0 deg at w = pi / 900 rad/s, load `P` / 2: nothing until 90 deg at 150 s, and E is least where
     // P cos = load, at 60 deg, 300 s: E = 5e5 + `P` (1 - sin 60) / w - 300 `P` / 2. The margin over 1e5 J is that
@@ -386,18 +401,35 @@ fn a_wheel_that_keeps_the_craft_short_of_its_target_keeps_the_power_short_too() 
     let env = scene();
     for (case, momentum, lost) in [("lost", 0.0, true), ("saturated", -10.0, false)] {
         let p = short_of_target(momentum, lost);
-        for s in &trace(&p, &env).rows {
+        let got = trace(&p, &env);
+        for s in &got.rows {
             let expected = E0 + (P / 2.0 - 100.0) * since(s.orbit.epoch);
             assert_abs_diff_eq!(energy(s), expected, epsilon = 1e-6);
             let read = array_power(&p, &env[0], s);
             assert!((read / (P / 2.0) - 1.0).abs() <= 1e-9, "{case}: {read}");
         }
-        let got = trace(&p, &env);
         assert_abs_diff_eq!(got.errors[got.errors.len() - 1], PI / 3.0, epsilon = 1e-9);
     }
     let p = short_of_target(0.0, false);
     let rows = trace(&p, &env).rows;
     assert_relative_eq!(array_power(&p, &env[0], &rows[rows.len() - 1]), P, max_relative = 1e-9);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn the_mode_target_turns_the_body_array_onto_the_sun_where_it_gives_full_power() {
+    // The mode's pointing is the Sun (`None`); the normal starts 60 deg off it: P = `P` / 2 = 408.349939622573 W. 800 s
+    // and more after a turn of wn 0.05 rad/s, zeta 0.7, the error is under 1e-9 rad: P = `P` to 1e-9 relative, and
+    // under 100 W, eta 1, E(900) - E(840) = 60 (816.699879245145 - 100) = 43 001.992 754 709 J, 1e-6 J.
+    let env = scene();
+    let subs = parts(Some(skew()[0]), [1.0, 1.0], vec![mode(100.0, None)], vec![]);
+    let q = (off_sun(PI / 3.0), Vector3::zeros());
+    let p = plan(vec![craft(heliocentric(0.0), Some(on_mode()), q, subs)], 900.0, 60.0, vec![]);
+    let rows = trace(&p, &env).rows;
+    let [first, before, last] = [0, 14, 15].map(|k| rows[k]);
+    assert_relative_eq!(array_power(&p, &env[0], &first), P / 2.0, max_relative = 1e-9);
+    assert_relative_eq!(array_power(&p, &env[0], &last), P, max_relative = 1e-9);
+    assert_abs_diff_eq!(energy(&last) - energy(&before), 43_001.992_754_709, epsilon = 1e-6);
 }
 
 /// The crossing time of [`pointed`]'s rule, s, between samples 100 and 101.
