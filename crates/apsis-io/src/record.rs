@@ -27,7 +27,7 @@ pub enum RecordError {
     Encode(#[from] TrajectoryError),
 }
 
-fn at<E: Into<TrajectoryError>>(path: &Path) -> impl FnOnce(E) -> RecordError {
+pub(crate) fn at<E: Into<TrajectoryError>>(path: &Path) -> impl FnOnce(E) -> RecordError {
     move |e| RecordError::File { path: path.into(), source: e.into() }
 }
 
@@ -220,7 +220,7 @@ pub fn covariance_path(out: &Output) -> PathBuf {
     out.path.with_extension("covariance.csv")
 }
 
-fn digest(s: &Scenario) -> Result<String, TrajectoryError> {
+pub(crate) fn digest(s: &Scenario) -> Result<String, TrajectoryError> {
     let digest = snapshot::digest(&s.plan, &s.physics).map_err(io::Error::other)?;
     Ok(digest.map(|b| format!("{b:02x}")).concat())
 }
@@ -274,14 +274,21 @@ fn encode_outcomes(s: &Scenario, outcomes: &[Outcome]) -> Result<Vec<u8>, Trajec
     Ok(bytes)
 }
 
-fn decode_outcomes(s: &Scenario, input: impl Read) -> Result<Outcomes, TrajectoryError> {
-    let text = trajectory::whole(input)?;
-    let first = text.lines().next().and_then(|l| l.strip_prefix(OUTCOMES_TAG));
+/// Checks the first line of `text`, `<tag> <version> <snapshot version> <plan digest>` and `N` more fields,
+/// against the version `want` and the plan of `s`. Gives those fields, and whether the digest was compared: it is
+/// not when taken under another [`snapshot::VERSION`].
+pub(crate) fn plan_header<'a, const N: usize>(
+    s: &Scenario,
+    text: &'a str,
+    (tag, want): (&str, u16),
+) -> Result<([&'a str; N], bool), TrajectoryError> {
+    let first = text.lines().next().and_then(|l| l.strip_prefix(tag));
     let fields: Vec<_> = first.ok_or(TrajectoryError::NotTrajectory)?.split_whitespace().collect();
     let malformed = || TrajectoryError::Malformed(1);
-    let [version, encoding, found] = fields[..] else { return Err(malformed()) };
+    let [version, encoding, found, ref rest @ ..] = fields[..] else { return Err(malformed()) };
+    let rest = rest.try_into().map_err(|_| malformed())?;
     let version: u16 = version.parse().map_err(|_| malformed())?;
-    if version != OUTCOMES_VERSION {
+    if version != want {
         return Err(TrajectoryError::UnsupportedVersion(version));
     }
     if found.len() != 64 || !found.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -291,6 +298,12 @@ fn decode_outcomes(s: &Scenario, input: impl Read) -> Result<Outcomes, Trajector
     if checked && found != digest(s)? {
         return Err(TrajectoryError::PlanMismatch);
     }
+    Ok((rest, checked))
+}
+
+fn decode_outcomes(s: &Scenario, input: impl Read) -> Result<Outcomes, TrajectoryError> {
+    let text = trajectory::whole(input)?;
+    let ([], checked) = plan_header(s, &text, (OUTCOMES_TAG, OUTCOMES_VERSION))?;
     let names = names(s);
     let rows = trajectory::rows(&text, OUTCOME_COLUMNS, |r, n| {
         let (sc, index, event, start, end, word): (String, usize, String, i64, i64, String) =

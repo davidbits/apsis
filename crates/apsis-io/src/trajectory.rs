@@ -177,13 +177,22 @@ pub fn write_csv<'a>(
 }
 
 /// (row, column) of each covariance column.
-fn upper() -> impl Iterator<Item = (usize, usize)> {
+pub(crate) fn upper() -> impl Iterator<Item = (usize, usize)> {
     (0..6).flat_map(|i| (i..6).map(move |j| (i, j)))
 }
 
-fn covariance_columns() -> String {
-    let entries: Vec<_> = upper().map(|(i, j)| format!("c{}{}", i + 1, j + 1)).collect();
-    format!("et_ns,spacecraft,{}", entries.join(","))
+/// `et_ns,spacecraft`, the columns `between`, then `c11,c12,..,c66`.
+pub(crate) fn covariance_columns(between: &[&str]) -> String {
+    let entries = upper().map(|(i, j)| format!("c{}{}", i + 1, j + 1));
+    let leading = ["et_ns", "spacecraft"].iter().chain(between).map(|&c| c.to_owned());
+    leading.chain(entries).collect::<Vec<_>>().join(",")
+}
+
+/// The covariance of the 21 `values` of its columns, unchecked (see [`Covariance::pack`]).
+pub(crate) fn unpack(values: [f64; 21]) -> Covariance {
+    let mut p = Matrix6::zeros();
+    upper().zip(values).for_each(|(ij, x)| p[ij] = x);
+    Covariance::pack(&p)
 }
 
 /// The whole of `input`, whose every line must end in a newline: a file cut inside a line is refused.
@@ -224,7 +233,7 @@ pub fn write_covariance_csv<'a>(
 ) -> Result<(), TrajectoryError> {
     writeln!(out, "{CSV_TAG} {VERSION} {} {}", frame.centre, frame.orientation)?;
     let mut csv = csv::Writer::from_writer(out);
-    csv.write_record(covariance_columns().split(','))?;
+    csv.write_record(covariance_columns(&[]).split(','))?;
     for (name, s) in rows {
         let Some(c) = s.covariance else { continue };
         let (p, et_ns) = (c.matrix(), checked_et_ns(frame, &s.orbit)?);
@@ -245,14 +254,12 @@ pub fn read_covariance_csv(
 ) -> Result<Vec<(SpacecraftId, Epoch, Covariance)>, TrajectoryError> {
     let text = whole(input)?;
     read_header(&mut text.as_bytes(), (CSV_TAG, VERSION))?;
-    rows(&text, &covariance_columns(), |r, n| {
+    rows(&text, &covariance_columns(&[]), |r, n| {
         let (ns, sc, values): (i64, String, [f64; 21]) =
             r.deserialize(None).map_err(|_| TrajectoryError::Malformed(n))?;
         let id = spacecraft.iter().zip(0..).find_map(|(s, i)| (*s == sc).then_some(i));
         let id = id.ok_or_else(|| TrajectoryError::UnknownName(format!("{sc} at line {n}")))?;
-        let mut p = Matrix6::zeros();
-        upper().zip(values).for_each(|(ij, x)| p[ij] = x);
-        Ok((SpacecraftId(id), epoch(ns), Covariance::pack(&p)))
+        Ok((SpacecraftId(id), epoch(ns), unpack(values)))
     })
 }
 
