@@ -34,7 +34,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   its batch review (T-0413): ten findings, written into **T-0425** (builder: the viewer's, with the worst
   frame after a flood; dispatch when no task owns a viewer file, so after T-0421, T-0422, T-0424) and
   **T-0426** (implementer, `session.rs`: a fork's error as a part, open violations in each part, cancel
-  the fork when the inputs close; now free to go, before or after S3, not beside). Merges since: 1 (T-0422).
+  the fork when the inputs close; merged). Merges since: 3 (T-0422, T-0426, T-0427); batch check and review at the fifth.
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -135,14 +135,32 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Open: **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
-  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0421** (implementer, R5: the run's files; then `reviewer`); **T-0427** (numerics-engineer, A1 of ADR 0051's amendment: NaN sunlight below the
-  equatorial radius, the cost of a stack; owns `apsis-sim` `tests/twin.rs`; then `reviewer` and
-  `numerics-validator`); **next free slot: T-0426**, then S2 once T-0427 has left `tests/twin.rs`;
-  **T-0423** (test-author, L10) under **T-0424** (numerics-engineer,
-  L11 `normal_body`; **after T-0421 has left `scenario.rs` and the viewer's `tests/common/mod.rs`: remake
-  the stub's copies first**; then `reviewer` and `numerics-validator`). Then: T-0406 (L14) after T-0424;
-  S2 after T-0422 (both own `apsis-net` `tests/session.rs`); the viewer's next task (V9 with R7) after
-  T-0421 and T-0422.
+  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0421** (implementer, R5: the run's files; blocked once on the lead's wrong path for the CLI,
+  resumed; then `reviewer`); **T-0428** (implementer, S2: `Edit`, `Input::Edit`, `Branch::edit`,
+  `without_covariance`; owns every file that names `Input`, 30 of them, the viewer's `command.rs`,
+  `source.rs`, `main.rs` and three test files included; then `reviewer`). **T-0423** (test-author, L10) is
+  done and reviewed (14 tests, its assumptions in the file's header), under **T-0424** (numerics-engineer,
+  L11 `normal_body`): dispatch **after T-0421 and T-0428 have merged** (it owns `scenario.rs`, the viewer's
+  `tests/common/mod.rs`, `apsis-sim` `run.rs` and `tests/twin.rs`): **remake the stub's copies first** (a
+  pattern that adds the field to `Array {` also hits a return type `-> Array {`: read the result), rebase
+  task/T-0423, then `reviewer` and `numerics-validator`. Then: T-0406 (L14) after T-0424; S3t and S3 after
+  T-0428; **T-0425** (the viewer's review findings) when no task owns a viewer file: after T-0421, T-0428
+  and T-0424; V9 with R7 after it. A2 after T-0424; A4 after T-0428.
+- **T-0426 is merged** (reviewed): a plan that cannot fork is published as a part whose `stop` is the
+  error; each part has `open`, the violations open at its end with begin and worst so far, judged from
+  completed integrator steps (up to a step late; a duration limit to the start of the step under way; a
+  daily contact limit never listed); the fork is cancelled when every reader of the predictions is dropped.
+  Decided, reversible: closing the inputs does not cancel (the service and the CLI send an estimate, close
+  and expect the whole prediction). `Prediction::open` is not on the wire (S4) and the viewer does not read
+  it yet (T-0425 items 5 and 8: read `open`, drop the reader before joining).
+- **A1 is merged** (T-0427, reviewed, VALID): sunlight is finite and continuous at and below the equatorial
+  radius (every value above it keeps its bits); a coasting stack more than 86 km + 1 m above the equatorial
+  radius adds no force and turns no Earth: 1.013 times a plain craft, from 2.48. For A4: the exact `Impact`
+  still turns the Earth at every call (1.31 times), the run wraps it with the height bound (1.017 in the
+  worker's probe, `/home/davidyoung/claude-scratch/apsis-T-0427/`); a bad steering or aero index is silent
+  above the air, so A8 refuses it at load. The validator's 600 random plans: 563 bit-identical, the 37
+  others all with radiation pressure and all failing before the fix; one difference 176 m above the radius
+  was not traced.
 - **R6 is merged** (T-0422, reviewed): `Prediction` parts carry `outcomes: Option<Vec<Outcome>>`, joined in
   order by the reader, `Some` from a session. The viewer's three `source.rs` literals give `None` until R7.
 - **ADR 0051 has "Amendment: the run"** (T-0420, merged): launch in the run as the engine is now; its item
@@ -152,9 +170,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   refuses updates while an ascent action lies ahead; the NESC bound is 6.7 m and 0.25 m/s (the spread of
   SIM 4 to SIM 5; SIM 6 is 92 m off, cause unknown, not a reference; NASA's page states no licence).
   Prototype kept at `/home/davidyoung/claude-scratch/apsis-T-0420/` (250 random launches, 50 818 resumes
-  and forks, 0 differ). **A1 (numerics-engineer; `apsis-core` `event.rs`, `ascent.rs`, `atmosphere.rs`,
-  `apsis-sim` `tests/twin.rs`) can go now**, not beside S2 or T-0424 (`tests/twin.rs`): it fixes NaN
-  sunlight below the equatorial radius and a stack costing 2.8 times a plain craft in orbit. A2 (all the
+  and forks, 0 differ). A1 is merged (T-0427). A2 (all the
   fields at once, 43 files) after L11 and A1; A4 after S2. Open in it: campaigns over the ascent itself,
   parallel engines, a controlled stack, the ground as terrain.
 - **Interface step 5, first half, is merged** (T-0413, 3012 lines, pictures read): a scenario without

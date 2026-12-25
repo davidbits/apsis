@@ -2287,3 +2287,19 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   the 21 ms draft of ADR 0059 was no measurement (13.1 ms measured, 0.3 to 0.4 s a revolution with a
   controller at 0.1 s).
 
+
+## 2026-12-25: T-0421 to T-0428
+
+- An ADR's file list is right on the day it is written. Three contracts copied from ADR 0057's tables were
+  blocked on files that later merges added or changed (the viewer's `tests/live.rs`, the `Prediction`
+  literals in `wire.rs`, what copies an `Input`). At dispatch, list the files by a search of the tree as it
+  is, and say in the contract which are owned only for a line that stops compiling.
+- A contract owned `crates/apsis-cli/`, which does not exist (the CLI is under `apps/`); the worker found
+  out with its work finished. `cargo xtask staged` now refuses a contract that owns a path in no directory.
+- A stub made by a text pattern is not a stub until it is read: `Array {` also matched a function's return
+  type, and the test task's verify failed on a file it did not own.
+- "Cancel the fork when the inputs close" contradicted a merged test and the CLI, which send an estimate,
+  close and expect the whole prediction. What a session may drop is decided by who can still read it.
+- A test can pass because of a NaN: with sunlight finite below the equatorial radius, a twin test's span
+  turned out to fly under the ground with an empty battery. A new value that replaces a NaN is a reason to
+  read every test that crossed it.
