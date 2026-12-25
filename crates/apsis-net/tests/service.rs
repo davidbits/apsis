@@ -170,10 +170,15 @@ fn connect(session: &Session, sources: Sources) -> (Runtime, Client) {
 
 /// A session recording to a file under the target directory, served and connected.
 fn live(name: &str) -> (Scenario, Session, PathBuf, Runtime, Client) {
+    live_on(name, scenario)
+}
+
+/// [`live`] on the scenario `make` gives.
+fn live_on(name: &str, make: fn() -> Scenario) -> (Scenario, Session, PathBuf, Runtime, Client) {
     let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("service-{name}.rec"));
-    let session = spawn(scenario(), File::create(&file).expect("creates"));
+    let session = spawn(make(), File::create(&file).expect("creates"));
     let (rt, client) = connect(&session, vec![]);
-    (scenario(), session, file, rt, client)
+    (make(), session, file, rt, client)
 }
 
 /// A session whose twin is the test: it holds the receiver of the inputs, nobody answers.
@@ -803,9 +808,17 @@ async fn answer(
     }
 }
 
+/// [`scenario`] for 1000 days, sampled every five: a prediction long to compute and small to send.
+fn long() -> Scenario {
+    let mut s = scenario();
+    s.plan.end = orbit(0).epoch + 1000 * Unit::Day;
+    s.plan.output = 5 * Unit::Day;
+    s
+}
+
 #[test]
 fn a_draft_over_the_service_is_the_draft_in_process_and_the_newest_edit_wins() {
-    let (s, session, file, rt, mut client) = live("draft");
+    let (s, session, file, rt, mut client) = live_on("draft", long);
     let (first, newer) = rt.block_on(async {
         let filed = filed(&mut client).await;
         (an_edit(filed.clone()), proto::Edit { remove: vec![filed], add: vec![] })
