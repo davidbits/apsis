@@ -389,14 +389,16 @@ fn an_update_moves_the_orbit_and_keeps_the_subsystem_state_and_the_failures() {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn a_fork_after_an_update_predicts_the_mode_change_of_the_plain_run() {
+    // At about 295 W the rule is met near 370 s. The update turns the orbit down, but until 400 s it stays over 250 km up.
     let (f, env, p) = (forces(), environment(), powered(1.5e5, &[(2.6e5, true, 1)], vec![]));
+    let p = Plan { end: at(300.0), ..p };
     let mut twin = Twin::new(p.clone(), &f, &[], &[], &[]).with_environment(&env);
-    let mut world = by_hand(&p, 300.0, &f, &env);
+    let mut world = by_hand(&p, 100.0, &f, &env);
     let s = world.spacecraft_mut(CRAFT).expect("two spacecraft");
     (s.orbit.position, s.covariance) =
         (Vector3::x() * 6.9e6, Covariance::new(&Matrix6::identity()).ok());
     twin.apply(&estimate(s.orbit, &Matrix6::identity())).expect("inside the plan");
-    let hand = Plan { world, end: at(300.0 + SPAN), ..p };
+    let hand = Plan { world, end: at(400.0), ..p };
     let changes = |mut r: Run| calls(&mut r).into_iter().flat_map(|c| c.1).collect::<Vec<_>>();
     let predicted = changes(twin.fork().expect("plan runs").start().expect("valid branch"));
     assert_eq!(predicted, changes(run(&hand, &f, &env)));
