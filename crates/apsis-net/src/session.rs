@@ -58,8 +58,7 @@ pub struct Prediction {
     /// The violations open at this part's end, or at the last sample before an error, by constraint: no `end`, `worst`
     /// so far, no `start` if open at the fork. Every entry is judged from completed integrator steps only, so it lags
     /// by up to a step, and a duration limit is measured to the start of the step under way; a least contact per day is
-    /// never open. A run that fails before the plan's second sample has the bands broken at the first. Not sent over
-    /// the wire yet.
+    /// never open. A run that fails before the plan's second sample has the bands broken at the first.
     pub open: Vec<Violation>,
     /// Each constraint's least margin of the run up to this part's end, in its unit, and its epoch, in that list's
     /// order; empty when `stop` is an error.
@@ -67,13 +66,13 @@ pub struct Prediction {
     /// How the run ended, or why the plan has no fork, in the last part only; never [`RunError::Cancelled`], no part
     /// follows that.
     pub stop: Option<Result<(), RunError>>,
-    /// The subsystem changes from the fork on, in the run's order; empty without subsystems. Not sent over the wire yet.
+    /// The subsystem changes from the fork on, in the run's order; empty without subsystems.
     pub changes: Vec<Change>,
     /// What became of the maneuvers and burns decided in this part, a burn in the part where it ends, in the run's
-    /// order; `None` when not computed, never from a session. Not sent over the wire yet.
+    /// order; `None` when not computed, never from a session.
     pub outcomes: Option<Vec<Outcome>>,
     /// The world at the plan's end, at its orbits' epoch, when that is not a sample, in the last part only; `None` on
-    /// the output grid or when `stop` is an error. Not sent over the wire yet.
+    /// the output grid or when `stop` is an error.
     pub last: Option<WorldState>,
 }
 
