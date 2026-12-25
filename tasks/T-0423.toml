@@ -1,0 +1,37 @@
+title = "Test a solar array fixed to the body of a craft with an attitude controller"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/normal_body.rs", "crates/apsis-sim/tests/data/normal_body*"]
+goal = """
+ADR 0053, "Amendment: the loop", task L10. Read the whole ADR, above all item 3 of "the loop" and its bullet
+"`Array.normal_body`" (the power uses the actual attitude; `operate` runs after each piece, over that piece,
+only for such an array; a mode at t_k then depends on attitudes before t_k alone; it needs a control), the
+Decision's line on `Array` (`normal_body: Option<Vector3<f64>>`) and what is refused (`mode` without
+`normal_body`; `normal_body` without a control), and ADR 0050 for the array's power and the battery. The
+API is the stub `tasks/T-0424.stub/`: `apsis_core::subsystem::Array` with the new field, every literal
+given `normal_body: None`. T-0424 implements it against your file. The loop runs in `Run` (see
+`tests/control.rs` for a controlled craft, `tests/recorded.rs` for power by hand at 1 AU).
+
+Write `crates/apsis-sim/tests/normal_body.rs`, one behaviour per row, expected values in closed form:
+- a craft held inertially with the array's normal at a known angle to the Sun: P = flux * area * efficiency
+  * cos, at 0, 60 and 90 degrees and facing away (0, never negative), the battery's energy after a known
+  span equal to the integral to the integration's error (bound derived);
+- a slew at a constant rate about an axis normal to the Sun line: the energy over the slew equals the
+  integral of the cosine (closed form), which a power taken at the target attitude would miss (a row that
+  fails for that wrong model);
+- a saturated wheel or a failed wheel that stops the craft short of its target: the power follows the
+  attitude reached, not the target;
+- the `Mode` target points the array's `normal_body` at the Sun: full power once settled, and the mode
+  change a battery rule makes at t_k depends only on attitudes before t_k (the same bits when the plan after
+  t_k differs);
+- `normal_body: None` keeps every bit of a run with a Sun-tracking or RTN array (compare with pinned bits
+  taken from the stub-free code today: say how you took them);
+- refused, by the error the ADR names: `normal_body` without a control; a `normal_body` that is not unit or
+  not finite;
+- a resume from every sample and a fork give the same bits; `subsystem::power` on a recorded row of such a
+  craft agrees with the run (say in the report if the row lacks what it needs: then it is a finding).
+Say in the report every place where the ADR did not decide what you had to assume.
+"""
+accept = [
+  "the rows above in crates/apsis-sim/tests/normal_body.rs, each named for its behaviour, expected values by hand with the arithmetic in a comment",
+  "no file under src/ and no existing test file is changed; cargo xtask verify passes (it lints against the stub; T-0424 runs the tests)",
+]
