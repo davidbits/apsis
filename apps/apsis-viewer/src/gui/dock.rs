@@ -333,6 +333,14 @@ impl Dock {
         (0..VIEWS).filter(|k| self.tree.tiles.find_pane(&Pane::view(*k)).is_some())
     }
 
+    /// The plots on show.
+    pub fn plots(&self) -> impl Iterator<Item = Plot> {
+        self.tree.active_tiles().into_iter().filter_map(|id| match self.tree.tiles.get_pane(&id) {
+            Some(Pane::Plot(plot)) => Some(*plot),
+            _ => None,
+        })
+    }
+
     /// Opens a plot of `quantity` over the timeline.
     pub fn plot(&mut self, quantity: Quantity) {
         let plot = Pane::Plot(Plot { quantity, of: None, follows: true });

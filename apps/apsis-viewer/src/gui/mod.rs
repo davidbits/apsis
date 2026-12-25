@@ -25,11 +25,12 @@ use crate::quantity::Quantity;
 use crate::recording::Recording;
 use crate::source::{Live, State};
 use crate::timeline::{Row, Window};
-use crate::track::{Seen, Track};
+use crate::track::Track;
 use dock::{Dock, Pane};
 use follow::{Follower, Model, Wanted};
 use keys::Command;
-use palette::{Palette, Target};
+use palette::{Palette, Search, Target};
+use render::Scene;
 use space::{Sight, View};
 use watch::plate;
 
@@ -101,7 +102,7 @@ pub struct Aim {
 struct Show {
     run: Recording,
     /// The run in each frame that a viewport or the map shows.
-    seen: HashMap<Frame, Arc<Seen>>,
+    seen: HashMap<Frame, Arc<Scene>>,
     /// Those that can be chosen.
     frames: Vec<Frame>,
     playback: Playback,
@@ -218,7 +219,7 @@ impl App {
     /// Shows what `live`, the session of the run on show, publishes from now on.
     pub fn follow(&mut self, live: Live) {
         if let Some(show) = &self.show {
-            self.follower = Some(Follower::new(show.run.name.clone(), live));
+            self.follower = Some(Follower::new(show.run.name.clone(), live, show.wanted()));
         }
     }
 
@@ -232,7 +233,8 @@ impl App {
     /// Does what the palette offers first for `text`; refused when it offers nothing.
     pub fn perform(&mut self, text: &str) -> Result<(), String> {
         let show = self.show.as_mut().ok_or("no run loaded")?;
-        let target = show.find(text, false).into_iter().next();
+        let search = Search::new(text.to_owned(), false);
+        let target = show.target(&show.find(&search, None), 0);
         let target = target.ok_or_else(|| show.nothing(text))?;
         // One from before is not of this.
         let before = show.refused.take();
@@ -261,6 +263,9 @@ impl App {
         gpu: (&wgpu::Device, &wgpu::Queue, wgpu::TextureFormat),
     ) -> Result<(), image::ImageError> {
         let Some(Show { run, .. }) = &self.show else { return Ok(()) };
+        if let Some(follower) = &self.follower {
+            follower.draw_on(gpu.0.clone());
+        }
         let map = run.body.map.as_deref().ok().map(render::decode).transpose()?;
         render::install(renderer, gpu, (run.body.radii, map));
         Ok(())
@@ -307,11 +312,15 @@ impl Show {
         let map = self.dock.shows(Pane::Map);
         let mut frames: Vec<_> = self.dock.views().map(|k| self.views[k].sight.frame).collect();
         frames.extend(map.then_some(Frame::Fixed));
-        Wanted { frames, curves: self.curves.keys().copied().collect(), map }
+        let plots = self.dock.plots().map(|plot| (self.plotted(&plot), plot.quantity));
+        let curves = plots.filter(|(id, _)| *id < self.run.names.len()).collect();
+        let search = self.palette.as_ref().map(|palette| palette.search.clone());
+        Wanted { frames, curves, map, search }
     }
 
     /// Goes on with `model`, of the same session, and returns what was shown. A cursor that rests at now stays there.
     fn take(&mut self, mut model: Model) -> Model {
+        let chosen = self.chosen();
         let playback = &mut self.playback;
         let rests = !playback.playing && playback.at == self.run.now;
         playback.span = model.run.span();
@@ -328,9 +337,11 @@ impl Show {
         // All that was kept by a mark's place.
         let mark = |k| self.run.events.mark_of(&model.run.events, k);
         self.views.iter_mut().for_each(|view| view.renew(mark));
-        if let Some(palette) = &mut self.palette {
-            palette.renew(mark);
-        }
+        let chosen = match chosen {
+            Some(Target::Mark(k)) => mark(k).map(Target::Mark),
+            other => other,
+        };
+        self.renew_palette(chosen, model.found.take());
         model
     }
 
@@ -532,8 +543,8 @@ impl Show {
     }
 
     /// The run in `frame`.
-    fn seen(&mut self, frame: Frame) -> Arc<Seen> {
-        let new = || Arc::new(Seen::new(&self.run, frame));
+    fn seen(&mut self, frame: Frame) -> Arc<Scene> {
+        let new = || Arc::new(Scene::new(&self.run, frame));
         Arc::clone(self.seen.entry(frame).or_insert_with(new))
     }
 
@@ -552,7 +563,8 @@ impl Show {
     fn look(&mut self, focus: Focus, all: bool) {
         let (at, radius) = (self.playback.at, self.radius());
         let frame = self.views[self.active].sight.frame;
-        let seen = self.seen(frame);
+        let scene = self.seen(frame);
+        let seen = &scene.seen;
         let craft = self.run.at(at);
         let axes = frame.axes(&self.run, at, &craft);
         let body = self.run.body.at(at);

@@ -138,7 +138,8 @@ impl Show {
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
             return;
         }
-        let seen = self.seen(Frame::Fixed);
+        let scene = self.seen(Frame::Fixed);
+        let seen = &scene.seen;
         let world = self.run.at(self.playback.at);
         let now = Now::new(&self.run, Frame::Fixed, self.playback.at, &world);
         let craft: Vec<_> = world.iter().map(|d| now.axes.point(&d.position)).collect();
@@ -165,7 +166,7 @@ impl Show {
         }
         let mut chart = std::mem::take(&mut self.chart);
         if chart.tracks.is_empty() {
-            chart.tracks = tracks(&self.run, &seen);
+            chart.tracks = tracks(&self.run, seen);
         }
         let texture = chart.texture.get_or_init(|| self.texture(ui));
         self.ground(ui, &painter, place, texture.as_ref());

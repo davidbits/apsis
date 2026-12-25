@@ -120,6 +120,22 @@ impl Stage {
         self.live.poll();
         Recording::live("live".to_owned(), &self.live)
     }
+
+    /// Ends the session, whose record could not be kept.
+    fn fail(&mut self, why: SnapshotError) -> Recording {
+        self.end.send(Err(why)).expect("runs");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while self.live.shown.live.as_ref().is_some_and(|health| health.ended.is_none()) {
+            self.live.poll();
+            assert!(Instant::now() < deadline, "never ends");
+            std::thread::yield_now();
+        }
+        self.shown()
+    }
+}
+
+fn full() -> SnapshotError {
+    SnapshotError::Io(std::io::Error::other("the disk is full"))
 }
 
 fn window(run: Recording) -> Harness<'static, App> {
@@ -387,49 +403,71 @@ fn an_alert_goes_to_its_instant_and_selects_its_spacecraft() {
     }
 }
 
-/// Steps `window` until a frame shows `text`, for as long as a hang may take; returns the cost of that frame.
+/// Steps `window` until a frame shows `text` and twice more, for as long as a hang may take; returns the cost of the
+/// worst of these frames.
 fn step_until(window: &mut Harness<App>, text: &str) -> Duration {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut last = Duration::ZERO;
+    let mut worst = Duration::ZERO;
     while window.query_all_by_label_contains(text).next().is_none() {
         assert!(Instant::now() < deadline, "never: {text}");
-        last = cost(|| window.step());
+        worst = worst.max(cost(|| window.step()));
         std::thread::sleep(Duration::from_millis(1));
     }
-    last
+    (0..2).map(|_| cost(|| window.step())).fold(worst, Duration::max)
+}
+
+/// `part` with `count` changes of leo's, one each `apart` s from `start` on.
+fn flood(part: &Prediction, start: Epoch, count: i32, apart: f64) -> Arc<Prediction> {
+    let changes = (0..count).map(|k| Change {
+        spacecraft: SpacecraftId(0),
+        epoch: start + f64::from(k) * apart * Unit::Second,
+        crossing: Crossing::Full(Quantity::Data),
+        mode: 0,
+    });
+    Arc::new(Prediction { changes: changes.collect(), ..copy(part) })
 }
 
 #[test]
-fn a_hundred_thousand_alerts_between_two_frames_are_all_listed_by_a_frame_that_is_in_time() {
-    // At 60 Hz, in CPU time of the thread that lays a frame out; the best of ten that each bring a flood.
+fn every_frame_is_in_time_while_floods_of_a_hundred_thousand_alerts_come_and_after() {
+    // At 60 Hz, in CPU time of the thread that lays a frame out: the worst frame, not the best.
     const FRAME: Duration = Duration::from_micros(16_667);
     const FLOOD: i32 = 100_000;
     let (plan, parts) = computed(CONSTRAINTS, None);
     let mut stage = stage(CONSTRAINTS, &plan);
     let start = stage.live.shown.now();
-    let run = stage.publish(&parts[..1]);
-    let mut window = window(run);
+    let mut window = window(stage.publish(&parts[..1]));
+    // All that is made from a run: four viewports, a plot, and the palette open on what every alert is called.
+    for text in ["new viewport", "new viewport", "new viewport", "plot altitude"] {
+        window.state_mut().perform(text).expect("done");
+    }
+    window.run_steps(2);
+    ask(&mut window, "data storage");
     let Stage { parts: published, end, live, plan: _plan, _inputs } = stage;
-    window.state_mut().follow(live);
-    let took = (1..=10).zip(1..).map(|(round, before)| {
-        let mut last = copy(&parts[0]);
-        last.changes = (0..FLOOD + round)
-            .map(|k| Change {
-                spacecraft: SpacecraftId(0),
-                epoch: start + f64::from(k) * 1e-4 * Unit::Second,
-                crossing: Crossing::Full(Quantity::Data),
-                mode: 0,
-            })
-            .collect();
-        // One part more each time, as a session's only grows.
-        let mut all: Vec<_> = parts[..before].to_vec();
-        all.push(Arc::new(last));
+    let send = |shown: usize, count: i32, apart: f64| {
+        let mut all = parts[..shown].to_vec();
+        all[0] = flood(&parts[0], start, count, apart);
         published.send(all.into()).expect("followed");
-        step_until(&mut window, &format!("{} alerts in time order", FLOOD + round))
+        format!("{count} status")
+    };
+    // The first is there before the session is followed.
+    let mut text = send(2, FLOOD, 1e-4);
+    window.state_mut().follow(live);
+    let mut floods = vec![];
+    for (count, shown) in (FLOOD + 1..).zip(3..=11) {
+        floods.push(step_until(&mut window, &text));
+        text = send(shown, count, 1e-4);
+    }
+    floods.push(step_until(&mut window, &text));
+    // Along all of the prediction, where they are apart in the scene and in the lane.
+    let text = send(parts.len(), FLOOD + 20, 0.2);
+    floods.push(step_until(&mut window, &text));
+    let idle: Vec<_> = (0..20).map(|_| cost(|| window.step())).collect();
+    let [flood, idle] = [floods, idle].map(|all| {
+        println!("{all:?}");
+        all.into_iter().max().expect("frames")
     });
-    let took: Vec<_> = took.collect();
-    println!("the frame that brings each flood: {took:?}");
-    assert!(took.iter().min().expect("ten") < &FRAME, "{took:?}");
+    println!("the worst frame of the floods {flood:?}, idle {idle:?}");
+    assert!(flood < FRAME && idle < FRAME, "{flood:?}, {idle:?}");
     drop(end);
 }
 
@@ -453,17 +491,8 @@ fn what_goes_wrong_is_said_where_it_happens() {
     assert_eq!(field(&window, "UTC"), apsis_viewer::format::utc(reach(&parts)));
 
     // The session ends, by itself or as its record cannot be kept; what it published stays.
-    let full = SnapshotError::Io(std::io::Error::other("the disk is full"));
-    let text = format!("its record: {full}");
-    stage.end.send(Err(full)).expect("runs");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while stage.live.shown.live.as_ref().is_some_and(|health| health.ended.is_none()) {
-        stage.live.poll();
-        assert!(Instant::now() < deadline, "never ends");
-        std::thread::yield_now();
-    }
-    let run = stage.shown();
-    renew(&mut window, run);
+    let text = format!("its record: {}", full());
+    renew(&mut window, stage.fail(full()));
     window.get_by_label("SESSION ENDED");
     assert!(strip_says(&window, &text));
     assert_eq!(states(&window), failed);
@@ -506,4 +535,21 @@ fn a_real_session_that_is_followed_shows_its_prediction_to_the_end() {
     step_until(&mut window, "predicted to the end");
     assert_eq!(states(&window), "states: predicted, from NOW");
     row(&window, "keepout chaser: VIOLATED");
+}
+
+#[test]
+fn a_window_closes_without_waiting_for_the_prediction() {
+    // Minutes of work; the bound is only not to be that.
+    let long = CONSTRAINTS
+        .replace("duration_s = 21600.0", "duration_s = 3e7")
+        .replace("output_step_s = 60.0", "output_step_s = 600.0")
+        .replace("100_000", "1_000_000_000");
+    let live = Live::open(scenario(&long), null()).1;
+    let mut window = window(Recording::live("live".to_owned(), &live));
+    window.state_mut().follow(live);
+    step_until(&mut window, "so far  |");
+    let from = Instant::now();
+    drop(window);
+    let took = from.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
 }

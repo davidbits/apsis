@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
-use super::render::{self, Shot};
+use super::render::{self, Scene, Shot};
 use super::timeline::{event_color, glyph};
 use super::{DIM, Show, TEXT, craft_color};
 use crate::camera::{Camera, Focus};
@@ -254,7 +254,8 @@ impl Show {
         }
 
         let Sight { frame, camera, layers } = self.views[k].sight;
-        let seen = self.seen(frame);
+        let scene = self.seen(frame);
+        let seen = &scene.seen;
         let mut labels = std::mem::take(&mut self.views[k].labels);
         let (run, at) = (&self.run, self.playback.at);
         let world = run.at(at);
@@ -273,10 +274,10 @@ impl Show {
             if own { [at - blink, at + blink] } else { seen.tracks[self.craft].revolution(at) };
         let arrows = if layers.vectors { now.arrows(self.craft, around) } else { vec![] };
         let painter = ui.painter_at(rect);
-        let look = Look { now, seen: &seen, eye, pose, craft, arrows, painter, scale };
+        let look = Look { now, seen, eye, pose, craft, arrows, painter, scale };
 
         let sights = if layers.access { look.now.sightlines(self.asked_of()) } else { vec![] };
-        let shot = self.shot(k, &seen, &look, &sights);
+        let shot = self.shot(k, &scene, &look, &sights);
         look.painter.add(Callback::new_paint_callback(rect, shot));
         let from = look.eye.position - focus;
         let text = self.caption(frame, camera.focus, &from);
@@ -307,15 +308,15 @@ impl Show {
     }
 
     /// What the renderer draws of viewport `k`.
-    fn shot(&self, k: usize, seen: &Arc<Seen>, look: &Look, sights: &[Sightline]) -> Shot {
+    fn shot(&self, k: usize, scene: &Arc<Scene>, look: &Look, sights: &[Sightline]) -> Shot {
         let shadows = self.views[k].sight.layers.shadows;
         let shadows = if shadows { self.shadows(look) } else { vec![] };
         let colors: Vec<_> = (0..look.craft.len()).map(craft_color).collect();
         Shot::new(
-            (k, Arc::clone(seen)),
+            (k, Arc::clone(scene)),
             &look.eye,
             (&self.run.body, &look.pose),
-            &track::lines(&self.run, seen, &look.eye, self.playback.at),
+            &track::lines(&self.run, look.seen, &look.eye, self.playback.at),
             &colors,
             [&shadows, &self.over(look, sights)],
         )

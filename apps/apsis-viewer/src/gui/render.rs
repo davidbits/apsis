@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock};
 
 use eframe::egui_wgpu::{CallbackResources, CallbackTrait, Renderer, ScreenDescriptor};
 use eframe::{egui, wgpu};
@@ -12,6 +12,7 @@ use wgpu::util::DeviceExt as _;
 
 use crate::body::{Body, Pose};
 use crate::frame::Frame;
+use crate::recording::Recording;
 use crate::source::State;
 use crate::track::{self, Dash, Lines, PIECE, Seen, Track};
 use crate::view::{Eye, to_render};
@@ -39,26 +40,29 @@ struct Painter {
     sampler: wgpu::Sampler,
     map: wgpu::TextureView,
     globe: wgpu::Buffer,
-    /// The vertices of each frame's tracks, as long as a viewport shows them.
-    tracks: HashMap<Frame, (Weak<Seen>, wgpu::Buffer)>,
     /// Whether the interface's pass takes linear colours.
     linear: bool,
     /// Each viewport as drawn last, to be copied.
     finished: HashMap<usize, wgpu::BindGroup>,
 }
 
-impl Painter {
-    /// Keeps the vertices of `seen`, and of no other that no viewport shows any more.
-    fn keep(&mut self, device: &wgpu::Device, seen: &Arc<Seen>) {
-        // Those of the same frame are of another time of a session.
-        self.tracks.retain(|frame, (kept, _)| {
-            kept.strong_count() > 0 && (*frame != seen.frame || kept.as_ptr() == Arc::as_ptr(seen))
-        });
-        self.tracks.entry(seen.frame).or_insert_with(|| {
-            let vertices: Vec<_> = seen.tracks.iter().flat_map(Track::vertices).collect();
-            let vertices = bytemuck::cast_slice(&vertices);
-            (Arc::downgrade(seen), buffer(device, vertices, wgpu::BufferUsages::VERTEX))
-        });
+/// A run in one frame, with its tracks' vertices on the device once they are asked for: of a session by the thread that
+/// follows it, before a frame draws them.
+pub struct Scene {
+    pub seen: Seen,
+    vertices: OnceLock<wgpu::Buffer>,
+}
+
+impl Scene {
+    pub fn new(run: &Recording, frame: Frame) -> Self {
+        Self { seen: Seen::new(run, frame), vertices: OnceLock::new() }
+    }
+
+    pub fn vertices(&self, device: &wgpu::Device) -> &wgpu::Buffer {
+        self.vertices.get_or_init(|| {
+            let vertices: Vec<_> = self.seen.tracks.iter().flat_map(Track::vertices).collect();
+            buffer(device, bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX)
+        })
     }
 }
 
@@ -105,7 +109,7 @@ struct Pieces {
 pub struct Shot {
     /// Of the viewport.
     viewport: usize,
-    seen: Arc<Seen>,
+    scene: Arc<Scene>,
     size: [u32; 2],
     /// `View` in the shader.
     view: Vec<[f32; 4]>,
@@ -150,10 +154,10 @@ fn style(Dash { state, period, phase }: Dash) -> [f32; 4] {
 }
 
 impl Shot {
-    /// What `eye` sees of `seen` in this viewport; `colors` are the spacecraft's, by id, and `strokes` the lines under
+    /// What `eye` sees of `scene` in this viewport; `colors` are the spacecraft's, by id, and `strokes` the lines under
     /// the trajectories and over them.
     pub fn new(
-        (viewport, seen): (usize, Arc<Seen>),
+        (viewport, scene): (usize, Arc<Scene>),
         eye: &Eye,
         (body, pose): (&Body, &Pose),
         lines: &Lines,
@@ -210,7 +214,7 @@ impl Shot {
         let size = eye.size.map(|x| x as u32);
         Self {
             viewport,
-            seen,
+            scene,
             size,
             view,
             globe: body.radii.is_some(),
@@ -380,7 +384,6 @@ pub fn install(
         }),
         map: upload(device, queue, map.unwrap_or_else(white)),
         globe: buffer(device, bytemuck::cast_slice(&globe), wgpu::BufferUsages::VERTEX),
-        tracks: HashMap::new(),
         linear: format.is_srgb(),
         finished: HashMap::new(),
     });
@@ -411,7 +414,7 @@ impl Shot {
             pass.set_vertex_buffer(0, painter.globe.slice(..));
             pass.draw(0..6 * SEGMENTS[0] * SEGMENTS[1], 0..1);
         }
-        let Some((_, tracks)) = painter.tracks.get(&self.seen.frame) else { return };
+        let tracks = self.scene.vertices(device);
         let vertices = |all: &[[f32; 4]]| {
             buffer(device, bytemuck::cast_slice(all), wgpu::BufferUsages::VERTEX)
         };
@@ -456,7 +459,6 @@ impl CallbackTrait for Shot {
     ) -> Vec<wgpu::CommandBuffer> {
         // Without `install` there is nothing to draw with.
         let Some(painter) = resources.get_mut::<Painter>() else { return vec![] };
-        painter.keep(device, &self.seen);
         let texture = |format, sample_count, usage, view_formats: &[_]| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("viewport"),

@@ -50,13 +50,61 @@ pub enum Target {
     Camera([f64; 3]),
 }
 
-/// The open palette.
-pub struct Palette {
+/// What the palette looks for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Search {
     text: String,
     /// Whether commands are left out.
     places: bool,
-    /// What matches `text`; `None` before the search.
-    found: Option<Vec<Target>>,
+}
+
+impl Search {
+    pub fn new(text: String, places: bool) -> Self {
+        Self { text, places }
+    }
+
+    /// What is looked for among the names, and whether only among objects and events.
+    fn named(&self) -> (&str, bool) {
+        let text = self.text.trim();
+        match ["goto", "go to"].into_iter().find_map(|word| after(text, word)) {
+            Some(rest) => (rest.trim(), true),
+            None => (text, self.places),
+        }
+    }
+
+    /// The places of what it finds in `names`, those of [`names`] for `run` and `frames`.
+    pub fn find(&self, run: &Recording, frames: &[Frame], names: &Names) -> Vec<usize> {
+        let (text, places) = self.named();
+        let from = if places { BINDINGS.len() + plots(run).count() + frames.len() } else { 0 };
+        names.find(text, from)
+    }
+}
+
+/// What follows `word` in `text`.
+fn after<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    text.strip_prefix(word).filter(|rest| rest.starts_with(' '))
+}
+
+/// What a search finds, the best first. What is found by its name stays a place among the names, as there may be 1e5.
+pub(super) struct Found {
+    named: Vec<usize>,
+    /// How many of `named` come before `typed`.
+    ahead: usize,
+    /// What is typed out, and the workspaces.
+    typed: Vec<Target>,
+}
+
+impl Found {
+    fn len(&self) -> usize {
+        self.named.len() + self.typed.len()
+    }
+}
+
+/// The open palette.
+pub struct Palette {
+    pub search: Search,
+    /// `None` before the search.
+    found: Option<Found>,
     /// The place in `found` of the one Enter takes.
     chosen: usize,
     /// The one to choose when the search is done again.
@@ -65,17 +113,7 @@ pub struct Palette {
 
 impl Palette {
     pub fn new(text: String, places: bool) -> Self {
-        Self { text, places, found: None, chosen: 0, kept: None }
-    }
-
-    /// Has the search done again, as the run has gone on: Enter still takes the same, though its mark, which `mark`
-    /// finds, has another place.
-    pub fn renew(&mut self, mark: impl Fn(usize) -> Option<usize>) {
-        let found = self.found.take().unwrap_or_default();
-        self.kept = match found.into_iter().nth(self.chosen) {
-            Some(Target::Mark(k)) => mark(k).map(Target::Mark),
-            other => other,
-        };
+        Self { search: Search::new(text, places), found: None, chosen: 0, kept: None }
     }
 }
 
@@ -95,46 +133,86 @@ pub(super) fn names(run: &Recording, frames: &[Frame], objects: &Objects) -> Nam
 }
 
 impl Show {
-    /// Everything `text` finds; an epoch, a rate or a name to save under that is typed out comes first.
-    pub(super) fn find(&self, text: &str, places: bool) -> Vec<Target> {
-        let text = text.trim();
-        let after = |word| text.strip_prefix(word).filter(|rest: &&str| rest.starts_with(' '));
-        let (text, places) = match ["goto", "go to"].into_iter().find_map(after) {
-            Some(rest) => (rest.trim(), true),
-            None => (text, places),
-        };
-        let mut found = vec![];
-        found.extend(self.epoch_of(text).ok().map(Target::Epoch));
-        let rate = after("rate").or(text.ends_with('x').then_some(text));
-        found.extend(rate.and_then(format::parse_rate).map(Target::Rate));
-        let camera = after("camera").and_then(format::parse_camera).filter(|_| !places);
-        found.extend(camera.map(Target::Camera));
-        let commands = BINDINGS.len();
-        let frames = commands + plots(&self.run).count();
-        let objects = frames + self.frames.len();
-        let marks = objects + self.objects.rows.len();
-        let mut workspaces = vec![];
+    /// Everything `search` finds, `named` being what it finds by name if that is known; an epoch, a rate or a name to
+    /// save under that is typed out comes first.
+    pub(super) fn find(&self, search: &Search, named: Option<Vec<usize>>) -> Found {
+        let (text, places) = search.named();
+        let mut typed = vec![];
         if !places {
-            found.extend(after("save workspace").map(|name| Target::Save(name.trim().to_owned())));
             let names: Vec<_> = self.dock.names().collect();
             let known = Names::new(names.iter().map(|name| format!("Workspace: {name}")));
             let of = |k: usize| Target::Workspace(names[k].to_owned());
-            workspaces.extend(known.find(text, 0).into_iter().map(of));
+            typed.extend(known.find(text, 0).into_iter().map(of));
         }
-        let offered: Vec<_> = plots(&self.run).collect();
-        let known = self.found_by.find(text, if places { objects } else { 0 });
-        let named = known.into_iter().map(|k| match k {
-            k if k < commands => Target::Command(BINDINGS[k].command),
-            k if k < frames => Target::Plot(offered[k - commands]),
+        typed.extend(self.epoch_of(text).ok().map(Target::Epoch));
+        let rate = after(text, "rate").or(text.ends_with('x').then_some(text));
+        typed.extend(rate.and_then(format::parse_rate).map(Target::Rate));
+        if !places {
+            let camera = after(text, "camera").and_then(format::parse_camera);
+            typed.extend(camera.map(Target::Camera));
+            let save = after(text, "save workspace");
+            typed.extend(save.map(|name| Target::Save(name.trim().to_owned())));
+        }
+        let named = named.unwrap_or_else(|| search.find(&self.run, &self.frames, &self.found_by));
+        // After the commands when all are listed, else first: a few that match beside many events.
+        let ahead = if text.is_empty() && !places { BINDINGS.len() } else { 0 };
+        Found { named, ahead, typed }
+    }
+
+    /// The first places among the names of the plots, the frames, the objects and the marks.
+    fn named_from(&self) -> [usize; 4] {
+        let plots_from = BINDINGS.len();
+        let frames = plots_from + plots(&self.run).count();
+        let objects = frames + self.frames.len();
+        [plots_from, frames, objects, objects + self.objects.rows.len()]
+    }
+
+    /// The target in place `k` of `found`.
+    pub(super) fn target(&self, found: &Found, k: usize) -> Option<Target> {
+        let typed = k.checked_sub(found.ahead).and_then(|k| found.typed.get(k));
+        if let Some(target) = typed {
+            return Some(target.clone());
+        }
+        let k = if k < found.ahead { k } else { k - found.typed.len() };
+        let [plots_from, frames, objects, marks] = self.named_from();
+        Some(match *found.named.get(k)? {
+            k if k < plots_from => Target::Command(BINDINGS[k].command),
+            k if k < frames => Target::Plot(plots(&self.run).nth(k - plots_from)?),
             k if k < objects => Target::Frame(self.frames[k - frames]),
             k if k < marks => Target::Object(self.objects.rows[k - objects].object),
             k => Target::Mark(k - marks),
-        });
-        found.extend(named);
-        // After the commands when all are listed, else first: a few that match beside many events.
-        let place = if text.is_empty() && !places { commands } else { 0 };
-        found.splice(place..place, workspaces);
-        found
+        })
+    }
+
+    /// The place of `target` in `found`.
+    fn place(&self, found: &Found, target: &Target) -> Option<usize> {
+        if let Target::Mark(k) = target {
+            let name = self.named_from()[3] + k;
+            let place = found.named.iter().position(|named| *named == name)?;
+            return Some(if place < found.ahead { place } else { place + found.typed.len() });
+        }
+        (0..found.len()).find(|k| self.target(found, *k).as_ref() == Some(target))
+    }
+
+    /// The target that Enter takes in the open palette.
+    pub(super) fn chosen(&self) -> Option<Target> {
+        let palette = self.palette.as_ref()?;
+        self.target(palette.found.as_ref()?, palette.chosen)
+    }
+
+    /// Goes on with the run as it is now in the open palette, where Enter still takes `chosen`; `found` is what a search
+    /// found in it by name.
+    pub(super) fn renew_palette(
+        &mut self,
+        chosen: Option<Target>,
+        found: Option<(Search, Vec<usize>)>,
+    ) {
+        let Some(mut palette) = self.palette.take() else { return };
+        palette.kept = chosen.or(palette.kept);
+        // Of another text, typed since, it is no use.
+        let named = found.filter(|(search, _)| *search == palette.search).map(|(_, named)| named);
+        palette.found = Some(self.find(&palette.search, named));
+        self.palette = Some(palette);
     }
 
     /// A target's name, and its key or its epoch.
@@ -182,10 +260,9 @@ impl Show {
     /// Shows the palette if it is open and returns what was chosen, which closes it.
     pub(super) fn palette(&mut self, ctx: &egui::Context) -> Option<Target> {
         let mut palette = self.palette.take()?;
-        let mut found =
-            palette.found.take().unwrap_or_else(|| self.find(&palette.text, palette.places));
+        let mut found = palette.found.take().unwrap_or_else(|| self.find(&palette.search, None));
         if let Some(kept) = palette.kept.take() {
-            palette.chosen = found.iter().position(|target| *target == kept).unwrap_or(0);
+            palette.chosen = self.place(&found, &kept).unwrap_or(0);
         }
         let count = |key| ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key));
         if count(Key::Escape) > 0 {
@@ -205,8 +282,9 @@ impl Show {
             let frame = egui::Frame::popup(ui.style());
             frame.show(ui, |ui| self.targets(ui, &mut palette, &mut found)).inner
         });
-        if let Some(target) = entered.or(shown.inner).and_then(|k| found.get(k)) {
-            return Some(target.clone());
+        let target = entered.or(shown.inner).and_then(|k| self.target(&found, k));
+        if target.is_some() {
+            return target;
         }
         if !shown.response.clicked_elsewhere() {
             palette.found = Some(found);
@@ -220,10 +298,10 @@ impl Show {
         &self,
         ui: &mut egui::Ui,
         palette: &mut Palette,
-        found: &mut Vec<Target>,
+        found: &mut Found,
     ) -> Option<usize> {
         ui.set_width(WIDTH.min(ui.ctx().content_rect().width() - 40.0));
-        let (title, hint) = if palette.places {
+        let (title, hint) = if palette.search.places {
             ("GO TO", "an object, an event or an epoch")
         } else {
             ("COMMANDS", "a command, an object, an event, an epoch or a rate")
@@ -234,11 +312,11 @@ impl Show {
             title
         });
         let title = title.inner;
-        let edit = egui::TextEdit::singleline(&mut palette.text).hint_text(hint);
+        let edit = egui::TextEdit::singleline(&mut palette.search.text).hint_text(hint);
         let edit = ui.add(edit.desired_width(f32::INFINITY)).labelled_by(title.id);
         edit.request_focus();
         if edit.changed() {
-            *found = self.find(&palette.text, palette.places);
+            *found = self.find(&palette.search, None);
             palette.chosen = 0;
         }
         let mut clicked = None;
@@ -247,8 +325,9 @@ impl Show {
         let rows = rows.clamp(1, ROWS);
         // Whole pages, so that the rows stay while the choice moves.
         let first = palette.chosen / rows * rows;
-        for (k, target) in found.iter().enumerate().skip(first).take(rows) {
-            let (name, key) = self.describe(target);
+        let shown = (first..first + rows).map_while(|k| Some((k, self.target(found, k)?)));
+        for (k, target) in shown {
+            let (name, key) = self.describe(&target);
             let row = egui::Button::selectable(k == palette.chosen, name)
                 .right_text(RichText::new(key).monospace())
                 .min_size(egui::vec2(ui.available_width(), 20.0))
@@ -258,7 +337,7 @@ impl Show {
             }
         }
         ui.label(match found.len() {
-            0 => self.nothing(&palette.text),
+            0 => self.nothing(&palette.search.text),
             n => format!(
                 "{} to {} of {n}    Up and Down: choose    Enter: do    Esc: close",
                 first + 1,

@@ -569,12 +569,13 @@ impl Live {
         self.inputs.try_send((input, Some(reply))).map(|()| answer)
     }
 
-    /// Ends the inputs and waits for the twin.
+    /// Ends the inputs and waits for the twin, whose record is whole then. The prediction under way is cancelled, as
+    /// nobody reads it any more.
     ///
     /// # Panics
     /// If the twin thread panicked.
     pub fn close(self) -> Result<(), SnapshotError> {
-        drop(self.inputs);
+        drop((self.inputs, self.prediction));
         self.thread.map_or(Ok(()), |t| t.join().expect("the twin thread does not panic"))
     }
 }

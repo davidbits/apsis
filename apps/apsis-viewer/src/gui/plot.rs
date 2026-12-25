@@ -163,7 +163,7 @@ fn draw(
 
 impl Show {
     /// The spacecraft that `plot` is of: its own, or the one selected last.
-    fn plotted(&self, plot: &Plot) -> usize {
+    pub(super) fn plotted(&self, plot: &Plot) -> usize {
         plot.of.unwrap_or(self.craft)
     }
 

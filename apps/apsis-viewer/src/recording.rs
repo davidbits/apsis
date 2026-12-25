@@ -171,11 +171,11 @@ impl Recording {
         Self::of((name, record::names(scene)), scene, body, file, &live.shown)
     }
 
-    /// The same session as `live` shows it now.
+    /// The same session, on `scene`, as it is `shown` now.
     #[must_use]
-    pub fn next(&self, live: &Live) -> Self {
+    pub fn next(&self, scene: &Scenario, shown: &Shown) -> Self {
         let names = (self.name.clone(), self.names.clone());
-        Self::of(names, live.scene(), self.body.clone(), self.file.clone(), &live.shown)
+        Self::of(names, scene, self.body.clone(), self.file.clone(), shown)
     }
 
     fn of(
