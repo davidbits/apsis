@@ -10,13 +10,18 @@ use apsis_core::subsystem::Quantity;
 use apsis_io::scenario::{Format, Scenario, parse};
 use apsis_net::session::{Drafts, Parts, Prediction, Session};
 use apsis_sim::constraint::Violation;
+use apsis_sim::run::{Plan, RunError};
 use apsis_sim::subsystem::{Change, Crossing};
-use apsis_sim::{schedule::Event, snapshot::SnapshotError, twin::Input, world::SpacecraftId};
+use apsis_sim::{schedule::Event, snapshot::SnapshotError, snapshot::digest, twin::Input};
+use apsis_sim::{world::SpacecraftId, world::World};
 use apsis_viewer::alerts::Level;
-use apsis_viewer::gui::{Aim, App};
+use apsis_viewer::events::Kind;
+use apsis_viewer::gui::{Aim, App, picture};
+use apsis_viewer::inspect::inspect;
+use apsis_viewer::objects::Object;
 use apsis_viewer::recording::Recording;
-use apsis_viewer::source::{Live, Planned, State};
-use common::cost::cost;
+use apsis_viewer::source::{Live, Planned, State, Uncounted};
+use common::{cost::cost, subsystems};
 use eframe::egui::{Key, Modifiers, Role, Shape, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -535,6 +540,285 @@ fn a_real_session_that_is_followed_shows_its_prediction_to_the_end() {
     step_until(&mut window, "predicted to the end");
     assert_eq!(states(&window), "states: predicted, from NOW");
     row(&window, "keepout chaser: VIOLATED");
+}
+
+/// Makes `window` as narrow as a small laptop's half.
+fn narrow(window: &mut Harness<App>) {
+    window.set_size(vec2(1000.0, 700.0));
+    window.run_steps(3);
+}
+
+/// Whether a text with `text` in it is painted whole: neither shortened nor outside of what it is clipped to.
+fn painted(window: &Harness<App>, text: &str) -> bool {
+    window.output().shapes.iter().any(|clipped| match &clipped.shape {
+        Shape::Text(shape) => {
+            let (seen, all) = (clipped.clip_rect.expand(1.0), shape.visual_bounding_rect());
+            let whole = !shape.galley.elided && seen.contains_rect(all);
+            whole && all.max.x <= 1000.0 && shape.galley.text().contains(text)
+        }
+        _ => false,
+    })
+}
+
+#[test]
+fn a_narrow_window_says_whole_what_was_refused_how_the_session_ended_and_how_far_it_predicted() {
+    let mut live = Live::open(scenario(CONSTRAINTS), null()).1;
+    settle(&mut live);
+    let state = live.shown.plan.0.world.state().spacecraft[0].orbit;
+    live.feed(vec![given(9, state)], usize::MAX);
+    settle(&mut live);
+    let refused = live.shown.live.as_ref().and_then(|health| health.refused.clone());
+    let mut refusal = window(Recording::live("live".to_owned(), &live));
+    live.close().expect("recorded");
+    narrow(&mut refusal);
+    for text in
+        [&refused.expect("refused"), "predicted to the end  |  1 alert: 0 warning, 1 caution"]
+    {
+        assert!(strip_says(&refusal, text) && painted(&refusal, text), "{text}");
+    }
+    // What is typed and refused, too.
+    window::type_over(&mut refusal, "UTC", "2026-01-01 00:00");
+    assert!(painted(&refusal, "2026-01-01 00:00 is outside the run"));
+
+    let (plan, parts) = computed(CONSTRAINTS, None);
+    let mut stage = stage(CONSTRAINTS, &plan);
+    let mut window = window(stage.publish(&parts[..20]));
+    narrow(&mut window);
+    let start = stage.live.shown.now();
+    let to = apsis_viewer::format::elapsed((reach(&parts[..20]) - start).to_seconds());
+    assert!(painted(&window, &format!("predicted to T+{to} so far  |  0 alerts: ")));
+    renew(&mut window, stage.fail(full()));
+    let record = format!("its record: {}", full());
+    for text in ["SESSION ENDED", &record, &format!("predicted to T+{to} only  |  0 alerts: ")] {
+        assert!(strip_says(&window, text) && painted(&window, text), "{text}");
+    }
+}
+
+#[test]
+fn nothing_is_to_come_when_the_session_ends_before_its_prediction() {
+    let (plan, parts) = computed(CONSTRAINTS, None);
+    // With a part out, and before the first.
+    for count in [20, 0] {
+        let mut stage = stage(CONSTRAINTS, &plan);
+        let mut window = window(stage.publish(&parts[..count]));
+        assert!(window.query_all_by_label_contains(" yet").next().is_some());
+        renew(&mut window, stage.fail(full()));
+        // Plays on at the end.
+        press(&mut window, Modifiers::NONE, Key::End);
+        press(&mut window, Modifiers::NONE, Key::Space);
+        for text in [" yet", "Least so far", "so far  |", "to come", "waiting"] {
+            let said = window.query_all_by_label_contains(text).next().is_some();
+            assert!(!said, "{text}, with {count} parts");
+        }
+        assert_eq!(
+            states(&window),
+            "states: predicted, from NOW; NOT PREDICTED, the session ended"
+        );
+        assert!(strip_says(&window, "at the end: the session ended"));
+        window.get_by_label_contains("PREDICTION STOPPED: the session ended; the plan ends at T+");
+        window.get_by_label(if count == 0 {
+            "none: the latest plan has no prediction"
+        } else {
+            "none up to where the prediction stopped"
+        });
+        ask(&mut window, "2025-06-01 17:00");
+        window.get_by_label("2025-06-01 17:00 is not predicted: the session ended");
+    }
+}
+
+#[test]
+fn a_session_that_ended_before_its_prediction_has_the_same_picture_twice() {
+    let (plan, parts) = computed(CONSTRAINTS, None);
+    let mut stage = stage(CONSTRAINTS, &plan);
+    stage.publish(&parts[..60]);
+    stage.fail(full());
+    let mut draw = || {
+        let run = stage.shown();
+        let (at, aim) = (run.now, Aim { width: Some(1000.0), ..Aim::default() });
+        picture::render(&mut App::open(run, at, aim), [1000, 700]).expect("drawn")
+    };
+    let first = draw();
+    assert!(first == draw());
+    std::fs::write(concat!(env!("CARGO_TARGET_TMPDIR"), "/live-ended.png"), first)
+        .expect("written");
+}
+
+#[test]
+fn a_plan_that_cannot_be_predicted_says_why_where_no_prediction_is() {
+    let (plan, parts) = computed(CONSTRAINTS, None);
+    let mut stage = stage(CONSTRAINTS, &plan);
+    let mut window = window(stage.shown());
+    assert!(strip_says(&window, "no prediction yet"));
+    // As the session publishes a plan without a fork.
+    let part = Prediction {
+        samples: vec![],
+        violations: vec![],
+        open: vec![],
+        least: vec![],
+        stop: Some(Err(RunError::InvalidPlan)),
+        ..copy(&parts[0])
+    };
+    renew(&mut window, stage.publish(&[Arc::new(part)]));
+    let why = RunError::InvalidPlan;
+    assert!(strip_says(&window, &format!("no prediction: {why}")));
+    assert!(!strip_says(&window, "no prediction yet") && !strip_says(&window, "predicted to"));
+    window.get_by_label(&format!("PREDICTION FAILED: {why}"));
+    window.get_by_label("No part of the prediction came out");
+}
+
+/// What the inspector has of spacecraft `id` in the field `name`.
+fn read(run: &Recording, id: usize, name: &str, at: Epoch) -> String {
+    let sections = inspect(run, Object::Craft(id), at, &run.at(at));
+    let field = sections.iter().flat_map(|s| &s.fields).find(|f| f.name == name);
+    field.unwrap_or_else(|| panic!("no {name}")).value.shown().0
+}
+
+#[test]
+fn the_inspector_marks_what_only_an_outdated_prediction_has_and_does_not_count_it() {
+    let (mut stage, _window, new) = updated();
+    let run = stage.shown();
+    let next = read(&run, 1, "next", run.now);
+    assert!(next.contains(" outdated prediction: violation begins, keepout"), "{next}");
+    let [alert] = run.alerts.all[..] else { panic!("{:?}", run.alerts.all) };
+    let within = alert.at + 60 * Unit::Second;
+    let under_way = read(&run, 1, "violation", within);
+    assert!(under_way.starts_with("under way: outdated prediction: keepout"), "{under_way}");
+    let only = ", 1 only in outdated predictions";
+    assert_eq!(read(&run, 1, "keepout", run.now), format!("not predicted yet{only}"));
+
+    // One violation across where the latest has got to.
+    let count = (1..new.len()).find(|n| reach(&new[..*n]) > within).expect("a part after it");
+    let run = stage.publish(&new[..count]);
+    assert_eq!(read(&run, 1, "keepout", run.now), "violated 1 times in this run");
+    // And one that only another start of the count has cleared.
+    let violation = Violation {
+        constraint: 1,
+        start: Some(run.now + 60 * Unit::Second),
+        end: Some(run.now + 120 * Unit::Second),
+        worst: -1.0,
+        at: run.now + 90 * Unit::Second,
+    };
+    stage.live.shown.uncounted.push(Uncounted { violation, since: run.now });
+    let run = stage.shown();
+    let counted = format!("violated 1 times in this run{only}");
+    assert_eq!(read(&run, 1, "keepout", run.now), counted);
+}
+
+/// `plan` and `parts`, its prediction, if leo had subsystems, whose first mode is `nominal`.
+fn with_modes(plan: &Planned, parts: &[Arc<Prediction>]) -> (Planned, Vec<Arc<Prediction>>) {
+    let (mut config, mut state) = (plan.0.world.config().to_vec(), plan.0.world.state().clone());
+    config[0].subsystems = Some(subsystems());
+    let levels = (Some(540_000.0), Some(0.0), Some(290.0));
+    let (energy, data, temperature) = levels;
+    let first = apsis_core::subsystem::SubsystemState { mode: 0, energy, data, temperature };
+    state.spacecraft[0].subsystems = Some(first);
+    let world = World::new(config.into(), state).expect("consistent");
+    let own = Plan { world, ..plan.0.clone() };
+    let origin = digest(&own, &()).expect("serialises");
+    let part = |part: &Arc<Prediction>| {
+        let mut part = Prediction { stop: Some(Ok(())), ..copy(part) };
+        part.provenance.origin.plan = origin;
+        Arc::new(part)
+    };
+    (Arc::new((own, origin)), parts.iter().map(part).collect())
+}
+
+#[test]
+fn the_inspector_marks_the_mode_of_an_outdated_prediction() {
+    let (first, old) = computed(CONSTRAINTS, None);
+    let (first, old) = with_modes(&first, &old);
+    let (second, _) = with_modes(&computed(CONSTRAINTS, Some(estimate)).0, &[]);
+    let mut stage = stage(CONSTRAINTS, &first);
+    let run = stage.publish(&old);
+    let later = run.now + 7200 * Unit::Second;
+    assert_eq!(read(&run, 0, "mode", later), "nominal");
+    stage.plan.send(second).expect("followed");
+    let run = stage.shown();
+    assert_eq!(read(&run, 0, "mode", run.now), "nominal");
+    assert_eq!(read(&run, 0, "mode", later), "outdated prediction: nominal");
+}
+
+#[test]
+fn a_violation_cut_where_the_latest_prediction_has_got_to_is_one_alert_that_stays_in_its_place() {
+    // The latest has it under way too, or not at all.
+    for both in [true, false] {
+        let (mut stage, _window, new) = updated();
+        let run = stage.shown();
+        let [outdated] = run.alerts.all[..] else { panic!("{:?}", run.alerts.all) };
+        let end = run.events.all[outdated.event].end();
+        let new: Vec<_> = new
+            .iter()
+            .map(|part| {
+                let open = if both { part.open.clone() } else { vec![] };
+                Arc::new(Prediction { open, ..copy(part) })
+            })
+            .collect();
+        let inside = |n: &usize| {
+            let to = reach(&new[..*n]);
+            to > outdated.at + 600 * Unit::Second && to < end - 600 * Unit::Second
+        };
+        let counts: Vec<_> = (1..new.len()).filter(inside).step_by(10).collect();
+        assert!(counts.len() > 2, "{counts:?}");
+        for count in counts {
+            let run = stage.publish(&new[..count]);
+            let [alert] = run.alerts.all[..] else { panic!("{:?}", run.alerts.all) };
+            // Both plans go through the same states, to the metre.
+            assert!((alert.at - outdated.at).abs() < 1 * Unit::Second, "{:?}", alert.at);
+            let event = &run.events.all[alert.event];
+            let state = if both { State::Predicted } else { State::Outdated };
+            assert_eq!(event.state, state);
+            let tail = run.events.all.iter().rfind(|e| e.kind == Kind::Violation).expect("one");
+            assert_eq!((tail.state, tail.end()), (State::Outdated, end));
+            let says = if both { "going on from where the newer" } else { "begun at T+0d 01:3" };
+            assert!(tail.what.contains(says), "{}", tail.what);
+        }
+    }
+}
+
+#[test]
+fn a_violation_whose_begin_no_prediction_has_says_so_in_every_state() {
+    const UNKNOWN: &str = "already: its begin is not known";
+    let (first, old) = computed(CONSTRAINTS, None);
+    let (second, _) = computed(CONSTRAINTS, Some(estimate));
+    let mut stage = stage(CONSTRAINTS, &first);
+    let start = stage.live.shown.now();
+    // Of the tilt, which is met.
+    let violation = Violation {
+        constraint: 0,
+        start: None,
+        end: Some(start + 4 * Unit::Hour),
+        worst: -0.1,
+        at: start + 3 * Unit::Hour,
+    };
+    let mut old = old.to_vec();
+    old[0] = Arc::new(Prediction { violations: vec![violation], ..copy(&old[0]) });
+    let of = |run: &Recording| -> Vec<_> {
+        let own = run.events.all.iter().filter(|e| e.kind == Kind::Violation && e.craft == 0);
+        own.map(|e| (e.state, e.what.contains(UNKNOWN))).collect()
+    };
+    let run = stage.publish(&old);
+    assert_eq!(of(&run), [(State::Predicted, true)]);
+    assert_eq!(run.alerts.all[0].at, start, "not at its worst");
+    stage.plan.send(second).expect("followed");
+    stage.live.poll();
+    // What goes on in the outdated prediction has its begin in the past's.
+    assert_eq!(of(&stage.shown()), [(State::Past, true), (State::Outdated, false)]);
+    stage.live.shown.uncounted.push(Uncounted { violation, since: start });
+    let run = stage.shown();
+    assert!(of(&run).contains(&(State::Outdated, true)));
+}
+
+#[test]
+fn a_violation_that_is_open_is_an_alert_at_its_begin_from_the_first_part_that_has_it() {
+    let (plan, parts) = computed(CONSTRAINTS, None);
+    let begin = parts.iter().find_map(|p| p.violations.first()?.start).expect("a violation");
+    let mut stage = stage(CONSTRAINTS, &plan);
+    let first = parts.iter().position(|p| !p.open.is_empty()).expect("open at a part's end");
+    for count in [first, first + 1, first + 10] {
+        let run = stage.publish(&parts[..count]);
+        let at: Vec<_> = run.alerts.all.iter().map(|alert| alert.at).collect();
+        assert_eq!(at, if count == first { vec![] } else { vec![begin] });
+    }
 }
 
 #[test]

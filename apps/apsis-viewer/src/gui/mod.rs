@@ -357,8 +357,11 @@ impl Show {
         if self.playback.at != before {
             self.reveal_cursor();
         }
-        let top =
-            egui::Panel::top("status").show(ui, |ui| ui.horizontal(|ui| self.strip(ui)).inner);
+        let top = egui::Panel::top("status").show(ui, |ui| {
+            let asked = ui.horizontal(|ui| self.strip(ui)).inner;
+            self.health(ui);
+            asked
+        });
         let mut asked = top.inner;
         let panels = egui::CentralPanel::default().frame(egui::Frame::new());
         asked.extend(panels.show(ui, |ui| self.panels(ui)).inner);
@@ -690,7 +693,13 @@ impl Show {
         match format::parse_utc(text) {
             Some(to) if to >= start - slack && to <= end + slack => Ok(to),
             Some(to) if self.run.live.is_some() && to > end && to <= self.run.planned => {
-                Err(format!("{text} is not predicted yet"))
+                Err(match self.run.board.progress {
+                    Progress::Stopped => format!("{text} is not predicted: the session ended"),
+                    Progress::Failed(_) => {
+                        format!("{text} is not predicted: the prediction failed")
+                    }
+                    _ => format!("{text} is not predicted yet"),
+                })
             }
             Some(_) => Err(format!("{text} is outside the run")),
             None => {
@@ -754,10 +763,10 @@ impl Show {
         asked
     }
 
-    /// Whose the states at `at` are, and whether there will be no more.
+    /// Whose the states at `at` are.
     fn state(&self, ui: &mut egui::Ui, at: Epoch) {
         let run = &self.run;
-        let _word = match run.state(at) {
+        match run.state(at) {
             Some(State::Recorded) => ui.label("RECORDED"),
             Some(State::Past) => ui.label("PAST, AS PREDICTED THEN"),
             Some(State::Predicted) if at == run.now => {
@@ -767,37 +776,50 @@ impl Show {
             Some(State::Outdated) => ui.label(plate("OUTDATED PREDICTION")),
             None => ui.label(plate("NOT PREDICTED")),
         };
-        if run.live.as_ref().is_some_and(|health| health.ended.is_some()) {
-            ui.label(plate("SESSION ENDED"));
-        }
-        if matches!(run.board.progress, Progress::Failed(_)) {
-            ui.label(plate("PREDICTION FAILED"));
-        }
     }
 
-    /// How a session is, the worst first.
+    /// Under the strip, which is cut in a narrow window: of a session a line on how it is, always there; then all that
+    /// has gone wrong, whole, each from a line of its own on.
     fn health(&self, ui: &mut egui::Ui) {
         let run = &self.run;
-        let Some(health) = &run.live else { return };
-        ui.separator();
-        let reach = format::elapsed(self.seconds(run.reach()));
-        let (progress, failed) = match &run.board.progress {
-            Progress::Awaited => ("no prediction yet".to_owned(), None),
-            Progress::Growing => (format!("predicted to T+{reach} so far"), None),
-            Progress::Whole => ("predicted to the end".to_owned(), None),
-            Progress::Failed(why) => {
-                (format!("predicted to T+{reach} only"), Some(format!("failed there: {why}")))
+        let mut wrong = vec![];
+        if let Some(health) = &run.live {
+            let reach = format::elapsed(self.seconds(run.reach()));
+            let progress = match &run.board.progress {
+                Progress::Awaited => "no prediction yet".to_owned(),
+                Progress::Growing => format!("predicted to T+{reach} so far"),
+                Progress::Whole => "predicted to the end".to_owned(),
+                Progress::Failed(_) | Progress::Stopped if run.predicted() => {
+                    format!("predicted to T+{reach} only")
+                }
+                Progress::Failed(_) | Progress::Stopped => "no prediction".to_owned(),
+            };
+            ui.horizontal(|ui| {
+                if health.ended.is_some() {
+                    ui.label(plate("SESSION ENDED"));
+                }
+                if matches!(run.board.progress, Progress::Failed(_)) {
+                    ui.label(plate("PREDICTION FAILED"));
+                }
+                ui.label(format!("{progress}  |  {}: {}", self.alerts_held(), self.alert_counts()));
+            });
+            wrong.extend(health.ended.iter().filter_map(|how| how.as_ref().err().cloned()));
+            wrong.extend(health.refused.clone());
+            if let Progress::Failed(why) = &run.board.progress {
+                wrong.push(if run.predicted() {
+                    format!("the prediction failed at T+{reach}: {why}")
+                } else {
+                    format!("no prediction: {why}")
+                });
             }
-        };
-        let ended = health.ended.as_ref().and_then(|how| how.as_ref().err());
-        for why in [ended, health.refused.as_ref(), failed.as_ref()].into_iter().flatten() {
-            ui.add(egui::Label::new(plate(why)).truncate());
         }
-        let text = format!("{progress}  |  {}: {}", self.alerts_held(), self.alert_counts());
-        ui.add(egui::Label::new(text).truncate());
+        for why in wrong.iter().chain(&self.refused) {
+            ui.add(egui::Label::new(plate(why)).wrap());
+        }
     }
 
-    /// One line: what does not fit is cut and shown whole under the pointer. Returns what its menus ask for.
+    /// One line: what does not fit is cut and shown whole under the pointer, so what must be read is not in it. Returns
+    /// what its menus ask for.
     fn strip(&mut self, ui: &mut egui::Ui) -> Vec<Target> {
         ui.strong(&self.run.name);
         ui.separator();
@@ -830,15 +852,14 @@ impl Show {
             (false, ..) => "paused",
             (true, false, true) => "playing",
             (true, false, false) => "playing in reverse",
-            (true, true, true) if self.run.live.is_some() => "waiting: end of the prediction",
+            (true, true, true) if self.run.live.is_some() => match self.run.board.progress {
+                Progress::Stopped => "at the end: the session ended",
+                Progress::Failed(_) => "at the end: the prediction failed",
+                _ => "waiting: end of the prediction",
+            },
             (true, true, true) => "waiting: end of the run",
             (true, true, false) => "waiting: start of the run",
         });
-        self.health(ui);
-        if let Some(why) = &self.refused {
-            ui.separator();
-            ui.add(egui::Label::new(plate(why)).truncate());
-        }
         ui.separator();
         let events = &self.run.events;
         let here = events.marks[events.at(at)].iter().map(|m| events.name(m.event, m.edge));

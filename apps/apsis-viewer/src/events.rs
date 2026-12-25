@@ -14,10 +14,11 @@ use apsis_sim::{run::Plan, schedule::Event as Scheduled, world::WorldState};
 use hifitime::{Epoch, Unit as Of};
 use nalgebra::Vector3;
 
+use crate::board::Progress;
 use crate::format;
 use crate::quantity::{DEGREES, KELVIN, KM, MBIT, RATIO, SECONDS, Unit, WH};
 use crate::recording::{Span, world};
-use crate::source::{State, Stretch, Uncounted, least};
+use crate::source::{Shown, State, Stretch, Uncounted, least};
 
 /// What the files do not say and the viewer reads off the plan is labelled so wherever it shows.
 const DERIVED: &str = "derived from the plan";
@@ -109,9 +110,26 @@ pub struct Event {
     pub state: State,
     /// The first and last epoch it was looked for in: the run's, or those of the predictions that have it.
     pub within: [Epoch; 2],
+    /// Of a violation in an outdated prediction, under way where that begins to be shown; `None` for all else.
+    pub cut: Option<Cut>,
+}
+
+/// What the part of a violation before a newer prediction's reach is, which only that prediction tells of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cut {
+    /// What is shown before it has the violation too, still under way: they are one.
+    GoesOn,
+    /// What is shown before it has none under way: the outdated prediction had it begin then.
+    Since(Epoch),
 }
 
 impl Event {
+    /// What to say before its name: whether only an outdated prediction has it.
+    #[must_use]
+    pub fn outdated(&self) -> &'static str {
+        if self.state == State::Outdated { "outdated prediction: " } else { "" }
+    }
+
     /// When it begins, or was first seen under way.
     #[must_use]
     pub fn at(&self) -> Epoch {
@@ -289,6 +307,26 @@ impl Source<'_> {
         }
     }
 
+    /// Adds `found` to the lane `key` of a constraint. What an outdated prediction has of a violation after where the
+    /// latest has got to stays an event of its own, which says what it goes on from.
+    fn add_violation(&self, lanes: &mut Lanes, key: Key, found: Located) {
+        let When::Between([begin, _]) = found.event.when else { return };
+        let begun = begin.unwrap_or(found.event.within[0]);
+        let from = self.span.ends.0;
+        if self.stretch.state != State::Outdated || begun >= from {
+            return self.add(lanes, key, [found]);
+        }
+        let last = lanes.get(&key).and_then(|lane| lane.last()).map(|last| &last.event);
+        // Two: a latest plan without a prediction is shown for the one instant it starts at.
+        let goes_on = last.is_some_and(|last| {
+            matches!(last.when, When::Between([_, None]))
+                && from - last.within[1] <= 2 * Of::Nanosecond
+        });
+        let cut = Some(if goes_on { Cut::GoesOn } else { Cut::Since(begun) });
+        let event = Event { cut, ..found.event };
+        self.add(lanes, key, [Located { event, ..found }]);
+    }
+
     /// The plan's events and what the subsystems did.
     fn own(&self, lanes: &mut Lanes) {
         let changes = self.stretch.of.parts.iter().flat_map(|p| &p.changes);
@@ -342,28 +380,25 @@ impl Source<'_> {
 
     /// The constraints' violations, a lane for each constraint.
     fn constrained(&self, lanes: &mut Lanes) {
-        let violations = self.stretch.of.violations();
+        let (from, to) = self.span.ends;
+        let whole = self.stretch.state == State::Recorded;
         for (k, term) in self.physics.constraints.iter().enumerate() {
             let craft = term.spacecraft.0 as usize;
-            let own = violations.iter().filter(|(v, _)| v.constraint == k).map(|(v, open)| {
-                let when = if *open { [None, None] } else { [v.start, v.end] };
-                let mut event =
-                    self.event(Kind::Violation, craft, term.name.clone(), When::Between(when));
-                if *open {
-                    event.within[0] = v.at;
-                }
-                let (from, to) = self.span.ends;
-                let whole = self.stretch.state == State::Recorded;
+            let key = (Kind::Violation, k, craft);
+            // A constraint without any has its lane too.
+            lanes.entry(key).or_default();
+            for v in self.stretch.of.violations().filter(|v| v.constraint == k) {
+                let when = When::Between([v.start, v.end]);
+                let event = self.event(Kind::Violation, craft, term.name.clone(), when);
                 let worst = (whole || from <= v.at && v.at <= to).then_some(v.worst);
-                Located { event, places: [None; 2], worst }
-            });
-            self.add(lanes, (Kind::Violation, k, craft), own);
+                self.add_violation(lanes, key, Located { event, places: [None; 2], worst });
+            }
         }
     }
 
     fn event(&self, kind: Kind, craft: usize, what: String, when: When) -> Event {
         let (state, within) = (self.stretch.state, whole(self.span));
-        Event { kind, craft, what, when, done: true, push: None, state, within }
+        Event { kind, craft, what, when, done: true, push: None, state, within, cut: None }
     }
 }
 
@@ -388,30 +423,31 @@ fn uncounted(all: &[Uncounted], physics: &Physics, spans: &[Span], lanes: &mut L
     for Uncounted { violation: v, since } in all {
         let term = &physics.constraints[v.constraint];
         let craft = term.spacecraft.0 as usize;
-        let since = format::elapsed((*since - origin).to_seconds());
+        let counted = format::elapsed((*since - origin).to_seconds());
         let what = format!(
-            "{}, counted since T+{since}: the latest plan counts from its own start",
+            "{}, counted since T+{counted}: the latest plan counts from its own start",
             term.name
         );
-        let from = v.start.unwrap_or(v.at);
+        let from = v.start.unwrap_or(*since);
         let within = [from, v.end.unwrap_or(from.max(v.at))];
         let (kind, when) = (Kind::Violation, When::Between([v.start, v.end]));
         let state = State::Outdated;
-        let event = Event { kind, craft, what, when, done: true, push: None, state, within };
+        let event =
+            Event { kind, craft, what, when, done: true, push: None, state, within, cut: None };
         let found = Located { event, places: [None; 2], worst: Some(v.worst) };
         lanes.entry((kind, v.constraint, craft)).or_default().push(found);
     }
 }
 
 impl Events {
-    /// The events of a run that is shown as `stretches`, whose states are `spans`.
+    /// The events of the run `shown`, which is in `stretches`, whose states are `spans`.
     #[must_use]
     pub fn new(
         names: &[String],
         physics: &Physics,
         stretches: &[Stretch],
         spans: &[Span],
-        cleared: &[Uncounted],
+        shown: &Shown,
     ) -> Self {
         let mut lanes = Lanes::new();
         for (k, (stretch, span)) in stretches.iter().zip(spans).enumerate() {
@@ -420,13 +456,13 @@ impl Events {
             source.watched(&mut lanes);
             source.constrained(&mut lanes);
         }
-        uncounted(cleared, physics, spans, &mut lanes);
+        uncounted(&shown.uncounted, physics, spans, &mut lanes);
         let mut events = Self { names: names.to_vec(), ..Self::default() };
         let mut found = lanes.into_iter().filter(|(key, own)| {
             // The plan's kinds are told below when there are none.
             !own.is_empty() || !own_kind(key.0)
         });
-        let notes = Notes::new(physics, stretches, spans);
+        let notes = Notes::new(physics, shown, spans);
         let mut next = found.next();
         for kind in Kind::ALL {
             let mut none = true;
@@ -469,11 +505,19 @@ impl Events {
                 let worst = worst.map_or("not known in this part of it".to_owned(), |worst| {
                     margin(limit, worst)
                 });
-                let begun = event.within[0] > notes.origin
-                    && event.when == When::Between([None, None])
-                    && event.state == State::Predicted;
-                let open = if begun { ", under way: its begin is not published yet" } else { "" };
-                event.what = format!("{}, worst margin {worst}{open}", event.what);
+                // Of an outdated one too: that the begin is not known is no less so.
+                let begin = match (event.when, event.cut) {
+                    (_, Some(Cut::GoesOn)) => {
+                        ", going on from where the newer prediction has got to".to_owned()
+                    }
+                    (_, Some(Cut::Since(at))) => format!(", begun at {}", notes.elapsed(at)),
+                    (When::Between([None, _]), None) => {
+                        let first = notes.elapsed(event.within[0]);
+                        format!(", under way at {first} already: its begin is not known")
+                    }
+                    _ => String::new(),
+                };
+                event.what = format!("{}, worst margin {worst}{begin}", event.what);
             }
             let edges = match event.when {
                 When::At(at) => [Some((at, Edge::Whole)), None],
@@ -524,14 +568,25 @@ impl Events {
     /// The name of the event `k` of [`Events::all`], at one of its edges or as a whole.
     #[must_use]
     pub fn name(&self, k: usize, edge: Edge) -> String {
-        let Event { kind, craft, what, state, .. } = &self.all[k];
+        let event = &self.all[k];
+        let Event { kind, craft, what, .. } = event;
         let edge = match edge {
             Edge::Whole => "",
             Edge::Begin => " begins",
             Edge::End => " ends",
         };
-        let outdated = if *state == State::Outdated { "outdated prediction: " } else { "" };
+        let outdated = event.outdated();
         format!("{outdated}{} of {}{edge}, {what}", kind.name(), self.names[*craft])
+    }
+
+    /// How many intervals of `lane` the latest prediction, the past and the files have, and how many more are only in
+    /// outdated predictions. One that both have is one.
+    #[must_use]
+    pub fn tally(&self, lane: &Lane) -> [usize; 2] {
+        let own = lane.events.iter().map(|k| &self.all[*k]);
+        let own = own.filter(|event| event.cut != Some(Cut::GoesOn));
+        let (outdated, kept): (Vec<_>, Vec<_>) = own.partition(|e| e.state == State::Outdated);
+        [kept.len(), outdated.len()]
     }
 
     /// What happened at every mark.
@@ -649,7 +704,7 @@ impl<'a> Craft<'a> {
 
     fn event(&self, kind: Kind, what: String, when: When) -> Event {
         let Self { id: craft, state, within, .. } = *self;
-        Event { kind, craft, what, when, done: true, push: None, state, within }
+        Event { kind, craft, what, when, done: true, push: None, state, within, cut: None }
     }
 
     /// Whether it is ahead of what is predicted yet.
@@ -807,42 +862,58 @@ struct Notes {
     limits: Vec<String>,
     /// Whether some spacecraft has subsystems.
     subsystems: bool,
-    /// " so far" while a prediction grows.
+    /// " so far" while a prediction grows, and where it ended when that is before its plan does.
     so_far: &'static str,
     /// Where the run begins.
     origin: Epoch,
 }
 
 impl Notes {
-    fn new(physics: &Physics, stretches: &[Stretch], spans: &[Span]) -> Self {
+    fn new(physics: &Physics, shown: &Shown, spans: &[Span]) -> Self {
         let origin = spans[0].ends.0;
-        let latest =
-            stretches.iter().rfind(|s| s.state != State::Outdated).unwrap_or(&stretches[0]);
-        let recorded = latest.state == State::Recorded;
-        let least = least(&latest.of.parts);
-        let reach = format::elapsed((latest.span.1 - origin).to_seconds());
+        let recorded = shown.live.is_none();
+        let progress = Progress::of(shown);
+        let least = least(&shown.prediction);
+        let reach = format::elapsed((shown.latest().reach() - origin).to_seconds());
         let limit = |(k, term): (usize, &apsis_io::scenario::ConstraintTerm)| match least
             .get(k)
             .copied()
             .flatten()
         {
             Some((least, _)) => {
-                let least = margin(&term.kind, least);
+                // What is open is published up to a step later than the margin.
+                let (broken, least) = (least < 0.0, margin(&term.kind, least));
                 if recorded {
                     format!("met throughout, least margin {least}")
+                } else if broken {
+                    format!(
+                        "not met up to T+{reach}, least margin {least}: when is not published yet"
+                    )
                 } else {
                     format!("met up to T+{reach}, least margin {least}")
                 }
             }
             None if recorded => "not computed: the files hold no margin".to_owned(),
-            None if latest.of.ended() => "not predicted: the prediction failed".to_owned(),
-            None => "not predicted yet".to_owned(),
+            None if progress == Progress::Stopped => "not predicted: the session ended".to_owned(),
+            None if matches!(progress, Progress::Awaited | Progress::Growing) => {
+                "not predicted yet".to_owned()
+            }
+            None => "not predicted: the prediction failed".to_owned(),
         };
         let limits = physics.constraints.iter().enumerate().map(limit).collect();
         let config = spans[0].plan.0.world.config();
         let subsystems = config.iter().any(|c| c.subsystems.is_some());
-        let so_far = if recorded || latest.of.ended() { "" } else { " so far" };
+        let so_far = match progress {
+            Progress::Awaited | Progress::Growing => " so far",
+            Progress::Stopped | Progress::Failed(_) => " up to where the prediction stopped",
+            Progress::Whole => "",
+        };
         Self { limits, subsystems, so_far, origin }
+    }
+
+    /// `at` from where the run begins.
+    fn elapsed(&self, at: Epoch) -> String {
+        format!("T+{}", format::elapsed((at - self.origin).to_seconds()))
     }
 
     /// Of a lane of a detector or a constraint.

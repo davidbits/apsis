@@ -69,7 +69,10 @@ pub fn ask(window: &mut Harness<App>, text: &str) {
 
 /// Whether the strip at the top has a text that contains `text`: the panels tell some of it too.
 pub fn strip_says(window: &Harness<App>, text: &str) -> bool {
-    window.query_all_by_label_contains(text).any(|node| node.rect().min.y < 20.0)
+    // Over the scene's tab.
+    let scenes = window.query_all_by_role(Role::Image).map(|scene| scene.rect().min.y - 22.0);
+    let foot = scenes.fold(f32::INFINITY, f32::min);
+    window.query_all_by_label_contains(text).any(|node| node.rect().center().y < foot)
 }
 
 pub fn click(window: &mut Harness<App>, at: Pos2) {

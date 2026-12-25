@@ -17,6 +17,23 @@ pub enum Progress {
     Whole,
     /// It stopped, and why.
     Failed(String),
+    /// No more of it is to come, as the session has ended.
+    Stopped,
+}
+
+impl Progress {
+    /// Of the latest prediction of `shown`.
+    #[must_use]
+    pub fn of(shown: &Shown) -> Self {
+        let ended = shown.live.as_ref().is_some_and(|health| health.ended.is_some());
+        match shown.prediction.last().map(|part| &part.stop) {
+            Some(Some(Ok(()))) => Self::Whole,
+            Some(Some(Err(why))) => Self::Failed(why.to_string()),
+            _ if ended => Self::Stopped,
+            Some(None) => Self::Growing,
+            None => Self::Awaited,
+        }
+    }
 }
 
 /// A constraint on the board.
@@ -49,12 +66,6 @@ impl Board {
     #[must_use]
     pub fn new(physics: &Physics, shown: &Shown) -> Self {
         let latest = shown.latest();
-        let progress = match latest.parts.last().map(|part| &part.stop) {
-            None => Progress::Awaited,
-            Some(None) => Progress::Growing,
-            Some(Some(Ok(()))) => Progress::Whole,
-            Some(Some(Err(why))) => Progress::Failed(why.to_string()),
-        };
         let (state, of) = match shown.older.first().filter(|_| shown.stale()) {
             Some(old) => (State::Outdated, old),
             None if shown.live.is_some() => (State::Predicted, &latest),
@@ -74,6 +85,6 @@ impl Board {
             row.least.map_or(f64::INFINITY, |(least, _)| least / unit.per)
         };
         rows.sort_by(|a, b| value(a).total_cmp(&value(b)));
-        Self { state, span: (start, of.reach()), progress, rows }
+        Self { state, span: (start, of.reach()), progress: Progress::of(shown), rows }
     }
 }

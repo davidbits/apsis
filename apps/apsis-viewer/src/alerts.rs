@@ -2,7 +2,7 @@
 
 use hifitime::Epoch;
 
-use crate::events::{Events, Kind};
+use crate::events::{Cut, Events, Kind};
 use crate::source::State;
 
 /// The most alerts that are listed: past that the earliest are left out, and counted.
@@ -24,6 +24,8 @@ pub enum Level {
 pub struct Alert {
     /// Its place in [`Events::all`].
     pub event: usize,
+    /// When it begins, by an outdated prediction too: the latest that gets there does not move it.
+    pub at: Epoch,
     /// How grave it is.
     pub level: Level,
 }
@@ -46,7 +48,13 @@ impl Alerts {
         let kinds =
             |lane: &&crate::events::Lane| matches!(lane.kind, Kind::Violation | Kind::Level);
         let own = events.lanes.iter().filter(kinds).flat_map(|lane| &lane.events);
-        let mut found: Vec<_> = own.map(|event| (events.all[*event].at(), *event)).collect();
+        // One that goes on in an outdated prediction is listed already.
+        let found = own.filter_map(|event| match events.all[*event].cut {
+            Some(Cut::GoesOn) => None,
+            Some(Cut::Since(at)) => Some((at, *event)),
+            None => Some((events.all[*event].at(), *event)),
+        });
+        let mut found: Vec<_> = found.collect();
         found.sort_by_key(|(at, _)| *at);
         let dropped = found.len().saturating_sub(holds);
         let all = found.into_iter().skip(dropped).map(|(at, event)| {
@@ -57,7 +65,7 @@ impl Alerts {
                 (_, State::Predicted) if at <= now => Level::Warning,
                 _ => Level::Caution,
             };
-            Alert { event, level }
+            Alert { event, at, level }
         });
         let all: Vec<_> = all.collect();
         let mut counts = [0; 3];
@@ -81,7 +89,7 @@ mod tests {
             let at = start + seconds * Unit::Second;
             let (when, within) = (When::At(at), [at, at]);
             let what = String::new();
-            Event { kind, craft: 0, what, when, done: true, push: None, state, within }
+            Event { kind, craft: 0, what, when, done: true, push: None, state, within, cut: None }
         };
         // By lane, so not in time order; a mode is no alert.
         let all: Vec<_> = [

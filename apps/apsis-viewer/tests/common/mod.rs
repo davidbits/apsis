@@ -102,7 +102,7 @@ pub fn crowded(name: &str) -> Recording {
 }
 
 /// Every part, two modes, and a rule that saves the battery.
-fn subsystems() -> Subsystems {
+pub fn subsystems() -> Subsystems {
     let mode = |name: &str, thrust| Mode {
         name: name.into(),
         load: 100.0,

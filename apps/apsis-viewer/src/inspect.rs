@@ -185,7 +185,8 @@ impl Now<'_> {
     fn mode(&self, id: usize) -> String {
         let events = &self.run.events;
         let mut current = events.under_way(id, self.at).map(|k| &events.all[k]);
-        current.find(|e| e.kind == Kind::Mode).map_or("not computed".into(), |e| e.what.clone())
+        let mode = current.find(|e| e.kind == Kind::Mode);
+        mode.map_or("not computed".into(), |e| format!("{}{}", e.outdated(), e.what))
     }
 
     fn events(&self, id: usize) -> Section {
@@ -194,7 +195,10 @@ impl Now<'_> {
         for k in events.under_way(id, self.at) {
             let event = &events.all[k];
             if event.kind != Kind::Mode {
-                fields.push(text(event.kind.name(), format!("under way: {}", event.what)));
+                fields.push(text(
+                    event.kind.name(),
+                    format!("under way: {}{}", event.outdated(), event.what),
+                ));
             }
         }
         for (name, mark) in ["last", "next"].into_iter().zip(events.about(id, self.at)) {
@@ -207,7 +211,8 @@ impl Now<'_> {
                     Edge::End => " ends",
                 };
                 let since = format::elapsed((mark.at - self.run.span().0).to_seconds());
-                format!("T+{since} {}{edge}, {}", event.kind.name(), event.what)
+                let (outdated, kind) = (event.outdated(), event.kind.name());
+                format!("T+{since} {outdated}{kind}{edge}, {}", event.what)
             });
             fields.push(text(name, what));
         }
@@ -215,21 +220,19 @@ impl Now<'_> {
     }
 
     fn constraints(&self, id: usize) -> Section {
-        let lanes = self.run.events.lanes.iter();
+        let events = &self.run.events;
+        let lanes = events.lanes.iter();
         let own = lanes.filter(|l| l.kind == Kind::Violation && l.craft == Some(id));
         let terms = self.run.physics.constraints.iter().filter(|t| t.spacecraft.0 as usize == id);
         let mut fields: Vec<_> = terms
             .zip(own)
             .map(|(term, lane)| {
-                let count = lane.events.len();
-                text(
-                    &term.name,
-                    if count == 0 {
-                        lane.note.clone()
-                    } else {
-                        format!("violated {count} times in this run")
-                    },
-                )
+                let [count, outdated] = events.tally(lane);
+                let own = match count {
+                    0 => lane.note.clone(),
+                    _ => format!("violated {count} times in this run"),
+                };
+                text(&term.name, own + &more(outdated))
             })
             .collect();
         if fields.is_empty() {
@@ -302,11 +305,12 @@ impl Now<'_> {
         let lanes = events.lanes.iter().filter(|lane| lane.detector == Some(k));
         let fields = lanes.filter_map(|lane| {
             let id = lane.craft?;
-            let seen = events.current(lane, self.at).is_some();
-            let what = match (seen, lane.events.len()) {
-                (true, _) => "in view".to_owned(),
-                (false, 0) => lane.note.clone(),
-                (false, count) => format!("not in view; {count} contacts in this run"),
+            let what = match (events.current(lane, self.at), events.tally(lane)) {
+                (Some(k), _) => format!("{}in view", events.all[k].outdated()),
+                (None, [0, outdated]) => lane.note.clone() + &more(outdated),
+                (None, [count, outdated]) => {
+                    format!("not in view; {count} contacts in this run") + &more(outdated)
+                }
             };
             Some(text(&self.run.names[id], what))
         });
@@ -381,6 +385,11 @@ impl Now<'_> {
         };
         vec![Section { title, fields }]
     }
+}
+
+/// What to add to a count of what the latest prediction has.
+fn more(outdated: usize) -> String {
+    if outdated == 0 { String::new() } else { format!(", {outdated} only in outdated predictions") }
 }
 
 fn mode(mode: &Mode) -> Field {

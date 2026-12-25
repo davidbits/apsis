@@ -58,9 +58,15 @@ impl Show {
         let to_go = elapsed(self.seconds(self.run.planned));
         match (board.state, &board.progress) {
             (State::Recorded, _) => (format!("Least over the run, {from} to {to}"), None),
-            (State::Outdated, _) => {
+            (State::Outdated, progress) => {
                 let text = format!("Least from {from} to {to} by the plan before");
-                (text, Some("OUTDATED: the latest plan has no prediction yet".to_owned()))
+                let why = match progress {
+                    Progress::Stopped => {
+                        "the session ended before the latest plan had a prediction"
+                    }
+                    _ => "the latest plan has no prediction yet",
+                };
+                (text, Some(format!("OUTDATED: {why}")))
             }
             (_, Progress::Awaited) => ("No part of the prediction is out yet".to_owned(), None),
             (_, Progress::Growing) => {
@@ -69,9 +75,17 @@ impl Show {
             (_, Progress::Whole) => {
                 (format!("Least over the whole prediction, {from} to {to}"), None)
             }
-            (_, Progress::Failed(why)) => {
-                let text = format!("Least from {from} to {to}, where the prediction stopped");
-                (text, Some(format!("PREDICTION FAILED: {why}")))
+            (_, Progress::Failed(_) | Progress::Stopped) => {
+                let text = if self.run.predicted() {
+                    format!("Least from {from} to {to}, where the prediction stopped")
+                } else {
+                    "No part of the prediction came out".to_owned()
+                };
+                let why = match &board.progress {
+                    Progress::Failed(why) => format!("PREDICTION FAILED: {why}"),
+                    _ => format!("PREDICTION STOPPED: the session ended; the plan ends at {to_go}"),
+                };
+                (text, Some(why))
             }
         }
     }
@@ -106,8 +120,11 @@ impl Show {
         let name = format!("{} {}", term.name, self.run.names[craft]);
         let counted = if own.counted { ", counted from the plan's start" } else { "" };
         let Some((least, at)) = own.least else {
-            let failed = matches!(self.run.board.progress, Progress::Failed(_));
-            let words = if failed { "no margin: the prediction failed" } else { "no margin yet" };
+            let words = match self.run.board.progress {
+                Progress::Failed(_) => "no margin: the prediction failed",
+                Progress::Stopped => "no margin: the session ended",
+                _ => "no margin yet",
+            };
             let cells = [(f32::INFINITY, RichText::new(format!("{name}: {words}")).color(DIM))];
             row(ui, false, &format!("{name}: {words}{counted}"), &cells);
             return None;
@@ -154,7 +171,12 @@ impl Show {
         if alerts.all.is_empty() {
             ui.label(match self.run.board.progress {
                 Progress::Awaited => "none: no part of the prediction is out yet",
-                Progress::Failed(_) => "none up to where the prediction stopped",
+                Progress::Failed(_) | Progress::Stopped if self.run.predicted() => {
+                    "none up to where the prediction stopped"
+                }
+                Progress::Failed(_) | Progress::Stopped => {
+                    "none: the latest plan has no prediction"
+                }
                 Progress::Growing => "none up to here: more of the prediction is to come",
                 Progress::Whole => {
                     "none: no violation, and no subsystem filled, emptied or fired a rule"
@@ -181,7 +203,7 @@ impl Show {
             Level::Caution => ("CAUTION", CAUTION),
             Level::Status => ("STATUS", TEXT),
         };
-        let (at, name) = (event.at(), events.name(alert.event, Edge::Whole));
+        let (at, name) = (alert.at, events.name(alert.event, Edge::Whole));
         let when = elapsed(self.seconds(at));
         let cells = [
             (TIME, RichText::new(&when).monospace()),

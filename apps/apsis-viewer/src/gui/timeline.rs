@@ -147,6 +147,7 @@ impl Show {
         if end < run.planned {
             let (text, color) = match run.board.progress {
                 Progress::Failed(_) => ("NOT PREDICTED, the prediction failed", WARNING),
+                Progress::Stopped => ("NOT PREDICTED, the session ended", WARNING),
                 _ => ("not predicted yet", DIM),
             };
             all.push(([end, run.planned], text, [Color32::TRANSPARENT, color]));

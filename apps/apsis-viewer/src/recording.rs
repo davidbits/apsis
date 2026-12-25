@@ -193,7 +193,7 @@ impl Recording {
             before += span.rows.1;
         }
         let physics = scene.physics.clone();
-        let events = Events::new(&names, &physics, &stretches, &spans, &shown.uncounted);
+        let events = Events::new(&names, &physics, &stretches, &spans, shown);
         let held = (0..names.len()).map(|id| Held::by(&spans, id)).collect();
         let frame = record::frame(scene);
         let (now, planned) = (shown.now(), shown.plan.0.end);
@@ -270,6 +270,12 @@ impl Recording {
     pub fn reach(&self) -> Epoch {
         let latest = self.spans.iter().rfind(|s| s.state != State::Outdated);
         latest.map_or(self.now, |s| s.ends.1)
+    }
+
+    /// Whether the latest prediction has got anywhere: that of a plan that cannot fork, or fails at once, has not.
+    #[must_use]
+    pub fn predicted(&self) -> bool {
+        self.reach() > self.now
     }
 
     /// The stretch shown at `at`: the last that has begun.

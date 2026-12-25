@@ -57,20 +57,10 @@ impl Predicted {
         self.parts.last().is_some_and(|p| p.stop.is_some())
     }
 
-    /// The violations it lists, then those that its least margins show to be open: of these only the epoch of the
-    /// worst margin is published, which stands for the start, and `true` says so.
-    #[must_use]
-    pub fn violations(&self) -> Vec<(Violation, bool)> {
-        let listed = self.parts.iter().flat_map(|p| &p.violations);
-        let mut all: Vec<_> = listed.map(|v| (*v, false)).collect();
-        for (constraint, least) in least(&self.parts).into_iter().enumerate() {
-            let Some((worst, at)) = least.filter(|l| l.0 < 0.0) else { continue };
-            if all.iter().all(|(v, _)| v.constraint != constraint || v.at != at) {
-                let open = Violation { constraint, start: Some(at), end: None, worst, at };
-                all.push((open, true));
-            }
-        }
-        all
+    /// The violations that have ended in it, then those that are open where it has got to.
+    pub fn violations(&self) -> impl Iterator<Item = &Violation> {
+        let open = self.parts.last().into_iter().flat_map(|p| &p.open);
+        self.parts.iter().flat_map(|p| &p.violations).chain(open)
     }
 }
 
@@ -153,23 +143,16 @@ fn cut(of: &Predicted, span: (Epoch, Epoch)) -> Predicted {
     let from = samples.partition_point(|w| epoch(w) <= span.0).saturating_sub(1);
     let to = samples.partition_point(|w| epoch(w) < span.1);
     let samples = samples[from.min(to)..(to + 1).min(samples.len())].iter().copied().cloned();
-    let begun = |v: &(Violation, bool)| v.0.start.is_none_or(|start| start <= span.1);
-    let (open, listed): (Vec<_>, Vec<_>) =
-        of.violations().into_iter().filter(begun).partition(|v| v.1);
-    let mut least = vec![];
-    for (v, _) in open {
-        least.resize(least.len().max(v.constraint + 1), None);
-        least[v.constraint] = Some((v.worst, v.at));
-    }
+    let begun = |v: &&Violation| v.start.is_none_or(|start| start <= span.1);
     let events = of.parts.iter().flat_map(|p| &p.events);
     let changes = of.parts.iter().flat_map(|p| &p.changes);
     let part = of.parts.first().map(|first| Prediction {
         provenance: first.provenance,
         samples: samples.collect(),
         events: events.filter(|e| e.state.epoch <= span.1).copied().collect(),
-        violations: listed.into_iter().map(|v| v.0).collect(),
+        violations: of.violations().filter(begun).copied().collect(),
         open: vec![],
-        least,
+        least: vec![],
         stop: None,
         changes: changes.filter(|c| c.epoch <= span.1).copied().collect(),
         outcomes: None,
@@ -255,7 +238,7 @@ impl Shown {
         };
         for old in dropped.iter().filter(|old| later(&old.plan.0, now) == later(&self.plan.0, now))
         {
-            for (violation, _) in old.violations() {
+            for &violation in old.violations() {
                 if !matches!(limits[violation.constraint].kind, ConstraintKind::Band(..))
                     && !self.uncounted.iter().any(|u| again(&u.violation, &violation))
                 {
@@ -263,10 +246,9 @@ impl Shown {
                 }
             }
         }
-        let counted = latest.violations();
         self.uncounted.retain(|Uncounted { violation, .. }| {
             violation.end.is_none_or(|end| end > now)
-                && !counted.iter().any(|(v, _)| again(v, violation))
+                && !latest.violations().any(|v| again(v, violation))
         });
     }
 }
