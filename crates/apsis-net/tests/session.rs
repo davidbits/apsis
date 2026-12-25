@@ -13,6 +13,7 @@ use apsis_sim::subsystem::Change;
 use apsis_sim::{branch::*, run::*, schedule::*, snapshot::digest, twin::*, world::*};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix6, Vector6};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::{fs::File, sync::Arc, sync::Mutex};
 use tokio::sync::oneshot;
@@ -433,6 +434,30 @@ fn a_plan_that_fails_before_its_second_sample_lists_the_bands_broken_at_its_firs
         // Rounding of 7e6 m in a few operations.
         assert!((open.worst + a).abs() < 1e-7, "{} against {a}", open.worst);
     }
+}
+
+#[test]
+fn a_session_ends_while_a_client_keeps_opening_drafts() {
+    let Session { inputs, drafts, thread, .. } = quiet();
+    let (told, (flooding, flooded)) = (Arc::new(AtomicBool::new(false)), channel());
+    let stop = told.clone();
+    let client = std::thread::spawn(move || {
+        for opened in 1.. {
+            drop(drafts.clone().open());
+            if opened == 1000 {
+                flooding.send(()).expect("the test waits");
+            }
+            if stop.load(Relaxed) {
+                break;
+            }
+        }
+    });
+    flooded.recv().expect("opened");
+    drop(inputs);
+    // Handles taken before the session's end was seen would keep this waiting for as long as the client opens them.
+    thread.join().expect("no panic").expect("recorded");
+    told.store(true, Relaxed);
+    client.join().expect("no panic");
 }
 
 #[test]
