@@ -1,6 +1,7 @@
 //! The launch types of ADR 0051 before a run flies them: a part's separation, and the refusals.
 
 use apsis_core::ascent::{Firing, Vehicle};
+use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::frame::FrameId;
 use apsis_core::propagator::{Integrator, Method};
@@ -10,6 +11,7 @@ use apsis_sim::schedule::{Action, Event, Schedule};
 use apsis_sim::twin::{Edit, Input, Twin};
 use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
+use nalgebra::Matrix6;
 
 const STACK: SpacecraftId = SpacecraftId(0);
 
@@ -25,7 +27,7 @@ fn vehicle() -> Vehicle {
     Vehicle { liftoff: at(0), azimuth: 0.0, steering: vec![], aero: vec![] }
 }
 
-/// A stack and two parts attached to it in low orbit, for 10 s, with `events` and the stack's `vehicle`.
+/// Three craft in low orbit for 10 s with `events`; with a `vehicle`, the first's, the others are attached to it.
 fn plan(vehicle: Option<Vehicle>, events: Vec<Event>) -> Plan {
     let orbit = CartesianState {
         epoch: at(0),
@@ -56,7 +58,8 @@ fn plan(vehicle: Option<Vehicle>, events: Vec<Event>) -> Plan {
         control: None,
         phase: Phase::Free,
     };
-    let part = SpacecraftState { phase: Phase::Attached(STACK), ..state };
+    let phase = vehicle.as_ref().map_or(Phase::Free, |_| Phase::Attached(STACK));
+    let part = SpacecraftState { phase, ..state };
     let config = [SpacecraftConfig { vehicle, ..config.clone() }, config.clone(), config];
     let spacecraft = vec![state, part, part];
     Plan {
@@ -112,7 +115,7 @@ fn a_branch_edited_to_launch_does_not_start() {
 }
 
 #[test]
-fn a_twin_refuses_a_vehicle_and_an_edit_that_adds_an_ascent_step() {
+fn a_twin_refuses_a_vehicle_and_an_ascent_step() {
     let f = forces();
     let launch = Twin::new(plan(Some(vehicle()), vec![]), &f, &[], &[], &[]);
     assert_eq!(launch.fork().err(), Some(RunError::InvalidPlan));
@@ -120,5 +123,15 @@ fn a_twin_refuses_a_vehicle_and_an_edit_that_adds_an_ascent_step() {
     let mut twin = Twin::new(plan(None, vec![]), &f, &[], &[], &[]);
     let edit = Input::Edit(Edit { remove: vec![], add: vec![ascent()] });
     assert_eq!(twin.apply(&edit), Err(RunError::InvalidPlan));
+    assert_eq!(twin.apply(&Input::Schedule(ascent())), Err(RunError::InvalidPlan));
     assert_eq!(twin.plan().schedule.events(), []);
+
+    // Before the step: the plan cut there would not hold it.
+    let mut twin = Twin::new(plan(None, vec![ascent()]), &f, &[], &[], &[]);
+    let orbit = twin.plan().world.state().spacecraft[0].orbit;
+    let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
+    let state = CartesianState { epoch: at(1), ..orbit };
+    let estimate = EstimatedState { state, covariance, provenance: Provenance::Given };
+    assert_eq!(twin.apply(&Input::Estimate(STACK, estimate)), Err(RunError::InvalidPlan));
+    assert_eq!(twin.plan().world.state().spacecraft[0].orbit, orbit);
 }

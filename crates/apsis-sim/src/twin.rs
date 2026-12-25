@@ -142,7 +142,12 @@ impl<'a> Twin<'a> {
 
     /// Takes `input` into the plan; a refusal leaves the plan unchanged.
     pub fn apply(&mut self, input: &Input) -> Result<(), RunError> {
+        // No twin flies a launch yet, and a cut drops the later steps, so no run would refuse them.
+        let ascent = |e: &Event| matches!(e, Event::Ascent(..));
+        let launch = self.plan.schedule.events().iter().any(ascent);
         match input {
+            Input::Estimate(..) | Input::Observe(..) if launch => Err(RunError::InvalidPlan),
+            Input::Schedule(e) if launch || ascent(e) => Err(RunError::InvalidPlan),
             Input::Estimate(id, e) => self.estimate(*id, e),
             Input::Observe(id, o) => self.observe(*id, o),
             Input::Schedule(event) => {
