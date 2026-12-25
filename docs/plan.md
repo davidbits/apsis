@@ -32,7 +32,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0411 merge (d28c18bd; 2026-12-25, 1788 tests, none skipped), with
   its batch review (T-0405, T-0409): no finding; the palette's name index and the marks by index assume a
-  fixed event list, which T-0413 was told to rebuild under a live session. Merges since: 1 (T-0415 with T-0414).
+  fixed event list, which T-0413 was told to rebuild under a live session. Merges since: 2 (T-0415 with T-0414; T-0417 with T-0416).
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -134,10 +134,18 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
   `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0413** (builder, V8: the viewer's step 5, a live twin with predictions as they grow, the margin
-  board and alerts; pictures); **T-0416** (R3, 565 lines of tests, reviewed, fixed, rebased) under **T-0417**
-  (numerics-engineer, R4: `constraint::margin`, `subsystem::power`, and `Tally::fold`'s order; running;
-  then `reviewer` and `numerics-validator`). S2 (`twin.rs`, `branch.rs`, the viewer's `command.rs`) and R6 (the viewer's
+  board and alerts; pictures); **T-0418** (test-author, S5t) under **T-0419** (numerics-engineer, S5: `campaign::Spread`,
+  `record_each`; then `reviewer` and `numerics-validator`). **Everything else waits for T-0413 to leave
+  the viewer**, because each owns a viewer file: L10 with L11 (`Array` literals in 12 files, among them the
+  viewer's `tests/common/mod.rs`; generate the stub by adding `normal_body: None` to every `Array {`
+  literal), R5 (`Product` literals in the viewer's tests), S2 (`twin.rs`, `branch.rs`, the viewer's `command.rs`) and R6 (the viewer's
   `source.rs`) wait for T-0413.
+- **R3 and R4 are merged** (T-0416, T-0417; reviewed, validated): `constraint::margin` (4 to 68 ns a row)
+  and `subsystem::power` (4.0 us a row; `None` for a mode the craft lacks, NaN when the Sun is lost) on a
+  recorded row; `Tally::fold` orders a `Daily` window by ET. Accepted: `leo-constraints` + 0.77 %
+  instructions (the run's margin calls the shared `Level::value`). As built, not in the ADR: `margin` is
+  `None` for RAAN, argument of periapsis and true anomaly and does not check that a range's two craft share
+  a frame; `power` reads contact at the row's instant, the run at a substep's middle.
 - **L8 and L9 are merged** (T-0414, T-0415; reviewed twice, validated): `configure` and `displace` work on
   a controlled craft and keep the hold in force (596 of 596 bit for bit); a control `Controller::new`
   refuses is refused before anything is written; a campaign sets `stream` = k on every controlled craft and
