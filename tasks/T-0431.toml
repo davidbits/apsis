@@ -3,6 +3,7 @@ agent = "numerics-engineer"
 tests = "T-0430"
 owns = [
   "crates/apsis-net/src/session.rs", "crates/apsis-net/src/lib.rs",
+  "crates/apsis-net/Cargo.toml",
   "crates/apsis-net/tests/session.rs", "crates/apsis-net/tests/service.rs",
   "apps/apsis-viewer/tests/live.rs",
 ]
