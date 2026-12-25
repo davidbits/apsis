@@ -6,11 +6,12 @@ use approx::{assert_abs_diff_eq, assert_relative_eq};
 use apsis_core::access::{Access, Station};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass};
-use apsis_core::frame::FrameId;
+use apsis_core::frame::{FrameId, Geodetic};
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::state::CartesianState as State;
 use apsis_core::subsystem::{
-    Array, Battery, Environment, Failure, Mode, Quantity, SubsystemState, Subsystems, Sunlight,
+    Array, Battery, Environment, Failure, Mode, Quantity, Storage, SubsystemState, Subsystems,
+    Sunlight,
 };
 use apsis_sim::constraint::{self, Constraint, Level, Limit};
 use apsis_sim::optimise::Element;
@@ -35,6 +36,16 @@ const P: f64 = 816.699_879_245_145_1;
 const T0: f64 = 802_048_000.0;
 const ID: SpacecraftId = SpacecraftId(0);
 const OTHER: SpacecraftId = SpacecraftId(1);
+const PASSES: &str = include_str!("../../apsis-core/tests/data/access_passes.csv");
+/// The passes' craft (`access_reference.py`).
+const TURIN: [f64; 6] = [
+    5_896_957.499_957_076,
+    3_404_609.999_999_999_5,
+    0.0,
+    -2_388.063_276_978_523,
+    4_136.246_927_416_231,
+    6_025.971_999_802_136,
+];
 
 fn after(t: f64) -> Epoch {
     Epoch::from_et_seconds(T0) + Duration::from_seconds(t)
@@ -42,6 +53,11 @@ fn after(t: f64) -> Epoch {
 
 fn state(t: f64, frame: FrameId, position: [f64; 3], velocity: [f64; 3]) -> State {
     State { epoch: after(t), frame, position: position.into(), velocity: velocity.into() }
+}
+
+fn turin_orbit() -> State {
+    let [x, y, z, u, v, w] = TURIN;
+    state(0.0, EARTH, [x, y, z], [u, v, w])
 }
 
 /// A recorded row of a craft: its orbit and, if it has subsystems, their state.
@@ -89,6 +105,17 @@ fn point_mass(mu: f64) -> Vec<Vec<Box<dyn ForceModel>>> {
     vec![vec![Box::new(PointMass { mu })]]
 }
 
+/// The rows of a run of one craft around the Earth.
+fn rows(e: &Ephemeris, plan: &Plan, env: &[Environment]) -> Vec<SpacecraftState> {
+    let forces = point_mass(e.gm(399).expect("GM"));
+    let run = Run::with_subsystems(plan.clone(), &forces, &[], &[], env, None);
+    let (mut run, mut rows) = (run.expect("valid plan"), vec![]);
+    while let Some(world) = run.next_sample().expect("propagates") {
+        rows.push(world.spacecraft[0]);
+    }
+    rows
+}
+
 fn ephemeris(kernels: &[&str]) -> Arc<Ephemeris> {
     let var = |d: &str| {
         env::var(format!("APSIS_DATASET_{d}")).expect("dataset unset: run through the gate")
@@ -97,6 +124,15 @@ fn ephemeris(kernels: &[&str]) -> Arc<Ephemeris> {
     let paths: Vec<_> = spk.iter().map(Path::new).collect();
     let loaded = Ephemeris::load(&paths, Path::new(&var("GM_DE440")), Path::new(&var("PCK00011")));
     Arc::new(loaded.expect("kernels load"))
+}
+
+fn turin() -> Station {
+    let location = Geodetic {
+        latitude: 45.0_f64.to_radians(),
+        longitude: 7.5_f64.to_radians(),
+        height: 300.0,
+    };
+    Station { location, mask: vec![(0.0, 0.0)], availability: None }
 }
 
 fn environment(e: &Arc<Ephemeris>, centre: i32, stations: &[Station]) -> Environment {
@@ -296,6 +332,119 @@ fn a_craft_without_subsystems_or_unknown_has_no_power() {
     let p = plan(&[(Some(c), equipped), (None, bare)], 1e4, 60.0, vec![]);
     assert_eq!(power(&p, OTHER, &env, &bare), None);
     assert_eq!(power(&p, SpacecraftId(2), &env, &equipped), None);
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn battery_rate_includes_the_transmitter_only_while_it_downlinks() {
+    // No array, load 100 W, transmitter 30 W, eta_d 0.8: -162.5 W in a contact of a working transmitter in a mode that
+    // transmits, else -125 W. Turin's first mask-0 pass is CSPICE gfposc's (`access_passes.csv`), 537.2 to 1205.2 s;
+    // rows every 60 s to 1200 s. A command at 700 s sets a silent mode; in the other plan the transmitter fails at
+    // 800 s.
+    let e = ephemeris(&["DE440S", "EARTH_BPC"]);
+    let env = [environment(&e, 399, &[turin()])];
+    let pass = PASSES.lines().find_map(|l| l.strip_prefix("399901.0,0.0,")).expect("a pass");
+    let (rise, set) = pass.split_once(',').expect("two edges");
+    let [rise, set] = [rise, set].map(|x| x.parse::<f64>().expect("number"));
+    let modes = vec![mode(100.0, None), Mode { transmit: false, ..mode(100.0, None) }];
+    let storage = Storage { capacity: 8e9, rate: 1e5, power: 30.0, stations: vec![turin()] };
+    let c = Subsystems { storage: Some(storage), ..parts(None, Some(battery(4e6)), modes) };
+    let z = SubsystemState { data: Some(0.0), ..energy(2e6) };
+    for (event, stops) in [
+        (Event::Command(ID, after(700.0), 1), 700.0),
+        (Event::Failure(ID, after(800.0), Failure::Transmitter), 800.0),
+    ] {
+        let p = plan(&[(Some(c.clone()), row(turin_orbit(), Some(z)))], 1200.0, 60.0, vec![event]);
+        let rows = rows(&e, &p, &env);
+        assert_eq!(rows.len(), 21);
+        for (k, s) in rows.iter().enumerate() {
+            let t = 60.0 * f64::from(u8::try_from(k).expect("21 rows"));
+            let on = rise < t && t < set && t < stops;
+            let got = power(&p, ID, &env[0], s).expect("subsystems").battery.expect("a battery");
+            assert_abs_diff_eq!(got, if on { -162.5 } else { -125.0 }, epsilon = 1e-9);
+        }
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_runs_full_and_empty_rows_have_no_battery_power() {
+    // A Sun-tracking array of 0.3 m^2 (eta 1, about 408 W), load 100 W, for 6000 s with an eclipse from about 2450 s;
+    // 100 kJ, of which 1/2 is kept from 1000 s. The run holds E at exactly kC or 0, where the net power would pass
+    // the bound; elsewhere E' = 0.9 P_n, or P_n / 0.8 below 0, P_n = the row's array power - 100 W.
+    let e = ephemeris(&["DE440S"]);
+    let env = [environment(&e, 399, &[])];
+    let array = Some(Array { area: 0.3, efficiency: 1.0 });
+    let c = parts(array, Some(battery(1e5)), vec![mode(100.0, None)]);
+    let failure = Event::Failure(ID, after(1000.0), Failure::Battery(0.5));
+    let p = plan(&[(Some(c), row(turin_orbit(), Some(energy(5e4))))], 6000.0, 60.0, vec![failure]);
+    let (mut full, mut empty, mut dark) = (0, 0, 0);
+    for s in rows(&e, &p, &env) {
+        let capacity = if s.orbit.epoch < after(1000.0) { 1e5 } else { 5e4 };
+        let joules = s.subsystems.and_then(|z| z.energy).expect("energy");
+        let got = power(&p, ID, &env[0], &s).expect("subsystems");
+        let [array, rate] = [got.array, got.battery].map(|x| x.expect("both parts"));
+        let net = array - 100.0;
+        let expected = if joules >= capacity && net > 0.0 {
+            full += 1;
+            0.0
+        } else if joules <= 0.0 && net < 0.0 {
+            empty += 1;
+            0.0
+        } else if net < 0.0 {
+            net / 0.8
+        } else {
+            net * 0.9
+        };
+        dark += u32::from(array <= 0.0);
+        assert_abs_diff_eq!(rate, expected, epsilon = 1e-9);
+    }
+    assert!(full >= 20 && empty >= 5 && dark >= 20, "{full} full, {empty} empty, {dark} dark");
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn energy_slope_between_rows_is_the_battery_power_at_them() {
+    // An array of 0.3 m^2 (eta 1) facing the zenith, load 100 W, E from 1 MJ of 4 MJ, rows every h = 5 s to 2400 s,
+    // before the eclipse. Pairs of rows with cos = r . s / |r||s| above 0.5 at both (charging, about 408 cos - 100 W) or
+    // below -0.01 (the array behind, -125 W) hold no kink and no bound. (E1 - E0) / h against (E'0 + E'1) / 2: the
+    // trapezoid's h^2 / 12 max|E'''| with E''' = the second derivative of E', at most 0.9 x 408.4 n^2 = 4.5e-4 W/s^2
+    // (n^2 = mu / a^3 = 1.23e-6 s^-2): 9.4e-4 W. Each E has Simpson's error of the run's substep of at most 60 s,
+    // 60^5 / 2880 x 0.9 x 408.4 n^4 = 1.5e-4 J, 6e-5 W over 5 s. Sum 1e-3 W.
+    // The array itself, where charging: 0.3 FLUX (AU / d)^2 cos with the geometric Sun; the apparent one is turned by
+    // v / c = 1e-4 rad, at cos 0.5 a change of 1e-4 tan 60 = 1.7e-4: 3e-4 relative.
+    let e = ephemeris(&["DE440S"]);
+    let env = [environment(&e, 399, &[])];
+    let array = Some(Array { area: 0.3, efficiency: 1.0 });
+    let c = parts(array, Some(battery(4e6)), vec![mode(100.0, Some(Vector3::x()))]);
+    let p = plan(&[(Some(c), row(turin_orbit(), Some(energy(1e6))))], 2400.0, 5.0, vec![]);
+    let read: Vec<_> = rows(&e, &p, &env)
+        .iter()
+        .map(|s| {
+            let sun = e.state(10, EARTH, s.orbit.epoch).expect("Sun").position - s.orbit.position;
+            let cos = s.orbit.position.normalize().dot(&sun.normalize());
+            let joules = s.subsystems.and_then(|z| z.energy).expect("energy");
+            let got = power(&p, ID, &env[0], s).expect("subsystems");
+            if cos > 0.5 {
+                let expected = 0.3 * FLUX * (AU / sun.norm()).powi(2) * cos;
+                assert_relative_eq!(got.array.expect("array"), expected, max_relative = 3e-4);
+            }
+            (cos, joules, got.battery.expect("a battery"))
+        })
+        .collect();
+    let (mut charging, mut behind) = (0, 0);
+    for pair in read.windows(2) {
+        let [(c0, e0, p0), (c1, e1, p1)] = [pair[0], pair[1]];
+        if c0.min(c1) > 0.5 {
+            charging += 1;
+        } else if c0.max(c1) < -0.01 {
+            behind += 1;
+        } else {
+            continue;
+        }
+        assert_abs_diff_eq!((e1 - e0) / 5.0, f64::midpoint(p0, p1), epsilon = 1e-3);
+    }
+    assert!(charging >= 100 && behind >= 10, "{charging} charging, {behind} behind");
 }
 
 /// Craft 0 far from the origin and craft 1 with its position `r` m and its velocity `v` m/s.
