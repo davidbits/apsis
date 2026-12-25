@@ -690,6 +690,87 @@ fn a_plan_that_cannot_fork_says_why_in_its_only_part() {
     assert!(part.samples.is_empty() && part.least.is_empty());
 }
 
+/// An impulse along the velocity at `hours` into the plan, m/s.
+fn prograde(hours: i64, dv: f64) -> Input {
+    let epoch = scenario().plan.world.state().spacecraft[0].orbit.epoch + hours * Unit::Hour;
+    let m = ImpulsiveManeuver { epoch, delta_v: [0.0, dv, 0.0].into(), axes: Axes::Rtn };
+    Input::Schedule(Event::Maneuver(SpacecraftId(0), m))
+}
+
+#[test]
+fn each_part_lists_the_violation_open_at_its_end_until_it_is_closed() {
+    // The filed burn at 6 h breaks the ceiling, 10 h mends it, 14 h breaks it again, less deeply.
+    let edits = [prograde(10, -10.0), prograde(14, 9.0)];
+    let done = run_on(bounded(&[CEILING]), "twice", &edits);
+    let published = done.prediction.expect("published");
+    let s = bounded(&[CEILING]);
+    let mut plain =
+        Run::new(done.estimate.0.clone(), &s.forces, &s.detectors, &s.pairs).expect("valid");
+    plain.constrain(&s.constraints).expect("accepted");
+    let mut want = vec![];
+    while plain.next_sample().expect("runs").is_some() {
+        want.extend_from_slice(plain.violations());
+    }
+    want.extend_from_slice(plain.violations());
+    let [first, second] = want[..] else { panic!("{want:?}") };
+    assert!(first.end.is_some() && second.end.is_none() && second.worst > first.worst);
+    assert_eq!(published.violations, want);
+    let inside = listed_while_under_way(&done.parts, &want, 600 * Unit::Second);
+    assert!(inside.iter().all(|&n| n > 0), "{inside:?}");
+}
+
+/// Checks that each part but the last lists a violation of `want`, the run's only constraint's, when it ends more than
+/// `margin` inside it, and none when more than that outside all; counts for each the parts inside it.
+fn listed_while_under_way(
+    parts: &[Arc<Prediction>],
+    want: &[Violation],
+    margin: hifitime::Duration,
+) -> Vec<usize> {
+    let (last, before) = parts.split_last().expect("parts");
+    let mut inside = vec![0; want.len()];
+    for part in before {
+        let at = part.samples.last().expect("samples").spacecraft[0].orbit.epoch;
+        let within = |v: &Violation, by| {
+            v.start.is_some_and(|s| s + by <= at) && v.end.is_none_or(|e| at <= e - by)
+        };
+        for (v, count) in want.iter().zip(&mut inside) {
+            if within(v, margin) {
+                let [open] = part.open[..] else { panic!("{:?}", part.open) };
+                assert_eq!((open.start, open.end), (v.start, None));
+                assert!(open.worst < 0.0 && open.worst >= v.worst, "{open:?}");
+                *count += 1;
+            }
+        }
+        if !want.iter().any(|v| within(v, -margin)) {
+            assert_eq!(part.open, []);
+        }
+    }
+    assert_eq!(last.open, []);
+    inside
+}
+
+#[test]
+fn a_run_that_fails_keeps_the_open_violation_in_its_last_part() {
+    let whole = run_on(bounded(&[CEILING]), "open-whole", &[]).parts;
+    let start = scenario().plan.world.state().spacecraft[0].orbit.epoch;
+    let end = |p: &Arc<Prediction>| p.samples.last().expect("samples").spacecraft[0].orbit.epoch;
+    // Right after a part's last sample, well after the burn: the failing part has no sample of its own.
+    let at = whole.iter().map(end).find(|&e| e > start + 8 * Unit::Hour).expect("a part");
+    // A speed whose square overflows: the run cannot go on past the maneuver.
+    let delta_v = [1e200, 0.0, 0.0].into();
+    let epoch = at + 30 * Unit::Second;
+    let m = ImpulsiveManeuver { epoch, delta_v, axes: Axes::Inertial };
+    let wild = Input::Schedule(Event::Maneuver(SpacecraftId(0), m));
+    let parts = run_on(bounded(&[CEILING]), "open-wild", &[wild]).parts;
+    let [.., before, last] = &parts[..] else { panic!("{} parts", parts.len()) };
+    assert!(matches!(last.stop, Some(Err(_))) && last.samples.is_empty(), "{:?}", last.stop);
+    let [open] = last.open[..] else { panic!("{:?}", last.open) };
+    let burn = scenario().plan.schedule.events()[0].epoch();
+    assert!((open.start.expect("begun") - burn).abs() < 1 * Unit::Microsecond);
+    assert_eq!(Some((open.worst, open.at)), before.least[0]);
+    assert_eq!(last.violations, []);
+}
+
 #[test]
 fn with_every_reader_dropped_the_prediction_is_cancelled_and_the_record_is_whole() {
     let (held, waiting) = channel();
@@ -715,4 +796,42 @@ fn with_every_reader_dropped_the_prediction_is_cancelled_and_the_record_is_whole
     assert_eq!(waiting.try_iter().count(), 0);
     let read = run("read", &inputs());
     assert_eq!(std::fs::read(path).expect("reads"), std::fs::read(read.path).expect("reads"));
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn no_part_lists_an_eclipse_as_too_long_that_ends_within_its_limit() {
+    let eclipsed = |limit: f64| {
+        let entry = format!(
+            "ephemeris = {{ kernels = [\"de440s\", \"earth_bpc\"], gm = \"gm_de440\", pck = \"pck00011\" }}\n\
+             constraints = [{{ eclipse = {{ name = \"e\", spacecraft = \"leo\", body = 399, shadow = \"penumbra\", \
+             at_most_s = {limit} }} }}]\n[[spacecraft]]"
+        );
+        let toml = include_str!("../../../scenarios/leo-24h.toml")
+            .replace(", mu_m3_s2 = 3.986004418e14", "")
+            .replacen("[[spacecraft]]", &entry, 1);
+        parse(&toml, Format::Toml).expect("valid")
+    };
+    let violations = |limit| {
+        let s = eclipsed(limit);
+        let mut plain = Run::new(s.plan, &s.forces, &s.detectors, &s.pairs).expect("valid");
+        plain.constrain(&s.constraints).expect("accepted");
+        let mut all = vec![];
+        while plain.next_sample().expect("runs").is_some() {
+            all.extend_from_slice(plain.violations());
+        }
+        all.extend_from_slice(plain.violations());
+        all
+    };
+    // A violation of 1 s runs from 1 s into its eclipse to its end.
+    let seconds = |v: &Violation| (v.end.expect("ends") - v.start.expect("begins")).to_seconds();
+    let longest = 1.0 + violations(1.0).iter().map(seconds).fold(0.0, f64::max);
+    assert_eq!(violations(longest + 1.0), []);
+    let parts = run_on(eclipsed(longest + 1.0), "eclipse", &[]).parts;
+    assert_eq!(parts.iter().flat_map(|p| &p.open).collect::<Vec<_>>(), Vec::<&Violation>::new());
+    // Under a limit they break, an eclipse under way is listed: a step is under 300 s here.
+    let limit = longest / 2.0;
+    let parts = run_on(eclipsed(limit), "eclipse-half", &[]).parts;
+    let inside = listed_while_under_way(&parts, &violations(limit), 300 * Unit::Second);
+    assert!(inside.iter().sum::<usize>() > 0, "{inside:?}");
 }

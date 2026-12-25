@@ -154,6 +154,7 @@ fn copy(part: &Prediction) -> Prediction {
         samples: part.samples.clone(),
         events: part.events.clone(),
         violations: part.violations.clone(),
+        open: part.open.clone(),
         least: part.least.clone(),
         stop: None,
         changes: part.changes.clone(),

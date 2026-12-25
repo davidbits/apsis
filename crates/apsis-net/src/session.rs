@@ -5,8 +5,8 @@
 
 use apsis_io::{scenario::Scenario, session::Recorder};
 use apsis_sim::branch::{Branch, Origin, Provenance};
-use apsis_sim::constraint::{Constraint, Violation};
-use apsis_sim::run::{Plan, RunError, StateEvent};
+use apsis_sim::constraint::{Constraint, Fold, Limit, Violation};
+use apsis_sim::run::{Plan, Run, RunError, StateEvent};
 use apsis_sim::schedule::Outcome;
 use apsis_sim::snapshot::{SnapshotError, digest};
 use apsis_sim::subsystem::Change;
@@ -14,7 +14,7 @@ use apsis_sim::{
     twin::{Input, Twin},
     world::WorldState,
 };
-use hifitime::Epoch;
+use hifitime::{Duration, Epoch};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -45,8 +45,12 @@ pub struct Prediction {
     /// The state events, in order.
     pub events: Vec<StateEvent>,
     /// The violations the run ended, as emitted; a `constraint` is its place in the scenario's list. When the run
-    /// stops on an error, those still open are not listed.
+    /// stops on an error, those still open are in `open` only.
     pub violations: Vec<Violation>,
+    /// The violations open at this part's end, or at the last sample before an error, by constraint: no `end`, `worst`
+    /// so far, no `start` if open at the fork. A limit on a duration is judged up to the start of the integrator
+    /// step under way, so it lags by up to a step; a least contact per day is never open. Not sent over the wire yet.
+    pub open: Vec<Violation>,
     /// Each constraint's least margin of the run up to this part's end, in its unit, and its epoch, in that list's
     /// order; empty when `stop` is an error.
     pub least: Vec<Option<(f64, Epoch)>>,
@@ -214,6 +218,7 @@ fn empty(provenance: Provenance) -> Prediction {
         samples: vec![],
         events: vec![],
         violations: vec![],
+        open: vec![],
         least: vec![],
         stop: None,
         changes: vec![],
@@ -244,6 +249,8 @@ fn grow<'a>(
             part.samples.push(world.clone());
             part.events.extend_from_slice(run.events());
             part.violations.extend_from_slice(run.violations());
+            // Now, not when the part closes: after an error the run is past what it has delivered.
+            part.open = open(&run, constraints);
             part.changes.extend_from_slice(run.changes());
             part.outcomes.get_or_insert_default().extend_from_slice(run.outcomes());
             between();
@@ -251,11 +258,14 @@ fn grow<'a>(
             if split && part.samples.len() >= (out / 32).clamp(1, 1024) {
                 part.least = run.least();
                 out += part.samples.len();
-                publish(std::mem::replace(&mut part, empty(provenance)));
+                let next = Prediction { open: part.open.clone(), ..empty(provenance) };
+                publish(std::mem::replace(&mut part, next));
             }
         }
         part.events.extend_from_slice(run.events());
         part.violations.extend_from_slice(run.violations());
+        // The run has closed them into `violations`.
+        part.open.clear();
         part.changes.extend_from_slice(run.changes());
         part.outcomes.get_or_insert_default().extend_from_slice(run.outcomes());
         part.least = run.least();
@@ -268,6 +278,26 @@ fn grow<'a>(
         part.stop = Some(stop);
         publish(part);
     }
+}
+
+/// The violations of `constraints` that `run`, at a sample, has open.
+fn open(run: &Run, constraints: &[Constraint]) -> Vec<Violation> {
+    let at = run.checkpoint();
+    let tallies = constraints.iter().zip(at.constraints).enumerate();
+    let open = tallies.filter_map(|(c, (k, mut tally))| {
+        let fold = match k.limit {
+            Limit::Band(..) => Fold::Level,
+            Limit::LongestGap(_, l) | Limit::LongestEclipse(_, l) => Fold::Longest(l),
+            // Judged by whole windows.
+            Limit::LeastContactPerDay(..) => return None,
+        };
+        // The tally holds the steps before the one under way, not up to the sample: a duration measured to the
+        // sample could break a limit that the step under way shows met.
+        let craft = &at.spacecraft[k.spacecraft.0 as usize];
+        let folded = craft.segment.epoch + Duration::from_seconds(craft.step_start.t);
+        tally.close(fold, c, folded)
+    });
+    open.collect()
 }
 
 /// Answers the newest question waiting until `ended`, abandoning a fork that is superseded or no longer awaited.
@@ -387,6 +417,21 @@ mod tests {
         let p = constrained(&s, &[wild], band(Level::Altitude(1.0), 0.0));
         assert!(matches!(p.stop, Some(Err(_))) && !p.samples.is_empty(), "{:?}", p.stop);
         assert!(p.violations.is_empty() && p.least.is_empty() && p.last.is_none());
+    }
+
+    #[test]
+    fn a_plan_without_a_fork_still_cancels_the_running_one() {
+        let s = scenario();
+        let twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
+        let (forks, queued) = channel();
+        let mut running = Arc::<AtomicBool>::default();
+        let old = running.clone();
+        let provenance = twin.fork().expect("forks").provenance();
+        let stop = Some(Err(RunError::InvalidPlan));
+        post(&mut running, Err(Box::new(Prediction { stop, ..empty(provenance) })), &forks);
+        let (queued, _) = queued.try_recv().expect("queued");
+        let told = queued.err().and_then(|part| part.stop);
+        assert!(old.load(Relaxed) && told == Some(Err(RunError::InvalidPlan)));
     }
 
     #[test]

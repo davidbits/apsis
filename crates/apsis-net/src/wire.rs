@@ -339,6 +339,7 @@ mod tests {
                 samples: vec![],
                 events: vec![event],
                 violations: vec![Violation { constraint, start, end, worst: -1.5, at }],
+                open: vec![],
                 least,
                 stop,
                 changes: vec![],
