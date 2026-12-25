@@ -13,11 +13,15 @@ Also yours, with a test in the crate's own tests (not in T-0414's file):
   couple pulses twice (`Twin::cut` takes the sample at t, the new plan takes sample 0 at the same t);
 - `run.rs` about 510, `e.epoch() == s.epoch`: `Epoch`'s equality where the crate orders by `schedule::et`
   (T-0401); it applies the later of two tied events 1 ns early.
+The unit test `run::tests::a_controlled_craft_is_not_reconfigured` asserts the refusal this task removes:
+replace it by what holds now. T-0414's assumptions stand (the `Held` kept at t0 includes a sample taken at
+t0; a changed branch starts a new segment at t0; a campaign restarts every controlled craft with `stream` =
+k and its other variations keep it; a refused change leaves `provenance().until` unchanged).
 Fixed: an uncontrolled craft keeps every bit, in runs, branches, campaigns and twins; the prediction
 benchmark's instruction count moves by under 0.1 %. No `#[allow]`.
 """
 accept = [
-  "every test of crates/apsis-sim/tests/control_branch.rs passes, with tests for the two defects; every other test is unchanged and passes",
+  "every test of crates/apsis-sim/tests/control_branch.rs passes, with tests for the two defects; every other test but `a_controlled_craft_is_not_reconfigured` is unchanged and passes",
   "the report gives the prediction benchmark's and a controlled campaign's instruction counts before and after",
   "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; cargo xtask verify passes on task/T-0415",
 ]
