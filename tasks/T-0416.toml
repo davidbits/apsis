@@ -1,0 +1,30 @@
+title = "Test a constraint's margin and a craft's power evaluated on a recorded row"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/recorded.rs", "crates/apsis-sim/tests/data/recorded*"]
+goal = """
+ADR 0057, "Amendment: the run's files", task R3: read the whole amendment, above all item 3 (margins and
+power are functions of a published row, no file; what each returns and when it is `None`; where the least
+falls; "not computed: a limit on a duration") and the bullet "R3" under its tasks; ADR 0054 for the
+constraints' levels and bands, ADR 0050 and the subsystems' ADR for the array, the battery and failures.
+The API is the stub `tasks/T-0417.stub/crates/apsis-sim/src/{constraint,subsystem}.rs`: `constraint::margin`
+and `subsystem::power` with `Power`. T-0417 implements them against your file by moving the run's own code,
+not copying it.
+
+Write `crates/apsis-sim/tests/recorded.rs`, one behaviour per row, expected values in closed form by hand:
+- power: an array 1 AU from the Sun, lit (P_a from the constant, the area, the efficiency and the cosine
+  to the Sun), in umbra (0), with the array failed (the health comes from the plan's failures at the row's
+  epoch: before and after the failure), a battery full or empty and held at its bound (E' = 0), a craft with
+  no array or no battery (`None` for that part), a craft with no subsystems (`None`);
+- E's slope between two rows of a run equals `battery` at them to the integration's error (bound derived);
+- over the samples of a run with subsystems, `power` on each recorded row has the bits the run had inside
+  its step, wherever the run publishes them (say in the report where it does not);
+- margin: a band of each `Level` that has a value at an instant, inside, on and outside each bound, sign and
+  size by hand; a limit on a duration (a gap, an eclipse, a daily contact) is `None`; the row at a violation
+  the run reports has a negative margin and the row before it a positive one; an unknown spacecraft or a
+  level that names one the world lacks is `None`, never a panic.
+Say in the report every place where the amendment did not decide what you had to assume.
+"""
+accept = [
+  "the rows above in crates/apsis-sim/tests/recorded.rs, each named for its behaviour, expected values by hand with the arithmetic in a comment",
+  "no file under src/ and no existing test file is changed; cargo xtask verify passes (it lints against the stub; T-0417 runs the tests)",
+]
