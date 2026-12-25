@@ -157,6 +157,7 @@ fn copy(part: &Prediction) -> Prediction {
         least: part.least.clone(),
         stop: None,
         changes: part.changes.clone(),
+        outcomes: part.outcomes.clone(),
         last: part.last.clone(),
     }
 }

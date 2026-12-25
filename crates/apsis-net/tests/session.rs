@@ -2,7 +2,7 @@
 
 use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
 use apsis_core::filter::{Measurement, Observation};
-use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
+use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::{force::Segment, propagator::EventFunction};
 use apsis_io::{scenario::*, session::*};
 use apsis_net::session::{CAPACITY, Parts, Prediction, Question, Session, spawn};
@@ -10,7 +10,7 @@ use apsis_sim::constraint::{Constraint, Level, Limit, Violation};
 use apsis_sim::optimise::Element;
 use apsis_sim::snapshot::SnapshotError;
 use apsis_sim::subsystem::Change;
-use apsis_sim::{branch::*, run::*, schedule::Event, snapshot::digest, twin::*, world::*};
+use apsis_sim::{branch::*, run::*, schedule::*, snapshot::digest, twin::*, world::*};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix6, Vector6};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -56,6 +56,7 @@ struct Whole {
     least: Vec<Option<(f64, Epoch)>>,
     stop: Option<Result<(), String>>,
     changes: Vec<Change>,
+    outcomes: Vec<Outcome>,
     last: Option<WorldState>,
 }
 
@@ -71,6 +72,7 @@ fn joined(parts: &[Arc<Prediction>]) -> Option<Whole> {
         least: end.least.clone(),
         stop: end.stop.as_ref().map(|s| s.as_ref().map_err(ToString::to_string).copied()),
         changes: parts.iter().flat_map(|p| p.changes.clone()).collect(),
+        outcomes: parts.iter().flat_map(|p| p.outcomes.clone().expect("of a run")).collect(),
         last: end.last.clone(),
     })
 }
@@ -601,4 +603,73 @@ fn a_session_gives_the_scenario_it_runs() {
     let digests = (digest(&s.plan, &s.physics).ok(), Some(session.estimate.borrow().1));
     assert_eq!((&s.physics, digests.0), (&scenario().physics, digests.1));
     end(session);
+}
+
+/// `leo-24h` with propellant, an impulse at 30 s, a 1800 s burn from 6 h and an impulse at the plan's end.
+fn scheduled() -> Scenario {
+    let toml = include_str!("../../../scenarios/leo-24h.toml")
+        .replace("propellant_mass_kg = 0.0", "propellant_mass_kg = 100.0");
+    let mut s = parse(&toml, Format::Toml).expect("valid");
+    let start = s.plan.world.state().spacecraft[0].orbit.epoch;
+    let impulse = |epoch| {
+        let (delta_v, axes) = ([0.0, 0.01, 0.0].into(), Axes::Rtn);
+        Event::Maneuver(SpacecraftId(0), ImpulsiveManeuver { epoch, delta_v, axes })
+    };
+    let thrust = Thrust { force: [0.0, 1.0, 0.0].into(), isp: 300.0, axes: Axes::Rtn };
+    let (from, duration) = (start + 6 * Unit::Hour, 1800 * Unit::Second);
+    let burn = Event::Burn(SpacecraftId(0), FiniteBurn { start: from, duration, thrust });
+    s.plan.schedule =
+        Schedule::new(vec![impulse(start + 30 * Unit::Second), burn, impulse(s.plan.end)]);
+    s
+}
+
+#[test]
+fn the_outcomes_of_the_parts_joined_are_those_of_a_plain_run() {
+    let done = run_on(scheduled(), "outcomes", &[]);
+    let s = scheduled();
+    let mut plain = Run::new(s.plan, &s.forces, &s.detectors, &s.pairs).expect("valid");
+    let mut want = vec![];
+    while plain.next_sample().expect("runs").is_some() {
+        want.extend_from_slice(plain.outcomes());
+    }
+    want.extend_from_slice(plain.outcomes());
+    let fates: Vec<_> = want.iter().map(|o| o.fate).collect();
+    assert_eq!(fates, [Fate::Applied, Fate::Completed, Fate::Applied]);
+    assert_eq!(done.prediction.expect("published").outcomes, want);
+    // The burn starts before the part that tells of its end.
+    let told =
+        |p: &&Arc<Prediction>| p.outcomes.iter().flatten().any(|o| o.fate == Fate::Completed);
+    let part = done.parts.iter().find(told).expect("told");
+    assert!(part.samples[0].spacecraft[0].orbit.epoch > want[1].start);
+}
+
+#[test]
+fn a_plan_without_maneuvers_predicts_no_outcomes_in_every_part() {
+    let mut s = scenario();
+    s.plan.schedule = Schedule::new(vec![]);
+    let parts = run_on(s, "unscheduled", &[]).parts;
+    assert!(!parts.is_empty() && parts.iter().all(|p| p.outcomes == Some(vec![])));
+}
+
+#[test]
+fn an_outdated_predictions_outcomes_are_not_in_its_successors() {
+    let (held, waiting) = channel();
+    let (release, released) = channel();
+    let mut s = scheduled();
+    let early = s.plan.schedule.events()[0];
+    let function = Box::new(Gate(Mutex::new((0, held, released))));
+    s.detectors = vec![vec![Detector { id: 0, function }]];
+    let session = spawn(s, File::create("/dev/null").expect("opens"));
+    waiting.recv().expect("held");
+    let outdated = session.prediction.borrow().clone();
+    let told: Vec<_> = outdated.iter().flat_map(|p| p.outcomes.iter().flatten()).collect();
+    assert_eq!(told.iter().map(|o| o.start).collect::<Vec<_>>(), [early.epoch()]);
+    let (reply, outcome) = oneshot::channel();
+    session.inputs.blocking_send((Input::Cancel(early), Some(reply))).expect("session runs");
+    outcome.blocking_recv().expect("answered").expect("accepted");
+    release.send(()).expect("held");
+    drop((waiting, release));
+    let published = end(session).expect("finished");
+    let left = scheduled().plan.schedule.events()[1..].iter().map(Event::epoch).collect::<Vec<_>>();
+    assert_eq!(published.outcomes.iter().map(|o| o.start).collect::<Vec<_>>(), left);
 }

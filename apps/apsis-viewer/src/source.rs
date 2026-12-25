@@ -171,6 +171,7 @@ fn cut(of: &Predicted, span: (Epoch, Epoch)) -> Predicted {
         least,
         stop: None,
         changes: changes.filter(|c| c.epoch <= span.1).copied().collect(),
+        outcomes: None,
         last: None,
     });
     Predicted { plan: of.plan.clone(), parts: part.map(Arc::new).into_iter().collect() }
@@ -387,6 +388,7 @@ pub fn files(scenario: Scenario, out: &Output) -> Result<(Scene, Shown), RecordE
         least,
         stop: Some(Ok(())),
         changes,
+        outcomes: None,
         last,
     };
     let plan = Arc::new((scenario.plan.clone(), published));
@@ -647,6 +649,7 @@ mod tests {
                 least: vec![],
                 stop: Some(Ok(())),
                 changes: vec![],
+                outcomes: None,
                 last: None,
             };
             [Arc::new(part)].into()

@@ -7,6 +7,7 @@ use apsis_io::{scenario::Scenario, session::Recorder};
 use apsis_sim::branch::{Branch, Provenance};
 use apsis_sim::constraint::{Constraint, Violation};
 use apsis_sim::run::{Plan, RunError, StateEvent};
+use apsis_sim::schedule::Outcome;
 use apsis_sim::snapshot::{SnapshotError, digest};
 use apsis_sim::subsystem::Change;
 use apsis_sim::{
@@ -50,6 +51,9 @@ pub struct Prediction {
     pub stop: Option<Result<(), RunError>>,
     /// The subsystem changes from the fork on, in the run's order; empty without subsystems. Not sent over the wire yet.
     pub changes: Vec<Change>,
+    /// What became of the maneuvers and burns decided in this part, a burn in the part where it ends, in the run's
+    /// order; `None` when not computed, never from a session. Not sent over the wire yet.
+    pub outcomes: Option<Vec<Outcome>>,
     /// The world at the plan's end, at its orbits' epoch, when that is not a sample, in the last part only; `None` on
     /// the output grid or when `stop` is an error. Not sent over the wire yet.
     pub last: Option<WorldState>,
@@ -206,6 +210,7 @@ fn grow<'a>(
         least: vec![],
         stop: None,
         changes: vec![],
+        outcomes: Some(vec![]),
         last: None,
     };
     let (mut part, mut out) = (empty(), 0);
@@ -219,6 +224,7 @@ fn grow<'a>(
             part.events.extend_from_slice(run.events());
             part.violations.extend_from_slice(run.violations());
             part.changes.extend_from_slice(run.changes());
+            part.outcomes.get_or_insert_default().extend_from_slice(run.outcomes());
             between();
             // ADR 0057: the grain.
             if split && part.samples.len() >= (out / 32).clamp(1, 1024) {
@@ -230,6 +236,7 @@ fn grow<'a>(
         part.events.extend_from_slice(run.events());
         part.violations.extend_from_slice(run.violations());
         part.changes.extend_from_slice(run.changes());
+        part.outcomes.get_or_insert_default().extend_from_slice(run.outcomes());
         part.least = run.least();
         // The drained run is at the plan's end.
         let end = run.world().state();

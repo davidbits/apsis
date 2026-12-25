@@ -342,6 +342,7 @@ mod tests {
                 least,
                 stop,
                 changes: vec![],
+                outcomes: Some(vec![]),
                 last: None,
             })
         };
