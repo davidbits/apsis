@@ -423,8 +423,12 @@ mod tests {
     use super::*;
 
     #[test]
-    #[should_panic(expected = "one state per sample and spacecraft")]
-    fn a_branch_of_another_length_is_refused() {
-        Spread::new(vec![]).add(&[Vector6::zeros()]);
+    fn a_branch_shorter_or_longer_than_the_nominal_is_refused() {
+        let sums = Sums { nominal: Vector6::zeros(), d: Vector6::zeros(), ddt: Matrix6::zeros() };
+        let spread = Spread { branches: 0, samples: vec![vec![sums]] };
+        for states in [0, 2] {
+            let add = || spread.clone().add(&vec![Vector6::zeros(); states]);
+            assert!(std::panic::catch_unwind(add).is_err(), "{states} states for 1");
+        }
     }
 }
