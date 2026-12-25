@@ -610,6 +610,8 @@ fn scheduled() -> Scenario {
     let toml = include_str!("../../../scenarios/leo-24h.toml")
         .replace("propellant_mass_kg = 0.0", "propellant_mass_kg = 100.0");
     let mut s = parse(&toml, Format::Toml).expect("valid");
+    // Off the 60 s grid: the last impulse is told only by the call that ends the run.
+    s.plan.end -= 30 * Unit::Second;
     let start = s.plan.world.state().spacecraft[0].orbit.epoch;
     let impulse = |epoch| {
         let (delta_v, axes) = ([0.0, 0.01, 0.0].into(), Axes::Rtn);
