@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::{fs::File, sync::Arc, time::Duration};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, watch};
+use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::transport::{Channel, Endpoint, Server, server::TcpIncoming};
 use tonic::{Code, Request, Streaming};
 
@@ -758,6 +759,103 @@ fn an_edit_sent_as_an_input_gives_the_plan_the_same_edit_gives_in_process() {
     assert_eq!(outcome, Some(Out::Plan(want.to_vec())));
     let frames = finish(rt, client, session, &file, &s);
     assert_eq!(frames, [(Input::Edit(edit), Some(want))]);
+}
+
+/// The draft of `edit` in process, to its end.
+fn in_process(rt: &Runtime, session: &Session, edit: Edit) -> Parts {
+    let mut draft = session.drafts.open();
+    draft.set(edit);
+    rt.block_on(async {
+        loop {
+            draft.drafted.changed().await.expect("open");
+            let Some(d) = draft.drafted.borrow_and_update().clone() else { continue };
+            let parts = d.outcome.as_ref().expect("accepted").clone();
+            if parts.last().is_some_and(|p| p.stop.is_some()) {
+                return parts;
+            }
+        }
+    })
+}
+
+/// The answers to `edit` up to the prediction's end, appended.
+async fn answer(stream: &mut Streaming<proto::Drafted>, edit: &proto::Edit) -> proto::Drafted {
+    let mut held = proto::Prediction::default();
+    loop {
+        let mut drafted = stream.message().await.expect("streams").expect("an answer");
+        if drafted.edit.as_ref() != Some(edit) {
+            continue;
+        }
+        append(&mut held, drafted.grown.take().expect("accepted"));
+        if held.ended {
+            drafted.grown = Some(held);
+            return drafted;
+        }
+    }
+}
+
+#[test]
+fn a_draft_over_the_service_is_the_draft_in_process_and_the_newest_edit_wins() {
+    let (s, session, file, rt, mut client) = live("draft");
+    let (first, newer) = rt.block_on(async {
+        let filed = filed(&mut client).await;
+        (an_edit(filed.clone()), proto::Edit { remove: vec![filed], add: vec![] })
+    });
+    let parts = in_process(&rt, &session, Edit { add: vec![], ..first.1.clone() });
+    let (send, edits) = mpsc::channel(1);
+    rt.block_on(async {
+        let edits = ReceiverStream::new(edits);
+        let mut stream = client.draft(edits).await.expect("opens").into_inner();
+        send.send(first.0.clone()).await.expect("open");
+        let answered = answer(&mut stream, &first.0).await;
+        assert_eq!(answered.on, digest(&s.plan, &s.physics).expect("digests"));
+        send.send(newer.clone()).await.expect("open");
+        let answered = answer(&mut stream, &newer).await;
+        let grown = answered.grown.expect("accepted");
+        assert_eq!((sent(&grown), answered.refused.as_str()), (states(&parts), ""));
+        let fork = parts[0].provenance.origin.fork.map(ns);
+        assert_eq!((grown.fork, grown.until.is_some()), (fork, true));
+        // The session's plan holds one burn, so twice is one too many.
+        let twice = proto::Edit {
+            remove: [newer.remove.clone(), newer.remove.clone()].concat(),
+            add: vec![],
+        };
+        send.send(twice.clone()).await.expect("open");
+        let refused = stream.message().await.expect("streams").expect("an answer");
+        let why = RunError::Branch(BranchError::NoSuchEvent).to_string();
+        assert_eq!((refused.edit, refused.refused, refused.grown), (Some(twice), why, None));
+        drop(send);
+        assert_eq!(stream.message().await.expect("streams"), None);
+    });
+    // A draft is no input.
+    assert_eq!(finish(rt, client, session, &file, &s), []);
+}
+
+#[test]
+fn an_edit_that_is_no_edit_ends_the_draft_with_invalid_argument() {
+    let (s, session, file, rt, mut client) = live("draft-invalid");
+    let status = rt.block_on(async {
+        let bad = proto::Edit { remove: vec![], add: vec![proto::Event::default()] };
+        let edits = tokio_stream::once(bad).chain(tokio_stream::pending());
+        let mut stream = client.draft(edits).await.expect("opens").into_inner();
+        stream.message().await.expect_err("refused")
+    });
+    assert_eq!(
+        (status.code(), status.message()),
+        (Code::InvalidArgument, "Event.event is missing")
+    );
+    finish(rt, client, session, &file, &s);
+}
+
+#[test]
+fn the_sessions_end_ends_a_draft_call() {
+    // Drafts of no session: closed from the start, as an ended session's are.
+    let (session, _taken) = hand();
+    let (rt, mut client) = connect(&session, vec![]);
+    let last = rt.block_on(async {
+        let mut stream = client.draft(tokio_stream::pending()).await.expect("opens").into_inner();
+        stream.message().await.expect("ends")
+    });
+    assert_eq!(last, None);
 }
 
 fn origin(s: &Scenario, plan: &Plan) -> Vec<u8> {

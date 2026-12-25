@@ -2,21 +2,22 @@
 
 use crate::ingest::Health;
 use crate::proto::twin_server::{Twin, TwinServer};
-use crate::proto::{Empty, Input, Outcome, Plan, Prediction, Sources};
-use crate::session::{self, Reply, Session};
+use crate::proto::{Drafted, Edit, Empty, Input, Outcome, Plan, Prediction, Sources};
+use crate::session::{self, Drafts, Reply, Session};
 use crate::wire;
 use apsis_sim::{run, snapshot::digest};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio_stream::{StreamExt, wrappers::WatchStream};
+use tokio_stream::{StreamExt, once, wrappers::WatchStream};
 use tonic::codegen::BoxStream;
-use tonic::{Request, Response, Status};
+use tonic::{Request, Response, Status, Streaming};
 
 /// One session's handles, cloned, and each ingestion's health under its transport's name.
 pub struct Service {
     inputs: mpsc::Sender<(apsis_sim::twin::Input, Option<Reply>)>,
     estimate: watch::Receiver<Arc<(run::Plan, [u8; 32])>>,
     prediction: watch::Receiver<session::Parts>,
+    drafts: Drafts,
     /// The starting plan's digest.
     start: [u8; 32],
     sources: Vec<(String, watch::Receiver<Health>)>,
@@ -35,10 +36,17 @@ pub fn server(
         inputs: session.inputs.clone(),
         estimate: session.estimate.clone(),
         prediction: session.prediction.clone(),
+        drafts: session.drafts.clone(),
         start: digest(&session.scenario.plan, &session.scenario.physics)
             .expect("a plan serialises"),
         sources,
     })
+}
+
+/// What wakes a draft's call.
+enum Woken {
+    Edit(Result<Edit, Status>),
+    Drafted(Option<Arc<session::Drafted>>),
 }
 
 fn ended<E>(_: E) -> Status {
@@ -82,5 +90,34 @@ impl Twin for Service {
         let growing = WatchStream::new(self.prediction.clone())
             .filter_map(move |p| Some(wire::unsent(&mut seen, &p)?.map_err(Status::from)));
         Ok(Response::new(Box::pin(growing)))
+    }
+
+    type DraftStream = BoxStream<Drafted>;
+
+    async fn draft(
+        &self,
+        request: Request<Streaming<Edit>>,
+    ) -> Result<Response<Self::DraftStream>, Status> {
+        // The response stream holds the handle: the draft goes with the call.
+        let draft = self.drafts.open();
+        let edits = request.into_inner().map(|e| Some(Woken::Edit(e))).chain(once(None));
+        let answers = WatchStream::new(draft.drafted.clone())
+            .map(|d| Some(Woken::Drafted(d)))
+            .chain(once(None));
+        let mut seen = session::Parts::default();
+        let call =
+            edits.merge(answers).take_while(Option::is_some).filter_map(
+                move |woken| match woken? {
+                    Woken::Edit(edit) => match edit.and_then(|e| Ok(wire::edit(&e)?)) {
+                        Ok(edit) => {
+                            draft.set(edit);
+                            None
+                        }
+                        Err(status) => Some(Err(status)),
+                    },
+                    Woken::Drafted(d) => Some(wire::drafted(&mut seen, &*d?).map_err(Status::from)),
+                },
+            );
+        Ok(Response::new(Box::pin(call)))
     }
 }

@@ -5,7 +5,7 @@ use crate::ingest::Health;
 use crate::proto::{
     self, event::Event as Ev, failure::Part, input::Input as Msg, observe::Measurement as Meas,
 };
-use crate::session::{Parts, Prediction};
+use crate::session::{Drafted, Parts, Prediction};
 use apsis_core::estimate::{Covariance, CovarianceError, EstimatedState, Provenance};
 use apsis_core::filter::{Measurement, Observation};
 use apsis_core::frame::FrameId;
@@ -426,6 +426,18 @@ pub(crate) fn unsent(
         let samples = parts[..from].iter().flat_map(|p| &p.samples);
         let first = samples.map(|w| w.spacecraft.len() as u64).sum();
         Ok(proto::Prediction { first, ..prediction(&parts[from..])? })
+    })
+}
+
+/// A draft's answer, its prediction the parts [`unsent`] after `seen`.
+pub(crate) fn drafted(seen: &mut Parts, d: &Drafted) -> Result<proto::Drafted, WireError> {
+    let events = |v: &[Event]| v.iter().map(scheduled).collect::<Result<_, _>>();
+    let grown = d.outcome.as_ref().ok().and_then(|parts| unsent(seen, parts));
+    Ok(proto::Drafted {
+        edit: Some(proto::Edit { remove: events(&d.edit.remove)?, add: events(&d.edit.add)? }),
+        on: d.on.1.to_vec(),
+        refused: d.outcome.as_ref().err().map_or_else(String::new, ToString::to_string),
+        grown: grown.transpose()?,
     })
 }
 

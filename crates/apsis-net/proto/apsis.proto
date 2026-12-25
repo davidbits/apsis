@@ -1,7 +1,7 @@
 syntax = "proto3"; package apsis.v1; // SI; epoch: sfixed64 ns past J2000 in ET; duration: sfixed64 ns
 service Twin { rpc Submit(Input) returns (Outcome); rpc Health(Empty) returns (Sources); // one Source per --telemetry
   rpc Estimates(Empty) returns (stream Plan); rpc Predictions(Empty) returns (stream Prediction); // latest, then what each newer value adds
-  }
+  rpc Draft(stream Edit) returns (stream Drafted); } // one call is one draft; closing either side discards it
 message Empty {} message Frame { sint32 centre = 1; sint32 orientation = 2; }
 message State { sfixed64 epoch = 1; Frame frame = 2; repeated double r = 3; repeated double v = 4; } // 3 each, m, m/s
 message Estimate { uint32 spacecraft = 1; State state = 2; repeated double covariance = 3; } // 21, or 0: none
@@ -43,6 +43,7 @@ enum Fate { APPLIED = 0; COMPLETED = 1; DEPLETED = 2; CUT = 3; OPEN = 4; FAILED 
   GROUNDED = 8; }
 message Flown { uint32 spacecraft = 1; uint32 index = 2; sfixed64 start = 3; sfixed64 end = 4; Fate fate = 5;
   optional uint32 mode = 6; } // one maneuver or burn; mode: the one that does not thrust, with MODE
+message Drafted { Edit edit = 1; bytes on = 2; string refused = 3; Prediction grown = 4; } // on: the plan's digest
 message Violation { uint32 constraint = 1; optional sfixed64 start = 2; optional sfixed64 end = 3; double worst = 4;
   sfixed64 worst_epoch = 5; } // no start: open at the fork; no end: open at the run's end; worst < 0
 message Margin { optional double value = 1; optional sfixed64 epoch = 2; } // the least; in the constraint's unit
