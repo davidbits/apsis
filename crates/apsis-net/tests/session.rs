@@ -345,20 +345,20 @@ fn quiet() -> Session {
     spawn(scenario(), File::create("/dev/null").expect("opens"))
 }
 
-/// The finished draft on the plan of `session` after `input`, of one more maneuver.
-fn drafted(session: &Session, input: &Input, seconds: i64) -> Whole {
+/// The parts of the finished draft of `edit` on the plan of `session` after `input`.
+fn drafted(session: &Session, input: &Input, edit: Edit) -> Parts {
     let (reply, outcome) = oneshot::channel();
     session.inputs.blocking_send((input.clone(), Some(reply))).expect("session runs");
     outcome.blocking_recv().expect("answered").expect("accepted");
     let mut draft = session.drafts.open();
-    draft.set(later(seconds));
+    draft.set(edit);
     let runtime = tokio::runtime::Builder::new_current_thread().build().expect("builds");
     let ended = |d: &Arc<Drafted>| {
         d.outcome.as_ref().map_or(true, |p| p.last().is_some_and(|p| p.stop.is_some()))
     };
     let found = runtime.block_on(draft.drafted.wait_for(|d| d.as_ref().is_some_and(ended)));
     let found = found.expect("the draft lives").clone().expect("answered");
-    joined(found.outcome.as_ref().expect("accepted")).expect("parts")
+    found.outcome.as_ref().expect("accepted").clone()
 }
 
 fn later(seconds: i64) -> Edit {
@@ -369,17 +369,17 @@ fn later(seconds: i64) -> Edit {
 #[test]
 fn a_draft_without_covariance_names_the_sessions_plan_with_it() {
     let session = quiet();
-    let got = drafted(&session, &inputs()[0], 5000);
+    let got = drafted(&session, &inputs()[0], later(5000));
     let plan = session.estimate.borrow().0.clone();
     end(session);
     assert!(plan.world.state().spacecraft[0].covariance.is_some());
-    assert_eq!(got.provenance.origin.plan, origin(&scenario(), &plan).plan);
+    assert_eq!(got[0].provenance.origin.plan, origin(&scenario(), &plan).plan);
 }
 
 #[test]
 fn a_draft_of_a_plan_that_fails_before_the_edit_ends_with_the_plans_error() {
     let session = quiet();
-    let got = drafted(&session, &wild(), 10_000);
+    let got = joined(&drafted(&session, &wild(), later(10_000))).expect("parts");
     end(session);
     let want = run_on(scenario(), "wild-edit", &[wild(), Input::Edit(later(10_000))]);
     let want = want.prediction.expect("published");
@@ -388,6 +388,51 @@ fn a_draft_of_a_plan_that_fails_before_the_edit_ends_with_the_plans_error() {
     // The plan's samples hold up to the error: the draft forks at the last of them and adds none.
     let last = want.samples.last().map(|w| w.spacecraft[0].orbit.epoch);
     assert_eq!((got.provenance.origin.fork, got.samples.len()), (last, 0));
+}
+
+#[test]
+fn a_draft_that_fails_in_its_first_step_keeps_the_violation_open_at_its_fork() {
+    // Broken from the start: no semi-major axis is under 0 m.
+    let broken = || bounded(&[(f64::NEG_INFINITY, 0.0)]);
+    let Input::Schedule(overflows) = wild() else { unreachable!() };
+    let cases = [
+        ("the plan fails before the edit", wild(), later(10_000)),
+        ("the edit fails", maneuver(20_000), Edit { remove: vec![], add: vec![overflows] }),
+    ];
+    for (name, input, edit) in cases {
+        let session = spawn(broken(), File::create("/dev/null").expect("opens"));
+        let got = drafted(&session, &input, edit.clone());
+        end(session);
+        let want = run_on(broken(), "open-draft", &[input, Input::Edit(edit)]).parts;
+        let (got, want) = (got.last().expect("a part"), want.last().expect("a part"));
+        assert!(got.samples.is_empty() && matches!(got.stop, Some(Err(_))), "{name}");
+        assert_eq!((got.open.len(), &got.open), (1, &want.open), "{name}");
+    }
+}
+
+#[test]
+fn a_plan_that_fails_before_its_second_sample_lists_the_bands_broken_at_its_first() {
+    let Input::Schedule(Event::Maneuver(id, mut m)) = wild() else { unreachable!() };
+    let orbit = scenario().plan.world.state().spacecraft[0].orbit;
+    m.epoch = orbit.epoch + 30 * Unit::Second;
+    let overflows = Event::Maneuver(id, m);
+    // The first is met, and only the second is broken.
+    let bands = || bounded(&[CEILING, (f64::NEG_INFINITY, 0.0)]);
+    let own = run_on(bands(), "open-first", &[Input::Schedule(overflows)]).parts;
+    let session = spawn(bands(), File::create("/dev/null").expect("opens"));
+    let edit = Edit { remove: vec![], add: vec![overflows] };
+    let draft = drafted(&session, &maneuver(20_000), edit);
+    end(session);
+    // Vis-viva: the margin under 0 m is -a.
+    let a = 1.0 / (2.0 / orbit.position.norm() - orbit.velocity.norm_squared() / 3.986_004_418e14);
+    for parts in [own, draft] {
+        let [part] = &parts[..] else { panic!("{} parts", parts.len()) };
+        assert!(part.samples.is_empty() && matches!(part.stop, Some(Err(_))));
+        let [open] = part.open[..] else { panic!("{:?}", part.open) };
+        assert_eq!((open.constraint, open.start, open.end, open.at), (1, None, None, orbit.epoch));
+        // Rounding of 7e6 m in a few operations.
+        assert!((open.worst + a).abs() < 1e-7, "{} against {a}", open.worst);
+    }
 }
 
 #[test]

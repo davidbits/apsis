@@ -5,7 +5,7 @@
 
 use apsis_io::{scenario::Scenario, session::Recorder};
 use apsis_sim::branch::{Branch, Origin, Provenance};
-use apsis_sim::constraint::{Constraint, Fold, Limit, Violation};
+use apsis_sim::constraint::{Constraint, Fold, Limit, Violation, margin};
 use apsis_sim::run::{Plan, Run, RunError, StateEvent};
 use apsis_sim::schedule::Outcome;
 use apsis_sim::snapshot::{SnapshotError, digest};
@@ -58,7 +58,8 @@ pub struct Prediction {
     /// The violations open at this part's end, or at the last sample before an error, by constraint: no `end`, `worst`
     /// so far, no `start` if open at the fork. Every entry is judged from completed integrator steps only, so it lags
     /// by up to a step, and a duration limit is measured to the start of the step under way; a least contact per day is
-    /// never open. Not sent over the wire yet.
+    /// never open. A run that fails before the plan's second sample has the bands broken at the first. Not sent over
+    /// the wire yet.
     pub open: Vec<Violation>,
     /// Each constraint's least margin of the run up to this part's end, in its unit, and its epoch, in that list's
     /// order; empty when `stop` is an error.
@@ -299,6 +300,13 @@ fn grow<'a>(
     let (mut part, mut out) = (empty(provenance), 0);
     let stop = (|| {
         let mut run = branch.start()?;
+        // For a run that fails before its next sample. No step is folded yet at the plan's first.
+        let at = run.checkpoint();
+        part.open = if at.next_sample == 1 {
+            broken(&at.world, constraints)
+        } else {
+            open(&run, constraints)
+        };
         let mut sampled = None;
         // Not `Run::cancel_on`: the forks of `run` would borrow the flag.
         while let Some(world) = if stale() { Err(RunError::Cancelled) } else { run.next_sample() }?
@@ -335,6 +343,17 @@ fn grow<'a>(
         part.stop = Some(stop);
         publish(part, None);
     }
+}
+
+/// The bands of `constraints` that `world`, a plan's first sample, is outside of.
+fn broken(world: &WorldState, constraints: &[Constraint]) -> Vec<Violation> {
+    let at = world.spacecraft[0].orbit.epoch;
+    let bands = constraints.iter().enumerate().filter_map(|(constraint, k)| {
+        let Limit::Band(level, min, max) = &k.limit else { return None };
+        let worst = margin(level, *min, *max, k.spacecraft, world).filter(|&g| g < 0.0)?;
+        Some(Violation { constraint, start: None, end: None, worst, at })
+    });
+    bands.collect()
 }
 
 /// The violations of `constraints` that `run`, at a sample, has open.
