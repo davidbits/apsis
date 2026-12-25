@@ -633,6 +633,9 @@ fn replay(
     stdout: &mut impl Write,
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
+    // Before propagating: an outcomes file of another plan is refused here.
+    let outcomes = outcomes_path(record);
+    let recorded = read_outcomes(&s, &outcomes)?;
     let p = propagate(&s, record, from, None, None)?;
     for (c, states) in s.plan.world.config().iter().zip(&p.tracks) {
         let name = &c.name;
@@ -660,6 +663,15 @@ fn replay(
     let old = |p: &Path| read_events(&s, p);
     let want = encode_events(&s, &p.events)?;
     verify(&events_path(record), &want, &p.events, old, key, "event", stdout)?;
+    if let Some(old) = recorded {
+        // Rows, not bytes: the first line's snapshot version may differ.
+        let shared = old.rows.len().min(p.outcomes.len());
+        let at = old.rows.iter().zip(&p.outcomes).position(|(a, b)| a != b).unwrap_or(shared);
+        ensure!(old.rows == p.outcomes, "{} differs from outcome {at}", outcomes.display());
+        writeln!(stdout, "identical {} {} outcomes", outcomes.display(), p.outcomes.len())?;
+    } else {
+        writeln!(stdout, "not recorded {}", outcomes.display())?;
+    }
     if has_subsystems(&s) {
         let old = |f: &Path| read_changes(&s, f);
         let want = encode_changes(&s, &p.changes)?;

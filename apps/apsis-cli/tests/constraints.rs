@@ -108,6 +108,7 @@ fn resumed_from_each_snapshot_the_files_equal_the_uninterrupted_runs_and_replay_
         line("leo.csv", "361 samples"),
         line("chaser.csv", "361 samples"),
         line("events.csv", "0 events"),
+        line("outcomes.csv", "1 outcomes"),
         line("violations.csv", &format!("{n} violations")),
         line("margins.csv", "2 constraints"),
     ]
@@ -149,7 +150,7 @@ fn replay_of_a_record_without_the_constraint_files_is_identical_on_the_others() 
     }
     let o = cli(&["replay", CONSTRAINED, "--record", text(&out)]);
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 3);
+    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 4);
 }
 
 #[test]

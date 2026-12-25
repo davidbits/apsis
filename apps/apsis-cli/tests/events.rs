@@ -15,6 +15,8 @@ const HEADER: &str = "# apsis-events 2 399 1\n\
 const SPACECRAFT: [&str; 2] = ["geo-a", "geo-b"];
 const DETECTORS: [&str; 2] = ["umbra", "penumbra"];
 const LEO_EVERY: &str = "50000";
+/// geo-pair's maneuver and burn.
+const OUTCOMES: usize = 2;
 /// One snapshot of the eclipse run, at sample 434 (130 200 s), 600 s into its burn.
 const EVERY: &str = "130200";
 /// geo-pair in eclipse season for 3 days, its maneuver and burn at their offsets.
@@ -150,13 +152,14 @@ fn assert_same_files(got: &Path, want: &Path, label: &str) {
     }
 }
 
-/// `apsis replay` of the record: exit 0, the trajectory lines then the events line, no file changed.
-fn assert_replays(scenario: &Path, out: &Path, from: Option<&Path>, who: &[&str], n: [usize; 2]) {
+/// `apsis replay` of the record: exit 0, the trajectory lines, the events and outcomes lines, no file changed.
+fn assert_replays(scenario: &Path, out: &Path, from: Option<&Path>, who: &[&str], n: [usize; 3]) {
     let before = files(parent(out));
     let o = cli(&replay_words(scenario, out, from));
     let line = |p: &Path, n: usize, what: &str| format!("identical {} {n} {what}\n", p.display());
     let mut want: String = who.iter().map(|s| line(&named(out, s), n[0], "samples")).collect();
     want += &line(&events(out), n[1], "events");
+    want += &line(&out.with_extension("outcomes.csv"), n[2], "outcomes");
     assert_eq!(String::from_utf8(o.stdout).expect("UTF-8"), want, "{from:?}");
     assert_eq!(o.status.code(), Some(0), "{from:?}");
     assert!(files(parent(out)) == before, "{from:?}: replay wrote");
@@ -190,7 +193,7 @@ fn replay_prints_the_events_line_after_the_trajectory_line_with_and_without_from
     let out = record("ev_leo_replay", "csv");
     run(Path::new(LEO), &out, &["--snapshot-every", LEO_EVERY])?;
     for from in [None, Some(snapshot(&out))] {
-        assert_replays(Path::new(LEO), &out, from.as_deref(), &["leo"], [1441, 0]);
+        assert_replays(Path::new(LEO), &out, from.as_deref(), &["leo"], [1441, 0, 1]);
     }
     Ok(())
 }
@@ -318,7 +321,13 @@ fn replay_reports_the_first_changed_event_and_counts_a_length_difference_from_th
     run(&s.scenario, &out, &["--snapshot-every", EVERY])?;
     let snap = snapshot(&out);
     for from in [None, Some(&snap)] {
-        assert_replays(&s.scenario, &out, from.map(PathBuf::as_path), &SPACECRAFT, [s.samples, n]);
+        assert_replays(
+            &s.scenario,
+            &out,
+            from.map(PathBuf::as_path),
+            &SPACECRAFT,
+            [s.samples, n, OUTCOMES],
+        );
     }
     let more = [&s.events[..], &s.events[n - 1..]].concat();
     let mut cases = vec![("fewer", s.events[..n - 1].to_vec(), n - 1, n - 1), ("more", more, n, n)];
@@ -345,7 +354,7 @@ fn replay_reports_the_first_changed_event_and_counts_a_length_difference_from_th
         let mut changed = s.events.clone();
         edit(&mut changed[n / 3]);
         fs::write(events(&out), encode(&changed))?;
-        assert_replays(&s.scenario, &out, Some(&snap), &SPACECRAFT, [s.samples, n]);
+        assert_replays(&s.scenario, &out, Some(&snap), &SPACECRAFT, [s.samples, n, OUTCOMES]);
     }
     Ok(())
 }

@@ -181,9 +181,10 @@ fn replay_reports_identical_reads_only_and_finds_the_first_changed_sample() -> a
         let (d, scenario, out, _) = recorded(&format!("replay_{ext}"), ext)?;
         let (file, before) = (named(&out, "leo"), files(&d));
         let identical = format!(
-            "identical {} 61 samples\nidentical {} 0 events\n",
+            "identical {} 61 samples\nidentical {} 0 events\nidentical {} 1 outcomes\n",
             file.display(),
-            events(&out).display()
+            events(&out).display(),
+            outcomes(&out).display()
         );
         for from in [None, Some(snp(&out, 40))] {
             let o = cli(&replay_words(&scenario, &out, from.as_deref()));
@@ -332,7 +333,11 @@ fn geo_pair_resumes_mid_burn_in_a_second_process_and_is_refused_without_the_moon
         assert!((mid.propellant_mass - closed).abs() <= 2.0 * f64::EPSILON * 1024.0, "{ext}");
         let replay = cli(&replay_words(&geo, &out, Some(&from)));
         let lines = names.map(|n| format!("identical {} 1009 samples\n", named(&out, n).display()));
-        let tail = format!("identical {} 0 events\n", events(&out).display());
+        let tail = format!(
+            "identical {} 0 events\nidentical {} 2 outcomes\n",
+            events(&out).display(),
+            outcomes(&out).display()
+        );
         assert_eq!(String::from_utf8(replay.stdout)?, lines.concat() + &tail, "{ext}");
     }
     let d = dir("geo_refuse");
@@ -464,6 +469,9 @@ fn from_and_replay_give_the_outcomes_and_covariance_of_the_uninterrupted_run() -
         let d = dir(&format!("eventful_{k}"));
         let out = d.join("r.csv");
         record_of(&src, &out, k)?;
+        let o = cli(&replay_words(&scenario, &out, Some(&snp(&out, k))));
+        let stdout = String::from_utf8(o.stdout)?;
+        assert!(stdout.ends_with(&format!("identical {} 3 outcomes\n", outcomes(&out).display())));
         run(&scenario, &out, &["--from", text(&snp(&out, k))])?;
         for (path, bytes) in files(&d) {
             let name = Path::new(&path).file_name().expect("name");
@@ -501,6 +509,46 @@ fn from_names_a_missing_or_short_outcomes_or_covariance_file() -> anyhow::Result
         let stderr = String::from_utf8(o.stderr)?;
         assert!(stderr.contains(text(&file)), "{label}: {stderr}");
     }
+    Ok(())
+}
+
+#[test]
+fn replay_refuses_another_digest_unpropagated_and_tells_outcomes_that_differ_or_are_not_there()
+-> anyhow::Result<()> {
+    let scenario = eventful("outcomes_replay")?;
+    let out = dir("outcomes_replay_run").join("r.csv");
+    run(&scenario, &out, &[])?;
+    let file = outcomes(&out);
+    let body = fs::read_to_string(&file)?;
+    let replay = || {
+        let o = cli(&replay_words(&scenario, &out, None));
+        (o.status.code(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned())
+    };
+    let (first, rows) = body.split_once('\n').expect("lines");
+    let (head, digest) = first.rsplit_once(' ').expect("digest");
+    fs::write(&file, format!("{head} {}\n{rows}", "0".repeat(64)))?;
+    let (code, said) = replay();
+    assert_eq!(code, Some(1));
+    assert!(said.contains("not a run of this scenario") && !said.contains("propagated"), "{said}");
+    // Another snapshot version cannot tell an edit: the rows are compared, and the first line is not.
+    let older = head.rsplit_once(' ').expect("version").0;
+    fs::write(&file, format!("{older} 0 {digest}\n{rows}"))?;
+    let (code, said) = replay();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains(&format!("identical {} 3 outcomes", file.display())), "{said}");
+    for (damaged, at) in [
+        (body.replace("burned:duration", "burned:propellant"), 1),
+        (body.rsplit_once("leo,").expect("rows").0.to_owned(), 2),
+    ] {
+        fs::write(&file, damaged)?;
+        let (code, said) = replay();
+        assert_eq!(code, Some(1));
+        assert!(said.contains(&format!("{} differs from outcome {at}", file.display())), "{said}");
+    }
+    fs::remove_file(&file)?;
+    let (code, said) = replay();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains(&format!("not recorded {}", file.display())), "{said}");
     Ok(())
 }
 
