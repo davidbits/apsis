@@ -134,14 +134,24 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Open: **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
-  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0420** (architect: "Amendment: the run" of ADR 0051, launch in the run as the engine
-  is now; tasks 5 to 11 of that ADR predate the controller, outcomes and the ET order and clash in names);
-  **T-0421** (implementer, R5: the run's files; then `reviewer`); **T-0422** (implementer, R6: outcomes in
+  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0421** (implementer, R5: the run's files; then `reviewer`); **T-0422** (implementer, R6: outcomes in
   a prediction's parts; then `reviewer`); **T-0423** (test-author, L10) under **T-0424** (numerics-engineer,
   L11 `normal_body`; **after T-0421 has left `scenario.rs` and the viewer's `tests/common/mod.rs`: remake
   the stub's copies first**; then `reviewer` and `numerics-validator`). Then: T-0406 (L14) after T-0424;
   S2 after T-0422 (both own `apsis-net` `tests/session.rs`); the viewer's next task (V9 with R7) after
   T-0421 and T-0422.
+- **ADR 0051 has "Amendment: the run"** (T-0420, merged): launch in the run as the engine is now; its item
+  5 is the task table A1 to A11, replacing the ADR's tasks 5 to 11. Decisions in it: an impacted craft
+  rests on the turning Earth with a row at every sample; no new `SpacecraftCheckpoint` field, `VERSION` 22;
+  ADR 0053's refusal of a control holds for the stack and is lifted for a part from separation; a twin
+  refuses updates while an ascent action lies ahead; the NESC bound is 6.7 m and 0.25 m/s (the spread of
+  SIM 4 to SIM 5; SIM 6 is 92 m off, cause unknown, not a reference; NASA's page states no licence).
+  Prototype kept at `/home/davidyoung/claude-scratch/apsis-T-0420/` (250 random launches, 50 818 resumes
+  and forks, 0 differ). **A1 (numerics-engineer; `apsis-core` `event.rs`, `ascent.rs`, `atmosphere.rs`,
+  `apsis-sim` `tests/twin.rs`) can go now**, not beside S2 or T-0424 (`tests/twin.rs`): it fixes NaN
+  sunlight below the equatorial radius and a stack costing 2.8 times a plain craft in orbit. A2 (all the
+  fields at once, 43 files) after L11 and A1; A4 after S2. Open in it: campaigns over the ascent itself,
+  parallel engines, a controlled stack, the ground as terrain.
 - **Interface step 5, first half, is merged** (T-0413, 3012 lines, pictures read): a scenario without
   `--out` opens a live session; the prediction grows as its parts arrive, an outdated one is marked until
   its successor covers it; the margin board (B), the alert list (A; holds 1 000 000, then drops the earliest
