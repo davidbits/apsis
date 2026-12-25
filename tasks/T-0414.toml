@@ -1,0 +1,33 @@
+title = "Test branches and campaigns of a craft with an attitude controller"
+agent = "test-author"
+owns = ["crates/apsis-sim/tests/control_branch.rs", "crates/apsis-sim/tests/data/control_branch*"]
+goal = """
+ADR 0053, "Amendment: the loop", task L8. Read the whole ADR, above all item 3 of "the loop" (the loop in
+the run) and its bullets on restore, fork, threads and on "`Branch::configure`, `displace`" (they keep the
+`Held` in force at t0; what they refuse: a control added or dropped, a changed `period` or number of wheels
+or couples; a campaign sets the sensors' `stream` = k for branch k through `configure`, so the past keeps
+its noise). The loop runs in `Run` since T-0394 (`tests/control.rs` shows how to build a controlled craft
+and read `Run::held`); `configure` and `displace` refuse a controlled craft as `BranchError::Spacecraft`
+until T-0415 (L9) makes them work against your file. No public item changes: the API is `apsis-sim` as it
+is (`branch.rs`, `campaign.rs`), which the stub `tasks/T-0415.stub/` repeats.
+
+Write `crates/apsis-sim/tests/control_branch.rs`, one behaviour per row:
+- a branch forked at a sample, between two samples and at a pulse's end, unchanged, gives the bits of the
+  uninterrupted run from there on, `held` included;
+- `displace` of a controlled craft: the branch starts from the displaced state with the `Held` in force at
+  t0 kept (the first hold is not retaken with the new state), and equals a run built by hand so;
+- `configure`: a changed gain, target, wheel limit or noise sigma is taken from t0 on with the `Held` kept;
+  each refusal the ADR lists (a control added, dropped, a changed `period`, a changed number of wheels or
+  of couples), by its error, the branch unchanged;
+- `stream`: branches k = 0, 1, 2 of a campaign of a controlled craft with sensor noise differ from one
+  another after t0, share every bit before it, and branch k equals a single run configured with `stream` =
+  k; 1 and 8 threads give the same bits; a campaign's summary is the same in either;
+- a twin of a controlled craft: an update (`cut`, restart) keeps the loop running; state the hold at the
+  restart as the ADR's "Limits" gives it (the restarted grid), and do not assert the pulse charge at a
+  sample epoch, which is a known open defect (`docs/plan.md`: charged twice).
+Say in the report every place where the ADR did not decide what you had to assume.
+"""
+accept = [
+  "the rows above in crates/apsis-sim/tests/control_branch.rs, each named for its behaviour; the report says which pass today and which wait for T-0415",
+  "no file under src/ and no existing test file is changed; cargo xtask verify passes",
+]

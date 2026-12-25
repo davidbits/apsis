@@ -33,7 +33,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Last batch check: whole gate ok at the T-0405 merge (15b14b97; 2026-12-25, 1734 tests, none skipped). The
   one before failed at 59bcdc82 on the viewer's crowded-frame test (17.99 ms against 16.67 ms under load);
   T-0405 took the frame to 3.5 to 6.7 ms (marks near the cursor compared by index, event names searched once
-  each). Merges since: 3 (T-0409 with T-0408; T-0401; T-0407).
+  each). Merges since: 4 (T-0409 with T-0408; T-0401; T-0407; T-0412). **Batch check and review due at the next merge.**
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -136,9 +136,14 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
   `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0413** (builder, V8: the viewer's step 5, a live twin with predictions as they grow, the margin
   board and alerts; pictures); **T-0410** (test-author, R1) under **T-0411** (numerics-engineer, R2:
-  `Outcome`, `Run::outcomes`; then `reviewer`); **T-0412** (implementer: the callers still on `Epoch`'s
-  order in `optimise.rs`, `branch.rs`, `scenario.rs`; it reports `run.rs` about 512, which T-0411's worker
-  or the next task on `run.rs` fixes; then `reviewer`).
+  `Outcome`, `Run::outcomes`; then `reviewer`); **T-0414** (test-author, L8) under **T-0415** (numerics-engineer, L9, with the
+  twin's double pulse charge and `run.rs` about 510; **after T-0411 has left `run.rs`**; then `reviewer`
+  and `numerics-validator`). S2 (`twin.rs`, `branch.rs`, the viewer's `command.rs`) waits for T-0413 and
+  T-0415.
+- T-0412 is merged (reviewed): the optimiser, `Branch`'s staleness and the scenario's range checks order by
+  ET. Left, no task: `constraint.rs` `Tally::fold` orders a `Daily` window by `Epoch`'s order (off by 1 ns
+  on a tied pair; with the tallies-across-estimates pair after R4); `apsis-io` `ccsds/oem.rs` about 71
+  (`span.contains`, parsed labels; a tie would only refuse a file).
 - Found by T-0401's worker: `twin::mapped` counted its interval in the observation's scale (now in T-0401);
   hifitime's `to_time_scale(UTC)` is 1 s off in about the last 36 s before a leap second (seen 30 s before
   the 2016 one, read from its code, no task: confirm against SPICE before relying on UTC output there).
