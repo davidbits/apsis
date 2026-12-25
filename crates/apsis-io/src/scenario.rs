@@ -762,6 +762,11 @@ struct FailureSpec {
     array_fraction: Option<f64>,
     battery_fraction: Option<f64>,
     off: Option<String>,
+    // `default` as for `Spacecraft::control`.
+    #[serde(default)]
+    wheel: Option<usize>,
+    #[serde(default)]
+    couple: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -1259,11 +1264,62 @@ fn mode_index(modes: &[Mode], name: &str, key: String) -> Res<u16> {
     found.ok_or_else(|| invalid(key, "names no mode"))
 }
 
-/// The commands and failures of spacecraft `n`, which has `parts`, as events in the run (ADR 0050).
+/// What fails in `f` at `key`: one of `parts`, or an actuator of the control `c`.
+fn failure(
+    f: &FailureSpec,
+    key: &str,
+    parts: Option<&Subsystems>,
+    c: Option<&ControlSpec>,
+) -> Res<Failure> {
+    let need = |k, has: fn(&Subsystems) -> bool| {
+        check(parts.is_some_and(has), format!("{key}.{k}"), "needs its part")
+    };
+    let left = |k, x, has| {
+        need(k, has)?;
+        // The range of `Failure`, as the run checks it.
+        check((0.0..1.0).contains(&x), format!("{key}.{k}"), "must be in [0, 1)").map(|()| x)
+    };
+    let actuator = |k, i, count: Option<usize>| {
+        let i = u8::try_from(i).ok().filter(|_| count.is_some_and(|n| i < n));
+        i.ok_or_else(|| invalid(format!("{key}.{k}"), "is not one of the control's"))
+    };
+    let given = (f.array_fraction, f.battery_fraction, f.off.as_deref(), f.wheel, f.couple);
+    Ok(match given {
+        (Some(x), None, None, None, None) => {
+            Failure::Array(left("array_fraction", x, |p| p.array.is_some())?)
+        }
+        (None, Some(x), None, None, None) => {
+            Failure::Battery(left("battery_fraction", x, |p| p.battery.is_some())?)
+        }
+        (None, None, Some("transmitter"), None, None) => {
+            need("off", |p| p.storage.is_some())?;
+            Failure::Transmitter
+        }
+        (None, None, Some("thruster"), None, None) => {
+            need("off", |_| true)?;
+            Failure::Thruster
+        }
+        (None, None, Some(_), None, None) => {
+            return Err(invalid(format!("{key}.off"), "must be `transmitter` or `thruster`"));
+        }
+        (None, None, None, Some(i), None) => {
+            Failure::Wheel(actuator("wheel", i, c.map(|c| c.wheels.len()))?)
+        }
+        (None, None, None, None, Some(j)) => {
+            Failure::Couple(actuator("couple", j, c.map(|c| c.couples.len()))?)
+        }
+        _ => {
+            let why = "give one of array_fraction, battery_fraction, off, wheel and couple";
+            return Err(invalid(key, why));
+        }
+    })
+}
+
+/// The commands and failures of spacecraft `n`, which has `fit`, as events in the run (ADR 0050); a command needs one.
 fn acts(
     s: &Spacecraft,
     n: usize,
-    (parts, state): &Fit,
+    fit: Option<&Fit>,
     (start, end): (Epoch, Epoch),
 ) -> Res<Vec<Event>> {
     let id = SpacecraftId(u32::try_from(n).map_err(|_| RunError::InvalidPlan)?);
@@ -1274,6 +1330,7 @@ fn acts(
         check(within, key, "must be within the run")?;
         Ok::<_, ScenarioError>(at)
     };
+    let modes = fit.map_or(&[][..], |x| &x.0.modes);
     let mut events: Vec<Event> = vec![];
     for (i, c) in s.commands.iter().flatten().enumerate() {
         let key = format!("spacecraft[{n}].commands[{i}]");
@@ -1282,7 +1339,7 @@ fn acts(
         check(at > start, format!("{key}.epoch_utc"), "must be after the start")?;
         let fresh = events.iter().all(|e| e.epoch() != at);
         check(fresh, format!("{key}.epoch_utc"), "repeats a command's epoch")?;
-        let mode = mode_index(&parts.modes, &c.mode, format!("{key}.mode"))?;
+        let mode = mode_index(modes, &c.mode, format!("{key}.mode"))?;
         events.push(Event::Command(id, at, mode));
     }
     // The battery fraction that the failures at the start leave.
@@ -1290,42 +1347,15 @@ fn acts(
     for (i, f) in s.failures.iter().flatten().enumerate() {
         let key = format!("spacecraft[{n}].failures[{i}]");
         let at = when(&key, &f.epoch_utc)?;
-        let need = |k, has| check(has, format!("{key}.{k}"), "needs its part");
-        let left = |k, x, has| {
-            need(k, has)?;
-            // The range of `Failure`, as the run checks it.
-            check((0.0..1.0).contains(&x), format!("{key}.{k}"), "must be in [0, 1)").map(|()| x)
-        };
-        let failure = match (f.array_fraction, f.battery_fraction, f.off.as_deref()) {
-            (Some(x), None, None) => {
-                Failure::Array(left("array_fraction", x, parts.array.is_some())?)
-            }
-            (None, Some(x), None) => {
-                let x = left("battery_fraction", x, parts.battery.is_some())?;
-                if at == start {
-                    kept *= x;
-                    // The run's bound on its start state, which it refuses without a key.
-                    let held = parts.battery.zip(state.energy);
-                    let fits = held.is_none_or(|(b, e)| e <= kept * b.capacity);
-                    let why = "leaves a capacity below battery.energy_wh";
-                    check(fits, format!("{key}.battery_fraction"), why)?;
-                }
-                Failure::Battery(x)
-            }
-            (None, None, Some("transmitter")) => {
-                need("off", parts.storage.is_some())?;
-                Failure::Transmitter
-            }
-            (None, None, Some("thruster")) => Failure::Thruster,
-            (None, None, Some(_)) => {
-                let why = "must be `transmitter` or `thruster`";
-                return Err(invalid(format!("{key}.off"), why));
-            }
-            _ => {
-                let why = "give one of array_fraction, battery_fraction and off";
-                return Err(invalid(key, why));
-            }
-        };
+        let failure = failure(f, &key, fit.map(|x| &x.0), s.control.as_ref())?;
+        if let (Failure::Battery(x), true) = (failure, at == start) {
+            kept *= x;
+            // The run's bound on its start state, which it refuses without a key.
+            let held = fit.and_then(|x| x.0.battery.zip(x.1.energy));
+            let fits = held.is_none_or(|(b, e)| e <= kept * b.capacity);
+            let why = "leaves a capacity below battery.energy_wh";
+            check(fits, format!("{key}.battery_fraction"), why)?;
+        }
         events.push(Event::Failure(id, at, failure));
     }
     Ok(events)
@@ -1548,15 +1578,16 @@ fn equipment(
     let mut first = None;
     let own = |(n, s): (usize, &Spacecraft)| {
         let key = format!("spacecraft[{n}]");
-        let given = [("commands", s.commands.is_some()), ("failures", s.failures.is_some())];
+        let failures = s.failures.is_some() && s.control.is_none();
+        let given = [("commands", s.commands.is_some()), ("failures", failures)];
         if let (None, Some((k, _))) = (&s.subsystems, given.iter().find(|g| g.1)) {
             return Err(invalid(format!("{key}.{k}"), "needs subsystems"));
         }
         let fit = (s.subsystems.as_ref())
             .map(|x| fit(x, &format!("{key}.subsystems"), s.control.is_some(), &known))
             .transpose()?;
-        if let Some(fit) = &fit {
-            events.extend(acts(s, n, fit, (start, end))?);
+        events.extend(acts(s, n, fit.as_ref(), (start, end))?);
+        if fit.is_some() {
             first.get_or_insert(format!("{key}.subsystems"));
         }
         let normal = fit.as_ref().and_then(|x| x.0.array?.normal_body);
@@ -2961,6 +2992,7 @@ propellant_mass_kg = 0.0
 initial_state.cartesian = { position_m = [7e6, 0, 0], velocity_m_s = [0, 7500, 0] }
 inertia_kg_m2 = [[100, 0, 0], [0, 150, 0], [0, 0, 200]]
 attitude = { quaternion = [0, 0, 0, 1], rate_deg_s = [0, 0, 0] }
+failures = [{ epoch_utc = "2025-03-20T00:01:00Z", wheel = 0 }]
 [spacecraft.control]
 law = { period_s = 0.5, damper = { gain_s = 0.1 } }
 target = { mode = [[1, 0, 0], { station = "turin" }] }
@@ -3005,6 +3037,7 @@ modes = [{ name = "nominal" }]
                 "normal_body = [0, 0, 1.1]",
                 "subsystems.array.normal_body",
             ),
+            ("wheel = 0", "wheel = 256", "failures[0].wheel"),
         ] {
             let Err(err) = parse(&edited(from, to), Format::Toml) else { panic!("{to}: accepted") };
             let want = format!("spacecraft[0].{key}");
@@ -3039,6 +3072,13 @@ modes = [{ name = "nominal" }]
         let controlled: Vec<_> =
             s.plan.world.config().iter().map(|c| c.control.is_some()).collect();
         assert_eq!((controlled, s.environment.len()), (vec![false, true], 2));
+    }
+
+    // The order of the keys, as before a control's were added.
+    #[test]
+    fn a_failure_written_as_an_array_of_the_first_four_keys_still_reads() {
+        let f: FailureSpec = serde_json::from_str(r#"["utc", null, 0.5, null]"#).expect("reads");
+        assert_eq!((f.battery_fraction, f.wheel, f.couple), (Some(0.5), None, None));
     }
 
     #[test]
