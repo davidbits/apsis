@@ -18,7 +18,7 @@ use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::{force::Segment, propagator::EventFunction};
 use apsis_io::scenario::{Format, Scenario, parse};
-use apsis_net::session::{Draft, Drafted, Parts, Session, spawn};
+use apsis_net::session::{Draft, Drafted, Drafts, Parts, Session, spawn};
 use apsis_sim::constraint::{Constraint, Level, Limit, Violation};
 use apsis_sim::optimise::Element;
 use apsis_sim::run::{Detector, Plan, Run, RunError, StateEvent};
@@ -31,7 +31,7 @@ use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3, Vector6};
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::{fs::File, sync::Arc, sync::Mutex};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 const ID: SpacecraftId = SpacecraftId(0);
 
@@ -248,6 +248,11 @@ fn settled(draft: &mut Draft, wanted: impl Fn(&Drafted) -> bool) -> Arc<Drafted>
 fn answer(draft: &mut Draft, e: &Edit) -> Arc<Drafted> {
     draft.set(e.clone());
     settled(draft, |d| d.edit == *e)
+}
+
+/// Waits until the draft's thread is gone.
+fn closed(mut drafted: watch::Receiver<Option<Arc<Drafted>>>) {
+    block_on(async { while drafted.changed().await.is_ok() {} });
 }
 
 fn open(s: Scenario) -> Session {
@@ -675,4 +680,117 @@ fn a_body_axes_burn_on_a_craft_with_covariance_is_refused_though_the_draft_drops
     let mut free = tumbling();
     free.plan.world.spacecraft_mut(ID).expect("one craft").covariance = None;
     twin(&free).apply(&Input::Edit(e)).expect("accepted without one");
+}
+
+#[test]
+fn a_draft_repairs_a_plan_that_does_not_run() {
+    // Burns of one spacecraft must not overlap, which `Input::Schedule` does not check.
+    let (first, second) =
+        (burn(Unit::Hour * 1, 600, Axes::Rtn), burn(Unit::Hour * 1, 300, Axes::Rtn));
+    let inputs = [Input::Schedule(first), Input::Schedule(second)];
+    let session = open(fuelled());
+    for input in &inputs {
+        send(&session, input.clone());
+    }
+    let e = edit(&[second], &[]);
+    let got = answer(&mut session.drafts.open(), &e);
+    end(session);
+    let plan = committed(&fuelled(), &[&inputs[..], &[Input::Edit(e)]].concat());
+    // The fork is the edited plan's first sample.
+    let (_, mut want) = plain(&fuelled(), plan, start(&fuelled()));
+    want.samples.remove(0);
+    assert_tail(&joined(&got), &want);
+}
+
+#[test]
+fn a_dropped_handle_ends_its_thread() {
+    let session = open(watched());
+    let mut draft = session.drafts.open();
+    answer(&mut draft, &resized());
+    let watch = draft.drafted.clone();
+    drop(draft);
+    closed(watch);
+    end(session);
+}
+
+#[test]
+fn a_handle_dropped_mid_run_abandons_its_prediction() {
+    let (s, gate, waiting, release) = gated();
+    let session = open(s);
+    predicted(&session);
+    let draft = session.drafts.open();
+    gate.countdown.store(HOLD.try_into().expect("small"), SeqCst);
+    draft.set(resized());
+    waiting.recv().expect("held");
+    let (watch, held_at) = (draft.drafted.clone(), gate.evaluations.load(SeqCst));
+    drop(draft);
+    release.send(()).expect("held");
+    closed(watch);
+    let after = gate.evaluations.load(SeqCst) - held_at;
+    assert!(after < HOLD, "{after} evaluations after the drop");
+    end(session);
+}
+
+#[test]
+fn the_sessions_end_ends_every_drafts_thread() {
+    let (s, gate, waiting, release) = gated();
+    let session = open(s);
+    predicted(&session);
+    let (mut idle, unset, running) =
+        (session.drafts.open(), session.drafts.open(), session.drafts.open());
+    answer(&mut idle, &resized());
+    gate.countdown.store(HOLD.try_into().expect("small"), SeqCst);
+    running.set(resized());
+    waiting.recv().expect("held");
+    drop(session.inputs);
+    release.send(()).expect("held");
+    session.thread.join().expect("no panic").expect("recorded");
+    for draft in [&idle, &unset, &running] {
+        closed(draft.drafted.clone());
+    }
+    idle.set(add(Unit::Hour * 1, 1.0));
+}
+
+#[test]
+fn drafts_change_neither_the_record_nor_what_is_published() {
+    let orbit = scenario().plan.world.state().spacecraft[0].orbit;
+    let given =
+        EstimatedState { state: orbit, covariance: covariance(), provenance: Provenance::Given };
+    let inputs = [
+        Input::Estimate(ID, given),
+        Input::Edit(resized()),
+        Input::Edit(resized()),
+        Input::Schedule(impulse(Unit::Hour * 2, 0.1)),
+    ];
+    let run = |name: &str, drafting: bool| {
+        let path = format!("{}/../../target/net-{name}.rec", env!("CARGO_MANIFEST_DIR"));
+        let session = spawn(watched(), File::create(&path).expect("creates"));
+        let mut draft = drafting.then(|| session.drafts.open());
+        for input in &inputs {
+            let (reply, outcome) = oneshot::channel();
+            session.inputs.blocking_send((input.clone(), Some(reply))).expect("session runs");
+            let _ = outcome.blocking_recv().expect("answered");
+            if let Some(draft) = &mut draft {
+                // One accepted, one refused.
+                answer(draft, &add(Unit::Hour * 9, 1.0));
+                answer(draft, &add(Unit::Hour * 30, 1.0));
+            }
+        }
+        predicted(&session);
+        let published = session.prediction.borrow().clone();
+        let samples: Vec<_> = published.iter().flat_map(|p| p.samples.clone()).collect();
+        let estimate = session.estimate.borrow().1;
+        end(session);
+        (std::fs::read(path).expect("reads"), estimate, samples)
+    };
+    assert_eq!(run("drafting", true), run("undrafted", false));
+}
+
+#[test]
+fn a_draft_of_no_session_is_never_answered() {
+    let draft = Drafts::default().open();
+    draft.set(Edit { remove: vec![], add: vec![impulse(Unit::Hour * 1, 1.0)] });
+    draft.set(Edit::default());
+    assert!(draft.drafted.borrow().is_none());
+    assert!(!matches!(draft.drafted.has_changed(), Ok(true)));
 }
