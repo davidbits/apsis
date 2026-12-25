@@ -341,9 +341,9 @@ impl Dock {
         })
     }
 
-    /// Opens a plot of `quantity` over the timeline.
-    pub fn plot(&mut self, quantity: Quantity) {
-        let plot = Pane::Plot(Plot { quantity, of: None, follows: true });
+    /// Opens a plot of `quantity` over the timeline, which stays on the spacecraft `of` if there is one.
+    pub fn plot(&mut self, quantity: Quantity, of: Option<usize>) {
+        let plot = Pane::Plot(Plot { quantity, of, follows: true });
         self.insert(plot, Pane::Timeline, (LinearDir::Vertical, 0, 0.14));
     }
 
@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn a_workspace_saved_and_read_again_is_the_same_layout_exactly() {
         let mut dock = Dock::new(Quantity::Energy, false);
-        dock.plot(Quantity::Range(1));
+        dock.plot(Quantity::Range(1), None);
         dock.toggle(Pane::Objects);
         // A share that no decimal has.
         let root = dock.tree.root.expect("a root");

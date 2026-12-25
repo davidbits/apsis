@@ -1,11 +1,14 @@
 //! A finished run's files, read back as the viewer shows them.
 
+use apsis_core::estimate::Covariance;
 use apsis_io::record::{self, Output, Product, RecordError, write_tracks};
 use apsis_io::scenario::{Format, Scenario, parse};
-use apsis_sim::world::{World, WorldState};
+use apsis_sim::schedule::{Fate, Outcome};
+use apsis_sim::world::{SpacecraftId, World, WorldState};
 use apsis_sim::{branch::Origin, run::Run, schedule::Schedule, snapshot::digest};
+use apsis_viewer::recording::Recording;
 use apsis_viewer::source::{Live, files};
-use nalgebra::{Rotation3, Vector3};
+use nalgebra::{Matrix6, Rotation3, Vector3, Vector6};
 use std::{fs, fs::File, path::Path, path::PathBuf};
 
 /// Two spacecraft in LEO, no dataset.
@@ -46,10 +49,12 @@ fn written(s: &Scenario, name: &str, binary: bool) -> (Output, Product) {
         p.events.extend_from_slice(run.events());
         p.violations.extend_from_slice(run.violations());
         p.changes.extend_from_slice(run.changes());
+        p.outcomes.extend_from_slice(run.outcomes());
     }
     p.events.extend_from_slice(run.events());
     p.violations.extend_from_slice(run.violations());
     p.changes.extend_from_slice(run.changes());
+    p.outcomes.extend_from_slice(run.outcomes());
     p.least = run.least();
     if p.tracks[0].last().is_some_and(|last| last.orbit.epoch < s.plan.end) {
         let end = run.finish().expect("finishes");
@@ -229,7 +234,11 @@ fn a_tiny_impulse_at_the_start_and_one_that_was_skipped_are_no_difference() {
     // As a run writes them whose impulse was skipped.
     let mut idle = burnt_at_the_start("2.0");
     idle.plan.schedule = Schedule::new(vec![]);
-    let (out, _) = written(&idle, "files_skipped", false);
+    let (out, mut p) = written(&idle, "files_skipped", false);
+    let (burnt, spacecraft) = (burnt_at_the_start("2.0"), SpacecraftId(1));
+    let start = burnt.plan.schedule.events()[0].epoch();
+    p.outcomes = vec![Outcome { spacecraft, index: 0, start, end: start, fate: Fate::Failed }];
+    write_tracks(&out, &burnt, &p).expect("writes");
     assert!(files(burnt_at_the_start("2.0"), &out).is_ok());
 }
 
@@ -295,4 +304,46 @@ fn both_modes_give_the_scenarios_ephemeris() {
     live.close().expect("recorded");
     assert!(scene.ephemeris.is_some());
     assert!(files(power(), &out).expect("reads").0.ephemeris.is_some());
+}
+
+/// `leo-constraints` with a covariance of leo.
+fn uncertain() -> Scenario {
+    let mut s = scenario();
+    let sigma = Vector6::new(30.0, 30.0, 30.0, 0.05, 0.05, 0.05);
+    let p = Covariance::new(&Matrix6::from_diagonal(&sigma.component_mul(&sigma)));
+    let craft = s.plan.world.spacecraft_mut(SpacecraftId(0)).expect("known");
+    craft.covariance = Some(p.expect("positive definite"));
+    s
+}
+
+#[test]
+fn the_covariance_read_is_the_runs_and_a_short_file_of_it_is_refused() {
+    let (out, p) = written(&uncertain(), "files_covariance", false);
+    assert!(p.tracks[0].iter().all(|row| row.covariance.is_some()));
+    assert_eq!(files(uncertain(), &out).expect("reads").1.prediction[0].samples, predicted(&p));
+    let path = record::covariance_path(&out);
+    drop_last_row(&path);
+    assert_eq!(refused(uncertain(), &out), path);
+}
+
+#[test]
+fn a_scenario_edited_after_its_start_is_refused_by_the_digest_of_the_outcomes() {
+    let (out, p) = written(&scenario(), "files_digest", false);
+    let read = files(scenario(), &out).expect("reads").1;
+    assert_eq!((read.prediction[0].outcomes.as_ref(), read.checked), (Some(&p.outcomes), true));
+    // A maneuver an hour after the first rows, which tell nothing of it.
+    let edited = || {
+        let text = include_str!("../../../scenarios/leo-constraints.toml");
+        parse(&text.replace("[0.0, 2.0, 0.0]", "[0.0, 2.5, 0.0]"), Format::Toml).expect("valid")
+    };
+    assert_eq!(refused(edited(), &out), record::outcomes_path(&out));
+    // By another version's encoding no edit can be told, and that is said.
+    let path = record::outcomes_path(&out);
+    let text = fs::read_to_string(&path).expect("written");
+    let version = format!("# apsis-outcomes 1 {} ", apsis_sim::snapshot::VERSION);
+    assert!(text.starts_with(&version));
+    fs::write(&path, text.replacen(&version, "# apsis-outcomes 1 1 ", 1)).expect("writes");
+    let run = Recording::read("edited".to_owned(), edited(), &out).expect("reads");
+    let [caveat] = &run.caveats[..] else { panic!("{:?}", run.caveats) };
+    assert!(caveat.starts_with("The plan is not checked: another version wrote this run"));
 }

@@ -2,16 +2,17 @@
 
 use apsis_io::record::{self, Output, RecordError};
 use apsis_io::scenario::{ConstraintKind, ConstraintTerm, Scenario};
+use apsis_io::trajectory::read_covariance_csv;
 use apsis_net::session::{self, Parts, Prediction, Reply, Session};
 use apsis_sim::branch::{Origin, Provenance};
 use apsis_sim::constraint::Violation;
 use apsis_sim::run::{Plan, RunError};
 use apsis_sim::{
-    schedule::Event as Scheduled, snapshot::SnapshotError, snapshot::digest, twin::Input,
-    world::SpacecraftState, world::WorldState,
+    schedule::Event as Scheduled, schedule::Outcome, snapshot::SnapshotError, snapshot::digest,
+    twin::Input, world::SpacecraftState, world::WorldState,
 };
 use hifitime::{Epoch, Unit};
-use std::{fs::File, io, path::Path, sync::Arc, thread::JoinHandle, vec};
+use std::{collections::HashMap, fs::File, io, path::Path, sync::Arc, thread::JoinHandle, vec};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use tokio::sync::{mpsc, mpsc::error::TrySendError, watch};
 
@@ -57,6 +58,13 @@ impl Predicted {
         self.parts.last().is_some_and(|p| p.stop.is_some())
     }
 
+    /// What became of its maneuvers and burns so far; `None` for a run older than its outcomes file.
+    #[must_use]
+    pub fn outcomes(&self) -> Option<Vec<Outcome>> {
+        let all: Option<Vec<_>> = self.parts.iter().map(|p| p.outcomes.as_deref()).collect();
+        all.map(|all| all.concat())
+    }
+
     /// The violations that have ended in it, then those that are open where it has got to.
     pub fn violations(&self) -> impl Iterator<Item = &Violation> {
         let open = self.parts.last().into_iter().flat_map(|p| &p.open);
@@ -76,6 +84,22 @@ pub fn least(parts: &[Arc<Prediction>]) -> Vec<Option<(f64, Epoch)>> {
         }
     }
     all
+}
+
+/// The maneuvers and burns of `plan`, in its order, each with what `outcomes` has of it.
+#[must_use]
+pub fn decided(plan: &Plan, outcomes: &[Outcome]) -> Vec<(Scheduled, Option<Outcome>)> {
+    let of: HashMap<_, _> = outcomes.iter().map(|o| ((o.spacecraft, o.index), *o)).collect();
+    let mut counts = HashMap::new();
+    let events = plan.schedule.events().iter();
+    let own = events.filter(|e| matches!(e, Scheduled::Maneuver(..) | Scheduled::Burn(..)));
+    let with = own.map(|event| {
+        let count = counts.entry(event.spacecraft()).or_insert(0);
+        let outcome = of.get(&(event.spacecraft(), *count)).copied();
+        *count += 1;
+        (*event, outcome)
+    });
+    with.collect()
 }
 
 /// The time in which one prediction is shown.
@@ -121,6 +145,8 @@ pub struct Shown {
     pub past: Vec<Stretch>,
     /// Violations that only the count's new start has cleared.
     pub uncounted: Vec<Uncounted>,
+    /// Whether the plan is known to be that of the files, by its digest; a session's own always is.
+    pub checked: bool,
     /// Of the session; `None` for a finished run.
     pub live: Option<Health>,
 }
@@ -155,7 +181,8 @@ fn cut(of: &Predicted, span: (Epoch, Epoch)) -> Predicted {
         least: vec![],
         stop: None,
         changes: changes.filter(|c| c.epoch <= span.1).copied().collect(),
-        outcomes: None,
+        // Later ones too: an impulse before the first sample after the span is in that sample.
+        outcomes: of.outcomes(),
         last: None,
     });
     Predicted { plan: of.plan.clone(), parts: part.map(Arc::new).into_iter().collect() }
@@ -300,36 +327,62 @@ fn unlike(plan: &Plan, i: usize, track: &[SpacecraftState], rows: Option<usize>)
 
 const CUT: &str = "cut: it ends before the scenario's plan does";
 
-/// Each spacecraft's rows, with its levels; every track goes from the plan's start to its end.
-fn tracks(s: &Scenario, out: &Output) -> Result<Vec<Vec<SpacecraftState>>, RecordError> {
-    let refuse = |path: &Path, why: String| {
-        let source = io::Error::new(io::ErrorKind::InvalidData, why).into();
-        RecordError::File { path: path.into(), source }
+fn refuse(path: &Path, why: &str) -> RecordError {
+    let source = io::Error::new(io::ErrorKind::InvalidData, why).into();
+    RecordError::File { path: path.into(), source }
+}
+
+/// Gives the rows of `tracks` the covariances in the run's file; a run older than that file has none.
+fn covariances(
+    s: &Scenario,
+    out: &Output,
+    tracks: &mut [Vec<SpacecraftState>],
+) -> Result<(), RecordError> {
+    let path = record::covariance_path(out);
+    let file = match File::open(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        file => file.map_err(|e| RecordError::File { path: path.clone(), source: e.into() })?,
     };
+    let rows = read_covariance_csv(file, &record::names(s))
+        .map_err(|source| RecordError::File { path: path.clone(), source })?;
+    let mut read = vec![0; tracks.len()];
+    for (id, at, p) in rows {
+        let id = id.0 as usize;
+        let row = tracks[id].get_mut(read[id]).filter(|row| same(row.orbit.epoch, at));
+        row.ok_or_else(|| refuse(&path, "its rows are not at the epochs of the tracks"))?
+            .covariance = Some(p);
+        read[id] += 1;
+    }
+    let whole = read.iter().zip(tracks).all(|(read, track)| [0, track.len()].contains(read));
+    whole.then_some(()).ok_or_else(|| refuse(&path, CUT))
+}
+
+/// Each spacecraft's rows, with its levels and covariances; every track goes from the plan's start to its end.
+fn tracks(s: &Scenario, out: &Output) -> Result<Vec<Vec<SpacecraftState>>, RecordError> {
     let mut tracks = Vec::<Vec<_>>::new();
     for (i, c) in s.plan.world.config().iter().enumerate() {
         let path = record::track_path(out, &c.name);
         let mut track = record::read_track(out, &path)?;
         if let Some(why) = unlike(&s.plan, i, &track, tracks.first().map(Vec::len)) {
-            return Err(refuse(&path, why));
+            return Err(refuse(&path, &why));
         }
         if c.subsystems.is_some() {
             let path = record::subsystems_path(out, &c.name);
             let levels = record::read_subsystems(&path)?;
             if levels.len() != track.len() {
-                return Err(refuse(&path, CUT.to_owned()));
+                return Err(refuse(&path, CUT));
             }
             track.iter_mut().zip(levels).for_each(|(state, z)| state.subsystems = Some(z));
         }
         tracks.push(track);
     }
+    covariances(s, out, &mut tracks)?;
     Ok(tracks)
 }
 
 /// Reads what `apsis run --out` wrote for `scenario`; files that are not those of a
 /// whole run of it are refused. The
-/// samples start after the plan's start, and an end off the output grid is `last`, as a session has them. The
-/// files hold no covariance.
+/// samples start after the plan's start, and an end off the output grid is `last`, as a session has them.
 ///
 /// Of the prediction, the files do not give: `provenance`, set to the unchanged plan forked at its start, and
 /// `stop`, `Ok` as of a finished run.
@@ -345,6 +398,9 @@ pub fn files(scenario: Scenario, out: &Output) -> Result<(Scene, Shown), RecordE
         .collect();
     let on_grid = start + scenario.plan.output * samples.len() as f64;
     let last = samples.pop_if(|w| !same(w.spacecraft[0].orbit.epoch, on_grid));
+    // After the tracks, whose first rows tell what was edited.
+    let outcomes = record::read_outcomes(&scenario, &record::outcomes_path(out))?;
+    let checked = outcomes.as_ref().is_some_and(|outcomes| outcomes.checked);
     let events = record::read_events(&scenario, &record::events_path(out))?;
     let (violations, least) = if scenario.constraints.is_empty() {
         (vec![], vec![])
@@ -372,13 +428,13 @@ pub fn files(scenario: Scenario, out: &Output) -> Result<(Scene, Shown), RecordE
         least,
         stop: Some(Ok(())),
         changes,
-        outcomes: None,
+        outcomes: outcomes.map(|outcomes| outcomes.rows),
         last,
     };
     let plan = Arc::new((scenario.plan.clone(), published));
     let prediction = [Arc::new(prediction)].into();
     let (older, past, uncounted) = (vec![], vec![], vec![]);
-    let shown = Shown { plan, prediction, older, past, uncounted, live: None };
+    let shown = Shown { plan, prediction, older, past, uncounted, checked, live: None };
     Ok((Arc::new(scenario), shown))
 }
 
@@ -435,6 +491,7 @@ impl Live {
             older: vec![],
             past: vec![],
             uncounted: vec![],
+            checked: true,
             live: Some(Health::default()),
         };
         let waiting = vec![].into_iter();
@@ -701,6 +758,7 @@ mod tests {
             older: vec![],
             past: vec![],
             uncounted: vec![],
+            checked: true,
             live: Some(Health::default()),
         };
         shown.restart(plans[1].clone());

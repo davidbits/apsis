@@ -33,7 +33,7 @@ fn selected(window: &mut Harness<App>, name: &str, kind: &str, lane: Option<&str
     assert!(caption(window).contains(&format!("|  selected: {name}  |")), "{}", caption(window));
     let titled = |node: &Rect| node.min.x > 1200.0 && node.max.y < 80.0;
     assert!(window.get_all_by_label(name).any(|n| titled(&n.rect())), "the inspector");
-    for other in ["derived maneuver chaser", "contact turin leo", "violation keepout chaser"] {
+    for other in ["maneuver chaser", "contact turin leo", "violation keepout chaser"] {
         assert_eq!(
             row(window, other).1,
             lane == Some(other) || lane == Some("chaser") && other.ends_with("chaser")
@@ -157,17 +157,17 @@ fn a_field_copies_its_exact_value_and_unit_and_refuses_to_be_typed_over() {
 }
 
 #[test]
-fn what_is_derived_from_the_plan_says_so_in_the_strip_and_the_inspector() {
-    let mut window = showing(equipped("panels_derived"), 0.0);
+fn what_became_of_a_maneuver_is_said_in_the_strip_and_the_inspector() {
+    let mut window = showing(equipped("panels_applied"), 0.0);
     ask(&mut window, "maneuver chaser");
-    window.get_by_label_contains("(flown: derived from the plan)");
+    window.get_by_label_contains("(applied)");
     press(&mut window, Modifiers::NONE, Key::Enter);
-    let says = "maneuver of chaser, 2.000 m/s RTN (flown: derived from the plan)";
+    let says = "maneuver of chaser, 2.000 m/s RTN (applied)";
     assert!(strip_says(&window, says));
     // Its own section is under the others.
     window.set_size(vec2(1600.0, 2400.0));
     window.run_steps(3);
-    window.get_by_label("T+0d 01:00:00.000 maneuver, 2.000 m/s RTN (flown: derived from the plan)");
+    window.get_by_label("T+0d 01:00:00.000 maneuver, 2.000 m/s RTN (applied)");
 }
 
 /// The texts painted in the scene.

@@ -13,7 +13,8 @@ use apsis_io::scenario;
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
-use apsis_viewer::interpolate::{Drawn, world_at};
+use apsis_viewer::interpolate::{Drawn, Impulse, applied, world_at};
+use apsis_viewer::source::decided;
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3, Vector6};
 use std::{iter::from_fn, path::Path};
@@ -119,6 +120,11 @@ fn drain(
     from_fn(|| run.next_sample().expect("propagates").cloned()).collect()
 }
 
+/// The impulses of `plan`, whose spacecraft have no subsystems, so that all are applied.
+fn every(plan: &Plan) -> Vec<Impulse> {
+    applied(&decided(plan, &[]), true)
+}
+
 /// The samples `world_at` is given (after the start) and the truth at every second from the start.
 fn runs(plan: &Plan) -> (Vec<WorldState>, Vec<WorldState>) {
     let forces: Vec<Vec<Box<dyn ForceModel>>> = (plan.world.config().iter())
@@ -150,7 +156,7 @@ fn near(got: &Drawn, want: &SpacecraftState, tolerance: [f64; 2], what: &str) {
 fn follows(plan: &Plan, tolerance: impl Fn(usize, u32) -> [f64; 2]) {
     let (samples, truth) = runs(plan);
     for (t, world) in (0_u32..).zip(&truth) {
-        let drawn = world_at(plan, &samples, at(t.into()));
+        let drawn = world_at(plan, &every(plan), &samples, at(t.into()));
         assert_eq!(drawn.len(), world.spacecraft.len());
         for (i, (got, want)) in drawn.iter().zip(&world.spacecraft).enumerate() {
             near(got, want, tolerance(i, t / 60), &format!("craft {i} at {t} s"));
@@ -211,7 +217,8 @@ fn a_finite_burn_is_within_the_bound_of_its_thrust_jumps() {
     let flow = thrust.force.norm() / (thrust.isp * G0);
     let acceleration = thrust.force.norm() / (DRY + PROP - flow * 300.0);
     for (t, world) in (0_u32..).zip(&truth) {
-        let (got, want) = (world_at(&plan, &samples, at(t.into())), &world.spacecraft[0]);
+        let (got, want) =
+            (world_at(&plan, &every(&plan), &samples, at(t.into())), &world.spacecraft[0]);
         // Under thrust r'''' also has the RTN turn of the force and the gravity gradient on it, 3 n^2 a.
         // The start (k = 10) and stop (k = 15) jump r'' by a: the Hermite error over every tb and t of
         // a (t - tb)+^2 / 2 is at most 0.01616 a h^2 and a h / 12.
@@ -241,11 +248,11 @@ fn at_is_clamped_to_the_plan_start_and_the_last_sample() {
     let plan = plan(&[(LEO, true)], 600.0, burns.into());
     let (samples, truth) = runs(&plan);
     for (t, want) in [(-100.0, &truth[0]), (700.0, &truth[600])] {
-        let got = world_at(&plan, &samples, at(t));
+        let got = world_at(&plan, &every(&plan), &samples, at(t));
         near(&got[0], &want.spacecraft[0], ROUNDING, &format!("at {t} s"));
     }
     // Five samples of a plan that ends at 600 s: the last sample, not the plan's end, is the limit.
-    let got = world_at(&plan, &samples[..5], at(700.0));
+    let got = world_at(&plan, &every(&plan), &samples[..5], at(700.0));
     near(&got[0], &truth[300].spacecraft[0], ROUNDING, "past five samples");
 }
 
@@ -277,7 +284,7 @@ fn the_mode_steps_at_the_later_sample_and_levels_and_covariance_are_linear() {
     let start = s.plan.world.state().spacecraft[0].orbit.epoch;
     let mut held = 0;
     for (t, world) in truth.iter().enumerate() {
-        let drawn = world_at(&s.plan, &samples, start + Unit::Second * t as f64);
+        let drawn = world_at(&s.plan, &[], &samples, start + Unit::Second * t as f64);
         // The fine run's states at the two coarse samples around t.
         let [a, b] = [t / 60 * 60, (t / 60 * 60 + 60).min(truth.len() - 1)];
         let (a, b) = (truth[a].spacecraft[0], truth[b].spacecraft[0]);
@@ -321,7 +328,14 @@ fn skips(act: impl Fn(Epoch) -> Event, mode: u16) {
         act(start + 610.5 * Unit::Second),
         Event::Maneuver(SpacecraftId(0), maneuver),
     ]);
-    let samples = drain(s.plan.clone(), &s.forces, &s.environment).split_off(1);
+    let run = Run::with_subsystems(s.plan.clone(), &s.forces, &[], &[], &s.environment, None);
+    let (mut run, mut samples, mut outcomes) = (run.expect("valid"), vec![], vec![]);
+    while let Some(world) = run.next_sample().expect("propagates").cloned() {
+        samples.push(world);
+        outcomes.extend_from_slice(run.outcomes());
+    }
+    samples.remove(0);
+    let impulses = applied(&decided(&s.plan, &outcomes), false);
     let second = Plan { output: 1 * Unit::Second, ..s.plan.clone() };
     let truth = drain(second, &s.forces, &s.environment);
     // Skipped: applied, the 10 m/s along track would change the orbit's energy by v dv = 7.6e4 J/kg; the
@@ -334,7 +348,7 @@ fn skips(act: impl Fn(Epoch) -> Event, mode: u16) {
     assert!((energy(638) - energy(637)).abs() < 1.0);
     assert_eq!(truth[638].spacecraft[0].subsystems.expect("subsystems").mode, mode);
     for (t, world) in truth.iter().enumerate() {
-        let drawn = world_at(&s.plan, &samples, start + Unit::Second * t as f64);
+        let drawn = world_at(&s.plan, &impulses, &samples, start + Unit::Second * t as f64);
         close(&drawn[0], &world.spacecraft[0], smooth(snap()), &format!("at {t} s"));
     }
 }
@@ -365,7 +379,7 @@ fn a_single_sample_is_the_plans_world() {
         plan(&[(LEO, true)], 600.0, vec![impulse(0, 10.0, Axes::Inertial, [0.0, 10.0, 0.0])]);
     let want = plan.world.state().spacecraft[0];
     for t in [-10.0, 0.0, 100.0] {
-        let got = world_at(&plan, &[], at(t));
+        let got = world_at(&plan, &every(&plan), &[], at(t));
         assert_eq!(got.len(), 1);
         near(&got[0], &want, ROUNDING, &format!("at {t} s"));
         // No blend between two samples: the world's 200 kg to rounding, a few ulp, under 4 eps = 9e-16.
@@ -374,5 +388,8 @@ fn a_single_sample_is_the_plans_world() {
     // The world's covariance comes through too.
     let p0 = Covariance::new(&Matrix6::identity()).expect("valid");
     plan.world.spacecraft_mut(SpacecraftId(0)).expect("one craft").covariance = Some(p0);
-    assert_eq!(world_at(&plan, &[], at(0.0))[0].covariance, Some(Matrix6::identity()));
+    assert_eq!(
+        world_at(&plan, &every(&plan), &[], at(0.0))[0].covariance,
+        Some(Matrix6::identity())
+    );
 }

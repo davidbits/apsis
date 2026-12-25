@@ -34,7 +34,7 @@ pub(super) struct Wanted {
 
 /// A run with all that is made from it for the frames.
 pub(super) struct Model {
-    pub run: Recording,
+    pub run: Arc<Recording>,
     pub rows: Vec<Row>,
     pub found_by: Names,
     /// What was looked for, and the places it has in `found_by`.
@@ -52,11 +52,11 @@ impl Model {
         let found = wanted.search.as_ref().map(find);
         let seen = |frame: &Frame| (*frame, Arc::new(Scene::new(&run, *frame)));
         let seen: HashMap<_, _> = wanted.frames.iter().map(seen).collect();
-        let curves = wanted.curves.iter().map(|key| (*key, plot::Drawn::new(&run, *key)));
+        let curves = wanted.curves.iter().map(|key| (*key, plot::Drawn::ready(&run, *key)));
         let fixed = seen.get(&Frame::Fixed).filter(|_| wanted.map);
         let tracks = fixed.map_or(vec![], |scene| map::tracks(&run, &scene.seen));
         let rows = Row::of(&run.events, run.span().0);
-        Self { rows, found_by, found, curves: curves.collect(), tracks, seen, run }
+        Self { rows, found_by, found, curves: curves.collect(), tracks, seen, run: Arc::new(run) }
     }
 }
 

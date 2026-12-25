@@ -120,7 +120,8 @@ impl Palette {
 /// The quantities that the palette offers to plot.
 fn plots(run: &Recording) -> impl Iterator<Item = Quantity> + use<> {
     let several = if run.names.len() > 1 { run.names.len() } else { 0 };
-    Quantity::PLAIN.into_iter().chain((0..several).map(Quantity::Range))
+    let margins = (0..run.physics.constraints.len()).map(Quantity::Margin);
+    Quantity::PLAIN.into_iter().chain((0..several).map(Quantity::Range)).chain(margins)
 }
 
 /// The names of all targets in `run`: the commands', the plots', those of `frames` and `objects`, the marks'.
@@ -228,7 +229,7 @@ impl Show {
                 (self.objects.name(object), format!("select and look at{selected}"))
             }
             Target::Plot(quantity) => {
-                let name = &self.run.names[self.craft];
+                let name = &self.run.names[quantity.owner(&self.run).unwrap_or(self.craft)];
                 (format!("Plot {} of {name}", quantity.name(&self.run)), "new plot".into())
             }
             Target::Workspace(ref name) => {

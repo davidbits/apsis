@@ -30,6 +30,12 @@ name = "scenes"
 path = "tests/scenes.rs"
 required-features = ["gui"]
 
+# What became of maneuvers and burns, and the engine's margins and power, in it.
+[[test]]
+name = "outcomes"
+path = "tests/outcomes.rs"
+required-features = ["gui"]
+
 # A live session in it.
 [[test]]
 name = "live"

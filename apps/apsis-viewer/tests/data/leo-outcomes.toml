@@ -1,0 +1,45 @@
+# LEO, 6 h, as `scenarios/leo-power.toml`, with limits that are broken and burns that go every way: a maneuver and a burn
+# are flown, a maneuver in safe mode is skipped, and a thruster failure ends the last burn and skips what comes after it.
+schema = 2
+epoch_utc = "2025-03-20T00:00:00Z"
+duration_s = 21600.0
+output_step_s = 60.0
+frame_orientation = 1
+central_body = { naif_id = 399 }
+forces = ["point_mass"]
+ephemeris = { kernels = ["de440s", "earth_bpc"], gm = "gm_de440", pck = "pck00011" }
+stations = [{ name = "turin", latitude_deg = 45.0, longitude_deg = 7.5, height_m = 300.0, min_elevation_deg = 5.0 }]
+detectors = [{ eclipse = { name = "umbra", body = 399, shadow = "umbra" } }]
+constraints = [
+  { energy = { name = "reserve", spacecraft = "leo", at_least_wh = 60.0 } },
+  { altitude = { name = "ceiling", spacecraft = "leo", at_most_m = 510000.0 } },
+  { eclipse = { name = "night", spacecraft = "leo", body = 399, shadow = "umbra", at_most_s = 2100.0 } } ]
+integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 100_000 }
+
+[[spacecraft]]
+name = "leo"
+dry_mass_kg = 500.0
+propellant_mass_kg = 5.0
+initial_state.keplerian = { semi_major_axis_m = 6878000.0, eccentricity = 0.0, inclination_deg = 51.6,
+  raan_deg = 30.0, arg_periapsis_deg = 0.0, true_anomaly_deg = 0.0 }
+# 30 m and 5 cm/s on each axis.
+covariance = [[900.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 900.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 900.0, 0.0, 0.0, 0.0],
+  [0.0, 0.0, 0.0, 0.0025, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0025, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0025]]
+maneuvers = [
+  { epoch_utc = "2025-03-20T00:20:30Z", axes = "rtn", delta_v_m_s = [0.0, 3.0, 0.0] },
+  { epoch_utc = "2025-03-20T02:35:30Z", axes = "rtn", delta_v_m_s = [0.0, 10.0, 0.0] },
+  { epoch_utc = "2025-03-20T05:30:30Z", axes = "rtn", delta_v_m_s = [0.0, 1.0, 0.0] } ]
+burns = [
+  { start_utc = "2025-03-20T01:20:00Z", duration_s = 300.0, axes = "rtn", thrust_n = [0.0, 5.0, 0.0], isp_s = 300.0 },
+  { start_utc = "2025-03-20T04:40:00Z", duration_s = 900.0, axes = "rtn", thrust_n = [0.0, -5.0, 0.0], isp_s = 300.0 } ]
+failures = [{ epoch_utc = "2025-03-20T04:47:10Z", off = "thruster" }]
+
+[spacecraft.subsystems]
+array = { area_m2 = 1.0, efficiency = 0.3 }
+battery = { capacity_wh = 150.0, energy_wh = 150.0, charge_efficiency = 0.95, discharge_efficiency = 0.95 }
+storage = { capacity_bit = 8e9, data_bit = 0.0, rate_bit_s = 1e7, power_w = 30.0, stations = ["turin"] }
+thermal = { capacity_j_k = 1e4, absorptance = 0.3, emissivity = 0.8, sun_area_m2 = 1.0, area_m2 = 1.0, temperature_k = 290.0 }
+modes = [{ name = "nominal", load_w = 150.0, data_bit_s = 2e5, pointing_rtn = [-1.0, 0.0, 0.0] },
+  { name = "safe", load_w = 60.0, thrust = false, transmit = false }]
+rules = [{ name = "low", below = { energy_wh = 45.0 }, mode = "safe" },
+  { name = "charged", above = { energy_wh = 120.0 }, mode = "nominal" }]

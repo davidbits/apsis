@@ -6,15 +6,18 @@ use apsis_core::frame::FrameId;
 use apsis_io::record::{self, Output, RecordError};
 use apsis_io::scenario::{Physics, Scenario};
 use apsis_sim::run::Plan;
-use apsis_sim::world::{SpacecraftConfig, SpacecraftState, WorldState};
+use apsis_sim::schedule::{Event as Scheduled, Outcome};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, WorldState};
 use hifitime::{Epoch, Unit};
 
 use crate::alerts::{Alerts, HOLDS};
 use crate::board::Board;
 use crate::body::Body;
 use crate::events::Events;
-use crate::interpolate::{Drawn, world_at};
-use crate::source::{self, Health, Live, Shown, State, Stretch};
+use crate::format;
+use crate::interpolate::{Drawn, Impulse, applied, world_at};
+use crate::quantity::M_S;
+use crate::source::{self, Health, Live, Scene, Shown, State, Stretch, decided};
 
 /// What every row of a spacecraft holds after the plan's start, whose state is the scenario's.
 #[expect(clippy::struct_excessive_bools, reason = "each is of its own column")]
@@ -27,6 +30,8 @@ pub struct Held {
     pub temperature: bool,
     /// Attitude and body rate.
     pub attitude: bool,
+    /// Covariance, at some rows: an estimate gives a session's spacecraft one.
+    pub covariance: bool,
 }
 
 impl Held {
@@ -39,6 +44,11 @@ impl Held {
             data: every(|s| s.subsystems.is_some_and(|z| z.data.is_some())),
             temperature: every(|s| s.subsystems.is_some_and(|z| z.temperature.is_some())),
             attitude: every(|s| s.attitude.is_some()),
+            covariance: spans.iter().any(|s| {
+                let start = s.samples.is_empty().then(|| s.world(0));
+                let mut worlds = s.samples.iter().chain(start);
+                worlds.any(|world| world.spacecraft[id].covariance.is_some())
+            }),
         }
     }
 }
@@ -58,6 +68,12 @@ pub struct Span {
     rows: (usize, usize),
     /// How many states the stretches before it have.
     before: usize,
+    /// The plan's maneuvers and burns, in its order, each with what became of it once that is known.
+    pub decided: Vec<(Scheduled, Option<Outcome>)>,
+    /// Whether the run is older than its outcomes file: what became of them is not computed.
+    pub older: bool,
+    /// The impulses in the samples: those applied or, of an older run, all.
+    impulses: Vec<Impulse>,
 }
 
 impl Span {
@@ -67,7 +83,13 @@ impl Span {
         let (parts, plan) = (&stretch.of.parts, stretch.of.plan.clone());
         let samples: Vec<_> =
             parts.iter().flat_map(|p| p.samples.iter().chain(&p.last)).cloned().collect();
+        let outcomes = stretch.of.outcomes();
+        let older = outcomes.is_none();
+        let decided = decided(&plan.0, &outcomes.unwrap_or_default());
         let mut span = Self {
+            impulses: applied(&decided, older),
+            decided,
+            older,
             state: stretch.state,
             ends: stretch.span,
             plan,
@@ -113,7 +135,41 @@ fn shown(spans: &[Span], at: Epoch) -> &Span {
 #[must_use]
 pub fn world(spans: &[Span], at: Epoch) -> Vec<Drawn> {
     let span = shown(spans, at);
-    world_at(&span.plan.0, &span.samples, at)
+    world_at(&span.plan.0, &span.impulses, &span.samples, at)
+}
+
+/// What is not as flown, or is not known to be, in what is shown of a run whose files do not tell.
+fn caveats(spans: &[Span], shown: &Shown) -> Vec<String> {
+    let mut all = vec![];
+    if let Some(span) = spans.iter().find(|span| span.older && !span.decided.is_empty()) {
+        let (config, output) = (span.plan.0.world.config(), span.plan.0.output.to_seconds());
+        let may_skip = |id: SpacecraftId| config[id.0 as usize].subsystems.is_some();
+        let speeds =
+            span.impulses.iter().filter(|(id, _)| may_skip(*id)).map(|(_, m)| m.delta_v.norm());
+        // An impulse taken out that was not flown moves the cubic by dv h / 8 at most (ADR 0057), and its derivative by
+        // 5/9 dv: the greatest of 6 b (1 - b)^2 + 3 b^2 - 2 b for one at b h.
+        let drawn = match speeds.reduce(f64::max) {
+            Some(speed) => format!(
+                "between its rows, a maneuver that the run skipped puts its spacecraft up to {} and {} off",
+                format::distance(speed * output / 8.0),
+                M_S.with(speed * 5.0 / 9.0)
+            ),
+            None => {
+                "its maneuvers are as flown, as no spacecraft with one has subsystems".to_owned()
+            }
+        };
+        all.push(format!(
+            "This run is older than its outcomes file: what became of its maneuvers and burns is not computed. \
+             They are drawn as planned; {drawn}."
+        ));
+    } else if !shown.checked && !spans[0].older {
+        all.push(
+            "The plan is not checked: another version wrote this run, so an edit of the scenario since then would \
+             not be noticed."
+                .to_owned(),
+        );
+    }
+    all
 }
 
 /// A run's states, with the central body they go around.
@@ -132,6 +188,10 @@ pub struct Recording {
     pub alerts: Alerts,
     /// The constraints' least margins.
     pub board: Board,
+    /// The scenario, for what the subsystems see.
+    pub scene: Scene,
+    /// What is to be said of all of it.
+    pub caveats: Vec<String>,
     /// Forces, detectors and constraints.
     pub physics: Physics,
     /// Gravitational parameter of the central body, m^3/s^2; `None` for a centre without one.
@@ -173,14 +233,14 @@ impl Recording {
 
     /// The same session, on `scene`, as it is `shown` now.
     #[must_use]
-    pub fn next(&self, scene: &Scenario, shown: &Shown) -> Self {
+    pub fn next(&self, scene: &Scene, shown: &Shown) -> Self {
         let names = (self.name.clone(), self.names.clone());
         Self::of(names, scene, self.body.clone(), self.file.clone(), shown)
     }
 
     fn of(
         (name, names): (String, Vec<String>),
-        scene: &Scenario,
+        scene: &Scene,
         body: Arc<Body>,
         file: String,
         shown: &Shown,
@@ -200,7 +260,10 @@ impl Recording {
         let board = Board::new(&physics, shown);
         let live = shown.live.clone();
         let alerts = Alerts::new(&events, now, HOLDS);
+        let caveats = caveats(&spans, shown);
         Self {
+            scene: scene.clone(),
+            caveats,
             name,
             names,
             frame,
@@ -341,13 +404,21 @@ impl Recording {
         (self.epoch(k) == at).then_some(k)
     }
 
-    fn world(&self, k: usize) -> &WorldState {
+    /// The state `k` as the engine computed it, the first plan's start being 0, and the plan it is of.
+    #[must_use]
+    pub fn row(&self, k: usize) -> (&Plan, &WorldState) {
         // Of several that begin at one count all but the last are empty.
         let span = &self.spans[self.spans.partition_point(|s| s.before <= k) - 1];
-        span.world(span.rows.0 + k - span.before)
+        (&span.plan.0, span.world(span.rows.0 + k - span.before))
     }
 
-    fn epoch(&self, k: usize) -> Epoch {
+    fn world(&self, k: usize) -> &WorldState {
+        self.row(k).1
+    }
+
+    /// The epoch of the state `k`.
+    #[must_use]
+    pub fn epoch(&self, k: usize) -> Epoch {
         epoch(self.world(k))
     }
 

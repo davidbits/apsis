@@ -46,10 +46,12 @@ fn a_spacecraft_reads_as_its_scenario_has_it() {
         let read = number(&chaser, name);
         assert!((read - value).abs() <= tolerance, "{name}: {read}");
     }
-    assert_eq!(words(&chaser, "position 1-sigma"), "not computed: the files hold no covariance");
+    assert_eq!(words(&chaser, "position 1-sigma"), "not computed: chaser has no covariance");
     assert_eq!(words(&chaser, "keepout"), "violated 1 times in this run");
     assert_eq!(words(&chaser, "forces"), "point mass");
-    assert!(words(&chaser, "next").starts_with("T+0d 01:00:00.000 maneuver, 2.000 m/s RTN (flown"));
+    assert!(
+        words(&chaser, "next").starts_with("T+0d 01:00:00.000 maneuver, 2.000 m/s RTN (applied)")
+    );
 }
 
 #[test]
@@ -89,7 +91,7 @@ fn stations_and_parts_read_as_configured_and_at_the_epoch() {
         (number(&battery, "battery level"), number(&battery, "capacity")),
         (539_990.0, 540_000.0)
     );
-    assert_eq!(words(&battery, "charging power"), "not computed: the files hold only levels");
+    assert_eq!(words(&battery, "power into battery"), "not computed: the scenario gives no Sun");
     let modes = read(Object::Part(0, Part::Modes), 0.0);
     assert_eq!(words(&modes, "mode"), "nominal");
     assert_eq!(words(&modes, "mode safe"), "100 W load, 0 kbit/s, no thrust, downlink");
@@ -116,7 +118,7 @@ fn a_solar_array_and_a_thermal_node_read_as_configured_and_at_the_epoch() {
     let read = |part| inspect(&run, Object::Part(0, part), at, &run.at(at));
     let array = read(Part::Array);
     assert_eq!((number(&array, "area"), number(&array, "efficiency")), (1.5, 0.3));
-    assert_eq!(words(&array, "power"), "not computed: the files hold only levels");
+    assert_eq!(words(&array, "array power"), "not computed: the scenario gives no Sun");
     let node = read(Part::Thermal);
     for (name, value) in [
         ("temperature", 289.99),
@@ -159,9 +161,10 @@ fn every_quantity_has_a_number_or_a_reason_at_every_epoch() {
             .flat_map(|id| Quantity::all(&run, id).into_iter().map(move |q| (id, q)))
             .collect();
         for at in [0.0, 30.0, 60.0, 1e9] {
-            let world = run.at(run.span().0 + at * Unit::Second);
+            let start = run.span().0;
+            let world = run.at(start + at * Unit::Second);
             for (id, quantity) in &all {
-                let told = match quantity.value(&run, *id, &world) {
+                let told = match quantity.value(&run, *id, start + at * Unit::Second, &world) {
                     Ok(value) => value.is_finite(),
                     Err(why) => why.starts_with("not computed: "),
                 };

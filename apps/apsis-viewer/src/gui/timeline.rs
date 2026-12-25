@@ -425,7 +425,7 @@ impl Show {
                 let dark = Color32::from_gray(27).lerp_to_gamma(color, 0.35);
                 inside.rect(bar, 0.0, dark, Stroke::new(1.0, color), egui::StrokeKind::Inside);
                 let sight = bar.intersect(row);
-                // A burn says that it is not as recorded, in its bar or beside it.
+                // A burn says how it ended, in its bar or beside it.
                 if event.kind == Kind::Burn && sight.width() < 300.0 {
                     text(sight.max.x + 4.0, room - 8.0, event.what.clone(), TEXT);
                     return;

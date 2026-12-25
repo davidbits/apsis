@@ -4,14 +4,14 @@
 
 use std::collections::BTreeMap;
 
-use apsis_core::maneuver::{Axes, FiniteBurn};
+use apsis_core::maneuver::Axes;
 use apsis_core::subsystem::{Failure, Quantity, Subsystems};
 use apsis_io::scenario::{ConstraintKind, DetectorKind, Physics};
 use apsis_sim::constraint::Level;
 use apsis_sim::optimise::Element;
+use apsis_sim::schedule::{Event as Scheduled, Fate, Outcome};
 use apsis_sim::subsystem::{Change, Crossing};
-use apsis_sim::{run::Plan, schedule::Event as Scheduled, world::WorldState};
-use hifitime::{Epoch, Unit as Of};
+use hifitime::{Duration, Epoch, Unit as Of};
 use nalgebra::Vector3;
 
 use crate::board::Progress;
@@ -20,9 +20,10 @@ use crate::quantity::{DEGREES, KELVIN, KM, MBIT, RATIO, SECONDS, Unit, WH};
 use crate::recording::{Span, world};
 use crate::source::{Shown, State, Stretch, Uncounted, least};
 
-/// What the files do not say and the viewer reads off the plan is labelled so wherever it shows.
-const DERIVED: &str = "derived from the plan";
+/// What is said of a maneuver or a burn whose outcome is not known.
 const PLANNED: &str = "planned: past what is predicted";
+const UNDER_WAY: &str = "under way where the prediction has got to";
+const UNKNOWN: &str = "planned: what became of it is not computed";
 
 /// What kind of thing happened; lanes are in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,7 +103,7 @@ pub struct Event {
     pub what: String,
     /// When.
     pub when: When,
-    /// Whether it took effect: a maneuver or a burn does not without a thruster.
+    /// Whether it took effect: a maneuver or a burn that the run skipped did not.
     pub done: bool,
     /// A maneuver's change of velocity, m/s, or a burn's force, N, as planned, and the axes of either.
     pub push: Option<(Vector3<f64>, Axes)>,
@@ -191,12 +192,10 @@ pub struct Lane {
 }
 
 impl Lane {
-    /// Its name. That a maneuver or a burn is derived comes before the spacecraft's name, which may be cut.
+    /// Its name.
     #[must_use]
     pub fn name(&self) -> String {
-        let derived = matches!(self.kind, Kind::Maneuver | Kind::Burn);
-        let derived = if derived { "derived " } else { "" };
-        format!("{derived}{} {}", self.kind.name(), self.of).trim_end().to_owned()
+        format!("{} {}", self.kind.name(), self.of).trim_end().to_owned()
     }
 }
 
@@ -541,6 +540,8 @@ impl Events {
                 (format!("{} {name}", physics.detectors[place].name), Some(place))
             }
             Kind::Violation => (format!("{} {name}", physics.constraints[place].name), None),
+            // Before the name, which may be cut.
+            Kind::Maneuver | Kind::Burn if notes.older => (format!("(not computed) {name}"), None),
             _ => (name.clone(), None),
         };
         let events = (first..self.all.len()).collect();
@@ -638,9 +639,7 @@ impl Events {
 /// One spacecraft's part of a run.
 struct Craft<'a> {
     id: usize,
-    plan: &'a Plan,
-    samples: &'a [WorldState],
-    state: State,
+    span: &'a Span,
     within: [Epoch; 2],
     changes: Vec<&'a Change>,
     subsystems: Option<&'a Subsystems>,
@@ -648,98 +647,99 @@ struct Craft<'a> {
     first: Option<u16>,
     /// The modes after it, from their epochs on.
     modes: Vec<(Epoch, u16)>,
-    /// When its thruster failed.
-    failed: Option<Epoch>,
 }
 
 impl<'a> Craft<'a> {
     fn new(id: usize, span: &'a Span, changes: &'a [Change]) -> Self {
-        let (plan, samples, state) = (&span.plan.0, &*span.samples, span.state);
-        let within = whole(span);
+        let plan = &span.plan.0;
         let changes: Vec<_> = changes.iter().filter(|c| c.spacecraft.0 as usize == id).collect();
-        let subsystems = plan.world.config()[id].subsystems.as_ref();
-        let first = plan.world.state().spacecraft[id].subsystems.map(|s| s.mode);
-        let modes = changes.iter().map(|c| (c.epoch, c.mode)).collect();
-        let failed = None;
-        let mut craft =
-            Self { id, plan, samples, state, within, changes, subsystems, first, modes, failed };
-        let own: Vec<_> = craft.scheduled().collect();
-        craft.failed = own.iter().find_map(|e| match **e {
-            Scheduled::Failure(_, at, Failure::Thruster) => Some(at),
+        let commands = plan.schedule.events().iter().filter_map(|e| match *e {
+            Scheduled::Command(craft, at, mode) if craft.0 as usize == id => Some((at, mode)),
             _ => None,
         });
-        // ADR 0050: at one epoch the crossings come before the commands, and those before maneuvers and burns.
-        craft.modes.extend(own.iter().filter_map(|e| match **e {
-            Scheduled::Command(_, at, mode) => Some((at, mode)),
-            _ => None,
-        }));
-        craft.modes.sort_by_key(|m| m.0);
-        // Of several at one epoch the last holds.
-        craft.modes.dedup_by(|next, kept| {
+        // Of several at one epoch the last holds: a change has the mode after the command at its epoch.
+        let mut modes: Vec<_> = commands.chain(changes.iter().map(|c| (c.epoch, c.mode))).collect();
+        modes.sort_by_key(|m| m.0);
+        modes.dedup_by(|next, kept| {
             let same = next.0 == kept.0;
             if same {
                 *kept = *next;
             }
             same
         });
-        craft
-    }
-
-    fn scheduled(&self) -> impl Iterator<Item = &'a Scheduled> + use<'a> {
-        let id = self.id;
-        self.plan.schedule.events().iter().filter(move |e| e.spacecraft().0 as usize == id)
-    }
-
-    /// Why the run skipped a maneuver or a burn at `at`, by ADR 0050; the files do not say that it did.
-    fn skipped(&self, at: Epoch) -> Option<String> {
-        let subsystems = self.subsystems?;
-        if self.failed.is_some_and(|failed| failed <= at) {
-            return Some("the thruster has failed".to_owned());
+        Self {
+            id,
+            span,
+            within: whole(span),
+            changes,
+            subsystems: plan.world.config()[id].subsystems.as_ref(),
+            first: plan.world.state().spacecraft[id].subsystems.map(|s| s.mode),
+            modes,
         }
-        let last = self.modes.partition_point(|m| m.0 <= at).checked_sub(1);
-        let mode = last.map_or(self.first, |k| Some(self.modes[k].1))?;
-        let mode = subsystems.modes.get(usize::from(mode)).filter(|m| !m.thrust)?;
-        Some(format!("mode {} has no thrust", mode.name))
     }
 
     fn event(&self, kind: Kind, what: String, when: When) -> Event {
-        let Self { id: craft, state, within, .. } = *self;
+        let (craft, state, within) = (self.id, self.span.state, self.within);
         Event { kind, craft, what, when, done: true, push: None, state, within, cut: None }
     }
 
-    /// Whether it is ahead of what is predicted yet.
-    fn ahead(&self, at: Epoch) -> bool {
-        self.state != State::Recorded && at > self.within[1]
+    /// What became of a maneuver or of a burn planned to last `planned`.
+    fn became(&self, outcome: Outcome, planned: Duration) -> String {
+        let lasted = SECONDS.with((outcome.end - outcome.start).to_seconds());
+        let planned = SECONDS.with(planned.to_seconds());
+        match outcome.fate {
+            Fate::Applied => "applied".to_owned(),
+            Fate::Completed => format!("burned for all of its {planned}"),
+            Fate::Depleted => format!("burned {lasted} of {planned}: out of propellant"),
+            Fate::Cut => format!("burned {lasted} of {planned}: the thruster failed"),
+            Fate::Open => format!("burned {lasted} of {planned}: the plan ends"),
+            Fate::Failed => "skipped: the thruster has failed".to_owned(),
+            Fate::Mode(mode) => format!("skipped: mode {} has no thrust", self.mode(mode)),
+            Fate::Empty => "skipped: no propellant".to_owned(),
+            Fate::Grounded => "skipped: it is on the ground".to_owned(),
+        }
     }
 
-    /// What is said of a maneuver or a burn that has an effect.
-    fn flown(&self) -> &'static str {
-        if matches!(self.state, State::Recorded | State::Past) { "flown" } else { "to be flown" }
-    }
-
-    /// An instant that has no effect if there is a reason `why`; the files do not say.
-    fn tried(&self, kind: Kind, what: &str, at: Epoch, why: Option<String>) -> Event {
-        let (why, flown) = (why.filter(|_| !self.ahead(at)), self.flown());
-        let done = why.is_none();
-        let what = match why {
-            None if self.ahead(at) => format!("{what} ({PLANNED})"),
-            None => format!("{what} ({flown}: {DERIVED})"),
-            Some(why) => format!("{what} (not {flown}: {why}; {DERIVED})"),
+    /// A maneuver or a burn, as flown once that is known, else as planned.
+    fn pushed(&self, event: &Scheduled, outcome: Option<Outcome>) -> Option<Event> {
+        let (kind, size, push, start, planned) = match *event {
+            Scheduled::Maneuver(_, m) => {
+                let size = format!("{:.3} m/s", m.delta_v.norm());
+                (Kind::Maneuver, size, (m.delta_v, m.axes), m.epoch, Duration::ZERO)
+            }
+            Scheduled::Burn(_, b) => {
+                let size = format!("{:.3} N", b.thrust.force.norm());
+                (Kind::Burn, size, (b.thrust.force, b.thrust.axes), b.start, b.duration)
+            }
+            _ => return None,
         };
-        Event { done, ..self.event(kind, what, When::At(at)) }
+        let became = match outcome {
+            Some(outcome) if self.span.state == State::Recorded => self.became(outcome, planned),
+            Some(outcome) => format!("predicted: {}", self.became(outcome, planned)),
+            None if self.span.older => UNKNOWN.to_owned(),
+            None if kind == Kind::Burn && start <= self.within[1] => UNDER_WAY.to_owned(),
+            None => PLANNED.to_owned(),
+        };
+        let done = outcome.is_none_or(|outcome| outcome.fate.flown());
+        let end = outcome.map_or((start + planned).min(self.span.plan.0.end), |o| o.end);
+        let when = if kind == Kind::Burn && done {
+            When::Between([Some(start), Some(end)])
+        } else {
+            When::At(start)
+        };
+        let what = format!("{size} {} ({became})", axes(push.1));
+        Some(Event { done, push: Some(push), ..self.event(kind, what, when) })
     }
 
     /// All its events, in time order within a kind.
     fn events(&self) -> Vec<Event> {
-        let mut events = self.burns();
-        events.extend(self.scheduled().filter_map(|event| {
+        let own = |e: &Scheduled| e.spacecraft().0 as usize == self.id;
+        let pushes = self.span.decided.iter().filter(|(event, _)| own(event));
+        let mut events: Vec<_> =
+            pushes.filter_map(|(event, outcome)| self.pushed(event, *outcome)).collect();
+        let scheduled = self.span.plan.0.schedule.events().iter().filter(|e| own(e));
+        events.extend(scheduled.filter_map(|event| {
             let (kind, what) = match *event {
-                Scheduled::Maneuver(_, m) => {
-                    let what = format!("{:.3} m/s {}", m.delta_v.norm(), axes(m.axes));
-                    let tried = self.tried(Kind::Maneuver, &what, m.epoch, self.skipped(m.epoch));
-                    return Some(Event { push: Some((m.delta_v, m.axes)), ..tried });
-                }
-                Scheduled::Burn(..) | Scheduled::Ascent(..) => return None,
                 Scheduled::Command(_, _, mode) => {
                     (Kind::Command, format!("mode {}", self.mode(mode)))
                 }
@@ -754,6 +754,9 @@ impl<'a> Craft<'a> {
                         Failure::Couple(j) => format!("couple {j}"),
                     },
                 ),
+                Scheduled::Maneuver(..) | Scheduled::Burn(..) | Scheduled::Ascent(..) => {
+                    return None;
+                }
             };
             Some(self.event(kind, what, When::At(event.epoch())))
         }));
@@ -786,52 +789,9 @@ impl<'a> Craft<'a> {
         events
     }
 
-    /// The burns, each up to where the run ended it.
-    fn burns(&self) -> Vec<Event> {
-        let mut flown = Vec::<(FiniteBurn, Epoch)>::new();
-        let burns = self.scheduled().filter_map(|e| match e {
-            Scheduled::Burn(_, burn) => Some(*burn),
-            _ => None,
-        });
-        let event = |burn: FiniteBurn| {
-            let what = format!("{:.3} N {}", burn.thrust.force.norm(), axes(burn.thrust.axes));
-            let (since, held) = self.propellant(burn.start);
-            // As the run has it: what was held less what burned since. A plan's burns do not overlap.
-            let used = flown.iter().rev().take_while(|f| f.1 > since).map(|(before, end)| {
-                before.thrust.mass_flow() * (*end - before.start.max(since)).to_seconds()
-            });
-            let stop = burn.stop((held - used.sum::<f64>()).max(0.0));
-            let empty = || (stop <= burn.start).then(|| "no propellant".to_owned());
-            if let Some(why) =
-                self.skipped(burn.start).or_else(empty).filter(|_| !self.ahead(burn.start))
-            {
-                return self.tried(Kind::Burn, &what, burn.start, Some(why));
-            }
-            let end = self.failed.map_or(stop, |failed| stop.min(failed)).min(self.plan.end);
-            flown.push((burn, end));
-            let what = if self.ahead(burn.start) {
-                format!("{what} ({PLANNED})")
-            } else {
-                format!("{what} ({}, and its end: {DERIVED})", self.flown())
-            };
-            let push = Some((burn.thrust.force, burn.thrust.axes));
-            let when = When::Between([Some(burn.start), Some(end)]);
-            Event { push, ..self.event(Kind::Burn, what, when) }
-        };
-        burns.map(event).collect()
-    }
-
     fn mode(&self, mode: u16) -> String {
         let known = self.subsystems.and_then(|s| s.modes.get(usize::from(mode)));
         known.map_or_else(|| mode.to_string(), |mode| mode.name.clone())
-    }
-
-    /// The last recorded epoch up to `at` and the propellant held then, kg.
-    fn propellant(&self, at: Epoch) -> (Epoch, f64) {
-        let next = self.samples.partition_point(|w| w.spacecraft[self.id].orbit.epoch <= at);
-        let world = next.checked_sub(1).map_or(self.plan.world.state(), |k| &self.samples[k]);
-        let state = &world.spacecraft[self.id];
-        (state.orbit.epoch, state.propellant_mass)
     }
 }
 
@@ -862,6 +822,8 @@ struct Notes {
     limits: Vec<String>,
     /// Whether some spacecraft has subsystems.
     subsystems: bool,
+    /// Whether the run is older than its outcomes file.
+    older: bool,
     /// " so far" while a prediction grows, and where it ended when that is before its plan does.
     so_far: &'static str,
     /// Where the run begins.
@@ -908,7 +870,7 @@ impl Notes {
             Progress::Stopped | Progress::Failed(_) => " up to where the prediction stopped",
             Progress::Whole => "",
         };
-        Self { limits, subsystems, so_far, origin }
+        Self { limits, subsystems, older: spans[0].older, so_far, origin }
     }
 
     /// `at` from where the run begins.

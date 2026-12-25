@@ -9,7 +9,7 @@ use apsis_core::frame::Geodetic;
 use apsis_core::subsystem::{
     Array, Battery, Mode, Quantity, Rule, Storage, SubsystemState, Subsystems, Thermal,
 };
-use apsis_io::record::{Output, Product, write_tracks};
+use apsis_io::record::{Output, Product, covariance_path, outcomes_path, write_tracks};
 use apsis_io::scenario::{self, DetectorKind, DetectorTerm, Format, Scenario, parse};
 use apsis_sim::run::{Run, StateEvent};
 use apsis_sim::subsystem::{Change, Crossing};
@@ -48,6 +48,7 @@ pub fn product(s: &Scenario) -> Product {
         p.events.extend_from_slice(run.events());
         p.violations.extend_from_slice(run.violations());
         p.changes.extend_from_slice(run.changes());
+        p.outcomes.extend_from_slice(run.outcomes());
     }
     p.least = run.least();
     p
@@ -66,6 +67,14 @@ pub fn write(s: &Scenario, p: &Product, name: &str) -> PathBuf {
 pub fn recorded(text: &str, name: &str) -> Recording {
     let s = parse(text, Format::Toml).expect("valid");
     let out = Output { path: write(&s, &product(&s), name), binary: false };
+    Recording::read(name.into(), s, &out).expect("reads")
+}
+
+/// As [`recorded`], of a run older than its outcomes file.
+pub fn older(text: &str, name: &str) -> Recording {
+    let s = parse(text, Format::Toml).expect("valid");
+    let out = Output { path: write(&s, &product(&s), name), binary: false };
+    make_older(&out);
     Recording::read(name.into(), s, &out).expect("reads")
 }
 
@@ -89,6 +98,7 @@ pub fn crowded(name: &str) -> Recording {
     let commands = (1..=100_000)
         .map(|k| Event::Command(SpacecraftId(0), start + f64::from(k) * 0.8 * Unit::Second, 0));
     s.plan.schedule = Schedule::new(commands.collect());
+    p.outcomes.clear();
     let kind = DetectorKind::Eclipse { body: 399, shadow: apsis_core::event::Shadow::Umbra };
     s.physics.detectors.push(DetectorTerm { name: "umbra".into(), kind });
     let mut state = p.tracks[0][0].orbit;
@@ -193,13 +203,21 @@ pub fn equipped(name: &str) -> Recording {
     Recording::read(name.into(), s, &out).expect("reads")
 }
 
-/// As [`equipped`], but leo's thermal node and mass properties came into the scenario after the run.
+/// Leaves of the files of `out` what a run older than its outcomes and its covariance had.
+pub fn make_older(out: &Output) {
+    std::fs::remove_file(outcomes_path(out)).expect("written before");
+    // Of a run without a covariance there is none.
+    let _absent = std::fs::remove_file(covariance_path(out));
+}
+
+/// As [`equipped`], but of an older run, and leo's thermal node and mass properties came into the scenario after the run.
 pub fn edited_later(name: &str) -> Recording {
     let (mut s, mut p) = equipment();
     for z in p.tracks[0].iter_mut().filter_map(|row| row.subsystems.as_mut()) {
         z.temperature = None;
     }
     let out = Output { path: write(&s, &p, name), binary: false };
+    make_older(&out);
     let (mut config, mut state) = (s.plan.world.config().to_vec(), s.plan.world.state().clone());
     let inertia = MassProperties::new(Matrix3::identity() * 100.0, Matrix3::zeros());
     config[0].mass_properties = Some(inertia.expect("physical"));

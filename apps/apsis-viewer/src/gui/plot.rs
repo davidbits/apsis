@@ -1,6 +1,12 @@
 //! Plots of a spacecraft's quantities against time, on the timeline's axis and with its cursor (ADR 0059 item 5).
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
 use eframe::egui;
-use egui::{Align2, Color32, FontId, PointerButton, Rect, RichText, Sense, Stroke, pos2, vec2};
+use egui::{
+    Align2, Color32, FontId, PointerButton, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2,
+};
 use egui_plot::{HLine, Line, LineStyle, PlotPoints, Points, VLine};
 use egui_tiles::TileId;
 
@@ -20,9 +26,15 @@ const LABELS: f32 = 70.0;
 /// Samples this far apart are marked, points: between them the line is only a line.
 const APART: f64 = 8.0;
 
+/// A series, or who evaluates it.
+enum Series {
+    Ready(Result<Curve, String>),
+    Coming(JoinHandle<Result<Curve, String>>),
+}
+
 /// A series on show, with the line last drawn of it.
 pub(super) struct Drawn {
-    curve: Result<Curve, String>,
+    curve: Series,
     /// For this window and this many columns.
     line: Option<(Window, usize, Vec<[f64; 2]>)>,
     /// Whether a plot has shown it since the last frame.
@@ -30,16 +42,42 @@ pub(super) struct Drawn {
 }
 
 impl Drawn {
-    pub fn new(run: &Recording, (id, quantity): (usize, Quantity)) -> Self {
-        Self { curve: quantity.curve(run, id), line: None, used: true }
+    /// The series of `quantity` of spacecraft `id`: evaluated now, or by a thread of its own when that may take longer
+    /// than a frame.
+    pub fn new(run: &Arc<Recording>, (id, quantity): (usize, Quantity)) -> Self {
+        if !quantity.by_rows() || quantity.absent(run, id).is_some() {
+            return Self::ready(run, (id, quantity));
+        }
+        let run = Arc::clone(run);
+        let curve = Series::Coming(thread::spawn(move || quantity.curve(&run, id)));
+        Self { curve, line: None, used: true }
+    }
+
+    /// The series, evaluated now.
+    pub fn ready(run: &Recording, (id, quantity): (usize, Quantity)) -> Self {
+        Self { curve: Series::Ready(quantity.curve(run, id)), line: None, used: true }
+    }
+
+    /// Has the series ready.
+    pub fn wait(&mut self) {
+        // In place of the one that is taken.
+        let taken = std::mem::replace(&mut self.curve, Series::Ready(Err(String::new())));
+        self.curve = Series::Ready(match taken {
+            Series::Ready(curve) => curve,
+            Series::Coming(thread) => {
+                thread.join().unwrap_or_else(|_| Err("not computed: its evaluation failed".into()))
+            }
+        });
     }
 }
 
 /// How a series is drawn.
 struct Look<'a> {
     color: Color32,
-    /// Seconds from the run's start and, in the unit shown, the value then, NaN without one.
-    cursor: [f64; 2],
+    /// Seconds from the run's start.
+    cursor: f64,
+    /// The value read there, in the unit shown, NaN without one, and when it is of.
+    read: [f64; 2],
     /// In the unit shown: the least and the greatest value allowed.
     limits: &'a [[f64; 2]],
     /// Where what is shown is not of the latest plan, seconds from the run's start.
@@ -51,7 +89,7 @@ struct Look<'a> {
 
 /// The values from the bottom to the top of a plot of `line`, with room over and under it.
 fn scale(line: &[[f64; 2]], look: &Look) -> [f64; 2] {
-    let now = Some(look.cursor[1]).filter(|y| y.is_finite()).unwrap_or_default();
+    let now = Some(look.read[1]).filter(|y| y.is_finite()).unwrap_or_default();
     let [low, high] = Curve::extremes(line).unwrap_or([now; 2]);
     let (middle, half) = (f64::midpoint(low, high), (high - low) / 2.0);
     let half = (half * 1.15).max(look.least);
@@ -106,6 +144,15 @@ fn axes(painter: &egui::Painter, rect: Rect, window: &Window, [low, high]: [f64;
     }
 }
 
+/// Writes `text` to the left of `corner`, on a plate: the line may pass there too.
+fn remark(ui: &egui::Ui, corner: Pos2, text: String) {
+    let galley = ui.painter().layout_no_wrap(text, FontId::proportional(12.0), TEXT);
+    let place = Align2::RIGHT_TOP.anchor_size(corner, galley.size());
+    let plate = place.expand2(vec2(3.0, 0.0));
+    ui.painter().rect_filled(plate, 2.0, Color32::from_black_alpha(190));
+    ui.painter().galley(place.min, galley, TEXT);
+}
+
 /// Draws `line`, which is what `window` shows of a series, in `rect`, and its axes beside it.
 fn draw(
     ui: &mut egui::Ui,
@@ -148,11 +195,9 @@ fn draw(
                     plot.points(dots.allow_hover(false));
                 }
             }
-            plot.vline(
-                VLine::new("cursor", look.cursor[0]).color(Color32::WHITE).allow_hover(false),
-            );
-            if look.cursor[1].is_finite() {
-                let now = Points::new("now", PlotPoints::from(look.cursor)).color(Color32::WHITE);
+            plot.vline(VLine::new("cursor", look.cursor).color(Color32::WHITE).allow_hover(false));
+            if look.read[1].is_finite() {
+                let now = Points::new("now", PlotPoints::from(look.read)).color(Color32::WHITE);
                 plot.points(now.radius(3.5).allow_hover(false));
             }
         })
@@ -170,7 +215,7 @@ impl Show {
     pub(super) fn plot_title(&self, plot: &Plot) -> String {
         let quantity = plot.quantity.name(&self.run);
         let name = self.run.names.get(self.plotted(plot)).map_or("no spacecraft", String::as_str);
-        let unit = plot.quantity.unit().symbol;
+        let unit = plot.quantity.unit(&self.run).symbol;
         let unit = if unit.is_empty() { String::new() } else { format!(", {unit}") };
         format!("PLOT {quantity} of {name}{unit}")
     }
@@ -243,11 +288,18 @@ impl Show {
         let key = (craft, plot.quantity);
         let mut drawn = self.curves.remove(&key).unwrap_or_else(|| Drawn::new(&self.run, key));
         drawn.used = true;
+        if matches!(&drawn.curve, Series::Coming(thread) if thread.is_finished()) {
+            drawn.wait();
+        }
         match &drawn.curve {
-            Err(why) => {
+            Series::Coming(_) => {
+                ui.label(format!("{}: being computed", plot.quantity.name(&self.run)));
+                ui.ctx().request_repaint_after(Duration::from_millis(33));
+            }
+            Series::Ready(Err(why)) => {
                 ui.label(format!("{}: {why}", plot.quantity.name(&self.run)));
             }
-            Ok(curve) => {
+            Series::Ready(Ok(curve)) => {
                 let kept = drawn.line.take().filter(|l| (l.0, l.1) == (window, columns));
                 let line = kept.map_or_else(
                     || {
@@ -280,14 +332,18 @@ impl Show {
         line: &[[f64; 2]],
     ) -> egui::Response {
         let (run, at, quantity) = (&self.run, self.playback.at, plot.quantity);
-        let unit = quantity.unit();
-        let value = quantity.value(run, craft, &run.at(at));
+        let unit = quantity.unit(run);
+        let value = quantity.value(run, craft, at, &run.at(at));
         let limits = quantity.limits(run, craft);
         let shown: Vec<_> = limits.iter().map(|l| [l.1 / unit.per, l.2 / unit.per]).collect();
         let samples = line.len().saturating_sub(1).max(1) as f64;
         let look = Look {
             color: craft_color(craft),
-            cursor: [self.seconds(at), value.as_ref().map_or(f64::NAN, |value| value / unit.per)],
+            cursor: self.seconds(at),
+            read: [
+                self.seconds(quantity.valued(run, at)),
+                value.as_ref().map_or(f64::NAN, |value| value / unit.per),
+            ],
             limits: &shown,
             outdated: run
                 .spans
@@ -319,19 +375,22 @@ impl Show {
             let mut row = |text: RichText| ui.add(egui::Label::new(text).truncate());
             let now = value.map_or_else(|why| why, |value| unit.with(value));
             row(RichText::new(now).monospace().color(Color32::WHITE));
-            row(RichText::new(run.says(at)));
+            row(RichText::new(quantity.says(run, at)));
             // Not of the neighbours outside, which only lead the line to the edges.
             let inside = |t: f64| t >= window.from && t <= window.from + window.length;
             let seen: Vec<_> = line.iter().copied().filter(|p| inside(p[0])).collect();
             if let Some([least, most]) = Curve::extremes(&seen) {
-                row(RichText::new(format!("most {}", unit.show(within(most)))).color(DIM));
+                // The least first: a low plot has no room for both, and a margin is broken by it.
                 row(RichText::new(format!("least {}", unit.show(within(least)))).color(DIM));
+                row(RichText::new(format!("most {}", unit.show(within(most)))).color(DIM));
             }
         });
-        for (k, (name, least, most)) in limits.into_iter().enumerate() {
-            let text = format!("limit {name}: {}", band(unit, least, most));
-            let at = rect.right_top() + vec2(-6.0, 4.0 + 15.0 * k as f32);
-            ui.painter().text(at, Align2::RIGHT_TOP, text, FontId::proportional(12.0), TEXT);
+        // Of a margin the note says it.
+        let limits = limits.into_iter().filter(|_| quantity.owner(run).is_none());
+        let limits = limits.map(|(name, a, b)| format!("limit {name}: {}", band(unit, a, b)));
+        let notes = quantity.note(run, craft).map(str::to_owned);
+        for (k, text) in limits.chain(notes).enumerate() {
+            remark(ui, rect.right_top() + vec2(-6.0, 4.0 + 15.0 * k as f32), text);
         }
         response
     }
@@ -357,7 +416,6 @@ mod tests {
     use super::cost::cost;
     use super::*;
     use egui_kittest::Harness;
-    use std::time::Duration;
 
     /// A series, what is shown of it, and the extremes last drawn.
     type State = (Curve, Window, Option<[f64; 2]>);
@@ -380,10 +438,10 @@ mod tests {
                 let range = (window.from, window.from + window.length);
                 let line = reduce(&curve.x, &curve.y, range, 1700);
                 *seen = Curve::extremes(&line);
-                let cursor = [500_000.0, 0.0];
                 let look = Look {
                     color: TEXT,
-                    cursor,
+                    cursor: 500_000.0,
+                    read: [500_000.0, 0.0],
                     limits: &[],
                     outdated: vec![],
                     least: 1e-3,
@@ -408,7 +466,8 @@ mod tests {
     fn a_constant_has_a_scale_and_a_series_has_room_about_it() {
         let look = Look {
             color: TEXT,
-            cursor: [0.0, 5.0],
+            cursor: 0.0,
+            read: [0.0, 5.0],
             limits: &[],
             outdated: vec![],
             least: 0.002,

@@ -100,7 +100,8 @@ pub struct Aim {
 
 /// A run on show.
 struct Show {
-    run: Recording,
+    /// Shared with the threads that evaluate its series.
+    run: Arc<Recording>,
     /// The run in each frame that a viewport or the map shows.
     seen: HashMap<Frame, Arc<Scene>>,
     /// Those that can be chosen.
@@ -205,7 +206,7 @@ impl App {
             chart: map::Chart::default(),
             seen: HashMap::new(),
             frames: Frame::offered(&run).collect(),
-            run,
+            run: Arc::new(run),
             playback,
             epoch: Field::default(),
             rate: Field::default(),
@@ -240,6 +241,13 @@ impl App {
         let before = show.refused.take();
         show.go(target);
         if let Some(why) = std::mem::replace(&mut show.refused, before) { Err(why) } else { Ok(()) }
+    }
+
+    /// Waits for every series that is being evaluated, for a picture that has it.
+    fn wait(&mut self) {
+        if let Some(show) = &mut self.show {
+            show.curves.values_mut().for_each(plot::Drawn::wait);
+        }
     }
 
     /// Keeps the named workspaces in `file`, and offers those that are in it.
@@ -425,7 +433,7 @@ impl Show {
                 self.select(object);
                 self.look_at(object.focus());
             }
-            Target::Plot(quantity) => self.dock.plot(quantity),
+            Target::Plot(quantity) => self.dock.plot(quantity, quantity.owner(&self.run)),
             Target::Workspace(name) => {
                 let views = self.dock.open(&name);
                 self.restore(&views);
@@ -812,6 +820,9 @@ impl Show {
                     format!("no prediction: {why}")
                 });
             }
+        }
+        for caveat in &run.caveats {
+            ui.add(egui::Label::new(caveat).wrap());
         }
         for why in wrong.iter().chain(&self.refused) {
             ui.add(egui::Label::new(plate(why)).wrap());

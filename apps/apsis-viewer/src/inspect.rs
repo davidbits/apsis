@@ -3,7 +3,7 @@
 use apsis_core::access::Station;
 use apsis_core::propagator::Method;
 use apsis_core::subsystem::{Mode, Quantity as Stored, Rule, Subsystems};
-use apsis_io::scenario::{DetectorKind, ForceTerm};
+use apsis_io::scenario::{ConstraintKind, DetectorKind, ForceTerm};
 use hifitime::Epoch;
 
 use crate::events::{Edge, Kind};
@@ -135,14 +135,28 @@ impl Now<'_> {
     fn quantity(&self, id: usize, quantity: Quantity) -> Field {
         let run = self.run;
         let value = quantity
-            .value(run, id, self.world)
-            .map_or_else(Value::Text, |x| Value::Number(x, quantity.unit()));
+            .value(run, id, self.at, self.world)
+            .map_or_else(Value::Text, |x| Value::Number(x, quantity.unit(run)));
         let plot = matches!(value, Value::Number(..)).then_some(quantity);
         Field { name: quantity.name(run), value, plot }
     }
 
     fn quantities(&self, title: &'static str, id: usize, all: &[Quantity]) -> Section {
         Section { title, fields: all.iter().map(|q| self.quantity(id, *q)).collect() }
+    }
+
+    /// Which row what has values at rows only is of.
+    fn row(&self, quantity: Quantity) -> Field {
+        let at = quantity.valued(self.run, self.at);
+        let since = format::elapsed((at - self.run.span().0).to_seconds());
+        text("evaluated at", format!("T+{since}, {}", quantity.says(self.run, self.at)))
+    }
+
+    /// The power of one part, and of when it is.
+    fn power(&self, id: usize, quantity: Quantity) -> Vec<Field> {
+        let power = self.quantity(id, quantity);
+        let row = matches!(power.value, Value::Number(..)).then(|| self.row(quantity));
+        [power].into_iter().chain(row).collect()
     }
 
     fn craft(&self, id: usize) -> Vec<Section> {
@@ -165,7 +179,11 @@ impl Now<'_> {
             Quantity::ArgPeriapsis,
             Quantity::TrueAnomaly,
         ];
-        let state = self.quantities("STATE", id, &STATE);
+        let mut state = self.quantities("STATE", id, &STATE);
+        if self.run.held[id].covariance {
+            let note = Quantity::Sigma.note(self.run, id);
+            state.fields.extend(note.map(|note| text("of the sigma", note)));
+        }
         let elements = self.quantities("ORBIT, OSCULATING", id, &ELEMENTS);
         let mut carried = self.quantities("CARRIED", id, &[Quantity::Mass, Quantity::Propellant]);
         if let Some(own) = &self.run.config()[id].subsystems {
@@ -235,6 +253,15 @@ impl Now<'_> {
                 text(&term.name, own + &more(outdated))
             })
             .collect();
+        let all = self.run.physics.constraints.iter().enumerate();
+        let bands = all.filter(|(_, term)| {
+            term.spacecraft.0 as usize == id && matches!(term.kind, ConstraintKind::Band(..))
+        });
+        for (k, _) in bands {
+            fields.push(self.quantity(id, Quantity::Margin(k)));
+            // One may be where its least is, and the next not.
+            fields.push(self.row(Quantity::Margin(k)));
+        }
         if fields.is_empty() {
             fields.push(text("constraints", "none in the scenario"));
         }
@@ -332,7 +359,6 @@ impl Now<'_> {
     }
 
     fn part(&self, id: usize, part: Part, own: &Subsystems) -> Vec<Section> {
-        let none = format!("not computed: {} hold only levels", self.run.holder());
         let mut fields = vec![];
         let title = match part {
             Part::Modes => {
@@ -345,7 +371,7 @@ impl Now<'_> {
                 if let Some(array) = &own.array {
                     fields.push(number("area", array.area, plain("m\u{b2}", 3)));
                     fields.push(number("efficiency", array.efficiency, plain("", 3)));
-                    fields.push(text("power", none));
+                    fields.extend(self.power(id, Quantity::ArrayPower));
                 }
                 "SOLAR ARRAY"
             }
@@ -355,7 +381,7 @@ impl Now<'_> {
                     fields.push(number("capacity", battery.capacity, quantity::WH));
                     fields.push(number("charge efficiency", battery.charge, plain("", 3)));
                     fields.push(number("discharge efficiency", battery.discharge, plain("", 3)));
-                    fields.push(text("charging power", none));
+                    fields.extend(self.power(id, Quantity::BatteryPower));
                 }
                 "BATTERY"
             }

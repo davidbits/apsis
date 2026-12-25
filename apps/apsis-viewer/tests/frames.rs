@@ -116,7 +116,7 @@ fn a_maneuver_is_drawn_along_its_own_axes_from_the_place_it_was_flown_at() {
     // The scenario's 2 m/s along track.
     assert_abs_diff_eq!(push.along, Vector3::y(), epsilon = 1e-9);
     assert_abs_diff_eq!(push.at, Vector3::zeros(), epsilon = 1e-3);
-    assert!(push.text.contains("2.000 m/s RTN (flown: derived from the plan)"), "{}", push.text);
+    assert!(push.text.contains("2.000 m/s RTN (applied)"), "{}", push.text);
     let later = now.arrows(1, [at + 60.0 * Unit::Second, at + 90.0 * Unit::Second]);
     assert!(later.iter().all(|arrow| arrow.what != Vector::DeltaV));
 }

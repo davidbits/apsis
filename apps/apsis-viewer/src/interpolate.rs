@@ -1,9 +1,10 @@
 //! The world between two samples, for display only (ADR 0057).
 
-use apsis_core::maneuver::{Axes, rtn_to_inertial};
-use apsis_core::subsystem::{Failure, SubsystemState};
-use apsis_sim::world::{SpacecraftState, WorldState};
-use apsis_sim::{run::Plan, schedule::Event};
+use apsis_core::maneuver::{Axes, ImpulsiveManeuver, rtn_to_inertial};
+use apsis_core::subsystem::SubsystemState;
+use apsis_sim::run::Plan;
+use apsis_sim::schedule::{Event, Fate, Outcome};
+use apsis_sim::world::{SpacecraftId, SpacecraftState, WorldState};
 use hifitime::Epoch;
 use nalgebra::{Matrix6, Rotation3, UnitQuaternion, Vector3};
 
@@ -41,44 +42,54 @@ impl From<&SpacecraftState> for Drawn {
     }
 }
 
+/// An impulse and whose it is.
+pub type Impulse = (SpacecraftId, ImpulsiveManeuver);
+
+/// The impulses that a run applied, of the maneuvers `decided` on; all of them when it is `older` than its outcomes.
+#[must_use]
+pub fn applied(decided: &[(Event, Option<Outcome>)], older: bool) -> Vec<Impulse> {
+    let own = decided.iter().filter_map(|(event, outcome)| match *event {
+        Event::Maneuver(id, m) if older || outcome.is_some_and(|o| o.fate == Fate::Applied) => {
+            Some((id, m))
+        }
+        _ => None,
+    });
+    own.collect()
+}
+
 /// Every spacecraft of the plan at `at`, in id order: `plan.world` is sample 0 at the plan's start and `samples[k]`
-/// is at the start plus `(k + 1) * plan.output`; `at` is clamped to the span they cover.
+/// is at the start plus `(k + 1) * plan.output`; `at` is clamped to the span they cover. `impulses` are those the run
+/// applied, in time order.
 ///
 /// # Panics
 /// If a sample has fewer spacecraft than the plan.
 #[must_use]
-pub fn world_at(plan: &Plan, samples: &[WorldState], at: Epoch) -> Vec<Drawn> {
+pub fn world_at(
+    plan: &Plan,
+    impulses: &[Impulse],
+    samples: &[WorldState],
+    at: Epoch,
+) -> Vec<Drawn> {
     let start = plan.world.state().spacecraft.iter().enumerate();
     let craft = start.map(|(i, start)| {
         let next = samples.partition_point(|w| w.spacecraft[i].orbit.epoch <= at);
         let a = next.checked_sub(1).map_or(start, |k| &samples[k].spacecraft[i]);
         match samples.get(next) {
-            Some(w) => between(plan, i, next == 0, [a, &w.spacecraft[i]], at),
+            Some(w) => between(impulses, i, next == 0, [a, &w.spacecraft[i]], at),
             None => Drawn::from(a),
         }
     });
     craft.collect()
 }
 
-/// Whether the run skips an impulse of spacecraft `i` at `tb`, in the interval from its sample `a` (ADR 0050): its
-/// thruster has failed, or its mode has no thrust. A mode that a rule changes after `a` is not seen (ADR 0057).
-fn skipped(plan: &Plan, i: usize, a: &SpacecraftState, tb: Epoch) -> bool {
-    let mut mode = a.subsystems.map(|s| s.mode);
-    let own = plan.schedule.events().iter().filter(|e| e.spacecraft().0 as usize == i);
-    for event in own.take_while(|e| e.epoch() <= tb) {
-        match *event {
-            Event::Failure(_, _, Failure::Thruster) => return true,
-            Event::Command(_, t, to) if t > a.orbit.epoch => mode = Some(to),
-            _ => {}
-        }
-    }
-    let subsystems = plan.world.config()[i].subsystems.as_ref();
-    let mode = subsystems.zip(mode).and_then(|(s, mode)| s.modes.get(usize::from(mode)));
-    mode.is_some_and(|m| !m.thrust)
-}
-
 /// Spacecraft `i` at `at`, or at `a` if that is later, between its consecutive samples `a` and `b`.
-fn between(plan: &Plan, i: usize, first: bool, [a, b]: [&SpacecraftState; 2], at: Epoch) -> Drawn {
+fn between(
+    impulses: &[Impulse],
+    i: usize,
+    first: bool,
+    [a, b]: [&SpacecraftState; 2],
+    at: Epoch,
+) -> Drawn {
     let (t0, t1) = (a.orbit.epoch, b.orbit.epoch);
     let (t, h) = ((at.max(t0) - t0).to_seconds(), (t1 - t0).to_seconds());
     // Exact for a constant spin: the body rate turns on the right.
@@ -92,13 +103,11 @@ fn between(plan: &Plan, i: usize, first: bool, [a, b]: [&SpacecraftState; 2], at
     let (r0, v0) = (a.orbit.position, a.orbit.velocity);
     let (mut r1, mut v1) = (b.orbit.position, b.orbit.velocity);
     let (mut added_r, mut added_v) = (Vector3::zeros(), Vector3::zeros());
-    let events = plan.schedule.events();
-    let from = events.partition_point(|e| e.epoch() < t0);
-    for event in events[from..].iter().take_while(|e| e.epoch() <= t1) {
-        let Event::Maneuver(id, m) = event else { continue };
+    let from = impulses.partition_point(|(_, m)| m.epoch < t0);
+    for (id, m) in impulses[from..].iter().take_while(|(_, m)| m.epoch <= t1) {
         // A sample is already burnt at its epoch, the plan's world is not.
         let inside = m.epoch > t0 || first;
-        if id.0 as usize != i || !inside || skipped(plan, i, a, m.epoch) {
+        if id.0 as usize != i || !inside {
             continue;
         }
         let tb = (m.epoch - t0).to_seconds();
@@ -142,27 +151,5 @@ fn between(plan: &Plan, i: usize, first: bool, [a, b]: [&SpacecraftState; 2], at
             data: level(a.data, b.data),
             temperature: level(a.temperature, b.temperature),
         }),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use apsis_sim::{schedule::Schedule, world::SpacecraftId};
-
-    #[test]
-    #[ignore = "dataset: de440s, earth_bpc, gm_de440, pck00011"]
-    fn commands_up_to_the_sample_later_failures_and_other_craft_skip_nothing() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/leo-power.toml");
-        let mut plan = apsis_io::scenario::load(path.as_ref()).expect("loads").plan;
-        let a = plan.world.state().spacecraft[0];
-        let [sample, burn, after] = [0, 1, 2].map(|s| a.orbit.epoch + s * hifitime::Unit::Second);
-        // The sample's mode, 0, stands over a command at its epoch to mode 1, which has no thrust.
-        plan.schedule = Schedule::new(vec![
-            Event::Command(SpacecraftId(0), sample, 1),
-            Event::Failure(SpacecraftId(1), sample, Failure::Thruster),
-            Event::Failure(SpacecraftId(0), after, Failure::Thruster),
-        ]);
-        assert!(!skipped(&plan, 0, &a, burn));
     }
 }

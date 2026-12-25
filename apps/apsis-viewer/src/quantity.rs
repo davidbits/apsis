@@ -7,13 +7,18 @@ use apsis_core::elements::{KeplerianElements, to_keplerian};
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::Quantity as Stored;
 use apsis_io::scenario::ConstraintKind;
-use apsis_sim::constraint::Level;
+use apsis_sim::constraint::{Level, margin};
 use apsis_sim::optimise::Element;
+use apsis_sim::subsystem::power;
+use apsis_sim::world::SpacecraftId;
+use hifitime::Epoch;
 use serde::{Deserialize, Serialize};
 
+use crate::events::margin_unit;
 use crate::interpolate::Drawn;
 use crate::plot::Curve;
 use crate::recording::Recording;
+use crate::source::State;
 
 /// How a quantity is shown, and what its SI unit is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,6 +78,8 @@ pub const WH: Unit = Unit::new("Wh", "J", 3600.0, 3);
 pub const MBIT: Unit = Unit::new("Mbit", "bit", 1e6, 3);
 /// Temperatures.
 pub const KELVIN: Unit = Unit::new("K", "K", 1.0, 2);
+/// Power.
+pub const WATT: Unit = Unit::new("W", "W", 1.0, 2);
 /// Durations.
 pub const SECONDS: Unit = Unit::new("s", "s", 1.0, 1);
 /// Ratios.
@@ -135,19 +142,25 @@ pub enum Quantity {
     Velocity(Axis),
     /// Of the body about its own axis.
     Rate(Axis),
-    /// Position uncertainty.
+    /// Position uncertainty: the root of the sum of the three axes' variances.
     Sigma,
+    /// From the solar array, by the engine's `power`.
+    ArrayPower,
+    /// Into the battery, by the engine's `power`.
+    BatteryPower,
     /// Of the constraint in this place.
     Margin(usize),
 }
 
 impl Quantity {
     /// Those that do not name another spacecraft or a constraint, in the order they are offered in.
-    pub const PLAIN: [Self; 24] = [
+    pub const PLAIN: [Self; 26] = [
         Self::Altitude,
         Self::Distance,
         Self::Speed,
         Self::Energy,
+        Self::ArrayPower,
+        Self::BatteryPower,
         Self::Data,
         Self::Temperature,
         Self::Propellant,
@@ -206,6 +219,8 @@ impl Quantity {
             Self::Velocity(axis) => format!("velocity {}", axis.name()),
             Self::Rate(axis) => format!("body rate {}", axis.name()),
             Self::Sigma => "position 1-sigma".into(),
+            Self::ArrayPower => "array power".into(),
+            Self::BatteryPower => "power into battery".into(),
             Self::Margin(k) => {
                 let term = run.physics.constraints.get(k);
                 format!("margin of {}", term.map_or("a constraint not in this run", |t| &t.name))
@@ -213,9 +228,9 @@ impl Quantity {
         }
     }
 
-    /// The unit it is shown in.
+    /// The unit it is shown in, of a margin its constraint's.
     #[must_use]
-    pub fn unit(self) -> Unit {
+    pub fn unit(self, run: &Recording) -> Unit {
         match self {
             Self::Altitude
             | Self::Distance
@@ -224,7 +239,11 @@ impl Quantity {
             | Self::Position(_)
             | Self::Sigma => KM,
             Self::Speed | Self::Velocity(_) => M_S,
-            Self::Eccentricity | Self::Margin(_) => RATIO,
+            Self::Eccentricity => RATIO,
+            Self::Margin(k) => {
+                run.physics.constraints.get(k).map_or(RATIO, |term| margin_unit(&term.kind))
+            }
+            Self::ArrayPower | Self::BatteryPower => WATT,
             Self::Inclination | Self::Raan | Self::ArgPeriapsis | Self::TrueAnomaly => DEGREES,
             Self::Rate(_) => DEGREES_S,
             Self::Propellant | Self::Mass => KG,
@@ -278,16 +297,38 @@ impl Quantity {
             Self::Range(other) if other >= run.names.len() => {
                 Some("no such spacecraft in this run".to_owned())
             }
-            Self::Sigma if run.live.is_some() => {
-                return Some("not shown: the viewer does not read a covariance yet".to_owned());
-            }
-            Self::Sigma => Some("the files hold no covariance".to_owned()),
-            Self::Margin(_) => {
-                Some(format!("{} hold only a constraint's least margin", run.holder()))
-            }
+            Self::Sigma if held.covariance => None,
+            Self::Sigma => Some(if run.row(0).1.spacecraft[id].covariance.is_some() {
+                "the run is older than its covariance file".to_owned()
+            } else {
+                format!("{name} has no covariance")
+            }),
+            Self::ArrayPower | Self::BatteryPower => self.unpowered(run, id),
+            Self::Margin(k) => unbounded(run, id, k),
             _ => None,
         };
         why.map(|why| format!("not computed: {why}"))
+    }
+
+    /// Why there is no power of spacecraft `id`.
+    fn unpowered(self, run: &Recording, id: usize) -> Option<String> {
+        let (name, held, from) = (&run.names[id], &run.held[id], run.holder());
+        let own = run.config()[id].subsystems.as_ref();
+        let array = own.and_then(|s| s.array.as_ref());
+        let fixed = array.is_some_and(|a| a.normal_body.is_some());
+        if self == Self::ArrayPower && array.is_none() {
+            Some(format!("{name} has no solar array"))
+        } else if self == Self::BatteryPower && own.is_none_or(|s| s.battery.is_none()) {
+            Some(format!("{name} has no battery"))
+        } else if self == Self::BatteryPower && !held.energy {
+            Some(format!("{from} hold no battery level of {name}"))
+        } else if fixed && !held.attitude {
+            Some(format!("{from} hold no attitude of {name}, which its solar array turns with"))
+        } else if run.scene.environment.get(id).is_none() {
+            Some("the scenario gives no Sun".to_owned())
+        } else {
+            None
+        }
     }
 
     /// The other spacecraft it needs.
@@ -296,12 +337,103 @@ impl Quantity {
         if let Self::Range(id) = self { Some(id) } else { None }
     }
 
-    /// Its value, SI, for spacecraft `id` when all are as in `world`, or why there is none.
-    pub fn value(self, run: &Recording, id: usize, world: &[Drawn]) -> Result<f64, String> {
+    /// The spacecraft that it is of whichever is selected.
+    #[must_use]
+    pub fn owner(self, run: &Recording) -> Option<usize> {
+        let Self::Margin(k) = self else { return None };
+        Some(run.physics.constraints.get(k)?.spacecraft.0 as usize)
+    }
+
+    /// Whether the engine evaluates it, at its own rows only: between two there is no value (ADR 0057). A long run takes
+    /// longer than a frame.
+    #[must_use]
+    pub fn by_rows(self) -> bool {
+        matches!(self, Self::Margin(_) | Self::ArrayPower | Self::BatteryPower)
+    }
+
+    /// The least margin that the run located, between its rows too, and its epoch, where the prediction that it is of
+    /// is shown.
+    fn located(self, run: &Recording) -> Option<(f64, Epoch)> {
+        let Self::Margin(k) = self else { return None };
+        let least = run.board.rows.iter().find(|row| row.constraint == k)?.least;
+        least.filter(|(_, at)| run.state(*at) == Some(run.board.state))
+    }
+
+    /// The epoch that [`Quantity::value`] at the cursor `at` is of: for what has values at rows only the last row's, but
+    /// where the run located the least margin.
+    #[must_use]
+    pub fn valued(self, run: &Recording, at: Epoch) -> Epoch {
+        if !self.by_rows() || self.located(run).is_some_and(|(_, least)| least == at) {
+            return at;
+        }
+        run.epoch(run.until(at).saturating_sub(1))
+    }
+
+    /// What to say of its value at the cursor `at`.
+    #[must_use]
+    pub fn says(self, run: &Recording, at: Epoch) -> &'static str {
+        let known = matches!(run.state(at), Some(State::Recorded | State::Past | State::Predicted));
+        match self.by_rows() && run.sample(at).is_none() {
+            true if self.valued(run, at) == at => "the least, as located",
+            true if known => "at the row before",
+            true if run.state(at).is_some() => "outdated, at the row before",
+            _ => run.says(at),
+        }
+    }
+
+    /// What its values leave out or are made of, if that is not in its name.
+    #[must_use]
+    pub fn note(self, run: &Recording, id: usize) -> Option<&'static str> {
+        let noisy = run.physics.process_noise.get(id).is_some_and(|q| *q > 0.0);
+        match self {
+            Self::Sigma if noisy => {
+                Some("root sum square of the axes; without the scenario's process noise")
+            }
+            Self::Sigma => Some("root sum square of the axes"),
+            Self::BatteryPower => Some("charging above zero"),
+            Self::Margin(_) => Some("broken below zero"),
+            _ => None,
+        }
+    }
+
+    /// Its value, SI, for spacecraft `id` in the state `k`, by the engine's own function; NaN without one.
+    fn at_row(self, run: &Recording, id: usize, k: usize) -> f64 {
+        let (plan, world) = run.row(k);
+        let value = if let Self::Margin(k) = self {
+            run.physics.constraints.get(k).and_then(|term| match &term.kind {
+                ConstraintKind::Band(level, least, most) => {
+                    margin(level, *least, *most, term.spacecraft, world)
+                }
+                _ => None,
+            })
+        } else {
+            let (craft, sun) = (&world.spacecraft[id], run.scene.environment.get(id));
+            let own = SpacecraftId(u32::try_from(id).expect("ids are u32"));
+            let power = sun.and_then(|sun| power(plan, own, sun, craft));
+            power.and_then(|p| if self == Self::ArrayPower { p.array } else { p.battery })
+        };
+        value.unwrap_or(f64::NAN)
+    }
+
+    /// Its value, SI, for spacecraft `id` at the cursor `at`, when all are as in `world`, or why there is none; what
+    /// epoch it is of is [`Quantity::valued`].
+    pub fn value(
+        self,
+        run: &Recording,
+        id: usize,
+        at: Epoch,
+        world: &[Drawn],
+    ) -> Result<f64, String> {
         if let Some(why) = self.absent(run, id) {
             return Err(why);
         }
-        let value = self.of(run, id, &world[id], self.other().map(|other| &world[other]));
+        let value = if self.by_rows() {
+            let least = self.located(run).filter(|(_, least)| *least == at);
+            let row = run.until(at).saturating_sub(1);
+            least.map_or_else(|| self.at_row(run, id, row), |(least, _)| least)
+        } else {
+            self.of(run, id, &world[id], self.other().map(|other| &world[other]))
+        };
         // Such as the node of a fall along the radius.
         let defined = (!value.is_nan()).then_some(value);
         defined.ok_or_else(|| "not computed: it is not defined in this state".to_owned())
@@ -337,7 +469,10 @@ impl Quantity {
             Self::Position(axis) => own.position[axis as usize],
             Self::Velocity(axis) => own.velocity[axis as usize],
             Self::Rate(axis) => own.rate.map_or(f64::NAN, |rate| rate[axis as usize]),
-            Self::Sigma | Self::Margin(_) => f64::NAN,
+            Self::Sigma => {
+                own.covariance.map_or(f64::NAN, |p| p.fixed_view::<3, 3>(0, 0).trace().sqrt())
+            }
+            Self::Margin(_) | Self::ArrayPower | Self::BatteryPower => f64::NAN,
         }
     }
 
@@ -347,10 +482,13 @@ impl Quantity {
         if let Some(why) = self.absent(run, id) {
             return Err(why);
         }
-        let start = run.span().0;
+        let (start, per) = (run.span().0, self.unit(run).per);
         let y = |k: usize| {
+            if self.by_rows() {
+                return self.at_row(run, id, k) / per;
+            }
             let other = self.other().map(|other| run.recorded(k, other));
-            self.of(run, id, &run.recorded(k, id), other.as_ref()) / self.unit().per
+            self.of(run, id, &run.recorded(k, id), other.as_ref()) / per
         };
         let mut y: Vec<_> = (0..run.states()).map(y).collect();
         if y.iter().all(|y| y.is_nan()) {
@@ -362,12 +500,25 @@ impl Quantity {
             x.insert(span.before(), (span.ends.0 - start).to_seconds());
             y.insert(span.before(), f64::NAN);
         }
+        // It may be lower than at every row.
+        if let Some((least, at)) = self.located(run) {
+            let at = (at - start).to_seconds();
+            let place = x.partition_point(|x| *x < at);
+            if x.get(place) != Some(&at) {
+                x.insert(place, at);
+                y.insert(place, least / per);
+            }
+        }
         Ok(Curve { x, y })
     }
 
     /// The constraints on it of spacecraft `id`: the name, the least and the greatest value allowed, SI.
     #[must_use]
     pub fn limits(self, run: &Recording, id: usize) -> Vec<(&str, f64, f64)> {
+        if let Self::Margin(k) = self {
+            let term = run.physics.constraints.get(k);
+            return term.map(|term| (term.name.as_str(), 0.0, f64::INFINITY)).into_iter().collect();
+        }
         let terms = run.physics.constraints.iter().filter(|t| t.spacecraft.0 as usize == id);
         let own = terms.filter_map(|term| match term.kind {
             ConstraintKind::Band(level, least, most) if Self::limited(level) == Some(self) => {
@@ -392,6 +543,19 @@ impl Quantity {
             Level::Subsystem(Stored::Temperature) => Self::Temperature,
         })
     }
+}
+
+/// Why spacecraft `id` has no margin of the constraint `k`.
+fn unbounded(run: &Recording, id: usize, k: usize) -> Option<String> {
+    let Some(term) = run.physics.constraints.get(k) else {
+        return Some("no such constraint in this run".to_owned());
+    };
+    let owner = term.spacecraft.0 as usize;
+    if owner != id {
+        return Some(format!("{} is a constraint on {}", term.name, run.names[owner]));
+    }
+    let band = matches!(term.kind, ConstraintKind::Band(..));
+    (!band).then(|| "a limit on a duration has no margin at an instant".to_owned())
 }
 
 /// The limits of a band in `unit`: `at least 36000.000 km`.

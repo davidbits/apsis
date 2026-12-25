@@ -286,6 +286,29 @@ fn an_outdated_prediction_is_shown_as_such_until_its_successor_covers_it() {
 }
 
 #[test]
+fn a_maneuver_is_planned_until_it_is_predicted_and_stays_as_predicted_after_an_estimate() {
+    let (plan, parts) = computed(CONSTRAINTS, None);
+    let said = |run: &Recording| {
+        let own = run.events.all.iter().filter(|event| event.kind == Kind::Maneuver);
+        own.map(|event| (event.state, event.what.clone())).collect::<Vec<_>>()
+    };
+    let mut early = stage(CONSTRAINTS, &plan);
+    let planned = "2.000 m/s RTN (planned: past what is predicted)".to_owned();
+    assert_eq!(said(&early.publish(&parts[..1])), [(State::Predicted, planned)]);
+    let predicted = "2.000 m/s RTN (predicted: applied)".to_owned();
+    assert_eq!(said(&early.publish(&parts)), [(State::Predicted, predicted.clone())]);
+    // The estimate at 13:30 is after it: the new plan does not have it.
+    let (mut stage, window, _) = updated();
+    let run = stage.shown();
+    assert_eq!(said(&run), [(State::Past, predicted)]);
+    window.get_by_label("maneuver chaser");
+    // Between the two samples about it the speed steps by all of it, as nothing but it does.
+    let at = plan.0.schedule.events()[0].epoch();
+    let speed = |by: i64| run.at(at + by * Unit::Millisecond)[1].velocity.norm();
+    assert!((speed(1) - speed(-1) - 2.0).abs() < 0.05, "{}", speed(1) - speed(-1));
+}
+
+#[test]
 fn a_violation_under_way_at_an_estimate_is_one_alert_from_its_begin() {
     let after = |live: &Live| match estimate(live) {
         Input::Estimate(id, given) => {

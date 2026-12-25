@@ -71,7 +71,7 @@ fn a_burn_ends_after_its_duration_or_when_the_propellant_does() {
         assert!(((to - from).to_seconds() - lasts).abs() < 1e-8, "{}", to - from);
         assert_eq!(
             events.name(0, Edge::Whole),
-            "maneuver of tumbler, 1.000 m/s body axes (flown: derived from the plan)"
+            "maneuver of tumbler, 1.000 m/s body axes (applied)"
         );
     }
 }
@@ -189,7 +189,7 @@ fn modes_eclipses_and_what_was_not_flown_are_as_the_run_had_them() {
     let burns: Vec<_> = events.all.iter().filter(|e| e.kind == Kind::Burn).collect();
     assert_eq!(burns.iter().map(|b| b.done).collect::<Vec<_>>(), [false, true, false]);
     for (k, why) in [(0, "mode safe has no thrust"), (2, "the thruster has failed")] {
-        let end = format!("(not flown: {why}; derived from the plan)");
+        let end = format!("(skipped: {why})");
         assert!(burns[k].what.ends_with(&end), "{}", burns[k].what);
     }
     let failed = Some(utc("2025-03-20T00:25:30Z"));

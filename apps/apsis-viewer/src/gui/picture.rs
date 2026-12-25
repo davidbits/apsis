@@ -58,7 +58,11 @@ fn settle(app: &mut App, [width, height]: [u32; 2]) -> (egui::Context, egui::Ful
     let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
     let input = egui::RawInput { screen_rect: screen, ..Default::default() };
     let mut window = eframe::Frame::_new_kittest();
-    let mut frame = || ctx.run_ui(input.clone(), |ui| eframe::App::ui(app, ui, &mut window));
+    let mut frame = || {
+        let output = ctx.run_ui(input.clone(), |ui| eframe::App::ui(app, ui, &mut window));
+        app.wait();
+        output
+    };
     // The first pass only sizes the panels, the second the palette in them; the third is a settled window's.
     let mut output = frame();
     output.append(frame());
