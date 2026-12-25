@@ -32,7 +32,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0411 merge (d28c18bd; 2026-12-25, 1788 tests, none skipped), with
   its batch review (T-0405, T-0409): no finding; the palette's name index and the marks by index assume a
-  fixed event list, which T-0413 was told to rebuild under a live session. Merges since: 0.
+  fixed event list, which T-0413 was told to rebuild under a live session. Merges since: 1 (T-0415 with T-0414).
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -134,10 +134,21 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
   `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0413** (builder, V8: the viewer's step 5, a live twin with predictions as they grow, the margin
-  board and alerts; pictures); **T-0414** (L8, 12 tests, reviewed, fixed, rebased on `main`) under **T-0415**
-  (numerics-engineer, L9, with the twin's double pulse charge and `run.rs` about 510; running; then
-  `reviewer` and `numerics-validator`). S2 (`twin.rs`, `branch.rs`, the viewer's `command.rs`) waits for T-0413 and
-  T-0415.
+  board and alerts; pictures); **T-0416** (R3, 565 lines of tests, reviewed, fixed, rebased) under **T-0417**
+  (numerics-engineer, R4: `constraint::margin`, `subsystem::power`, and `Tally::fold`'s order; running;
+  then `reviewer` and `numerics-validator`). S2 (`twin.rs`, `branch.rs`, the viewer's `command.rs`) and R6 (the viewer's
+  `source.rs`) wait for T-0413.
+- **L8 and L9 are merged** (T-0414, T-0415; reviewed twice, validated): `configure` and `displace` work on
+  a controlled craft and keep the hold in force (596 of 596 bit for bit); a control `Controller::new`
+  refuses is refused before anything is written; a campaign sets `stream` = k on every controlled craft and
+  is refused while one burns (`BranchError::Spacecraft`, by `configure`); a twin's update on a sample
+  charges its pulses once (was twice). The battery bounds check moved to `Track::starting` (a run's start
+  and a resume; the retaken step never had an environment for an uncontrolled craft). A controlled campaign
+  costs + 0.10 % a branch. `run.rs` `e.epoch() == s.epoch` was never a defect (`==` is exact within ET).
+  **Next on `run.rs` after T-0417: L10 with L11 (`normal_body`)**: its stub needs `apsis-core`
+  `subsystem.rs` with the field and every `Array` literal (one outside tests: `apsis-io` `scenario.rs`
+  about 1067; tests in `apsis-sim` `run.rs`, `subsystem.rs`), so write it after T-0417 has merged; then
+  T-0406 (L14).
 - **R1 and R2 are merged** (T-0410, T-0411; reviewed): `schedule::Outcome`, `Fate`, `Run::outcomes()`; a
   checkpoint carries nothing new, `VERSION` 21, the benchmark + 0.0013 %. Undecided by the ADR and the
   tests: at the plan's end an `Open` burn is published after a maneuver of the same craft there. Next of the
