@@ -310,6 +310,10 @@ Small, when no task owns the files:
 
 Tooling, measured before it is changed again (`docs/research/dev-cpu.md`):
 
+- `cargo xtask mutants` already gives each process 6 GB of address space (`prlimit`); T-0424's worker still
+  saw an endless-loop mutant fill the shared slice's memory and reran under `systemd-run -p MemoryMax=12G`.
+  Not measured by the lead: find which process grew (several at 6 GB each, or memory `--as` does not
+  count) before adding a second cap.
 - One test program per crate (its change 6): 117 linked test programs are rebuilt after any core edit.
 - `SCCACHE_BASEDIRS` per call (its change 3): less needed now that a worktree starts from a copy of the
   compiled third-party crates; try only if a fresh worktree's first gate is still slow for core crates.

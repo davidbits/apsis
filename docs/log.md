@@ -2314,7 +2314,8 @@ The entries below are in merge order; "Next, in order" near the end of this sect
   lost from a part with no samples). A fix that adds logic goes back to the reviewer, each time.
 - A stacked model branch cannot verify when its test branch is behind `main`: the lead rebases the test
   branch first, then the model branch onto it.
-- A mutant that loops forever can fill the memory of the slice all agents share: run mutants under a
-  memory cap.
+- A mutant that loops forever filled the memory of the slice all agents share, though each process is
+  already held to 6 GB of address space; the worker's `MemoryMax=12G` on its own scope held. Why the first
+  cap did not is not known.
 - An ADR's count of literals (43 files) is a day's count: a task that touches every literal of a struct
   owns both trees and runs alone.
