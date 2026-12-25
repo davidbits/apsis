@@ -6,7 +6,7 @@
 
 use crate::ephemeris::Ephemeris;
 use crate::force::{ForceModel, Segment, difference};
-use crate::frame::{FrameId, geodetic};
+use crate::frame::{FrameId, WGS84_RADIUS, geodetic};
 use crate::propagator::EventFunction;
 use crate::space_weather::SpaceWeather;
 use crate::time::utc_day;
@@ -172,27 +172,45 @@ impl ForceModel for Drag {
     }
 }
 
-/// One jump as an edge (ADR 0034): the geodetic height of the ITRF93 position minus the jump's, m; the ITRF93 y
-/// where x < 0, m, else NaN; or +1 or -1 by the parity of the UTC day or of its three-hour slot. The state edges
-/// are NaN without the rotation.
+/// |r| of `y` less the WGS 84 equatorial radius, m: at most the height, and without the Earth's orientation.
+pub(crate) fn height_bound(y: &Vector6<f64>) -> f64 {
+    y.fixed_rows::<3>(0).norm() - WGS84_RADIUS
+}
+
+/// One jump as an edge (ADR 0034): the geodetic height of the ITRF93 position minus the jump's, m, or, where
+/// [`height_bound`] is over 1 m above the jump, that bound minus it, of the same sign; the ITRF93 y where x < 0, m,
+/// else NaN; or +1 or -1 by the parity of the UTC day or of its three-hour slot. The state edges are NaN without the
+/// rotation, but for the bound.
 pub(crate) struct Edge {
     pub(crate) ephemeris: Arc<Ephemeris>,
     pub(crate) jump: Jump,
+}
+
+impl Edge {
+    fn itrf93(&self, epoch: Epoch, y: &Vector6<f64>) -> Option<Vector3<f64>> {
+        let (m, _) = self.ephemeris.rotation(FrameId::EARTH_ITRF93.orientation, epoch).ok()?;
+        Some(m * y.fixed_rows::<3>(0))
+    }
+
+    /// The WGS 84 height, m, at `t` s; NaN without the rotation or for a non-finite `t`.
+    pub(crate) fn height(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> f64 {
+        let itrf93 = epoch(s, t).and_then(|epoch| self.itrf93(epoch, y));
+        itrf93.map_or(f64::NAN, |r| geodetic(&r).height)
+    }
 }
 
 impl EventFunction for Edge {
     #[expect(clippy::cast_possible_truncation, reason = "a slot is 0 to 8")]
     fn value(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> f64 {
         let Some(epoch) = epoch(s, t) else { return f64::NAN };
-        let itrf93 = || {
-            let rotation =
-                self.ephemeris.rotation(FrameId::EARTH_ITRF93.orientation, epoch).ok()?.0;
-            Some(rotation * y.fixed_rows::<3>(0))
-        };
         let parity = |n: i64| if n % 2 == 0 { 1.0 } else { -1.0 };
         match self.jump {
-            Jump::Height(h) => itrf93().map_or(f64::NAN, |r| geodetic(&r).height - h),
-            Jump::Antimeridian => itrf93().filter(|r| r.x < 0.0).map_or(f64::NAN, |r| r.y),
+            // Turning the Earth at every step of an orbit far above it is most of the edge's cost (ADR 0051).
+            Jump::Height(h) if height_bound(y) > h + 1.0 => height_bound(y) - h,
+            Jump::Height(h) => self.height(s, t, y) - h,
+            Jump::Antimeridian => {
+                self.itrf93(epoch, y).filter(|r| r.x < 0.0).map_or(f64::NAN, |r| r.y)
+            }
             Jump::Midnight => parity(utc_day(epoch).0),
             // `SpaceWeather::drivers`' slot; eight a day keep its parity flipping at midnight too.
             Jump::ThreeHourly => parity(((utc_day(epoch).2 / 10800.0) as i64).min(7)),

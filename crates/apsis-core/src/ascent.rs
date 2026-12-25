@@ -1,5 +1,5 @@
 //! Launch vehicles and ascent (ADR 0051).
-use crate::atmosphere::{Edge, Jump};
+use crate::atmosphere::{Edge, Jump, height_bound};
 use crate::ephemeris::Ephemeris;
 use crate::force::{ForceModel, Segment};
 use crate::frame::{FrameId, geodetic};
@@ -190,7 +190,8 @@ pub fn air(height: f64) -> Option<Air> {
 }
 
 /// Thrust, drag and lift of a launch vehicle on [`Segment::flight`], m/s^2 in J2000 axes, the segment centred on the
-/// Earth; nothing, and no lookup, when that is `None`. The air turns with the Earth (`v_rel = v - w x r`, w and R of
+/// Earth; nothing, and no lookup, when that is `None`, or without a firing over 86 km and 1 m above the equatorial
+/// radius, which is above the air at any latitude. The air turns with the Earth (`v_rel = v - w x r`, w and R of
 /// [`Ephemeris::rotation`] into ITRF93) and is [`air`] at the WGS 84 height, none above 86 km: the one edge. Thrust,
 /// N, `max(0, thrust + slope t - p exit_area)` along the steering axis; drag `-q S C_D u`, lift `q S C_L n`, `q = rho
 /// |v_rel|^2 / 2`, `u = v_rel / |v_rel|`, n the unit normal to u towards the axis, none within 1e-12 rad of alpha 0
@@ -256,6 +257,9 @@ fn pitch(knots: &[(f64, f64)], tau: f64) -> Option<f64> {
 impl ForceModel for Ascent {
     fn accelerate(&self, s: &Segment, t: f64, y: &Vector6<f64>, a: &mut Vector3<f64>) {
         let Some(flight) = s.flight else { return };
+        if flight.firing.is_none() && height_bound(y) > 86e3 + 1.0 {
+            return;
+        }
         *a += self.force(s, flight, t, y).map_or(Vector3::repeat(f64::NAN), |f| f / s.mass_at(t));
     }
 
@@ -278,7 +282,7 @@ impl Impact {
 
 impl EventFunction for Impact {
     fn value(&self, s: &Segment, t: f64, y: &Vector6<f64>) -> f64 {
-        self.0.value(s, t, y)
+        self.0.height(s, t, y)
     }
 
     fn max_check(&self) -> f64 {
@@ -289,7 +293,7 @@ impl EventFunction for Impact {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::WGS84_RADIUS;
+    use crate::frame::{Geodetic, WGS84_RADIUS};
 
     #[test]
     fn the_second_alpha_cell_reads_its_own_columns() {
@@ -361,5 +365,94 @@ mod tests {
         let (ascent, s, y) = at_10_km(vec![0.0], vec![1.0]);
         assert_eq!(ascent.edges().len(), 1);
         approx::assert_abs_diff_eq!(ascent.edges()[0].value(&s, 0.0, &y), -76e3, epsilon = 1e-6);
+    }
+
+    /// ET, s: 10 s past the end of the Earth orientation kernel.
+    const OUTSIDE: f64 = 4_002_609_679.0;
+
+    /// J2000 state at `latitude`, deg, and WGS 84 `height`, m, the air 150 m/s along the Earth's axis.
+    fn state(force: &Ascent, s: &Segment, latitude: f64, height: f64) -> Vector6<f64> {
+        let itrf93 = FrameId::EARTH_ITRF93.orientation;
+        let (m, w) = force.ephemeris.rotation(itrf93, s.epoch).expect("kernel");
+        let g = Geodetic { latitude: latitude.to_radians(), longitude: 1.0, height };
+        let r = m.transpose() * g.itrf93();
+        let v = m.transpose() * Vector3::new(0.0, 0.0, 150.0) + w.cross(&r);
+        Vector6::from_iterator(r.iter().chain(&v).copied())
+    }
+
+    fn with(s: &Segment, firing: Option<Firing>) -> Segment {
+        Segment { flight: Some(Flight { firing, steering: 0, aero: 0 }), ..*s }
+    }
+
+    const ENGINE: Firing = Firing { thrust: 1e3, slope: 0.0, isp: 300.0, exit_area: 0.5 };
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011, earth_bpc"]
+    fn a_stack_coasting_over_the_air_turns_no_earth() {
+        // Outside the kernel a turn gives NaN. 86 km and 1 m over the equatorial radius is 86 km high at any latitude;
+        // below that, and under thrust, whose axis is Earth-fixed, the Earth is turned.
+        let (force, s, _) = at_10_km(vec![0.0], vec![1.0]);
+        let s = Segment { epoch: Epoch::from_et_seconds(OUTSIDE), ..s };
+        let y = |over| Vector6::new(0.0, WGS84_RADIUS + 86e3 + over, 0.0, 7.8e3, 0.0, 0.0);
+        let add = |s, over| {
+            let mut a = Vector3::new(1.0, -2.0, 3.0);
+            force.accelerate(&s, 0.0, &y(over), &mut a);
+            a
+        };
+        let edge = |t, over| force.edges()[0].value(&s, t, &y(over));
+        for over in [1.5, 300e3] {
+            assert_eq!(add(s, over), Vector3::new(1.0, -2.0, 3.0), "{over} m");
+            approx::assert_abs_diff_eq!(edge(0.0, over), over, epsilon = 1e-8);
+        }
+        assert!(add(s, 1.0).x.is_nan() && add(with(&s, Some(ENGINE)), 300e3).x.is_nan());
+        assert!(edge(0.0, 1.0).is_nan() && edge(f64::NAN, 1.5).is_nan());
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011, earth_bpc"]
+    fn drag_ends_at_86_km_of_height_at_every_latitude_and_thrust_goes_on() {
+        // C_D S = 1 m^2 over 1 kg: at 85 km US76 Table I has 8.2196e-6 kg/m^3, q = rho 150^2 / 2 = 0.0924705 N, 2.5e-5: two
+        // of its last digits. The pole at 86 km is 64.6 km over the equatorial radius. p A_e = 0 above: 1000 m/s^2.
+        let (force, s, _) = at_10_km(vec![0.0], vec![1.0]);
+        let size = |firing, latitude, height| {
+            let mut a = Vector3::zeros();
+            force.accelerate(&with(&s, firing), 0.0, &state(&force, &s, latitude, height), &mut a);
+            a.norm()
+        };
+        for latitude in [0.0, 45.0, 90.0] {
+            approx::assert_relative_eq!(
+                size(None, latitude, 85e3),
+                0.092_470_5,
+                max_relative = 2.5e-5
+            );
+            assert!(size(None, latitude, 86e3 - 1e-3) > 0.07, "{latitude}");
+            for height in [86e3 + 1e-3, 86e3 + 2.0, 110e3, 400e3] {
+                assert_eq!(size(None, latitude, height), 0.0, "{latitude} {height}");
+                let thrust = size(Some(ENGINE), latitude, height);
+                approx::assert_relative_eq!(thrust, 1e3, max_relative = 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011, earth_bpc"]
+    fn over_the_air_nothing_moves_a_bit_of_the_force_or_the_side_of_the_edge() {
+        // Against the force that turns the Earth at every height, and the side by the height each state is made at.
+        let (force, s, _) = at_10_km(vec![0.0], vec![1.0]);
+        let heights = [-1e3, 0.0, 10e3, 85e3, 86e3 - 1e-3, 86e3 + 1e-3, 86e3 + 0.999, 86e3 + 1.001];
+        for height in heights.into_iter().chain([107e3, 108e3, 400e3, 35_786e3]) {
+            for latitude in [0.0, 1.0, 45.0, 90.0] {
+                let y = state(&force, &s, latitude, height);
+                for s in [None, Some(ENGINE)].map(|firing| with(&s, firing)) {
+                    let mut a = Vector3::new(1.0, -2.0, 3.0);
+                    let turned = force.force(&s, s.flight.expect("set"), 0.0, &y).expect("kernel");
+                    let want = a + turned / s.mass_at(0.0);
+                    force.accelerate(&s, 0.0, &y, &mut a);
+                    assert_eq!(a.map(f64::to_bits), want.map(f64::to_bits), "{latitude} {height}");
+                }
+                let side = force.edges()[0].value(&s, 0.0, &y).signum();
+                assert_eq!(side, (height - 86e3).signum(), "{latitude} {height}");
+            }
+        }
     }
 }
