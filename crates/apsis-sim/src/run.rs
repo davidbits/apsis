@@ -1994,7 +1994,7 @@ mod tests {
         let (config, at) = (run.world().config()[0].clone(), branch.at.clone());
         let refused: [fn(&mut Control); 3] = [
             |c| c.law = Law::Regulator { bandwidth: 0.6, damping: 0.7 },
-            // Of no couples, and below over above.
+            // A dump without couples.
             |c| c.dump = Some(Dump { above: 0.2, below: 0.8, gain: 0.01 }),
             |c| c.wheels[0].axis = Vector3::x() * 2.0,
         ];
