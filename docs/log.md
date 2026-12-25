@@ -2303,3 +2303,18 @@ The entries below are in merge order; "Next, in order" near the end of this sect
 - A test can pass because of a NaN: with sunlight finite below the equatorial radius, a twin test's span
   turned out to fly under the ground with an empty battery. A new value that replaces a NaN is a reason to
   read every test that crossed it.
+
+## 2026-12-25: T-0423 to T-0432
+
+- Tests written before their model have never run: T-0430's first run, by the model's worker, found three
+  that expected a covariance the ADR says a draft lacks, and a bound taken from a guess. The model worker
+  reports, the test author judges and fixes; it refused the model worker's own number and derived one.
+- Three review rounds on drafts each found a real defect in threads or errors (a fork that depended on how
+  far another thread had got; a loop a fast client could keep from seeing the session's end; a violation
+  lost from a part with no samples). A fix that adds logic goes back to the reviewer, each time.
+- A stacked model branch cannot verify when its test branch is behind `main`: the lead rebases the test
+  branch first, then the model branch onto it.
+- A mutant that loops forever can fill the memory of the slice all agents share: run mutants under a
+  memory cap.
+- An ADR's count of literals (43 files) is a day's count: a task that touches every literal of a struct
+  owns both trees and runs alone.

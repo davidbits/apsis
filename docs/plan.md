@@ -35,7 +35,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `cargo xtask staged` refuses a contract that owns a literal path in no directory; a new directory is
   owned as `<new directory>/**`). T-0413's ten findings are in **T-0425** (builder; dispatch when no task
   owns a viewer file: after T-0424) with, added since: two missed mutants of `Live::advance` in the
-  viewer's `source.rs` (no test tells `true` from `false`), and reading `Prediction::open`. Merges since: 2 (T-0429, T-0432).
+  viewer's `source.rs` (no test tells `true` from `false`), and reading `Prediction::open`. Merges since: 4 (T-0429, T-0432, T-0431, T-0424); batch check and review at the fifth.
  (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -136,14 +136,26 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Open: **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
-  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0424** (numerics-engineer, L11 `normal_body`, stacked on the reviewed tests of T-0423; stub
-  remade at c6f51391; then `reviewer` and `numerics-validator`; `cargo xtask merge T-0424` lands both);
-  **T-0429** (implementer, S6: `<stem>.spread.csv`; then `reviewer`). Next: S3t under S3 (drafts; write both
-  contracts and the stub of `apsis-net` `session.rs` first; put in them, from T-0428's worker, untested:
-  `Branch::edit` accepts an unknown spacecraft and only `start()` refuses it; `without_covariance` seems
-  to lift the refusal of a body-axes burn on a craft with covariance, so a draft could show an edit the
-  commit refuses: a test of that case); T-0406 (L14) and A2 after T-0424; **T-0425** after T-0424; V9 with
-  R7 after it; A3 after A2; A4 after A3.
+  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0433** (implementer, A2 of ADR 0051's amendment: the launch types everywhere; owns
+  `crates/**` and `apps/**`, so it runs **alone**; then `reviewer`). When it has merged, side by side:
+  **T-0406** (L14; remake its stub from `scenario.rs` and rebase task/T-0404 first), **T-0425** (the
+  viewer's review findings), S4 (the wire: `proto/apsis.proto`, `wire.rs`, `service.rs`; write its contract
+  from the tree), A3 and A7 (test-authors, the stubs are A2 itself). Then A4 after A3, L15 after T-0406,
+  V9 with R7 and V10 after T-0425, "tallies across an estimate" after A4.
+- **L10 and L11 are merged** (T-0423, T-0424; reviewed, VALID over 1000 random plans): `Array::normal_body`,
+  the power of a body-fixed array from the attitude within each step, substeps cut by the hold and by the
+  turn (`TURN`, 0.07 rad; the 8.4e-8 bound is for a turn about one axis). A controlled day with such an
+  array costs 3.6 times one with a tracking array, an energy constraint on it about 8 times. Decided,
+  reversible: `VERSION` stays 21 though the plan's digest now covers the field, so an older snapshot of a
+  craft with an array is refused as `PlanMismatch` (A2 moves `VERSION`). Open defect on `main`, found by
+  the validator, cause unknown: 2 of 400 random plans end in `StepSizeUnderflow`, both Sun-centred,
+  force-free craft drifting at 1 mm/s (probe: `<session scratchpad>/v0424/`).
+- **S3 is merged** (T-0430, T-0431; three reviews): `Session::drafts`, `Drafts::open`, `Draft::set`,
+  `Drafted`; `Question` is gone. A draft never waits for the predictor and runs on from the nearest fork;
+  a plan that fails before the edit is forked at its last sample; `open` of a part with no step yet is
+  judged by `constraint::margin` at the fork (duration limits list nothing there). A LEO revolution's
+  draft: first part 0.7 ms, revolution 15 to 17 ms at load 38 to 40 (ADR: 0.5 and 13.1 at 16 to 31), not
+  measured again after the fix rounds.
 - `serde` is pinned at 1.0.230 (T-0432; 1.0.229 was yanked for an MSRV mismatch between `serde_derive`
   and `serde_core`); no pinned byte or digest moved.
 - **S6 is merged** (T-0429, reviewed): `apsis monte-carlo` writes `<stem>.spread.csv` (first line
@@ -151,9 +163,6 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   the ADR's columns), `apsis-io` `campaign::{write_spread_csv, read_spread, Spreads, SpreadRow}`; a failing
   nominal run is named as such; the run files' helpers (`upper`, `covariance_columns`, `digest`,
   `plan_header`) are shared in the crate. The viewer reads it in step 7.
-- **S3 is open**: T-0430 (tests, reviewed, corrected once on the model worker's report: a draft has no
-  covariance; the cancel guard is `4 * HOLD`) under **T-0431** (numerics-engineer, running). Decided,
-  reversible: `Drafts` is `Default`, a handle to no session.
 - **R5 is merged** (T-0421, reviewed): a run writes `outcomes.csv` and `covariance.csv`; `--from` reads
   them and refuses covariance rows whose epochs differ from the samples; `replay` compares outcomes, not
   `covariance.csv` (the ADR does not ask); an older run without outcomes reads as `None`, `--from` on it
