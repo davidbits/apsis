@@ -14,13 +14,13 @@ use apsis_core::attitude::{Attitude, MassProperties};
 use apsis_core::control::{Control, ControlState, Couple, Dump, Law, Sensors, Target, Wheel};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::estimate::Covariance;
-use apsis_core::force::{ForceModel, PointMass};
+use apsis_core::force::{ForceModel, PointMass, Segment};
 use apsis_core::frame::FrameId;
 use apsis_core::maneuver::{Axes, FiniteBurn, Thrust, rtn_to_inertial};
-use apsis_core::propagator::{Integrator, Method};
+use apsis_core::propagator::{Checkpoint, Integrator, Method, RawAttitude};
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{Environment, Sunlight};
-use apsis_sim::branch::Branch;
+use apsis_sim::branch::{Branch, BranchError};
 use apsis_sim::run::{Held, Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
@@ -36,6 +36,7 @@ const FORKS: [(&str, usize); 2] = [("between two samples", 2), ("on a sample", 6
 
 type Craft = (SpacecraftConfig, SpacecraftState);
 type Forces = Vec<Vec<Box<dyn ForceModel>>>;
+type Change = fn(&mut SpacecraftConfig);
 
 fn environments() -> Vec<Environment> {
     let var = |d: &str| {
@@ -186,8 +187,55 @@ fn rest(b: Branch) -> Vec<String> {
     drain(b.start().expect("valid branch"))
 }
 
+/// `p` sampled every 100 ms, so that the next sample is inside the hold in force at either t0.
+fn fine(p: &Plan) -> Plan {
+    Plan { output: Unit::Millisecond * 100, ..p.clone() }
+}
+
 fn since_start(run: &Run) -> Duration {
     run.world().state().spacecraft[0].orbit.epoch - at(0.0)
+}
+
+/// What item 3 asks of a change at `live`'s last sample, t0, as a resumed run: a new segment there under `config`,
+/// from the state there moved by `by` (m, m/s), with the hold in force there kept. `p` may have another output
+/// interval, one that t0 is a sample of.
+fn by_hand<'a>(
+    p: &Plan,
+    live: &Run,
+    config: SpacecraftConfig,
+    by: &Vector6<f64>,
+    f: &'a Forces,
+    e: &'a [Environment],
+) -> Run<'a> {
+    let mut cut = live.checkpoint();
+    let s = &mut cut.world.spacecraft[0];
+    s.orbit.position += by.fixed_rows::<3>(0);
+    s.orbit.velocity += by.fixed_rows::<3>(3);
+    let since = since_start(live).total_nanoseconds() / p.output.total_nanoseconds();
+    cut.next_sample = u64::try_from(since).expect("after the start") + 1;
+    let track = &mut cut.spacecraft[0];
+    track.segment = Segment {
+        epoch: s.orbit.epoch,
+        mass: config.dry_mass + s.propellant_mass,
+        inertia: config.mass_properties.map(|m| m.at(s.propellant_mass)),
+        ..track.segment
+    };
+    let attitude =
+        s.attitude.map(|a| RawAttitude { q: a.orientation.into_inner(), rate: a.rate, h: 0.0 });
+    track.step_start = Checkpoint { t: 0.0, y: s.orbit.to_vector(), h: 0.0, phi: None, attitude };
+    track.propellant = s.propellant_mass;
+    track.control = live.held(ID).copied();
+    let world = World::new([config].into(), p.world.state().clone()).expect("parts match");
+    let p = Plan { world, ..p.clone() };
+    Run::with_subsystems(p, f, &[], &[], e, Some(cut)).expect("valid checkpoint")
+}
+
+fn config(p: &Plan) -> SpacecraftConfig {
+    p.world.config()[0].clone()
+}
+
+fn controller(c: &mut SpacecraftConfig) -> &mut Control {
+    c.control.as_mut().expect("controlled")
 }
 
 fn displacement() -> Vector6<f64> {
@@ -225,6 +273,24 @@ fn an_unchanged_fork_is_the_run_bit_for_bit() {
 
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
+fn a_displaced_branch_starts_from_the_displaced_state_with_the_hold_kept() {
+    let (f, e) = (forces(), environments());
+    let p = noisy_plan(burn());
+    let fine = fine(&p);
+    for (case, n) in FORKS {
+        let run = live(&p, &f, &e, n);
+        let mut branch = fork(&run);
+        branch.set_output(fine.output).expect("t0 is a sample of it");
+        branch.displace(ID, &displacement()).expect("displaced");
+        let first = sample(&mut branch.clone().start().expect("starts")).expect("sample").1;
+        assert_eq!(first.as_ref(), run.held(ID), "{case}: the hold is not retaken");
+        let expected = by_hand(&fine, &run, config(&p), &displacement(), &f, &e);
+        assert_eq!(rest(branch), drain(expected), "{case}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
 fn a_displaced_controlled_craft_has_the_orbit_and_covariance_of_the_uncontrolled_one() {
     // No body axes: the control changes no bit of the orbit or of Phi, and the displaced branch of a craft without
     // one is today's.
@@ -243,5 +309,89 @@ fn a_displaced_controlled_craft_has_the_orbit_and_covariance_of_the_uncontrolled
                 .collect::<Vec<_>>()
         };
         assert_eq!(orbits(&controlled), orbits(&bare), "{case}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_configured_control_applies_from_t0_with_the_hold_kept() {
+    let (f, e) = (forces(), environments());
+    let p = noisy_plan(burn());
+    let fine = fine(&p);
+    let changes: [(&str, Change); 4] = [
+        ("gain", |c| controller(c).law = regulator(0.2)),
+        ("target", |c| controller(c).target = Target::Inertial(UnitQuaternion::identity())),
+        // Under the 0.2 N m the run starts with and what the 0.54 rad asks.
+        ("wheel limit", |c| controller(c).wheels.iter_mut().for_each(|w| w.torque = 0.01)),
+        ("noise sigma", |c| {
+            let sensors = &mut controller(c).sensors;
+            (sensors.attitude, sensors.rate) = (1e-3, 1e-4);
+        }),
+    ];
+    for (case, n) in FORKS {
+        let run = live(&p, &f, &e, n);
+        let zero = Vector6::zeros();
+        let unchanged = drain(by_hand(&fine, &run, config(&p), &zero, &f, &e));
+        for (what, change) in changes {
+            let mut new = config(&p);
+            change(&mut new);
+            let mut branch = fork(&run);
+            branch.set_output(fine.output).expect("t0 is a sample of it");
+            branch.configure(ID, new.clone(), 50.0).expect(what);
+            let first = sample(&mut branch.clone().start().expect("starts")).expect("sample").1;
+            assert_eq!(first.as_ref(), run.held(ID), "{what}, {case}: the hold is kept");
+            let got = rest(branch);
+            assert_eq!(got, drain(by_hand(&fine, &run, new, &zero, &f, &e)), "{what}, {case}");
+            assert_ne!(got, unchanged, "{what}, {case}: taken");
+        }
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn configure_refuses_a_control_added() {
+    let (f, e) = (forces(), environments());
+    let (mut config, mut state) = noisy();
+    let control = config.control.take();
+    state.control = None;
+    let p = plan((config.clone(), state), Unit::Millisecond * 1700, vec![]);
+    let run = live(&p, &f, &e, 2);
+    let mut branch = fork(&run);
+    let added = SpacecraftConfig { control, ..config };
+    assert_eq!(branch.configure(ID, added, 50.0), Err(BranchError::Spacecraft));
+    assert_eq!(branch.provenance().until, None);
+    assert_eq!(rest(branch), drain(run));
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn configure_refuses_a_changed_loop_and_leaves_the_branch_unchanged() {
+    let (f, e) = (forces(), environments());
+    let p = noisy_plan(burn());
+    let run = live(&p, &f, &e, 2);
+    // Else a `configure` that refuses every controlled craft would pass.
+    assert_eq!(fork(&run).configure(ID, config(&p), 50.0), Ok(()));
+    let untouched = rest(fork(&run));
+    let changes: [(&str, Change); 6] = [
+        ("control dropped", |c| c.control = None),
+        ("period", |c| controller(c).period = Unit::Millisecond * 250),
+        ("wheel added", |c| {
+            let w = controller(c).wheels[0];
+            controller(c).wheels.push(w);
+        }),
+        ("wheel removed", |c| controller(c).wheels.truncate(2)),
+        ("couple added", |c| {
+            let j = controller(c).couples[0];
+            controller(c).couples.push(j);
+        }),
+        ("couple removed", |c| controller(c).couples.truncate(5)),
+    ];
+    for (what, change) in changes {
+        let mut new = config(&p);
+        change(&mut new);
+        let mut branch = fork(&run);
+        assert_eq!(branch.configure(ID, new, 50.0), Err(BranchError::Spacecraft), "{what}");
+        assert_eq!(branch.provenance().until, None, "{what}");
+        assert_eq!(rest(branch), untouched, "{what}");
     }
 }
