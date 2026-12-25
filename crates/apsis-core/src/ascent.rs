@@ -195,7 +195,11 @@ pub fn air(height: f64) -> Option<Air> {
 /// [`Ephemeris::rotation`] into ITRF93) and is [`air`] at the WGS 84 height, none above 86 km: the one edge. Thrust,
 /// N, `max(0, thrust + slope t - p exit_area)` along the steering axis; drag `-q S C_D u`, lift `q S C_L n`, `q = rho
 /// |v_rel|^2 / 2`, `u = v_rel / |v_rel|`, n the unit normal to u towards the axis, none within 1e-12 rad of alpha 0
-/// or pi; all over [`Segment::mass_at`]. NaN without the rotation or for a steering or aero index the vehicle lacks.
+/// or pi; all over [`Segment::mass_at`].
+///
+/// Where the force is computed, so with a firing or not over that bound, it is NaN without the rotation, for a
+/// non-finite t or for a steering or aero index the vehicle lacks. Coasting over the bound none of these is read: a bad
+/// index adds nothing in silence, so the caller must refuse it at load.
 pub struct Ascent {
     ephemeris: Arc<Ephemeris>,
     vehicle: Vehicle,
@@ -391,8 +395,8 @@ mod tests {
     fn a_stack_coasting_over_the_air_turns_no_earth() {
         // Outside the kernel a turn gives NaN. 86 km and 1 m over the equatorial radius is 86 km high at any latitude;
         // below that, and under thrust, whose axis is Earth-fixed, the Earth is turned.
-        let (force, s, _) = at_10_km(vec![0.0], vec![1.0]);
-        let s = Segment { epoch: Epoch::from_et_seconds(OUTSIDE), ..s };
+        let (force, inside, _) = at_10_km(vec![0.0], vec![1.0]);
+        let s = Segment { epoch: Epoch::from_et_seconds(OUTSIDE), ..inside };
         let y = |over| Vector6::new(0.0, WGS84_RADIUS + 86e3 + over, 0.0, 7.8e3, 0.0, 0.0);
         let add = |s, over| {
             let mut a = Vector3::new(1.0, -2.0, 3.0);
@@ -406,6 +410,14 @@ mod tests {
         }
         assert!(add(s, 1.0).x.is_nan() && add(with(&s, Some(ENGINE)), 300e3).x.is_nan());
         assert!(edge(0.0, 1.0).is_nan() && edge(f64::NAN, 1.5).is_nan());
+        // Inside the kernel an index the vehicle lacks is as silent over the bound, and NaN where the force is computed.
+        for (steering, aero) in [(1, 0), (0, 1)] {
+            let bad =
+                |firing| Segment { flight: Some(Flight { firing, steering, aero }), ..inside };
+            assert_eq!(add(bad(None), 1.5), Vector3::new(1.0, -2.0, 3.0), "{steering} {aero}");
+            let computed = [add(bad(None), 1.0), add(bad(Some(ENGINE)), 300e3)];
+            assert!(computed.iter().all(|a| a.x.is_nan()), "{steering} {aero}: {computed:?}");
+        }
     }
 
     #[test]
