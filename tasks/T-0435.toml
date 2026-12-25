@@ -1,0 +1,32 @@
+title = "Launch in the run: staging, dormant parts, impact"
+agent = "numerics-engineer"
+tests = "T-0434"
+owns = [
+  "crates/apsis-sim/src/run.rs", "crates/apsis-sim/src/control.rs", "crates/apsis-sim/src/constraint.rs",
+  "crates/apsis-sim/src/subsystem.rs", "crates/apsis-sim/src/branch.rs", "crates/apsis-sim/src/twin.rs",
+  "crates/apsis-sim/tests/launch_types.rs",
+]
+goal = """
+ADR 0051, "Amendment: the run", task A4: the run flies a launch, against the tests of T-0434
+(`crates/apsis-sim/tests/{ascent,nesc_case17}.rs`, not yours: a test you think wrong goes in your report).
+Read the whole amendment: item 2 is the run (staging, `Attached`, dormant parts, a part's own track from
+`Separate`, `IMPACT` and dropping rising roots, what a checkpoint carries, resume and fork bit for bit),
+item 3 what meets what (a control, subsystems, constraints, outcomes, each decided there). The names are on
+`main` since T-0433, which also made a run, a branch and a twin refuse every launch plan: you lift the
+run's refusal; until the task after you (A6) a branch's edits and a twin still refuse any plan with a
+`vehicle`, as the ADR's row for A4 says. `tests/launch_types.rs` is yours for the assertions that lifting
+changes, nothing else in it.
+From T-0427, measured: the exact `Impact` turns the Earth at every call and costs a coasting stack 1.31
+times a plain craft; wrapped with the height bound it is 1.017 (the probe is in
+`/home/davidyoung/claude-scratch/apsis-T-0427/`): wrap it. A bad steering or aero index is silent above the
+air: refuse it when the run is made. From T-0433: a plan whose craft has a phase other than `Free` but no
+vehicle or action is not refused yet: refuse it. The prototype at
+`/home/davidyoung/claude-scratch/apsis-T-0420/` is evidence, not code to copy.
+Determinism: a resume and a fork at any sample of an ascent give the bits of the uninterrupted run; no
+plan without a vehicle moves a bit (the pins, the 19 shipped scenarios).
+"""
+accept = [
+  "every test of crates/apsis-sim/tests/{ascent,nesc_case17}.rs passes unchanged, the data tests with the datasets; every other test passes, no assertion changed but those of tests/launch_types.rs that the lifted refusal changes",
+  "the report gives the instructions of the prediction benchmark before and after (within 0.1 %), of a coasting stack against a plain craft, and of the two-stage ascent",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; cargo xtask verify passes on task/T-0435",
+]

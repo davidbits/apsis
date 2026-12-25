@@ -41,6 +41,16 @@ No new element. Not to be dispatched while another task owns a file of the viewe
 8. `src/gui/follow.rs` about 98, 129: closing the window blocks until the whole prediction has drained
    (`Drop` joins the follower, which calls `live.close()`). Do not join the predictor from the UI thread,
    while keeping the record flushed; if only the engine can cancel the fork, say so in the report (T-0426).
+9. Since the review, the engine publishes what item 5 lacked (T-0426): each part's `open` lists the
+   violations open at its end with begin and worst so far (a part with no step yet judged at the fork; up
+   to a step late; duration limits to the start of the step under way; a daily contact limit never), and a
+   plan that cannot fork arrives as a part whose `stop` is the error. Read both in `src/source.rs` in
+   place of the open violation inferred from `least`, and show the fork's error where "no prediction yet"
+   is shown. The session cancels a prediction once every reader is dropped: for item 8, drop the reader
+   before the join.
+10. `src/source.rs` about 488: no test tells `Live::advance` returning `true` from `false` (two missed
+   mutants of T-0428). A test of each.
+The line numbers are those of the review and have moved: find each by its function.
 """
 accept = [
   "the tests named in each item, failing before and passing after (say so in the report)",

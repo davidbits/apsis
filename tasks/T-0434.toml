@@ -1,0 +1,34 @@
+title = "Tests of launch in the run: staging, impact, a part's own run, NESC case 17"
+agent = "test-author"
+owns = [
+  "crates/apsis-sim/tests/ascent.rs", "crates/apsis-sim/tests/nesc_case17.rs",
+  "crates/apsis-sim/tests/data/nesc_case17*", "crates/apsis-sim/tests/data/ascent_nesc*",
+]
+goal = """
+ADR 0051, "Amendment: the run", task A3: the tests of launch in the run, written before the run flies a
+launch. Read the whole amendment: item 4 ("References and tests") is your table, row by row, with each
+input, expected value and derived bound; items 2 and 3 are what the rows of the last two lines test
+(a part is a run of its own, resume and fork, the order at one epoch, the pad's rising root, grounded and
+cut, a part's loop and tally from separation, each refusal). The API is on `main` since T-0433
+(`schedule::{Event::Ascent, Action}`, `world::Phase`, `SpacecraftConfig::vehicle`, `Fate::Grounded`,
+`run::IMPACT`, `Plan::separation`; `apsis_core::ascent`): until the model task a run refuses every such
+plan as `InvalidPlan`, so none of your tests can pass yet; `cargo xtask verify` lints them.
+`crates/apsis-sim/tests/launch_types.rs` shows how such a plan is built. The prototype at
+`/home/davidyoung/claude-scratch/apsis-T-0420/` (README.txt first) holds the measured values in brackets
+in the table: evidence of what to expect, never the source of an expected value.
+NESC case 17: the ADR gives the url, the sizes and a sha256; fetch the files into
+`/home/davidyoung/claude-scratch/apsis-T-0434/`, commit only the script and its extract, the extract's
+header with url, sha256 and date. The ADR names the extract two ways; take the table's
+`tests/data/nesc_case17.{py,csv}`. The tests that need `de440s` or `earth_bpc` are `#[ignore]` as the
+crate's other data tests are.
+Expected values come from the closed forms and the reference file, each with its arithmetic in a comment;
+bounds are the ADR's derived ones, not widened. Where the ADR does not decide, assume, test what you assume
+and list it in the file's header. For the model task, from T-0427: the exact `Impact` still turns the Earth
+at every call; a bad steering or aero index is silent above the air and must be refused when the plan is
+made: a refusal row for each.
+"""
+accept = [
+  "every row of the ADR's item 4 table in crates/apsis-sim/tests/{ascent,nesc_case17}.rs, named by behaviour, each expected value with its derivation or its line of the reference file",
+  "the extract regenerates byte for byte from the fetched files with the committed script; the report gives the three files' sha256",
+  "no file under src/ and no existing test changed; cargo xtask verify passes on task/T-0434 (it lints the tests against the stub)",
+]
