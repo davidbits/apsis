@@ -385,8 +385,9 @@ fn a_draft_of_a_plan_that_fails_before_the_edit_ends_with_the_plans_error() {
     let want = want.prediction.expect("published");
     assert!(matches!(got.stop, Some(Err(_))));
     assert_eq!(got.stop, want.stop);
-    // From whichever fork was the last before the error.
-    assert!(want.samples.ends_with(&got.samples));
+    // The plan's samples hold up to the error: the draft forks at the last of them and adds none.
+    let last = want.samples.last().map(|w| w.spacecraft[0].orbit.epoch);
+    assert_eq!((got.provenance.origin.fork, got.samples.len()), (last, 0));
 }
 
 #[test]

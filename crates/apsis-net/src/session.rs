@@ -435,8 +435,7 @@ fn fork_before<'a>(
     let nearest = forks.filter(|f| usable(f.0)).max_by_key(|f| f.0.fork);
     let (origin, mut before) = nearest.unwrap_or(start);
     before.without_covariance();
-    // A plan that fails before the edit is predicted up to its error.
-    let mut fork = advance(before.clone(), from, stale).unwrap_or(before);
+    let mut fork = advance(before, from, stale);
     // The session's plan, not the one without covariance.
     let origin = Origin { fork: fork.provenance().origin.fork, ..origin };
     *kept = Some((origin, fork.clone()));
@@ -444,18 +443,23 @@ fn fork_before<'a>(
     Ok((Provenance { origin, until: fork.provenance().until }, fork))
 }
 
-/// The fork of `branch` at its last sample before `from`, or the one reached once `stale`.
-fn advance(
-    branch: Branch<'_>,
-    from: Epoch,
-    stale: impl Fn() -> bool,
-) -> Result<Branch<'_>, RunError> {
+/// The fork of `branch` at its last sample before `from`, or before the error of a plan that fails earlier, or where
+/// it is once `stale`.
+fn advance(branch: Branch<'_>, from: Epoch, stale: impl Fn() -> bool) -> Branch<'_> {
     let output = branch.plan().output;
-    let mut run = branch.start()?;
-    while !stale() && run.origin().fork.is_some_and(|at| from - at > output) {
-        run.next_sample()?;
-    }
-    run.fork().ok_or(RunError::InvalidPlan)
+    // The fork `most` samples on at the furthest, or how many came before an error.
+    let ahead = |most: usize| {
+        let mut run = branch.clone().start().map_err(|_| 0_usize)?;
+        for taken in 0..most {
+            if stale() || run.origin().fork.is_none_or(|at| from - at <= output) {
+                break;
+            }
+            run.next_sample().map_err(|_| taken)?;
+        }
+        run.fork().ok_or(0)
+    };
+    // A run that has failed is past its last sample: a second one stops there. A run that cannot start has no sample.
+    ahead(usize::MAX).or_else(&ahead).unwrap_or(branch)
 }
 
 #[cfg(test)]
@@ -644,15 +648,20 @@ mod tests {
         assert!(seen.1.load(Relaxed));
     }
 
+    /// What the predictor has reached at the end of `plan`.
+    fn reached(s: &Scenario, plan: Plan) -> Mutex<Vec<Branch<'_>>> {
+        let (forks, drained) = channel();
+        forks.send((fork(&twin(s, plan)), Arc::default())).expect("open");
+        drop(forks);
+        let (reached, (out, _reader)) = (Mutex::default(), watch::channel(Parts::default()));
+        predict(drained, &[], &reached, &out);
+        reached
+    }
+
     #[test]
     fn a_draft_starts_from_the_nearest_known_fork_before_its_edit() {
         let s = scenario();
-        let (forks, drained) = channel();
-        forks.send((fork(&twin(&s, s.plan.clone())), Arc::default())).expect("open");
-        drop(forks);
-        let (reached, mut kept) = (Mutex::default(), None);
-        let (out, _reader) = watch::channel(Parts::default());
-        predict(drained, &[], &reached, &out);
+        let (reached, mut kept) = (reached(&s, s.plan.clone()), None);
         let filed = s.plan.schedule.events()[0];
         let edit = Edit { remove: vec![filed], add: vec![] };
         let mut edited = twin(&s, s.plan.clone());
@@ -669,6 +678,40 @@ mod tests {
         // Run to the last sample before the edit, then kept there.
         for last in [before(&reached, false), before(&Mutex::default(), true)] {
             assert!(last > 0.0 && last <= 1.0, "{last}");
+        }
+    }
+
+    #[test]
+    fn a_plan_that_fails_before_the_edit_forks_at_its_last_sample_whatever_is_reached() {
+        let s = scenario();
+        let filed = s.plan.schedule.events()[0];
+        let epoch = s.plan.world.state().spacecraft[0].orbit.epoch + 5000 * Unit::Second;
+        // A speed whose square overflows: the run cannot go on past the maneuver.
+        let delta_v = [1e200, 0.0, 0.0].into();
+        let m = ImpulsiveManeuver { epoch, delta_v, axes: Axes::Inertial };
+        let mut wild = twin(&s, s.plan.clone());
+        wild.apply(&Input::Schedule(Event::Maneuver(SpacecraftId(0), m))).expect("accepted");
+        let plan = wild.plan().clone();
+        let mut plain = Run::new(plan.clone(), &s.forces, &s.detectors, &s.pairs).expect("valid");
+        let mut last = None;
+        let error = loop {
+            match plain.next_sample() {
+                Ok(world) => last = world.map(|w| w.spacecraft[0].orbit.epoch),
+                Err(error) => break error,
+            }
+        };
+        let edit = Edit { remove: vec![filed], add: vec![] };
+        wild.apply(&Input::Edit(edit.clone())).expect("accepted");
+        let known = reached(&s, plan.clone());
+        assert!(known.lock().expect("no holder panics").len() > 1);
+        for reached in [&known, &Mutex::default()] {
+            let found = fork_before(&s, reached, &mut None, (&plan, &wild), &edit, || false);
+            let ((provenance, branch), mut parts) = (found.expect("forks"), vec![]);
+            assert_eq!((provenance.origin.fork, provenance.until.is_some()), (last, true));
+            grow(provenance, branch, &[], || false, |part, _| parts.push(part));
+            let [part] = &parts[..] else { panic!("{} parts", parts.len()) };
+            assert_eq!(part.samples, vec![]);
+            assert_eq!(part.stop.as_ref().and_then(|s| s.as_ref().err()), Some(&error));
         }
     }
 }
