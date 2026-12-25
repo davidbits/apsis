@@ -1349,6 +1349,7 @@ impl<'a> Run<'a> {
 mod tests {
     use super::*;
     use crate::campaign::Campaign;
+    use crate::subsystem::power;
     use crate::twin::{Input, Twin};
     use crate::world::{SpacecraftConfig, SpacecraftState};
     use apsis_core::attitude::MassProperties;
@@ -1518,6 +1519,37 @@ mod tests {
         assert_eq!(cut(Subsystems { array, ..BARE }), [true; 4]);
         assert_eq!(cut(Subsystems { thermal: Some(node), ..BARE }), [true; 4]);
         assert_eq!(cut(BARE), [false; 4]);
+    }
+
+    /// An array of 1 m^2 and a battery of 1e6 J.
+    fn array_and_battery() -> Subsystems {
+        let array = Some(Array { area: 1.0, efficiency: 0.3 });
+        let battery = Some(Battery { capacity: 1e6, charge: 0.9, discharge: 0.8 });
+        Subsystems { array, battery, storage: None, thermal: None, modes: vec![], rules: vec![] }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_row_in_a_mode_the_plan_lacks_has_no_power() {
+        // A row read from a file; `plan` has mode 0 only.
+        let (plan, (_, [environment])) = (plan(array_and_battery(), None), around());
+        let mut s = plan.world.state().spacecraft[0];
+        for (mode, known) in [(0, true), (1, false), (u16::MAX, false)] {
+            s.subsystems.as_mut().expect("subsystems").mode = mode;
+            assert_eq!(power(&plan, SpacecraftId(0), &environment, &s).is_some(), known, "{mode}");
+        }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn power_without_the_sun_is_nan() {
+        // A row about the Earth in an environment about the Sun: `Sunlight::at` has none.
+        let (plan, (_, [earth])) = (plan(array_and_battery(), None), around());
+        let sunlight = Sunlight::new(earth.sunlight.ephemeris().clone(), 10).expect("radii");
+        let environment = Environment { sunlight, stations: vec![] };
+        let s = &plan.world.state().spacecraft[0];
+        let got = power(&plan, SpacecraftId(0), &environment, s).expect("subsystems");
+        assert!(got.array.is_some_and(f64::is_nan) && got.battery.is_some_and(f64::is_nan));
     }
 
     #[test]

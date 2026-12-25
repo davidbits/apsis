@@ -399,11 +399,13 @@ pub struct Power {
     pub battery: Option<f64>,
 }
 
-/// The power of `id` at its recorded row `s` of a run of `plan` in its environment `e`; `None` without subsystems.
+/// The power of `id` at its recorded row `s` of a run of `plan` in its environment `e`; `None` without subsystems or for
+/// a mode the plan does not have.
 #[must_use]
 pub fn power(plan: &Plan, id: SpacecraftId, e: &Environment, s: &SpacecraftState) -> Option<Power> {
     let craft = plan.world.config().get(id.0 as usize)?;
     let (config, z) = craft.subsystems.as_ref().zip(s.subsystems)?;
+    config.modes.get(usize::from(z.mode))?;
     let (epoch, y) = (s.orbit.epoch, s.orbit.to_vector());
     let failures = plan.schedule.events().iter().filter_map(|x| match *x {
         Event::Failure(i, u, f) if i == id && et(u) <= et(epoch) => Some(f),
