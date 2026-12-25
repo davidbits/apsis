@@ -221,7 +221,11 @@ fn assert_tail(got: &Tail, want: &Tail) {
 /// Checks a finished draft against the plain run of `plan`, from the fork before its edit; returns that run.
 fn assert_draft(d: &Drafted, s: &Scenario, plan: &Plan) -> Tail {
     let from = earliest(&d.edit);
-    let (fork, want) = plain(s, plan.clone(), from);
+    let (fork, mut want) = plain(s, plan.clone(), from);
+    // The commit keeps a covariance, an estimate's too; a draft has none (ADR 0057, item 3). Nothing else differs.
+    for world in want.samples.iter_mut().chain(&mut want.last) {
+        world.spacecraft.iter_mut().for_each(|c| c.covariance = None);
+    }
     assert_ne!(want.samples.len(), 0);
     for part in parts(d).iter() {
         assert_eq!((part.provenance.origin.fork, part.provenance.until), (fork, Some(from)));
@@ -482,7 +486,9 @@ fn a_newer_set_wins_and_ends_the_older_prediction() {
     let before = count();
     answer(&mut session.drafts.open(), &newer);
     let alone = count() - before;
-    assert!(alone > 6 * HOLD, "{alone}: too short a run to tell");
+    // Uncancelled, the older draft adds at least `alone` less the run up to the fork, which is under HOLD (a part
+    // holds 1/32 of the samples before it). That must pass the 3 HOLD the bound below allows.
+    assert!(alone > 4 * HOLD, "{alone}: too short a run to tell");
 
     let mut draft = session.drafts.open();
     let before = count();
@@ -493,7 +499,6 @@ fn a_newer_set_wins_and_ends_the_older_prediction() {
     release.send(()).expect("held");
     let got = settled(&mut draft, |d| d.edit == newer);
     let used = count() - before;
-    // Uncancelled, the older draft would cost about as much again.
     assert!(used < alone + 3 * HOLD, "{used} against {alone}");
     assert_draft(&got, &watched(), &committed(&watched(), &[Input::Edit(newer.clone())]));
     end(session);
