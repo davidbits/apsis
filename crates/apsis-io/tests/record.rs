@@ -2,14 +2,17 @@
 
 use apsis_core::estimate::Covariance;
 use apsis_core::event::Shadow;
+use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{Mode, Quantity, Rule, SubsystemState, Subsystems};
 use apsis_io::record::{
-    Output, Product, RecordError, read_changes, read_events, read_margins, read_subsystems,
-    read_track, read_violations, write_tracks,
+    Outcomes, Output, Product, RecordError, read_changes, read_events, read_margins, read_outcomes,
+    read_subsystems, read_track, read_violations, write_tracks,
 };
 use apsis_io::scenario::{self, DetectorKind, DetectorTerm, Format, Scenario};
 use apsis_io::trajectory::{TrajectoryError, read_covariance_csv};
+use apsis_sim::schedule::{Event, Fate, Outcome, Schedule};
+use apsis_sim::snapshot;
 use apsis_sim::subsystem::{Change, Crossing};
 use apsis_sim::world::{SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_sim::{constraint::Violation, run::StateEvent};
@@ -268,4 +271,146 @@ fn a_sample_with_a_covariance_adds_the_covariance_file() {
     let file = fs::File::open(out.path.with_extension("covariance.csv")).expect("written");
     let read = read_covariance_csv(file, &["s".to_owned()]).expect("reads");
     assert_eq!(read, [(SpacecraftId(0), at(2.0), covariance)]);
+}
+
+/// `full_scenario` with, for `s`, eight impulses and a burn, and for `t` one impulse.
+fn scheduled() -> Scenario {
+    let mut s = full_scenario();
+    let impulse = |id, t| {
+        let delta_v = [1.0, 0.0, 0.0].into();
+        let m = ImpulsiveManeuver { epoch: at(t), delta_v, axes: Axes::Inertial };
+        Event::Maneuver(SpacecraftId(id), m)
+    };
+    let thrust = Thrust { force: [1.0, 0.0, 0.0].into(), isp: 300.0, axes: Axes::Inertial };
+    let burn = FiniteBurn { start: at(8.0), duration: Duration::from_seconds(1.0), thrust };
+    let mut events: Vec<_> = (0..8).map(|k| impulse(0, f64::from(k))).collect();
+    events.extend([Event::Burn(SpacecraftId(0), burn), impulse(1, 9.0)]);
+    s.plan.schedule = Schedule::new(events);
+    s
+}
+
+/// Every fate once, then the other spacecraft's first.
+fn outcomes() -> Vec<Outcome> {
+    let fates = [
+        Fate::Applied,
+        Fate::Completed,
+        Fate::Depleted,
+        Fate::Cut,
+        Fate::Open,
+        Fate::Failed,
+        Fate::Mode(1),
+        Fate::Empty,
+        Fate::Completed,
+    ];
+    let one = |spacecraft, index: usize, end, fate| Outcome {
+        spacecraft: SpacecraftId(spacecraft),
+        index,
+        start: at(end - 0.5),
+        end: at(end),
+        fate,
+    };
+    let mut rows: Vec<_> = (0..).zip(fates).map(|(k, f)| one(0, k, k as f64, f)).collect();
+    rows.push(one(1, 0, 9.0, Fate::Applied));
+    rows
+}
+
+/// The file of [`outcomes`] for `s`: ADR 0057, the run's files, item 1.
+fn expected(s: &Scenario) -> String {
+    format!(
+        "# apsis-outcomes 1 {} {}\nspacecraft,index,event,start_et_ns,end_et_ns,outcome\n\
+         s,0,maneuver,-500000000,0,applied\n\
+         s,1,maneuver,500000000,1000000000,burned:duration\n\
+         s,2,maneuver,1500000000,2000000000,burned:propellant\n\
+         s,3,maneuver,2500000000,3000000000,burned:thruster\n\
+         s,4,maneuver,3500000000,4000000000,burned:open\n\
+         s,5,maneuver,4500000000,5000000000,skipped:thruster\n\
+         s,6,maneuver,5500000000,6000000000,skipped:mode:safe\n\
+         s,7,maneuver,6500000000,7000000000,skipped:propellant\n\
+         s,8,burn,7500000000,8000000000,burned:duration\n\
+         t,0,maneuver,8500000000,9000000000,applied\n",
+        snapshot::VERSION,
+        digest(s),
+    )
+}
+
+/// [`expected`] written to a file of its own, with the scenario, the path and the text.
+fn outcomes_file(dir: &str) -> (Scenario, PathBuf, String) {
+    let (s, out) = (scheduled(), fresh(dir, false));
+    let (path, text) = (out.path.with_extension("outcomes.csv"), expected(&s));
+    fs::write(&path, &text).expect("writes");
+    (s, path, text)
+}
+
+fn digest(s: &Scenario) -> String {
+    let digest = snapshot::digest(&s.plan, &s.physics).expect("encodes");
+    digest.map(|b| format!("{b:02x}")).concat()
+}
+
+#[test]
+fn every_fate_word_reads_back() {
+    let (s, path, _) = outcomes_file("record_read");
+    let read = read_outcomes(&s, &path).expect("reads");
+    assert_eq!(read, Some(Outcomes { rows: outcomes(), checked: true }));
+}
+
+#[test]
+fn outcomes_of_another_digest_are_refused_unless_the_snapshot_version_differs() {
+    let (s, path, text) = outcomes_file("record_digest");
+    let other = text.replacen(&digest(&s), &"0".repeat(64), 1);
+    fs::write(&path, &other).expect("writes");
+    let error = read_outcomes(&s, &path).expect_err("another plan");
+    let RecordError::File { path: named, source: TrajectoryError::PlanMismatch } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(named, path);
+    let head = |v: u16| format!("# apsis-outcomes 1 {v} ");
+    let older = other.replacen(&head(snapshot::VERSION), &head(snapshot::VERSION - 1), 1);
+    fs::write(&path, older).expect("writes");
+    let read = read_outcomes(&s, &path).expect("reads");
+    assert_eq!(read, Some(Outcomes { rows: outcomes(), checked: false }));
+}
+
+#[test]
+fn a_run_without_an_outcomes_file_reads_as_none() {
+    let out = fresh("record_no_outcomes", false);
+    let path = out.path.with_extension("outcomes.csv");
+    assert_eq!(read_outcomes(&scheduled(), &path).expect("no file"), None);
+}
+
+#[test]
+fn a_damaged_outcomes_file_is_refused_naming_the_file_and_line() {
+    let (s, path, text) = outcomes_file("record_damaged");
+    let cut = "is cut or malformed";
+    let unknown = "unknown spacecraft, detector, crossing or mode";
+    let edit = |old: &str, new: &str| {
+        assert!(text.contains(old), "{old}");
+        text.replacen(old, new, 1)
+    };
+    let cases = [
+        (text[..text.len() - 1].to_owned(), format!("line 12 {cut}")),
+        (text[..30].to_owned(), format!("line 1 {cut}")),
+        (edit(&digest(&s), "abc"), format!("line 1 {cut}")),
+        (edit(&digest(&s), &"g".repeat(64)), format!("line 1 {cut}")),
+        (edit("# apsis-outcomes 1 ", "# apsis-outcomes x "), format!("line 1 {cut}")),
+        (edit(&format!(" {} ", snapshot::VERSION), " x "), format!("line 1 {cut}")),
+        (edit("apsis-outcomes 1", "apsis-outcomes 2"), "unsupported trajectory version 2".into()),
+        (edit("# apsis-outcomes", "# apsis-events"), "not an Apsis trajectory".into()),
+        (edit(",outcome\n", "\n"), format!("line 2 {cut}")),
+        (edit(",applied\n", "\n"), format!("line 3 {cut}")),
+        (edit("s,1,", "s,one,"), format!("line 4 {cut}")),
+        (edit("burned:propellant", "burned:fuel"), format!("{unknown} burned:fuel at line 5")),
+        (edit("mode:safe", "mode:idle"), format!("{unknown} skipped:mode:idle at line 9")),
+        (edit("s,0,", "ghost,0,"), format!("{unknown} ghost at line 3")),
+        (edit("s,8,burn", "s,8,maneuver"), format!("{unknown} maneuver 8 at line 11")),
+        (edit("t,0,", "t,1,"), format!("{unknown} maneuver 1 at line 12")),
+    ];
+    for (body, want) in cases {
+        fs::write(&path, &body).expect("writes");
+        let error = read_outcomes(&s, &path).expect_err(&want);
+        let RecordError::File { path: named, source } = error else { panic!("{error:?}") };
+        assert_eq!((named, source.to_string()), (path.clone(), want), "{body}");
+    }
+    // Not a missing file, so not `None`.
+    let under = path.join("outcomes.csv");
+    assert!(read_outcomes(&s, &under).is_err());
 }

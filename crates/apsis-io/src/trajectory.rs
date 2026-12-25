@@ -82,6 +82,11 @@ pub enum TrajectoryError {
     /// The margins given are not one per constraint: (margins, constraints).
     #[error("{0} margins for {1} constraints")]
     MarginsLength(usize, usize),
+    /// The plan has another digest than the one in the file's first line.
+    #[error(
+        "not a run of this scenario as it is now: edited since, or cut by `apsis predict --hours`"
+    )]
+    PlanMismatch,
     /// This line, from 1, is cut, has other columns or fields than its format, or a value that does not parse.
     #[error("line {0} is cut or malformed")]
     Malformed(usize),

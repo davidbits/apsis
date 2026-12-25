@@ -1,11 +1,13 @@
-//! The files a run writes beside its `--out` path (ADR 0022, 0024, 0054): their names, writers and readers.
+//! The files a run writes beside its `--out` path (ADR 0022, 0024, 0054, 0057): their names, writers and readers.
 
 use crate::{scenario::Scenario, trajectory, trajectory::CONSTRAINTS_VERSION};
 use apsis_core::{frame::FrameId, subsystem::Mode, subsystem::SubsystemState};
+use apsis_sim::schedule::{Event, Fate, Outcome};
+use apsis_sim::world::SpacecraftId;
 use apsis_sim::world::SpacecraftState as State;
-use apsis_sim::{constraint::Violation, run::StateEvent, subsystem::Change};
+use apsis_sim::{constraint::Violation, run::StateEvent, snapshot, subsystem::Change};
 use hifitime::{Duration, Epoch};
-use std::{fs, fs::File, io::BufRead, io::BufReader, path::Path, path::PathBuf};
+use std::{fs, fs::File, io, io::BufRead, io::BufReader, io::Read, path::Path, path::PathBuf};
 use trajectory::{TrajectoryError, write_constraints_csv};
 
 /// Why a run's file cannot be written or read.
@@ -190,10 +192,124 @@ pub fn read_changes(s: &Scenario, path: &Path) -> Result<Vec<Change>, RecordErro
     trajectory::read_changes_csv(file, s.plan.world.config()).map_err(at(path))
 }
 
+/// The version of the outcomes file the writer writes and the reader accepts.
+pub const OUTCOMES_VERSION: u16 = 1;
+
+const OUTCOMES_TAG: &str = "# apsis-outcomes";
+const OUTCOME_COLUMNS: &str = "spacecraft,index,event,start_et_ns,end_et_ns,outcome";
+
+/// An outcomes file read back.
+#[derive(Debug, PartialEq)]
+pub struct Outcomes {
+    /// In the file's order.
+    pub rows: Vec<Outcome>,
+    /// The file's digest is the plan's; `false` when it was taken under another [`snapshot::VERSION`], so that
+    /// an edit of the scenario cannot be told.
+    pub checked: bool,
+}
+
+/// The outcomes file.
+#[must_use]
+pub fn outcomes_path(out: &Output) -> PathBuf {
+    out.path.with_extension("outcomes.csv")
+}
+
 /// The covariance file, there when a spacecraft has a covariance.
 #[must_use]
 pub fn covariance_path(out: &Output) -> PathBuf {
     out.path.with_extension("covariance.csv")
+}
+
+fn digest(s: &Scenario) -> Result<String, TrajectoryError> {
+    let digest = snapshot::digest(&s.plan, &s.physics).map_err(io::Error::other)?;
+    Ok(digest.map(|b| format!("{b:02x}")).concat())
+}
+
+/// `maneuver` or `burn`: what the `index`th of them is for `id`, in schedule order.
+fn event_word(s: &Scenario, id: SpacecraftId, index: usize) -> Option<&'static str> {
+    let words = s.plan.schedule.events().iter().filter_map(|e| match e {
+        Event::Maneuver(c, _) => Some((*c, "maneuver")),
+        Event::Burn(c, _) => Some((*c, "burn")),
+        Event::Command(..) | Event::Failure(..) => None,
+    });
+    words.filter(|w| w.0 == id).nth(index).map(|w| w.1)
+}
+
+fn modes(s: &Scenario, id: SpacecraftId) -> &[Mode] {
+    let config = s.plan.world.config().get(id.0 as usize);
+    config.and_then(|c| c.subsystems.as_ref()).map_or(&[], |s| &s.modes)
+}
+
+/// `None` for a mode that is not in `modes`.
+fn fate_word(fate: Fate, modes: &[Mode]) -> Option<String> {
+    let word = match fate {
+        Fate::Applied => "applied",
+        Fate::Completed => "burned:duration",
+        Fate::Depleted => "burned:propellant",
+        Fate::Cut => "burned:thruster",
+        Fate::Open => "burned:open",
+        Fate::Failed => "skipped:thruster",
+        Fate::Mode(j) => return Some(format!("skipped:mode:{}", modes.get(usize::from(j))?.name)),
+        Fate::Empty => "skipped:propellant",
+    };
+    Some(word.into())
+}
+
+fn decode_outcomes(s: &Scenario, input: impl Read) -> Result<Outcomes, TrajectoryError> {
+    let text = trajectory::whole(input)?;
+    let first = text.lines().next().and_then(|l| l.strip_prefix(OUTCOMES_TAG));
+    let fields: Vec<_> = first.ok_or(TrajectoryError::NotTrajectory)?.split_whitespace().collect();
+    let malformed = || TrajectoryError::Malformed(1);
+    let [version, encoding, found] = fields[..] else { return Err(malformed()) };
+    let version: u16 = version.parse().map_err(|_| malformed())?;
+    if version != OUTCOMES_VERSION {
+        return Err(TrajectoryError::UnsupportedVersion(version));
+    }
+    if found.len() != 64 || !found.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(malformed());
+    }
+    let checked = encoding.parse::<u16>().map_err(|_| malformed())? == snapshot::VERSION;
+    if checked && found != digest(s)? {
+        return Err(TrajectoryError::PlanMismatch);
+    }
+    let names = names(s);
+    let rows = trajectory::rows(&text, OUTCOME_COLUMNS, |r, n| {
+        let (sc, index, event, start, end, word): (String, usize, String, i64, i64, String) =
+            r.deserialize(None).map_err(|_| TrajectoryError::Malformed(n))?;
+        let unknown = |what| TrajectoryError::UnknownName(format!("{what} at line {n}"));
+        let id = names.iter().zip(0..).find_map(|(name, i)| (*name == sc).then_some(i));
+        let spacecraft = SpacecraftId(id.ok_or_else(|| unknown(sc))?);
+        if event_word(s, spacecraft, index) != Some(&event) {
+            return Err(unknown(format!("{event} {index}")));
+        }
+        let modes = modes(s, spacecraft);
+        let fates = [
+            Fate::Applied,
+            Fate::Completed,
+            Fate::Depleted,
+            Fate::Cut,
+            Fate::Open,
+            Fate::Failed,
+            Fate::Empty,
+        ];
+        let fate = fates
+            .into_iter()
+            .chain((0..).zip(modes).map(|(j, _)| Fate::Mode(j)))
+            .find(|&f| fate_word(f, modes).as_ref() == Some(&word));
+        let (start, end) = (trajectory::epoch(start), trajectory::epoch(end));
+        let fate = fate.ok_or_else(|| unknown(word))?;
+        Ok(Outcome { spacecraft, index, start, end, fate })
+    })?;
+    Ok(Outcomes { rows, checked })
+}
+
+/// Reads an outcomes file; `None` if there is none, as for a run older than its outcomes.
+pub fn read_outcomes(s: &Scenario, path: &Path) -> Result<Option<Outcomes>, RecordError> {
+    let file = match File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file.map_err(at(path))?,
+    };
+    decode_outcomes(s, file).map(Some).map_err(at(path))
 }
 
 /// What a run produced.
