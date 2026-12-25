@@ -31,7 +31,7 @@ use apsis_sim::constraint::{Constraint, Level, Limit};
 use apsis_sim::optimise::{self, Condition, Control, Element, Problem, Solution, Variable};
 use apsis_sim::run::{Detector, PairDetector, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use apsis_sim::world::{Phase, SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
 use nalgebra::{Matrix3, Matrix6, Quaternion, UnitQuaternion, Vector3, Vector4};
 use serde::{Deserialize, Serialize, de::DeserializeOwned, de::IgnoredAny};
@@ -211,6 +211,8 @@ pub enum ForceTerm {
     /// Solar radiation pressure on every spacecraft, each with its own `SpacecraftConfig::radiation`
     /// (ADR 0028).
     SolarRadiation,
+    /// A launch vehicle's thrust, drag and lift on its stack (ADR 0051).
+    Ascent,
 }
 
 /// The atmospheric density model of a scenario's drag force: the `model` key, in snake case.
@@ -1065,7 +1067,8 @@ fn fit(s: &SubsystemsSpec, key: &str, known: &[(&String, Station)]) -> Res<Fit> 
         check(a.normal_body.is_none(), format!("{key}.array.normal_body"), why)?;
         need("array.area_m2", a.area_m2, POSITIVE)?;
         need("array.efficiency", a.efficiency, SHARE)?;
-        Ok::<_, ScenarioError>(Array { area: a.area_m2, efficiency: a.efficiency })
+        let (area, efficiency) = (a.area_m2, a.efficiency);
+        Ok::<_, ScenarioError>(Array { normal_body: None, area, efficiency })
     };
     let battery = |b: &BatterySpec| {
         let (capacity, energy) = (b.capacity_wh * 3600.0, b.energy_wh * 3600.0);
@@ -1310,8 +1313,10 @@ fn spacecraft(
     fit: Option<Fit>,
 ) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
     let key = format!("spacecraft[{n}]");
-    let new = taken.iter().all(|c| c.name != s.name) && !["events", "changes"].contains(&&*s.name);
-    let name = "must be unique, of [A-Za-z0-9_-], not `events` or `changes`";
+    let files = ["events", "changes", "outcomes", "violations", "margins", "covariance"];
+    let new = taken.iter().all(|c| c.name != s.name) && !files.contains(&&*s.name);
+    let name =
+        "must be unique, of [A-Za-z0-9_-], not the name of a run's file (`events` and the like)";
     check(new && valid_name(&s.name), format!("{key}.name"), name)?;
     let mass = "must be finite and positive";
     check(positive(s.dry_mass_kg), format!("{key}.dry_mass_kg"), mass)?;
@@ -1334,6 +1339,7 @@ fn spacecraft(
         mass_properties: mass_attitude.map(|m| m.0),
         subsystems,
         control: None,
+        vehicle: None,
     };
     Ok((
         config,
@@ -1344,6 +1350,7 @@ fn spacecraft(
             attitude: mass_attitude.map(|m| m.1),
             subsystems: z,
             control: None,
+            phase: Phase::Free,
         },
         events,
     ))
@@ -2052,7 +2059,7 @@ fn directed(e: &Event, key: &str) -> Res<()> {
     let vector = match e {
         Event::Maneuver(_, m) => m.delta_v,
         Event::Burn(_, b) => b.thrust.force,
-        Event::Command(..) | Event::Failure(..) => Vector3::zeros(),
+        Event::Command(..) | Event::Failure(..) | Event::Ascent(..) => Vector3::zeros(),
     };
     check(positive(vector.norm()), key, "has a zero vector")
 }
@@ -2069,7 +2076,7 @@ fn nth_event(events: &[Event], id: SpacecraftId, burn: bool, j: usize) -> Option
         let slot = match e {
             Event::Maneuver(..) => !burn,
             Event::Burn(..) => burn,
-            Event::Command(..) | Event::Failure(..) => false,
+            Event::Command(..) | Event::Failure(..) | Event::Ascent(..) => false,
         };
         e.spacecraft() == id && slot
     };
@@ -2521,7 +2528,7 @@ where
         let list = match event {
             Event::Maneuver(..) => "maneuvers",
             Event::Burn(..) => "burns",
-            Event::Command(..) | Event::Failure(..) => continue,
+            Event::Command(..) | Event::Failure(..) | Event::Ascent(..) => continue,
         };
         named(&spacecraft[n], &format!("spacecraft[{n}]"))?;
         let at = format!("spacecraft[{n}].{list}[{j}]");
@@ -2538,7 +2545,7 @@ where
                 entry["duration_s"] = seconds_of(b.duration, key("duration_s"))?.into();
                 entry["thrust_n"] = vector(b.thrust.force);
             }
-            Event::Command(..) | Event::Failure(..) => {}
+            Event::Command(..) | Event::Failure(..) | Event::Ascent(..) => {}
         }
     }
     Ok(())
