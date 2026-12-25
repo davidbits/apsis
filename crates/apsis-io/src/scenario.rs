@@ -1,4 +1,4 @@
-//! Versioned scenario loading from TOML or JSON (ADR 0009, 0020, 0022, 0024, 0025, 0026): a private serde mirror of the file, checked
+//! Versioned scenario loading from TOML or JSON (ADR 0009, 0020, 0022, 0024, 0025, 0026, 0053): a private serde mirror of the file, checked
 //! and built into the `Plan` and forces of a run.
 
 use crate::dataset::{self, DatasetError};
@@ -7,6 +7,9 @@ use apsis_core::atmosphere::{
     Activity, Atmosphere, Drag, DragArea, Exponential, Nrlmsise00, Weather,
 };
 use apsis_core::attitude::{Attitude, InertiaError, MassProperties};
+use apsis_core::control::{
+    self, ControlState, Controller, Couple, Dump, Law, Sensors, Target, Wheel,
+};
 use apsis_core::elements::{KeplerianElements, to_cartesian};
 use apsis_core::ephemeris::{Body, Ephemeris, EphemerisError};
 use apsis_core::estimate::{Covariance, CovarianceError};
@@ -79,7 +82,7 @@ pub struct Scenario {
     /// `physics.constraints[i].name` (ADR 0054).
     pub constraints: Vec<Constraint>,
     /// What each spacecraft's subsystems see (`environment[i]` is `SpacecraftId(i)`'s), for
-    /// `Run::with_subsystems`; empty when no spacecraft has subsystems (ADR 0050).
+    /// `Run::with_subsystems`; empty when no spacecraft has subsystems (ADR 0050) or a control (ADR 0053).
     pub environment: Vec<Environment>,
     /// The kernels, constants and `ephemeris.bodies` the run uses; `None` without an `ephemeris` table.
     pub ephemeris: Option<Arc<Ephemeris>>,
@@ -108,7 +111,7 @@ pub struct Physics {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<ConstraintTerm>,
     /// Each spacecraft's downlink stations, in the order of its `Storage::stations`: with the plan and the
-    /// datasets, what rebuilds `Scenario::environment`. Empty, and not serialised, without subsystems (ADR 0050).
+    /// datasets, what rebuilds `Scenario::environment`. Empty, and not serialised, when that is (ADR 0050).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subsystem_stations: Vec<Vec<Station>>,
 }
@@ -642,6 +645,89 @@ struct Spacecraft {
     subsystems: Option<SubsystemsSpec>,
     commands: Option<Vec<CommandSpec>>,
     failures: Option<Vec<FailureSpec>>,
+    // `default`: an entry written as an array may end before a key added later.
+    #[serde(default)]
+    control: Option<ControlSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlSpec {
+    law: LawSpec,
+    target: TargetSpec,
+    sensors: SensorsSpec,
+    #[serde(default)]
+    wheels: Vec<WheelSpec>,
+    #[serde(default)]
+    couples: Vec<CoupleSpec>,
+    rcs_propellant_kg: f64,
+    dump: Option<DumpSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LawSpec {
+    period_s: f64,
+    regulator: Option<RegulatorSpec>,
+    damper: Option<DamperSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegulatorSpec {
+    bandwidth_rad_s: f64,
+    damping: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DamperSpec {
+    gain_s: f64,
+}
+
+/// Quaternions are [qx, qy, qz, qw].
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TargetSpec {
+    Inertial(Vector4<f64>),
+    Rtn(Vector4<f64>),
+    Slew(Vector4<f64>, Vector4<f64>, String, f64),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SensorsSpec {
+    attitude_deg: f64,
+    rate_deg_s: f64,
+    bias_deg_s: Vector3<f64>,
+    seed: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WheelSpec {
+    axis: Vector3<f64>,
+    inertia_kg_m2: f64,
+    torque_n_m: f64,
+    speed_rpm: f64,
+    speed0_rpm: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CoupleSpec {
+    position_m: Vector3<f64>,
+    force_n: Vector3<f64>,
+    isp_s: f64,
+    min_on_ms: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DumpSpec {
+    above: f64,
+    below: f64,
+    gain_s: f64,
 }
 
 #[derive(Deserialize)]
@@ -1259,10 +1345,137 @@ fn rules(specs: &[RuleSpec], key: &str, modes: &[Mode], has: [bool; 3]) -> Res<V
     Ok(rules)
 }
 
-type Equipment = (Vec<Option<Fit>>, Vec<Vec<Station>>, Vec<Environment>, Vec<Event>);
+/// A spacecraft's controller and what it holds at the start.
+type Steer = (control::Control, ControlState);
 
-/// Each spacecraft's subsystems and, when any has them, every spacecraft's stations and environment; and every
-/// command and failure.
+/// `v`, a unit vector within the 1e-9 of `ControlError::Axis`.
+fn unit(v: Vector3<f64>, key: String) -> Res<Vector3<f64>> {
+    check((v.norm() - 1.0).abs() <= 1e-9, key, "must be a unit vector within 1e-9").map(|()| v)
+}
+
+/// A time that is not lost to a whole number of nanoseconds.
+fn seconds(s: f64, key: String) -> Res<Duration> {
+    let usable = positive(s) && Duration::from_seconds(s) > Duration::ZERO;
+    check(usable, key, "must be finite, at least 1 ns").map(|()| Duration::from_seconds(s))
+}
+
+/// The `law` at `key`: its period and the law.
+fn law(l: &LawSpec, key: &str) -> Res<(Duration, Law)> {
+    let need = |k: &str, x| check(positive(x), format!("{key}.{k}"), POSITIVE.1);
+    let period = seconds(l.period_s, format!("{key}.period_s"))?;
+    let law = match (&l.regulator, &l.damper) {
+        (Some(r), None) => {
+            let (bandwidth, damping) = (r.bandwidth_rad_s, r.damping);
+            need("regulator.bandwidth_rad_s", bandwidth)?;
+            need("regulator.damping", damping)?;
+            let sampled = bandwidth * period.to_seconds() <= 0.5;
+            check(sampled, key, "must have bandwidth_rad_s * period_s <= 0.5")?;
+            Law::Regulator { bandwidth, damping }
+        }
+        (None, Some(d)) => {
+            need("damper.gain_s", d.gain_s)?;
+            Law::Damper { gain: d.gain_s }
+        }
+        _ => return Err(invalid(key, "give one of regulator and damper")),
+    };
+    Ok((period, law))
+}
+
+/// The `target` at `key`, in a run over `span`.
+fn target(t: &TargetSpec, key: &str, span: (Epoch, Epoch)) -> Res<Target> {
+    let attitude = |q: &Vector4<f64>| quaternion(*q, key.into());
+    Ok(match t {
+        TargetSpec::Inertial(q) => Target::Inertial(attitude(q)?),
+        TargetSpec::Rtn(q) => Target::Rtn(attitude(q)?),
+        TargetSpec::Slew(from, to, start, duration) => {
+            let (start, duration) = (utc(key.into(), start)?, seconds(*duration, key.into())?);
+            check(inside(span, start, start + duration), key, "its slew is outside the run")?;
+            Target::Slew([attitude(from)?, attitude(to)?], start, duration)
+        }
+    })
+}
+
+/// Wheel `w` at `key` and its momentum, N m s, on a body turning at `rate`, rad/s.
+fn wheel(w: &WheelSpec, key: &str, rate: &Vector3<f64>) -> Res<(Wheel, f64)> {
+    let at = |k: &str| format!("{key}.{k}");
+    let need = |k, x| check(positive(x), at(k), POSITIVE.1);
+    let (axis, inertia, torque) = (unit(w.axis, at("axis"))?, w.inertia_kg_m2, w.torque_n_m);
+    need("inertia_kg_m2", inertia)?;
+    need("torque_n_m", torque)?;
+    need("speed_rpm", w.speed_rpm)?;
+    let slower = w.speed0_rpm.abs() <= w.speed_rpm;
+    check(slower, at("speed0_rpm"), "must be finite, within +-speed_rpm")?;
+    let [speed, speed0] = [w.speed_rpm, w.speed0_rpm].map(|rpm| rpm * (TAU / 60.0));
+    // The speed is relative to the body, the momentum absolute (ADR 0053).
+    Ok((Wheel { axis, inertia, torque, speed }, inertia * (speed0 + axis.dot(rate))))
+}
+
+fn couple(c: &CoupleSpec, key: &str) -> Res<Couple> {
+    let need = |k: &str, x, (ok, why): Bound| check(ok(x), format!("{key}.{k}"), why);
+    let finite: Bound = (f64::is_finite, "must be finite");
+    need("position_m", c.position_m.norm(), finite)?;
+    need("force_n", c.force_n.norm(), finite)?;
+    need("isp_s", c.isp_s, POSITIVE)?;
+    need("min_on_ms", c.min_on_ms, LEAST)?;
+    let (position, force, isp) = (c.position_m, c.force_n, c.isp_s);
+    Ok(Couple { position, force, isp, min_on: c.min_on_ms / 1000.0 })
+}
+
+/// The control `c` of the spacecraft `s` at `key`, in SI, refused where the run would refuse it without a key
+/// (ADR 0053).
+fn steer(
+    c: &ControlSpec,
+    (s, key): (&Spacecraft, &str),
+    e: &Arc<Ephemeris>,
+    span: (Epoch, Epoch),
+) -> Res<Steer> {
+    let (mass, body) = attitude(s, key)?
+        .ok_or_else(|| invalid(format!("{key}.control"), "needs inertia_kg_m2 and attitude"))?;
+    let key = format!("{key}.control");
+    let at = |k: &str| format!("{key}.{k}");
+    let need = |k: &str, x, (ok, why): Bound| check(ok(x), at(k), why);
+    let (period, law) = law(&c.law, &at("law"))?;
+    let target = target(&c.target, &at("target"), span)?;
+    let z = &c.sensors;
+    need("sensors.attitude_deg", z.attitude_deg, LEAST)?;
+    need("sensors.rate_deg_s", z.rate_deg_s, LEAST)?;
+    check(z.bias_deg_s.norm().is_finite(), at("sensors.bias_deg_s"), "must be finite")?;
+    let sensors = Sensors {
+        attitude: z.attitude_deg.to_radians(),
+        rate: z.rate_deg_s.to_radians(),
+        bias: z.bias_deg_s.map(f64::to_radians),
+        seed: z.seed,
+        stream: 0,
+    };
+    check(c.wheels.len() <= 6, at("wheels"), "must be at most 6")?;
+    check(c.couples.len() <= 12, at("couples"), "must be at most 12")?;
+    let wheels = c.wheels.iter().enumerate();
+    let wheels = wheels.map(|(i, w)| wheel(w, &at(&format!("wheels[{i}]")), &body.rate));
+    let (wheels, held): (Vec<_>, Vec<_>) = wheels.collect::<Res<Vec<_>>>()?.into_iter().unzip();
+    let couples = c.couples.iter().enumerate();
+    let couples = couples.map(|(j, k)| couple(k, &at(&format!("couples[{j}]"))));
+    let couples = couples.collect::<Res<Vec<_>>>()?;
+    need("rcs_propellant_kg", c.rcs_propellant_kg, LEAST)?;
+    if let Some(d) = &c.dump {
+        let both = !wheels.is_empty() && !couples.is_empty();
+        check(both, at("dump"), "needs wheels and couples")?;
+        let ordered = 0.0 < d.below && d.below < d.above && d.above <= 1.0;
+        check(ordered, at("dump"), "must have 0 < below < above <= 1")?;
+        need("dump.gain_s", d.gain_s, POSITIVE)?;
+    }
+    let dump = c.dump.as_ref().map(|d| Dump { above: d.above, below: d.below, gain: d.gain_s });
+    let control = control::Control { period, law, target, sensors, wheels, couples, dump };
+    let why = "its actuators must span three axes and leave a positive definite dry inertia";
+    Controller::new(Arc::clone(e), control.clone(), &mass).map_err(|_| invalid(&key, why))?;
+    let momentum = std::array::from_fn(|i| held.get(i).copied().unwrap_or(0.0));
+    Ok((control, ControlState { momentum, propellant: c.rcs_propellant_kg, dumping: false }))
+}
+
+type Craft = (Option<Fit>, Option<Steer>);
+type Equipment = (Vec<Craft>, Vec<Vec<Station>>, Vec<Environment>, Vec<Event>);
+
+/// Each spacecraft's subsystems and control and, when any has one, every spacecraft's stations and environment; and
+/// every command and failure.
 fn equipment(
     f: &File,
     ephemeris: Option<&Arc<Ephemeris>>,
@@ -1270,42 +1483,57 @@ fn equipment(
     (start, end): (Epoch, Epoch),
 ) -> Res<Equipment> {
     let known = stations(f)?;
-    let key = |n| format!("spacecraft[{n}].subsystems");
     let mut events = vec![];
+    // The key of the first subsystems or control, which need the environment.
+    let mut first = None;
     let own = |(n, s): (usize, &Spacecraft)| {
-        let Some(x) = &s.subsystems else {
-            let given = [("commands", s.commands.is_some()), ("failures", s.failures.is_some())];
-            return match given.iter().find(|g| g.1) {
-                Some((k, _)) => Err(invalid(format!("spacecraft[{n}].{k}"), "needs subsystems")),
-                None => Ok(None),
-            };
+        let key = format!("spacecraft[{n}]");
+        let given = [("commands", s.commands.is_some()), ("failures", s.failures.is_some())];
+        if let (None, Some((k, _))) = (&s.subsystems, given.iter().find(|g| g.1)) {
+            return Err(invalid(format!("{key}.{k}"), "needs subsystems"));
+        }
+        let fit = (s.subsystems.as_ref())
+            .map(|x| fit(x, &format!("{key}.subsystems"), &known))
+            .transpose()?;
+        if let Some(fit) = &fit {
+            events.extend(acts(s, n, fit, (start, end))?);
+            first.get_or_insert(format!("{key}.subsystems"));
+        }
+        let steer = |c| {
+            let own = format!("{key}.control");
+            let e = ephemeris.ok_or_else(|| invalid(&own, "needs an ephemeris"))?;
+            first.get_or_insert(own);
+            steer(c, (s, &key), e, (start, end))
         };
-        let fit = fit(x, &key(n), &known)?;
-        events.extend(acts(s, n, &fit, (start, end))?);
-        Ok(Some(fit))
+        Ok((fit, s.control.as_ref().map(steer).transpose()?))
     };
-    let fits = f.spacecraft.iter().enumerate().map(own).collect::<Res<Vec<_>>>()?;
-    let Some(first) = fits.iter().position(Option::is_some) else {
-        return Ok((fits, vec![], vec![], events));
+    let crafts = f.spacecraft.iter().enumerate().map(own).collect::<Res<Vec<Craft>>>()?;
+    let Some(first) = first else {
+        return Ok((crafts, vec![], vec![], events));
     };
-    let e = ephemeris.ok_or_else(|| invalid(key(first), "needs an ephemeris"))?;
-    sun_covered(e, frame, (start, end), key(first))?;
-    let list = |x: &Option<Fit>| {
+    let e = ephemeris.ok_or_else(|| invalid(&first, "needs an ephemeris"))?;
+    sun_covered(e, frame, (start, end), first.clone())?;
+    let list = |(x, _): &Craft| {
         let storage = x.as_ref().and_then(|x| x.0.storage.as_ref());
         storage.map_or(vec![], |s| s.stations.clone())
     };
-    let lists: Vec<_> = fits.iter().map(list).collect();
+    let lists: Vec<_> = crafts.iter().map(list).collect();
     let see = |(n, list): (usize, &Vec<Station>)| {
         if !list.is_empty() {
-            earth_covered(e, frame, (start, end), format!("{}.storage.stations", key(n)))?;
+            earth_covered(
+                e,
+                frame,
+                (start, end),
+                format!("spacecraft[{n}].subsystems.storage.stations"),
+            )?;
         }
         let sunlight = Sunlight::new(Arc::clone(e), frame.centre)
-            .map_err(|_| invalid(key(first), "needs the radii of the Sun and the centre"))?;
+            .map_err(|_| invalid(&first, "needs the radii of the Sun and the centre"))?;
         let stations = list.iter().map(|s| Access::new(Arc::clone(e), s.clone())).collect();
         Ok(Environment { sunlight, stations })
     };
     let environment = lists.iter().enumerate().map(see).collect::<Res<_>>()?;
-    Ok((fits, lists, environment, events))
+    Ok((crafts, lists, environment, events))
 }
 
 /// Spacecraft `n`, checked against the `taken` names before it, as its config, start state and events.
@@ -1315,7 +1543,7 @@ fn spacecraft(
     taken: &[SpacecraftConfig],
     (drag, radiation): (Option<DragArea>, Option<RadiationArea>),
     (mu, frame, (start, end), integrator): (Option<f64>, FrameId, (Epoch, Epoch), Integrator),
-    fit: Option<Fit>,
+    (fit, steer): Craft,
 ) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
     let key = format!("spacecraft[{n}]");
     let files = ["events", "changes", "outcomes", "violations", "margins", "covariance"];
@@ -1334,7 +1562,7 @@ fn spacecraft(
         .map(|rows| covariance(rows, &format!("{key}.covariance")))
         .transpose()?;
     let orbit = initial(s.initial_state, mu, start, frame, &key)?;
-    let (subsystems, z) = fit.unzip();
+    let ((subsystems, z), (control, held)) = (fit.unzip(), steer.unzip());
     let config = SpacecraftConfig {
         name: s.name,
         dry_mass: s.dry_mass_kg,
@@ -1343,7 +1571,7 @@ fn spacecraft(
         integrator,
         mass_properties: mass_attitude.map(|m| m.0),
         subsystems,
-        control: None,
+        control,
         vehicle: None,
     };
     Ok((
@@ -1354,7 +1582,7 @@ fn spacecraft(
             covariance,
             attitude: mass_attitude.map(|m| m.1),
             subsystems: z,
-            control: None,
+            control: held,
             phase: Phase::Free,
         },
         events,
@@ -1369,12 +1597,12 @@ fn all(
     area: &[(Option<DragArea>, Option<RadiationArea>)],
     (integrators, of): (&[(Integrator, &str)], &[usize]),
     (mu, frame, span): (Option<f64>, FrameId, (Epoch, Epoch)),
-    fits: Vec<Option<Fit>>,
+    crafts: Vec<Craft>,
 ) -> Res<Built1> {
     let (mut config, mut states, mut schedule) = (vec![], vec![], vec![]);
-    for ((n, s), fit) in list.into_iter().enumerate().zip(fits) {
+    for ((n, s), craft) in list.into_iter().enumerate().zip(crafts) {
         let with = (mu, frame, span, integrators[of[n]].0);
-        let (c, state, events) = spacecraft(s, n, &config, area[n], with, fit)?;
+        let (c, state, events) = spacecraft(s, n, &config, area[n], with, craft)?;
         config.push(c);
         states.push(state);
         schedule.extend(events);
@@ -2437,7 +2665,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let mu = ephemeris.as_ref().map_or(given, |e| e.gm(frame.centre).ok());
     let (forces, area, terms) = models(&f, (&profiles, &of), ephemeris.as_ref(), mu, frame, span)?;
     let (detectors, pairs, watched) = detectors(&f, ephemeris.as_ref(), frame, span)?;
-    let (fits, subsystem_stations, environment, acts) =
+    let (crafts, subsystem_stations, environment, acts) =
         equipment(&f, ephemeris.as_ref(), frame, span)?;
     let central = ephemeris.as_ref().is_none_or(|e| e.covers(frame.centre, start, end));
     check(central, "central_body.naif_id", "is not covered by the ephemeris")?;
@@ -2446,7 +2674,7 @@ fn parse_in(text: &str, format: Format, dir: &Path) -> Result<Scenario, Scenario
     let process_noise = process_noise(&f.spacecraft)?;
     let (constraint_terms, constraints) = constraints(&f, ephemeris.as_ref(), mu, frame, span)?;
     let at = (mu, frame, span);
-    let (config, states, mut schedule) = all(f.spacecraft, &area, (&integrators, &of), at, fits)?;
+    let (config, states, mut schedule) = all(f.spacecraft, &area, (&integrators, &of), at, crafts)?;
     schedule.extend(acts);
     integrable(&profiles, &integrators, &states[0].orbit, f.duration_s)?;
     let built = (&config[..], &schedule[..]);
