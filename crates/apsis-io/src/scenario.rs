@@ -660,6 +660,7 @@ struct ControlSpec {
     wheels: Vec<WheelSpec>,
     #[serde(default)]
     couples: Vec<CoupleSpec>,
+    /// The couples' tank: part of the dry mass, so below `dry_mass_kg`.
     rcs_propellant_kg: f64,
     dump: Option<DumpSpec>,
 }
@@ -1645,6 +1646,8 @@ fn spacecraft(
     check(new && valid_name(&s.name), format!("{key}.name"), name)?;
     let mass = "must be finite and positive";
     check(positive(s.dry_mass_kg), format!("{key}.dry_mass_kg"), mass)?;
+    let within = steer.as_ref().is_none_or(|x| x.1.propellant < s.dry_mass_kg);
+    check(within, format!("{key}.control.rcs_propellant_kg"), "must be below dry_mass_kg")?;
     let propellant_mass = s.propellant_mass_kg;
     let usable = propellant_mass.is_finite() && propellant_mass >= 0.0;
     check(usable, format!("{key}.propellant_mass_kg"), "must be finite, >= 0")?;
@@ -3046,6 +3049,19 @@ modes = [{ name = "nominal" }]
                 "{to}: {err}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, earth_bpc"]
+    fn the_couples_tank_is_below_the_dry_mass_it_is_part_of() {
+        let tank = |kg: f64| {
+            let text = edited("rcs_propellant_kg = 0", &format!("rcs_propellant_kg = {kg:?}"));
+            parse(&text, Format::Toml)
+        };
+        assert!(tank(500.0_f64.next_down()).is_ok());
+        let Err(err) = tank(500.0) else { panic!("accepted") };
+        let at = "spacecraft[0].control.rcs_propellant_kg";
+        assert!(matches!(&err, ScenarioError::Invalid { key, .. } if key == at), "{err}");
     }
 
     // DE440s ends in 2150: the controller would find no Sun, and command nothing.
