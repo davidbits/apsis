@@ -13,6 +13,7 @@
 //! Margins (ADR 0054): a band's min(q - min, max - q), with each piece's least; else by sign only.
 
 use crate::optimise::Element;
+use crate::schedule::et;
 use crate::subsystem::value;
 use crate::world::{SpacecraftId, SpacecraftState, WorldState};
 use apsis_core::access::Access;
@@ -24,6 +25,7 @@ use apsis_core::state::CartesianState as State;
 use apsis_core::subsystem::{self, SubsystemState};
 use hifitime::{Duration, Epoch};
 use serde::{Deserialize, Serialize};
+use std::cmp::max_by_key;
 
 /// A level quantity of a spacecraft, in its unit.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -250,12 +252,12 @@ impl Tally {
             }
             if let Fold::Daily(l, s) = f {
                 let mut start = s + (from - s).floor(DAY);
-                while to >= start + DAY {
+                while et(to) >= et(start + DAY) {
                     let end = start + DAY;
                     if met {
-                        self.contact += end - from.max(start);
+                        self.contact += end - max_by_key(from, start, |&e| et(e));
                     }
-                    if first <= start {
+                    if et(first) <= et(start) {
                         let m = self.contact.to_seconds() - l;
                         lower(&mut self.least, m, end);
                         out.extend((m < 0.0).then_some(Violation {
@@ -269,7 +271,7 @@ impl Tally {
                     (start, self.contact) = (end, Duration::ZERO);
                 }
                 if met {
-                    self.contact += to - from.max(start);
+                    self.contact += to - max_by_key(from, start, |&e| et(e));
                 }
             }
         }
@@ -323,6 +325,61 @@ mod tests {
         let call = Call::new(&gap, 0, epoch, [0.0, 60.0], |_| Ok(-0.0)).expect("reads");
         assert_eq!((call.negative, call.pieces.len()), (false, 1));
         assert_eq!(call.pieces[0].value.to_bits(), (-0.0_f64).to_bits());
+    }
+
+    /// Two ET epochs 1 ns apart, the earlier first, that `Epoch`'s own order ties (`tests/scales.rs`).
+    fn tied() -> [Epoch; 2] {
+        let start = Epoch::from_et_seconds(1e8);
+        let [a, b] =
+            [1_629_893_951.0, 1_629_893_952.0].map(|ns| start + Duration::from_nanoseconds(ns));
+        assert!(a.cmp(&b).is_eq() && et(a) < et(b));
+        [a, b]
+    }
+
+    /// Folds one piece of `seconds` from `from`, met or not, into `t`'s windows of at least `l` s from `start`.
+    fn daily(
+        t: &mut Tally,
+        (l, start): (f64, Epoch),
+        from: Epoch,
+        seconds: f64,
+        met: bool,
+    ) -> Vec<Violation> {
+        let piece = Piece { from: 0.0, to: seconds, at: 0.0, value: 0.0 };
+        t.fold(Fold::Daily(l, start), 0, from, !met, &[piece])
+    }
+
+    #[test]
+    fn a_daily_window_is_not_judged_a_nanosecond_before_its_end() {
+        let [a, b] = tied();
+        let (window, hundred) = ((1.0, b - DAY), Duration::from_seconds(100.0));
+        let mut t = Tally::since(Some(b - DAY));
+        assert_eq!(daily(&mut t, window, a - hundred, 100.0, false), []);
+        let judged = daily(&mut t, window, a, 10.0, false);
+        assert_eq!(judged.iter().map(|v| v.end).collect::<Vec<_>>(), [Some(b)]);
+    }
+
+    #[test]
+    fn a_daily_window_a_nanosecond_before_the_first_epoch_is_not_judged() {
+        let [a, b] = tied();
+        assert_eq!(daily(&mut Tally::default(), (1.0, a), b, 86_500.0, false), []);
+    }
+
+    #[test]
+    fn contact_a_nanosecond_into_a_daily_window_counts_from_there() {
+        // From b, 1 ns into the window from a: 10 s of the 10 s to its end, and all but 1 ns of the whole window. 2e-11 s
+        // is an ulp of 86 400 s.
+        let [a, b] = tied();
+        let window = (86_400.0, a - DAY);
+        let before = || {
+            let mut t = Tally::since(Some(a - DAY));
+            daily(&mut t, window, a - DAY, 86_400.0, true);
+            t
+        };
+        let mut t = before();
+        daily(&mut t, window, b, 10.0, true);
+        assert_eq!(t.contact, Duration::from_seconds(10.0));
+        let judged = daily(&mut before(), window, b, 86_500.0, true);
+        approx::assert_abs_diff_eq!(judged[0].worst, -1e-9, epsilon = 2e-11);
     }
 
     #[test]
