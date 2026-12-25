@@ -520,7 +520,9 @@ impl Track<'_> {
         if burn.is_none() {
             self.outcomes.extend(self.burned(Fate::Cut));
         }
-        while let Some(e) = self.events.get(self.at.next_event).filter(|e| e.epoch() == s.epoch) {
+        while let Some(e) =
+            self.events.get(self.at.next_event).filter(|e| et(e.epoch()) == et(s.epoch))
+        {
             let fate = match e {
                 Event::Maneuver(_, m) if skipped.is_none() => {
                     let m = a.map_or(*m, |a| m.to_inertial(&a.orientation));
@@ -1340,7 +1342,7 @@ mod tests {
     use apsis_core::attitude::MassProperties;
     use apsis_core::control::{Control, Couple, Dump, Law, Sensors, Target, Wheel};
     use apsis_core::estimate::{Covariance, EstimatedState};
-    use apsis_core::maneuver::FiniteBurn;
+    use apsis_core::maneuver::{FiniteBurn, ImpulsiveManeuver};
     use apsis_core::subsystem::{
         Array, Battery, Mode, Quantity, Rule, Subsystems, Sunlight, Thermal,
     };
@@ -1968,6 +1970,27 @@ mod tests {
             // ADR 0053's bound on the propellant, kg; a pulse of 0.1 s takes 5e-5 kg.
             approx::assert_abs_diff_eq!(twin.1, flown.1, epsilon = 1e-12);
         }
+    }
+
+    #[test]
+    fn impulses_a_nanosecond_apart_that_hifitime_ties_are_applied_each_at_its_epoch() {
+        // `Epoch`'s order ties these two, its equality does not (`tests/scales.rs`).
+        let start = Epoch::from_et_seconds(1e8);
+        let tied = [1_629_893_951, 1_629_893_952].map(|ns| start + Unit::Nanosecond * ns);
+        assert!(tied[0].cmp(&tied[1]).is_eq());
+        let impulse = |epoch| {
+            let (delta_v, axes) = (Vector3::x(), Axes::Inertial);
+            Event::Maneuver(SpacecraftId(0), ImpulsiveManeuver { epoch, delta_v, axes })
+        };
+        let schedule = Schedule::new(tied.map(impulse).to_vec());
+        let mut plan = Plan { schedule, ..uncontrolled(controlled()) };
+        plan.world.spacecraft_mut(SpacecraftId(0)).expect("one craft").orbit.epoch = start;
+        plan.end = start + Unit::Second * 5;
+        let forces: [Vec<Box<dyn ForceModel>>; 1] = [vec![Box::new(PointMass { mu: 3.986e14 })]];
+        let mut run = Run::new(plan, &forces, &[], &[]).expect("valid plan");
+        while run.next_sample().expect("propagates").is_some() {}
+        let applied: Vec<_> = run.outcomes().iter().map(|o| et(o.start)).collect();
+        assert_eq!(applied, tied.map(et));
     }
 
     #[test]
