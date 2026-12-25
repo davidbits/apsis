@@ -20,7 +20,7 @@ use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::snapshot::{digest, read, write};
 use apsis_sim::subsystem::{Change, Crossing, Crossing::Empty, Crossing::Full};
-use apsis_sim::twin::{Input, Twin};
+use apsis_sim::twin::{Edit, Input, Twin};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Epoch, Unit};
 use nalgebra::{Matrix6, Vector3};
@@ -221,6 +221,91 @@ fn an_estimate_outside_the_plan_or_of_another_spacecraft_or_frame_is_refused_and
     }
 }
 
+fn edit(remove: &[Event], add: &[Event]) -> Input {
+    Input::Edit(Edit { remove: remove.to_vec(), add: add.to_vec() })
+}
+
+#[test]
+fn an_edit_gives_the_plan_written_so_and_runs_as_it() {
+    let f = forces();
+    let mut twin = Twin::new(base(), &f, &[], &[], &[]);
+    // The moved burn overlaps the one it replaces.
+    let (remove, add) =
+        ([burn(600.0, 300.0), maneuver(1300.0)], [maneuver(1400.0), burn(700.0, 300.0)]);
+    twin.apply(&edit(&remove, &add)).expect("runs");
+    let hand = plan(vec![burn(700.0, 300.0), maneuver(1020.0), maneuver(1400.0)]);
+    assert_eq!(id(twin.plan()), id(&hand));
+    assert_eq!(samples(twin.plan().clone(), &f), samples(hand, &f));
+}
+
+#[test]
+fn an_edit_removes_one_of_two_equal_events() {
+    let f = forces();
+    let mut twin = Twin::new(plan(vec![maneuver(1020.0); 2]), &f, &[], &[], &[]);
+    twin.apply(&edit(&[maneuver(1020.0)], &[])).expect("scheduled");
+    assert_eq!(id(twin.plan()), id(&plan(vec![maneuver(1020.0)])));
+}
+
+#[test]
+fn an_edit_with_one_refused_part_changes_nothing() {
+    let f = forces();
+    let mut twin = Twin::new(base(), &f, &[], &[], &[]);
+    let before = id(twin.plan());
+    let (ok, other) = (maneuver(1020.0), maneuver(1400.0));
+    let Event::Maneuver(_, m) = other else { unreachable!() };
+    let refusals: [(&[Event], &[Event], RunError); 6] = [
+        (&[ok, maneuver(0.0)], &[], Outside.into()),
+        (&[ok], &[other, maneuver_at(at(SPAN) + Unit::Nanosecond)], Outside.into()),
+        (&[ok, ok], &[other], NoSuchEvent.into()),
+        // Removals come first: the event added is not there to remove.
+        (&[other], &[other], NoSuchEvent.into()),
+        (&[ok], &[Event::Maneuver(SpacecraftId(2), m)], Spacecraft.into()),
+        (&[ok], &[burn(700.0, 300.0)], RunError::InvalidPlan),
+    ];
+    for (remove, add, error) in refusals {
+        assert_eq!(twin.apply(&edit(remove, add)), Err(error), "{remove:?} {add:?}");
+        assert_eq!(id(twin.plan()), before, "{remove:?} {add:?}");
+    }
+}
+
+#[test]
+fn schedule_accepts_the_overlapping_burn_an_edit_refuses_and_an_edit_takes_it_out() {
+    let f = forces();
+    let mut twin = Twin::new(base(), &f, &[], &[], &[]);
+    twin.apply(&Input::Schedule(burn(700.0, 300.0))).expect("not checked");
+    assert_eq!(twin.fork().err(), Some(RunError::InvalidPlan));
+    twin.apply(&edit(&[burn(700.0, 300.0)], &[])).expect("the plan after it runs");
+    assert_eq!(id(twin.plan()), id(&base()));
+}
+
+#[test]
+fn the_inverse_of_an_edit_gives_back_the_plan() {
+    let f = forces();
+    let mut twin = Twin::new(base(), &f, &[], &[], &[]);
+    let e =
+        Edit { remove: vec![burn(600.0, 300.0)], add: vec![burn(700.0, 200.0), maneuver(60.0)] };
+    twin.apply(&Input::Edit(e.clone())).expect("runs");
+    assert_ne!(id(twin.plan()), id(&base()));
+    twin.apply(&Input::Edit(e.inverse())).expect("runs");
+    assert_eq!(id(twin.plan()), id(&base()));
+}
+
+#[test]
+fn an_input_is_recorded_under_its_variant_index_and_an_edit_last() {
+    // postcard writes the index, then the fields: an older record keeps its bytes only while `Edit` is last.
+    let (e, f) = (maneuver(1020.0), forces());
+    let bytes = |i: &Input| postcard::to_allocvec(i).expect("serialises");
+    let tagged = |tag: u8, rest: Vec<u8>| [vec![tag], rest].concat();
+    let event = postcard::to_allocvec(&e).expect("serialises");
+    let state = base().world.state().spacecraft[0].orbit;
+    let twin = Twin::new(base(), &f, &[], &[], &[]);
+    assert_eq!(bytes(&estimate(state, &Matrix6::identity()))[0], 0);
+    assert_eq!(bytes(&Input::Schedule(e)), tagged(1, event.clone()));
+    assert_eq!(bytes(&Input::Cancel(e)), tagged(2, event.clone()));
+    assert_eq!(bytes(&fix(&twin, 300.0))[0], 3);
+    assert_eq!(bytes(&edit(&[e], &[])), tagged(4, [vec![1], event, vec![0]].concat()));
+}
+
 /// A twin fed three inputs with an estimate among them, and the fork it made before them.
 fn fold(f: &[Vec<Box<dyn ForceModel>>]) -> (Twin<'_>, apsis_sim::branch::Provenance) {
     let state = State { epoch: at(300.0), ..base().world.state().spacecraft[0].orbit };
@@ -389,14 +474,16 @@ fn an_update_moves_the_orbit_and_keeps_the_subsystem_state_and_the_failures() {
 #[test]
 #[ignore = "dataset: de440s, earth_bpc"]
 fn a_fork_after_an_update_predicts_the_mode_change_of_the_plain_run() {
+    // At about 295 W the rule is met near 370 s. The update turns the orbit down, but until 400 s it stays over 250 km up.
     let (f, env, p) = (forces(), environment(), powered(1.5e5, &[(2.6e5, true, 1)], vec![]));
+    let p = Plan { end: at(300.0), ..p };
     let mut twin = Twin::new(p.clone(), &f, &[], &[], &[]).with_environment(&env);
-    let mut world = by_hand(&p, 300.0, &f, &env);
+    let mut world = by_hand(&p, 100.0, &f, &env);
     let s = world.spacecraft_mut(CRAFT).expect("two spacecraft");
     (s.orbit.position, s.covariance) =
         (Vector3::x() * 6.9e6, Covariance::new(&Matrix6::identity()).ok());
     twin.apply(&estimate(s.orbit, &Matrix6::identity())).expect("inside the plan");
-    let hand = Plan { world, end: at(300.0 + SPAN), ..p };
+    let hand = Plan { world, end: at(400.0), ..p };
     let changes = |mut r: Run| calls(&mut r).into_iter().flat_map(|c| c.1).collect::<Vec<_>>();
     let predicted = changes(twin.fork().expect("plan runs").start().expect("valid branch"));
     assert_eq!(predicted, changes(run(&hand, &f, &env)));

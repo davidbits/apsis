@@ -34,6 +34,7 @@ pub fn product(s: &Scenario) -> Product {
         violations: vec![],
         least: vec![],
         changes: vec![],
+        outcomes: vec![],
     };
     let mut more = true;
     while more {
