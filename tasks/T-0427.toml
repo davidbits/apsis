@@ -1,0 +1,30 @@
+title = "Sunlight below the equatorial radius, and the cost of a stack in orbit"
+agent = "numerics-engineer"
+owns = [
+  "crates/apsis-core/src/event.rs", "crates/apsis-core/src/ascent.rs", "crates/apsis-core/src/atmosphere.rs",
+  "crates/apsis-sim/tests/twin.rs",
+]
+goal = """
+ADR 0051, "Amendment: the run", task A1: the two defects its item 2 names under "Two defects found" (read
+the whole amendment; the bullet gives each defect's cause, the remedy the prototype used and what it
+measured, and the row "A1" its files; the prototype is at `/home/davidyoung/claude-scratch/apsis-T-0420/`,
+`README.txt` first: evidence, not code to copy):
+(a) `Discs::new` (`event.rs`) gives NaN below the equatorial radius (an asin over 1), so the sunlight of a
+    craft on the pad or under the surface is NaN; one test in `apsis-sim` `tests/twin.rs` passes only
+    because of it: the one span of that file the amendment names is yours, to state what holds now.
+(b) a stack in orbit costs 2.8 times a plain craft (1.13 in the prototype after the fix): the cause is in
+    `ascent.rs` and `atmosphere.rs` as the bullet says.
+Tests in the files, written before each fix and failing first: for (a) the lit fraction by hand at the
+surface, below it, at the pole (below the equatorial radius and above the ground) and just above the
+equatorial radius, continuous across it; and that every existing eclipse value above the radius keeps its
+bits. For (b) a reference that would fail if the speed-up changed the physics: the acceleration of a stack
+at heights across the 86 km edge against the values of `tests/ascent_force.rs`, bit for bit where the ADR
+says they do not move, and the instruction count before and after.
+Fixed: every pinned value of a craft above the equatorial radius keeps its bits; `tests/ascent.rs` and
+`tests/ascent_force.rs` pass unchanged. No `#[allow]`.
+"""
+accept = [
+  "the tests above, failing before and passing after (say so in the report); every other test is unchanged but for the one span of tests/twin.rs and passes",
+  "the report gives the instruction counts of a stack and of a plain craft in orbit before and after, and of the prediction benchmark",
+  "cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; cargo xtask verify passes on task/T-0427",
+]
