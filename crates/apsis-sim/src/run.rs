@@ -441,6 +441,16 @@ fn restore<'a>(
 }
 
 impl Track<'_> {
+    /// The track, refused if a run may not start from its subsystems' state, a checkpoint's if `resumed` (ADR 0050,
+    /// "Amendment: the integration", item 8's bounds).
+    fn starting(self, craft: &SpacecraftConfig, resumed: bool) -> Result<Self, RunError> {
+        let epoch = self.at.segment.epoch;
+        let bounded = self.environment.and(craft.subsystems.as_ref()).is_none_or(|config| {
+            self.subs.iter().all(|b| Bus { config, id: self.id, epoch }.holds(b, resumed))
+        });
+        bounded.then_some(self).ok_or(RunError::InvalidPlan)
+    }
+
     /// Propellant at `epoch` in the current segment, kg: ADR 0016's stop expression.
     fn propellant_at(&self, epoch: Epoch) -> f64 {
         let dt = (epoch - self.at.segment.epoch).to_seconds();
@@ -895,7 +905,6 @@ fn track<'a>(
         orbit.subsystems,
         orbit.control.map(first),
     );
-    let resumed = at.is_some();
     let at = at.map_or_else(
         || segment_at((&events, &acts), plan.end, start, config, orbit.propellant_mass, None, 0),
         |t| {
@@ -906,15 +915,7 @@ fn track<'a>(
     let id = SpacecraftId(u32::try_from(i).map_err(|_| RunError::InvalidPlan)?);
     let control = Loop::of(plan, id, environment, at.control)?;
     let propagator = restore((plan, id), forces, &at)?;
-    let subs: Vec<_> = sub_at(&acts, &at).into_iter().collect();
-    // Item 8's bounds on the state the run starts from, `at`'s if given, else the plan's; `transition_at`, which starts
-    // none, gives no environment.
-    let environment = environment.filter(|_| config.subsystems.is_some());
-    let held =
-        |config| subs.iter().all(|b| Bus { config, id, epoch: at.segment.epoch }.holds(b, resumed));
-    if !environment.and(config.subsystems.as_ref()).is_none_or(held) {
-        return Err(RunError::InvalidPlan);
-    }
+    let subs = sub_at(&acts, &at).into_iter().collect();
     Ok(Track {
         id,
         forces,
@@ -927,7 +928,7 @@ fn track<'a>(
         constraints: &[],
         first: None,
         calls: vec![],
-        environment,
+        environment: environment.filter(|_| config.subsystems.is_some()),
         subs,
         suns: vec![],
         changes: vec![],
@@ -1061,8 +1062,8 @@ impl<'a> Run<'a> {
         let tracks = (0..n)
             .map(|i| {
                 let found = detectors.get(i).map_or(&[][..], Vec::as_slice);
-                let around = (&forces[i][..], found, environment.get(i));
-                track(&plan, i, around, tracked.as_ref().map(|t| &t[i]))
+                let (e, at) = (environment.get(i), tracked.as_ref().map(|t| &t[i]));
+                track(&plan, i, (&forces[i], found, e), at)?.starting(&config[i], at.is_some())
             })
             .collect::<Result<_, RunError>>()?;
         let world = world.map_err(|_| RunError::InvalidPlan)?;
@@ -2008,6 +2009,28 @@ mod tests {
         new.control.as_mut().expect("controlled").law = Law::Damper { gain: 0.2 };
         branch.configure(id, new, 0.0).expect("a valid control");
         assert!(branch.start().is_ok());
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_controlled_craft_given_a_battery_too_small_for_its_charge_can_be_given_another() {
+        // The start judges the charge, 8e5 J, by the last config, as without a control.
+        let ((f, e), id) = (around(), SpacecraftId(0));
+        let battery = |capacity| Some(Battery { capacity, charge: 1.0, discharge: 1.0 });
+        let (mut p, parts) =
+            (controlled(), plan(Subsystems { battery: battery(1e6), ..BARE }, None));
+        let (mut craft, mut state) = (p.world.config()[0].clone(), p.world.state().clone());
+        craft.subsystems.clone_from(&parts.world.config()[0].subsystems);
+        state.spacecraft[0].subsystems = parts.world.state().spacecraft[0].subsystems;
+        p.world = World::new([craft.clone()].into(), state).expect("the parts and their state");
+        let mut run = Run::with_subsystems(p, &f, &[], &[], &e, None).expect("valid plan");
+        run.next_sample().expect("propagates");
+        let mut branch = run.fork().expect("at a sample");
+        for (capacity, starts) in [(7e5, false), (9e5, true)] {
+            craft.subsystems.as_mut().expect("subsystems").battery = battery(capacity);
+            branch.configure(id, craft.clone(), 0.0).expect("the same parts");
+            assert_eq!(branch.clone().start().err(), (!starts).then_some(RunError::InvalidPlan));
+        }
     }
 
     #[test]
