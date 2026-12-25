@@ -35,7 +35,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `cargo xtask staged` refuses a contract that owns a literal path in no directory; a new directory is
   owned as `<new directory>/**`). T-0413's ten findings are in **T-0425** (builder; dispatch when no task
   owns a viewer file: after T-0424) with, added since: two missed mutants of `Live::advance` in the
-  viewer's `source.rs` (no test tells `true` from `false`), and reading `Prediction::open`. Merges since: 1 (T-0429).
+  viewer's `source.rs` (no test tells `true` from `false`), and reading `Prediction::open`. Merges since: 2 (T-0429, T-0432).
  (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -144,6 +144,8 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   to lift the refusal of a body-axes burn on a craft with covariance, so a draft could show an edit the
   commit refuses: a test of that case); T-0406 (L14) and A2 after T-0424; **T-0425** after T-0424; V9 with
   R7 after it; A3 after A2; A4 after A3.
+- `serde` is pinned at 1.0.230 (T-0432; 1.0.229 was yanked for an MSRV mismatch between `serde_derive`
+  and `serde_core`); no pinned byte or digest moved.
 - **S6 is merged** (T-0429, reviewed): `apsis monte-carlo` writes `<stem>.spread.csv` (first line
   `# apsis-spread <version> <snapshot version> <digest> <centre> <orientation> <n>`; frame and n added to
   the ADR's columns), `apsis-io` `campaign::{write_spread_csv, read_spread, Spreads, SpreadRow}`; a failing
@@ -292,7 +294,6 @@ Small, when no task owns the files:
 - A rounding helper in `apsis-core` `time.rs` (hifitime 4.3.2's `Epoch::round` and `Duration::round` are wrong
   for negative values with a fraction of 0.5 s or more), `catalogue.rs` and the viewer's `command.rs` on it,
   and `clippy.toml` banning both methods, with a line in an ADR.
-- `serde` 1.0.229, pinned on `main`, is yanked; 1.0.230 is out.
 - The perturbation harness for checking constructors (`<scratch>/apsis-T-0293/perturb.py`) into `cargo xtask`.
 - Carried from Phase 1 by decision: `kepler::propagate` on fast hyperbolas (5.4 cm on a 661 s arc); a
   run-wide `max_steps`; a cross-check of the N-body reference against Orekit or GMAT; every integrator
