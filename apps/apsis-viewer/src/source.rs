@@ -512,8 +512,8 @@ impl Live {
 
     /// Takes `parts` if they are of the shown plan.
     fn take(&mut self, parts: &Parts) -> bool {
-        let fed = self.feed.waiting.len() == 0 && self.feed.answer.is_none();
-        let most = if fed { self.feed.parts } else { usize::MAX };
+        // Also before the answer to the last input: its plan and the first parts may be out by then.
+        let most = if self.feed.waiting.len() == 0 { self.feed.parts } else { usize::MAX };
         let parts = if parts.len() > most { parts[..most].into() } else { parts.clone() };
         if parts.first().is_none_or(|p| p.provenance.origin.plan != self.origin)
             || parts.len() <= self.shown.prediction.len()
@@ -622,6 +622,54 @@ mod tests {
         let new = predicted(&mut live)[0].provenance.origin.plan;
         assert_eq!(Ok(new), digest(&live.shown.plan.0, &()));
         assert!(live.shown.older.is_empty());
+        live.close().expect("recorded");
+    }
+
+    /// A session that has published all it will of its plan, waiting for the answer that is sent by what is returned.
+    fn asked() -> (Live, oneshot::Sender<Result<[u8; 32], RunError>>) {
+        let text = include_str!("../../../scenarios/leo-24h.toml");
+        let null = File::create("/dev/null").expect("opens");
+        let mut live = Live::open(parse(text, Format::Toml).expect("valid"), null).1;
+        predicted(&mut live);
+        let (reply, answer) = oneshot::channel();
+        live.feed.answer = Some(answer);
+        (live, reply)
+    }
+
+    #[test]
+    fn a_refusal_changes_what_is_shown() {
+        let (mut live, reply) = asked();
+        reply.send(Err(RunError::InvalidPlan)).expect("awaited");
+        assert!(live.poll());
+        assert!(live.shown.live.as_ref().is_some_and(|health| health.refused.is_some()));
+        assert!(!live.poll(), "said once");
+        live.close().expect("recorded");
+    }
+
+    #[test]
+    fn an_answer_that_is_awaited_or_accepts_changes_nothing_by_itself() {
+        let (mut live, reply) = asked();
+        assert!(!live.poll());
+        reply.send(Ok([0; 32])).expect("awaited");
+        assert!(!live.poll() && live.feed.answer.is_none());
+        live.close().expect("recorded");
+    }
+
+    #[test]
+    fn no_more_than_the_parts_asked_for_are_taken_before_the_last_answer_is_read() {
+        let (mut live, _reply) = asked();
+        live.feed.parts = 2;
+        let input = Input::Cancel(live.shown.plan.0.schedule.events()[0]);
+        let plan = live.submit(input).expect("room").blocking_recv().expect("answered");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let old = live.shown.prediction.clone();
+        while Arc::ptr_eq(&live.read, &old) || live.read.len() < 4 {
+            live.poll();
+            assert!(Instant::now() < deadline, "no prediction");
+            std::thread::yield_now();
+        }
+        live.poll();
+        assert_eq!((Ok(live.shown.plan.1), live.shown.prediction.len()), (plan, 2));
         live.close().expect("recorded");
     }
 
