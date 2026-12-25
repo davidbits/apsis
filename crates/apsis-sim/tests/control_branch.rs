@@ -1,0 +1,247 @@
+//! Branches, campaigns and twins of a craft with an attitude controller (ADR 0053, "Amendment: the loop", item 3).
+//!
+//! Every expected run is one the loop already gives: the uninterrupted run, the run without the control, or a run
+//! resumed from a checkpoint written by hand ([`by_hand`]). Every comparison of runs is of bits.
+//!
+//! Assumed, where the ADR does not say:
+//! - The `Held` in force at t0 counts a sample taken at t0, as [`Run::held`] reads it there.
+//! - A changed branch starts a new segment at t0, as `Run::new` would: step lengths from zero.
+//! - A campaign restarts every controlled craft with `stream` = k, also one with no variation and one whose stream is
+//!   k already, and a variation of that craft keeps it.
+//! - A refused change leaves the provenance unchanged.
+
+use apsis_core::attitude::{Attitude, MassProperties};
+use apsis_core::control::{Control, ControlState, Couple, Dump, Law, Sensors, Target, Wheel};
+use apsis_core::ephemeris::Ephemeris;
+use apsis_core::estimate::Covariance;
+use apsis_core::force::{ForceModel, PointMass};
+use apsis_core::frame::FrameId;
+use apsis_core::maneuver::{Axes, FiniteBurn, Thrust, rtn_to_inertial};
+use apsis_core::propagator::{Integrator, Method};
+use apsis_core::state::CartesianState;
+use apsis_core::subsystem::{Environment, Sunlight};
+use apsis_sim::branch::Branch;
+use apsis_sim::run::{Held, Plan, Run};
+use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
+use hifitime::{Duration, Epoch, Unit};
+use nalgebra::{Matrix3, Matrix6, Rotation3, UnitQuaternion, Vector3, Vector6};
+use std::{env, iter::from_fn, path::Path, sync::Arc};
+
+const MU: f64 = 3.986004418e14;
+const ID: SpacecraftId = SpacecraftId(0);
+/// Samples taken before each fork of [`noisy`] at its 1.7 s output: t0 = 1.7 s, between two of the 0.5 s samples,
+/// and 8.5 s, on sample 17.
+const FORKS: [(&str, usize); 2] = [("between two samples", 2), ("on a sample", 6)];
+
+type Craft = (SpacecraftConfig, SpacecraftState);
+type Forces = Vec<Vec<Box<dyn ForceModel>>>;
+
+fn environments() -> Vec<Environment> {
+    let var = |d: &str| {
+        env::var(format!("APSIS_DATASET_{d}")).expect("dataset unset: run through the gate")
+    };
+    let (gm, pck) = (var("GM_DE440"), var("PCK00011"));
+    let e = Ephemeris::load(&[], Path::new(&gm), Path::new(&pck)).expect("kernels load");
+    let sunlight = Sunlight::new(Arc::new(e), 10).expect("radius");
+    vec![Environment { sunlight, stations: vec![] }]
+}
+
+fn forces() -> Forces {
+    vec![vec![Box::new(PointMass { mu: MU })]]
+}
+
+/// `s` seconds after the start.
+fn at(s: f64) -> Epoch {
+    Epoch::from_et_seconds(1e8) + Duration::from_seconds(s)
+}
+
+/// 6878 km, 1.005 circular at 51.6 deg, about the Sun-centred J2000 axes: no time scale, no shadow.
+fn orbit() -> CartesianState {
+    let (r, i) = (6878e3, 51.6_f64.to_radians());
+    let velocity = 1.005 * (MU / r).sqrt() * Vector3::new(0.0, i.cos(), i.sin());
+    let frame = FrameId { centre: 10, orientation: 1 };
+    CartesianState { epoch: at(0.0), frame, position: Vector3::x() * r, velocity }
+}
+
+fn inertia() -> Matrix3<f64> {
+    Matrix3::new(100.0, 3.0, -2.0, 3.0, 150.0, 4.0, -2.0, 4.0, 200.0)
+}
+
+/// Wheels on x, y and z.
+fn wheels() -> Vec<Wheel> {
+    let axes = [Vector3::x(), Vector3::y(), Vector3::z()];
+    axes.map(|axis| Wheel { axis, inertia: 0.05, torque: 0.2, speed: 628.0 }).to_vec()
+}
+
+/// Couples of 1 N m about x, -x, y, -y, z and -z.
+fn couples() -> Vec<Couple> {
+    let (x, y, z) = (Vector3::x(), Vector3::y(), Vector3::z());
+    let pairs = [(y, z), (z, y), (z, x), (x, z), (x, y), (y, x)];
+    pairs
+        .map(|(position, f)| Couple { position, force: f / 2.0, isp: 200.0, min_on: 0.02 })
+        .to_vec()
+}
+
+fn regulator(bandwidth: f64) -> Law {
+    Law::Regulator { bandwidth, damping: 0.7 }
+}
+
+/// The regulator on `target` every `period_ms`, without noise or actuators.
+fn control(period_ms: i64, target: Target) -> Control {
+    Control {
+        period: Unit::Millisecond * period_ms,
+        law: regulator(0.05),
+        target,
+        sensors: Sensors { attitude: 0.0, rate: 0.0, bias: Vector3::zeros(), seed: 7, stream: 1 },
+        wheels: vec![],
+        couples: vec![],
+        dump: None,
+    }
+}
+
+/// A craft at rest at `orientation`, its wheels at `momentum` and 1 kg in the couples' tank.
+fn craft(control: Control, orientation: UnitQuaternion<f64>, momentum: [f64; 6]) -> Craft {
+    let integrator =
+        Integrator { method: Method::Dop853 { rtol: 1e-12, atol: 1e-12 }, max_steps: 1_000_000 };
+    let config = SpacecraftConfig {
+        name: "s".into(),
+        dry_mass: 700.0,
+        drag: None,
+        radiation: None,
+        integrator,
+        mass_properties: Some(MassProperties::new(inertia(), Matrix3::zeros()).expect("physical")),
+        subsystems: None,
+        control: Some(control),
+    };
+    let state = SpacecraftState {
+        orbit: orbit(),
+        propellant_mass: 50.0,
+        covariance: None,
+        attitude: Some(Attitude { orientation, rate: Vector3::zeros() }),
+        subsystems: None,
+        control: Some(ControlState { momentum, propellant: 1.0, dumping: false }),
+    };
+    (config, state)
+}
+
+/// Every actuator, noisy sensors (stream 1) and momentum dumping, every 0.5 s on the RTN axes, 0.54 rad off them.
+fn noisy() -> Craft {
+    let mut c = Control {
+        wheels: wheels(),
+        couples: couples(),
+        ..control(500, Target::Rtn(UnitQuaternion::identity()))
+    };
+    (c.sensors.attitude, c.sensors.rate) = (1e-5, 1e-6);
+    c.dump = Some(Dump { above: 0.12, below: 0.05, gain: 0.05 });
+    let off = UnitQuaternion::from_scaled_axis(Vector3::new(0.3, -0.2, 0.4));
+    let rtn = rtn_to_inertial(&orbit()).expect("a plane");
+    let rtn = UnitQuaternion::from_rotation_matrix(&Rotation3::from_matrix_unchecked(rtn));
+    craft(c, rtn * off, [5.0, -2.5, 2.5, 0.0, 0.0, 0.0])
+}
+
+fn plan((config, state): Craft, output: Duration, events: Vec<Event>) -> Plan {
+    let world = World::new([config].into(), WorldState { spacecraft: vec![state] });
+    let world = world.expect("parts match");
+    Plan { world, end: at(30.0), output, schedule: Schedule::new(events) }
+}
+
+/// [`noisy`] sampled every 1.7 s.
+fn noisy_plan(events: Vec<Event>) -> Plan {
+    plan(noisy(), Unit::Millisecond * 1700, events)
+}
+
+/// A burn on the body's axes after both forks, so the attitude, and with it the noise, moves the orbit.
+fn burn() -> Vec<Event> {
+    let thrust = Thrust { force: [1.0, 2.0, 30.0].into(), isp: 300.0, axes: Axes::Body };
+    let burn = FiniteBurn { start: at(17.3), duration: Unit::Second * 8, thrust };
+    vec![Event::Burn(ID, burn)]
+}
+
+/// The run of `p` after `n` samples.
+fn live<'a>(p: &Plan, f: &'a Forces, e: &'a [Environment], n: usize) -> Run<'a> {
+    let mut run = Run::with_subsystems(p.clone(), f, &[], &[], e, None).expect("valid plan");
+    (0..n).for_each(|_| _ = run.next_sample().expect("propagates"));
+    run
+}
+
+fn fork<'a>(run: &Run<'a>) -> Branch<'a> {
+    run.fork().expect("a sample was delivered")
+}
+
+/// The next sample with the hold in force at it.
+fn sample(run: &mut Run) -> Option<(SpacecraftState, Option<Held>)> {
+    let s = run.next_sample().expect("propagates")?.spacecraft[0];
+    Some((s, run.held(ID).copied()))
+}
+
+/// Every sample still to come with its hold, then the final world.
+fn drain(mut run: Run) -> Vec<String> {
+    let mut all: Vec<_> = from_fn(|| sample(&mut run).map(|s| format!("{s:?}"))).collect();
+    all.push(format!("{:?}", run.finish().expect("propagates").state()));
+    all
+}
+
+fn rest(b: Branch) -> Vec<String> {
+    drain(b.start().expect("valid branch"))
+}
+
+fn since_start(run: &Run) -> Duration {
+    run.world().state().spacecraft[0].orbit.epoch - at(0.0)
+}
+
+fn displacement() -> Vector6<f64> {
+    Vector6::new(1000.0, -2000.0, 500.0, 3.0, -4.0, 5.0)
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn an_unchanged_fork_is_the_run_bit_for_bit() {
+    let (f, e) = (forces(), environments());
+    // At rest 0.1 rad about z, the regulator's first pulse on -z lasts 2 x 0.05^2 x 200 sin 0.05 = 0.049979169 s.
+    let pulse = Unit::Nanosecond * 49_979_169;
+    let thrusters = Control {
+        couples: couples(),
+        ..control(1000, Target::Inertial(UnitQuaternion::identity()))
+    };
+    let about_z = UnitQuaternion::from_scaled_axis(Vector3::z() * 0.1);
+    let mut pulsed = plan(craft(thrusters, about_z, [0.0; 6]), pulse, vec![]);
+    pulsed.end = at(5.0);
+    let noisy = noisy_plan(burn());
+    let cases = FORKS.map(|(case, n)| (case, &noisy, n));
+    for (case, p, n) in cases.into_iter().chain([("at a pulse's end", &pulsed, 2)]) {
+        let run = live(p, &f, &e, n);
+        if p.output == pulse {
+            let held = run.held(ID).expect("holds");
+            assert_eq!(
+                (since_start(&run), held.next, held.command.on[5]),
+                (pulse, 1, 0.049_979_169)
+            );
+        }
+        let branch = fork(&run);
+        assert_eq!(rest(branch), drain(run), "{case}");
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_displaced_controlled_craft_has_the_orbit_and_covariance_of_the_uncontrolled_one() {
+    // No body axes: the control changes no bit of the orbit or of Phi, and the displaced branch of a craft without
+    // one is today's.
+    let (f, e) = (forces(), environments());
+    let (mut config, mut state) = noisy();
+    state.covariance = Covariance::new(&(Matrix6::identity() * 1e4)).ok();
+    let controlled = plan((config.clone(), state), Unit::Millisecond * 1700, vec![]);
+    (config.control, state.control) = (None, None);
+    let bare = plan((config, state), controlled.output, vec![]);
+    for (case, n) in FORKS {
+        let orbits = |p: &Plan| {
+            let mut branch = fork(&live(p, &f, &e, n));
+            branch.displace(ID, &displacement()).expect("displaced");
+            let mut run = branch.start().expect("starts");
+            from_fn(|| sample(&mut run).map(|(s, _)| format!("{:?}", (s.orbit, s.covariance))))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(orbits(&controlled), orbits(&bare), "{case}");
+    }
+}
