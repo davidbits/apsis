@@ -14,14 +14,14 @@
 
 use crate::optimise::Element;
 use crate::subsystem::value;
-use crate::world::{SpacecraftId, SpacecraftState};
+use crate::world::{SpacecraftId, SpacecraftState, WorldState};
 use apsis_core::access::Access;
 use apsis_core::elements::to_keplerian;
 use apsis_core::event::Eclipse;
 use apsis_core::force::Segment;
 use apsis_core::propagator::{EventFunction, Piece, PropagationError, pieces};
 use apsis_core::state::CartesianState as State;
-use apsis_core::subsystem;
+use apsis_core::subsystem::{self, SubsystemState};
 use hifitime::{Duration, Epoch};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,22 @@ pub enum Level {
     Range(SpacecraftId),
     /// A subsystem quantity: J, bit or K.
     Subsystem(subsystem::Quantity),
+}
+
+impl Level {
+    /// Its value for the orbit `x`, for a range the other's `b`, and the subsystems `z`; `None` without what it reads,
+    /// and for an element that is an angle, which has no band.
+    fn value(&self, x: &State, b: Option<&State>, z: Option<&SubsystemState>) -> Option<f64> {
+        Some(match *self {
+            Self::Altitude(radius) => x.position.norm() - radius,
+            Self::Element(Element::SemiMajorAxis, mu) => to_keplerian(x, mu).semi_major_axis,
+            Self::Element(Element::Eccentricity, mu) => to_keplerian(x, mu).eccentricity,
+            Self::Element(Element::Inclination, mu) => to_keplerian(x, mu).inclination,
+            Self::Element(..) => return None,
+            Self::Range(_) => (x.position - b?.position).norm(),
+            Self::Subsystem(q) => value(z?, q)?,
+        })
+    }
 }
 
 /// What a constraint requires.
@@ -100,24 +116,31 @@ impl Constraint {
             }
             Limit::LongestEclipse(e, _) => e.value(s, t, &x.to_vector()),
             Limit::Band(level, min, max) => {
-                let q = match *level {
-                    Level::Altitude(radius) => x.position.norm() - radius,
-                    Level::Element(Element::SemiMajorAxis, mu) => {
-                        to_keplerian(x, mu).semi_major_axis
-                    }
-                    Level::Element(Element::Eccentricity, mu) => to_keplerian(x, mu).eccentricity,
-                    Level::Element(_, mu) => to_keplerian(x, mu).inclination,
-                    Level::Range(_) => b.map_or(f64::NAN, |b| (x.position - b.position).norm()),
-                    Level::Subsystem(_) => f64::NAN,
-                };
-                band(q, *min, *max)
+                level.value(x, b, None).map_or(f64::NAN, |q| band(q, *min, *max))
             }
         }
     }
 }
 
+/// The margin of `own`'s `level` in [`min`, `max`] at the recorded `world`, in the level's unit, negative outside;
+/// `None` if the world lacks what the level reads. For a band that a run accepts.
+#[must_use]
+pub fn margin(
+    level: &Level,
+    min: f64,
+    max: f64,
+    own: SpacecraftId,
+    world: &WorldState,
+) -> Option<f64> {
+    let craft = |id: SpacecraftId| world.spacecraft.get(id.0 as usize);
+    let s = craft(own)?;
+    let other = if let Level::Range(b) = *level { craft(b) } else { None };
+    let q = level.value(&s.orbit, other.map(|o| &o.orbit), s.subsystems.as_ref())?;
+    Some(band(q, min, max))
+}
+
 /// A band's g at `q`.
-pub(crate) fn band(q: f64, min: f64, max: f64) -> f64 {
+fn band(q: f64, min: f64, max: f64) -> f64 {
     (q - min).min(max - q)
 }
 
@@ -300,5 +323,16 @@ mod tests {
         let call = Call::new(&gap, 0, epoch, [0.0, 60.0], |_| Ok(-0.0)).expect("reads");
         assert_eq!((call.negative, call.pieces.len()), (false, 1));
         assert_eq!(call.pieces[0].value.to_bits(), (-0.0_f64).to_bits());
+    }
+
+    #[test]
+    fn an_angle_has_no_margin() {
+        // A run refuses a band on one (`Constraint::valid`): its value wraps.
+        let (epoch, frame) = (Epoch::from_et_seconds(0.0), apsis_core::frame::FrameId::EARTH_J2000);
+        let (position, velocity) = ([7e6, 0.0, 0.0].into(), [0.0, 5e3, 6e3].into());
+        let x = State { epoch, frame, position, velocity };
+        for angle in [Element::Raan, Element::ArgPeriapsis, Element::TrueAnomaly] {
+            assert_eq!(Level::Element(angle, 3.986e14).value(&x, None, None), None);
+        }
     }
 }
