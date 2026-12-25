@@ -43,18 +43,19 @@ type Craft = (SpacecraftConfig, SpacecraftState);
 type Forces = Vec<Vec<Box<dyn ForceModel>>>;
 type Change = fn(&mut SpacecraftConfig);
 
-fn environments() -> Vec<Environment> {
+fn environments(n: usize) -> Vec<Environment> {
     let var = |d: &str| {
         env::var(format!("APSIS_DATASET_{d}")).expect("dataset unset: run through the gate")
     };
     let (gm, pck) = (var("GM_DE440"), var("PCK00011"));
     let e = Ephemeris::load(&[], Path::new(&gm), Path::new(&pck)).expect("kernels load");
-    let sunlight = Sunlight::new(Arc::new(e), 10).expect("radius");
-    vec![Environment { sunlight, stations: vec![] }]
+    let e = Arc::new(e);
+    let sun = || Sunlight::new(e.clone(), 10).expect("radius");
+    (0..n).map(|_| Environment { sunlight: sun(), stations: vec![] }).collect()
 }
 
-fn forces() -> Forces {
-    vec![vec![Box::new(PointMass { mu: MU })]]
+fn forces(n: usize) -> Forces {
+    (0..n).map(|_| vec![Box::new(PointMass { mu: MU }) as Box<dyn ForceModel>]).collect()
 }
 
 /// `s` seconds after the start.
@@ -181,9 +182,13 @@ fn sample(run: &mut Run) -> Option<(SpacecraftState, Option<Held>)> {
     Some((s, run.held(ID).copied()))
 }
 
-/// Every sample still to come with its hold, then the final world.
+/// Every sample still to come with the holds of craft 0 and 1, then the final world.
 fn drain(mut run: Run) -> Vec<String> {
-    let mut all: Vec<_> = from_fn(|| sample(&mut run).map(|s| format!("{s:?}"))).collect();
+    let mut all: Vec<_> = from_fn(|| {
+        let w = run.next_sample().expect("propagates")?.clone();
+        Some(format!("{:?}", (w, [0, 1].map(|i| run.held(SpacecraftId(i)).copied()))))
+    })
+    .collect();
     all.push(format!("{:?}", run.finish().expect("propagates").state()));
     all
 }
@@ -201,24 +206,25 @@ fn since_start(run: &Run) -> Duration {
     run.world().state().spacecraft[0].orbit.epoch - at(0.0)
 }
 
-/// What item 3 asks of a change at `live`'s last sample, t0, as a resumed run: a new segment there under `config`,
-/// from the state there moved by `by` (m, m/s), with the hold in force there kept. `p` may have another output
+/// What item 3 asks of a change at `live`'s last sample, t0, as a resumed run: a new segment there under `id`'s new
+/// `config`, from the state there moved by `by` (m, m/s), with the hold in force there kept. `p` may have another output
 /// interval, one that t0 is a sample of.
 fn by_hand<'a>(
     p: &Plan,
     live: &Run,
-    config: SpacecraftConfig,
+    (id, config): (SpacecraftId, SpacecraftConfig),
     by: &Vector6<f64>,
     f: &'a Forces,
     e: &'a [Environment],
 ) -> Run<'a> {
     let mut cut = live.checkpoint();
-    let s = &mut cut.world.spacecraft[0];
+    let i = id.0 as usize;
+    let s = &mut cut.world.spacecraft[i];
     s.orbit.position += by.fixed_rows::<3>(0);
     s.orbit.velocity += by.fixed_rows::<3>(3);
     let since = since_start(live).total_nanoseconds() / p.output.total_nanoseconds();
     cut.next_sample = u64::try_from(since).expect("after the start") + 1;
-    let track = &mut cut.spacecraft[0];
+    let track = &mut cut.spacecraft[i];
     track.segment = Segment {
         epoch: s.orbit.epoch,
         mass: config.dry_mass + s.propellant_mass,
@@ -229,8 +235,10 @@ fn by_hand<'a>(
         s.attitude.map(|a| RawAttitude { q: a.orientation.into_inner(), rate: a.rate, h: 0.0 });
     track.step_start = Checkpoint { t: 0.0, y: s.orbit.to_vector(), h: 0.0, phi: None, attitude };
     track.propellant = s.propellant_mass;
-    track.control = live.held(ID).copied();
-    let world = World::new([config].into(), p.world.state().clone()).expect("parts match");
+    track.control = live.held(id).copied();
+    let mut configs = p.world.config().to_vec();
+    configs[i] = config;
+    let world = World::new(configs.into(), p.world.state().clone()).expect("parts match");
     let p = Plan { world, ..p.clone() };
     Run::with_subsystems(p, f, &[], &[], e, Some(cut)).expect("valid checkpoint")
 }
@@ -243,9 +251,8 @@ fn controller(c: &mut SpacecraftConfig) -> &mut Control {
     c.control.as_mut().expect("controlled")
 }
 
-/// `p`'s config with the noise's stream `k`.
-fn streamed(p: &Plan, k: u64) -> SpacecraftConfig {
-    let mut c = config(p);
+/// `c` with the noise's stream `k`.
+fn streamed(mut c: SpacecraftConfig, k: u64) -> SpacecraftConfig {
     controller(&mut c).sensors.stream = k;
     c
 }
@@ -257,7 +264,7 @@ fn displacement() -> Vector6<f64> {
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn an_unchanged_fork_is_the_run_bit_for_bit() {
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     // At rest 0.1 rad about z, the regulator's first pulse on -z lasts 2 x 0.05^2 x 200 sin 0.05 = 0.049979169 s.
     let pulse = Unit::Nanosecond * 49_979_169;
     let thrusters = Control {
@@ -286,7 +293,7 @@ fn an_unchanged_fork_is_the_run_bit_for_bit() {
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn a_displaced_branch_starts_from_the_displaced_state_with_the_hold_kept() {
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     let p = noisy_plan(burn());
     let fine = fine(&p);
     for (case, n) in FORKS {
@@ -296,7 +303,7 @@ fn a_displaced_branch_starts_from_the_displaced_state_with_the_hold_kept() {
         branch.displace(ID, &displacement()).expect("displaced");
         let first = sample(&mut branch.clone().start().expect("starts")).expect("sample").1;
         assert_eq!(first.as_ref(), run.held(ID), "{case}: the hold is not retaken");
-        let expected = by_hand(&fine, &run, config(&p), &displacement(), &f, &e);
+        let expected = by_hand(&fine, &run, (ID, config(&p)), &displacement(), &f, &e);
         assert_eq!(rest(branch), drain(expected), "{case}");
     }
 }
@@ -306,7 +313,7 @@ fn a_displaced_branch_starts_from_the_displaced_state_with_the_hold_kept() {
 fn a_displaced_controlled_craft_has_the_orbit_and_covariance_of_the_uncontrolled_one() {
     // No body axes: the control changes no bit of the orbit or of Phi, and the displaced branch of a craft without
     // one is today's.
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     let (mut config, mut state) = noisy();
     state.covariance = Covariance::new(&(Matrix6::identity() * 1e4)).ok();
     let controlled = plan((config.clone(), state), Unit::Millisecond * 1700, vec![]);
@@ -327,7 +334,7 @@ fn a_displaced_controlled_craft_has_the_orbit_and_covariance_of_the_uncontrolled
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn a_configured_control_applies_from_t0_with_the_hold_kept() {
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     let p = noisy_plan(burn());
     let fine = fine(&p);
     let changes: [(&str, Change); 4] = [
@@ -343,7 +350,7 @@ fn a_configured_control_applies_from_t0_with_the_hold_kept() {
     for (case, n) in FORKS {
         let run = live(&p, &f, &e, n);
         let zero = Vector6::zeros();
-        let unchanged = drain(by_hand(&fine, &run, config(&p), &zero, &f, &e));
+        let unchanged = drain(by_hand(&fine, &run, (ID, config(&p)), &zero, &f, &e));
         for (what, change) in changes {
             let mut new = config(&p);
             change(&mut new);
@@ -353,7 +360,11 @@ fn a_configured_control_applies_from_t0_with_the_hold_kept() {
             let first = sample(&mut branch.clone().start().expect("starts")).expect("sample").1;
             assert_eq!(first.as_ref(), run.held(ID), "{what}, {case}: the hold is kept");
             let got = rest(branch);
-            assert_eq!(got, drain(by_hand(&fine, &run, new, &zero, &f, &e)), "{what}, {case}");
+            assert_eq!(
+                got,
+                drain(by_hand(&fine, &run, (ID, new), &zero, &f, &e)),
+                "{what}, {case}"
+            );
             assert_ne!(got, unchanged, "{what}, {case}: taken");
         }
     }
@@ -362,7 +373,7 @@ fn a_configured_control_applies_from_t0_with_the_hold_kept() {
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn configure_refuses_a_control_added() {
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     let (mut config, mut state) = noisy();
     let control = config.control.take();
     state.control = None;
@@ -378,7 +389,7 @@ fn configure_refuses_a_control_added() {
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn configure_refuses_a_changed_loop_and_leaves_the_branch_unchanged() {
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     let p = noisy_plan(burn());
     let run = live(&p, &f, &e, 2);
     // Else a `configure` that refuses every controlled craft would pass.
@@ -412,7 +423,7 @@ fn configure_refuses_a_changed_loop_and_leaves_the_branch_unchanged() {
 #[ignore = "dataset: gm_de440, pck00011"]
 fn campaign_branch_k_is_the_run_configured_with_stream_k() {
     // The craft's own stream is 1, so branch 1 restarts with the stream it had.
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     let p = noisy_plan(burn());
     let fine = fine(&p);
     let campaign = Campaign { seed: 9, variations: vec![] };
@@ -426,10 +437,10 @@ fn campaign_branch_k_is_the_run_configured_with_stream_k() {
             assert_eq!(drawn, Ok(vec![]));
             let got = rest(b);
             let mut configured = base.clone();
-            configured.configure(ID, streamed(&p, k), 50.0).expect("same loop");
+            configured.configure(ID, streamed(config(&p), k), 50.0).expect("same loop");
             assert_eq!(got, rest(configured), "branch {k}, {case}");
             let zero = Vector6::zeros();
-            let expected = by_hand(&fine, &run, streamed(&p, k), &zero, &f, &e);
+            let expected = by_hand(&fine, &run, (ID, streamed(config(&p), k)), &zero, &f, &e);
             assert_eq!(got, drain(expected), "branch {k}, {case}");
             got
         });
@@ -444,8 +455,30 @@ fn campaign_branch_k_is_the_run_configured_with_stream_k() {
 
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
+fn a_campaign_sets_the_stream_of_a_controlled_craft_at_id_1() {
+    let (f, e) = (forces(2), environments(2));
+    let (config, state) = noisy();
+    let bare = SpacecraftConfig { control: None, ..config.clone() };
+    let spacecraft = vec![SpacecraftState { control: None, ..state }, state];
+    let world = World::new([bare, config].into(), WorldState { spacecraft }).expect("parts match");
+    let p = Plan { world, ..noisy_plan(vec![]) };
+    let (id, campaign) = (SpacecraftId(1), Campaign { seed: 9, variations: vec![] });
+    for (case, n) in FORKS {
+        let run = live(&p, &f, &e, n);
+        for k in [0, 2] {
+            let mut b = fork(&run);
+            campaign.apply(k, &p.schedule, run.world(), &mut b).expect("applies");
+            let new = streamed(p.world.config()[1].clone(), k);
+            let expected = by_hand(&p, &run, (id, new), &Vector6::zeros(), &f, &e);
+            assert_eq!(rest(b), drain(expected), "branch {k}, {case}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
 fn a_campaigns_variations_of_a_controlled_craft_keep_its_stream() {
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     let p = noisy_plan(burn());
     let spread = Matrix6::from_diagonal(&Vector6::new(1e4, 1e4, 1e4, 1.0, 1.0, 1.0));
     let variations = vec![
@@ -458,10 +491,10 @@ fn a_campaigns_variations_of_a_controlled_craft_keep_its_stream() {
         for k in [0, 2] {
             let mut b = fork(&run);
             let drawn = campaign.apply(k, &p.schedule, run.world(), &mut b).expect("applies");
-            let mut new = streamed(&p, k);
+            let mut new = streamed(config(&p), k);
             new.dry_mass *= drawn[6];
             let by = Vector6::from_column_slice(&drawn[..6]);
-            let expected = by_hand(&p, &run, new, &by, &f, &e);
+            let expected = by_hand(&p, &run, (ID, new), &by, &f, &e);
             assert_eq!(rest(b), drain(expected), "branch {k}, {case}");
         }
     }
@@ -470,7 +503,7 @@ fn a_campaigns_variations_of_a_controlled_craft_keep_its_stream() {
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn a_controlled_campaign_is_the_same_on_1_and_8_threads() {
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     let p = noisy_plan(burn());
     let run = live(&p, &f, &e, 2);
     let (base, world) = (fork(&run), run.world().clone());
@@ -518,7 +551,7 @@ fn updated<'a>(craft: Craft, f: &'a Forces, e: &'a [Environment]) -> (Twin<'a>, 
 fn a_twins_update_restarts_the_sample_grid_and_the_noise_and_keeps_the_momenta() {
     // "Limits": at the restart k is 0, the grid takes the estimate's phase and the noise begins again. A damper on a
     // noisy rate alone: u = g J' w_m = 0.1 (I - 0.05) (w + sigma z_4..6), z of sample 0.
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     let mut c = Control {
         law: Law::Damper { gain: 0.1 },
         wheels: wheels(),
@@ -558,7 +591,7 @@ fn a_twins_update_restarts_the_sample_grid_and_the_noise_and_keeps_the_momenta()
 #[test]
 #[ignore = "dataset: gm_de440, pck00011"]
 fn a_twins_update_keeps_the_thruster_propellant_and_the_dumping() {
-    let (f, e) = (forces(), environments());
+    let (f, e) = (forces(1), environments(1));
     let (twin, world) = updated(noisy(), &f, &e);
     assert_eq!(twin.plan().world.state(), &world);
     let before = world.spacecraft[0];
