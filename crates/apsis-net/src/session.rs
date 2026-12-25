@@ -48,8 +48,9 @@ pub struct Prediction {
     /// stops on an error, those still open are in `open` only.
     pub violations: Vec<Violation>,
     /// The violations open at this part's end, or at the last sample before an error, by constraint: no `end`, `worst`
-    /// so far, no `start` if open at the fork. A limit on a duration is judged up to the start of the integrator
-    /// step under way, so it lags by up to a step; a least contact per day is never open. Not sent over the wire yet.
+    /// so far, no `start` if open at the fork. Every entry is judged from completed integrator steps only, so it lags
+    /// by up to a step, and a duration limit is measured to the start of the step under way; a least contact per day is
+    /// never open. Not sent over the wire yet.
     pub open: Vec<Violation>,
     /// Each constraint's least margin of the run up to this part's end, in its unit, and its epoch, in that list's
     /// order; empty when `stop` is an error.
@@ -206,7 +207,8 @@ fn predict<'a>(
                 };
                 grow(branch, constraints, &cancel, true, unread, publish);
             }
-            Err(refused) => publish(*refused),
+            Err(refused) if !cancel.load(Relaxed) => publish(*refused),
+            Err(_) => {}
         }
     }
 }
@@ -359,7 +361,11 @@ mod tests {
         let s = scenario();
         let twin = Twin::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs, &[]);
         let (forks, drained) = channel();
-        forks.send((fork(&twin), Arc::new(AtomicBool::new(true)))).expect("open");
+        let cancelled = Arc::new(AtomicBool::new(true));
+        let provenance = twin.fork().expect("forks").provenance();
+        let refused = Box::new(empty(provenance));
+        forks.send((fork(&twin), cancelled.clone())).expect("open");
+        forks.send((Err(refused), cancelled)).expect("open");
         drop(forks);
         let (out, published) = watch::channel(Parts::default());
         predict(drained, &[], &out);
