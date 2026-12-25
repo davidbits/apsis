@@ -10,20 +10,23 @@
 //!   k already, and a variation of that craft keeps it.
 //! - A refused change leaves the provenance unchanged.
 
+use approx::assert_abs_diff_eq;
 use apsis_core::attitude::{Attitude, MassProperties};
 use apsis_core::control::{Control, ControlState, Couple, Dump, Law, Sensors, Target, Wheel};
 use apsis_core::ephemeris::Ephemeris;
-use apsis_core::estimate::Covariance;
+use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
 use apsis_core::force::{ForceModel, PointMass, Segment};
 use apsis_core::frame::FrameId;
-use apsis_core::maneuver::{Axes, FiniteBurn, Thrust, rtn_to_inertial};
+use apsis_core::maneuver::{Axes, FiniteBurn, G0, Thrust, rtn_to_inertial};
 use apsis_core::propagator::{Checkpoint, Integrator, Method, RawAttitude};
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{Environment, Sunlight};
 use apsis_sim::branch::{Branch, BranchError, predict};
 use apsis_sim::campaign::{Campaign, Outcome, Scale, Variation, record, summarize};
+use apsis_sim::random::Draws;
 use apsis_sim::run::{Held, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::twin::{Input, Twin};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Matrix3, Matrix6, Rotation3, UnitQuaternion, Vector3, Vector6};
@@ -489,4 +492,84 @@ fn a_controlled_campaign_is_the_same_on_1_and_8_threads() {
     assert_eq!(format!("{:?}", summarize(&eight, 1)), format!("{summary:?}"));
     // The burn on the body's axes carries each branch's noise into its end velocity.
     assert!(summary.columns[3..6].iter().all(|c| c.sd > 0.0), "{summary:?}");
+}
+
+/// A twin of `craft`'s plan, sampled every 1.7 s, updated at 10.3 s, off the 0.5 s grid, to an estimate 10 m from its
+/// own orbit there. Returns it and the world the new plan must start from: the old one cut there, estimate in place.
+fn updated<'a>(craft: Craft, f: &'a Forces, e: &'a [Environment]) -> (Twin<'a>, WorldState) {
+    let p = plan(craft, Unit::Millisecond * 1700, vec![]);
+    let mut twin = Twin::new(p.clone(), f, &[], &[], &[]).with_environment(e);
+    let cut = Plan { end: at(10.3), ..p };
+    let mut world = live(&cut, f, e, 0).finish().expect("propagates").state().clone();
+    let s = &mut world.spacecraft[0];
+    s.orbit.position.x += 10.0;
+    s.covariance = Covariance::new(&Matrix6::identity()).ok();
+    let estimate = EstimatedState {
+        state: s.orbit,
+        covariance: s.covariance.expect("positive definite"),
+        provenance: Provenance::Given,
+    };
+    twin.apply(&Input::Estimate(ID, estimate)).expect("accepted");
+    (twin, world)
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_twins_update_restarts_the_sample_grid_and_the_noise_and_keeps_the_momenta() {
+    // "Limits": at the restart k is 0, the grid takes the estimate's phase and the noise begins again. A damper on a
+    // noisy rate alone: u = g J' w_m = 0.1 (I - 0.05) (w + sigma z_4..6), z of sample 0.
+    let (f, e) = (forces(), environments());
+    let mut c = Control {
+        law: Law::Damper { gain: 0.1 },
+        wheels: wheels(),
+        ..control(500, Target::Inertial(UnitQuaternion::identity()))
+    };
+    c.sensors.rate = 1e-3;
+    let momentum = [5.0, -2.5, 2.5, 0.0, 0.0, 0.0];
+    let (twin, world) = updated(craft(c, UnitQuaternion::identity(), momentum), &f, &e);
+    assert_eq!(twin.plan().world.state(), &world);
+    let mut run = live(twin.plan(), &f, &e, 0);
+    let (s, held) = sample(&mut run).expect("the sample at the restart");
+    let held = held.expect("holds");
+    let at_restart = world.spacecraft[0].control.expect("controlled");
+    assert_eq!((held.next, held.state), (1, at_restart));
+    let z = Draws::sensor(7, 1, ID, 0);
+    let w_m = s.attitude.expect("attitude").rate + 1e-3 * Vector3::from_column_slice(&z[3..]);
+    let torque = Vector3::from_column_slice(&held.command.torque[..3]);
+    assert_abs_diff_eq!(
+        torque,
+        0.1 * (inertia() - Matrix3::identity() * 0.05) * w_m,
+        epsilon = 1e-12
+    );
+    // The loop runs on: samples every 0.5 s from 10.3 s.
+    for n in 1..=10_u64 {
+        let next = sample(&mut run).expect("sample").1.expect("holds").next;
+        assert_eq!(next, n * 1700 / 500 + 1, "output {n}");
+    }
+    assert_eq!(
+        rest(twin.fork().expect("plan runs")),
+        drain(live(twin.plan(), &f, &e, 1)),
+        "a prediction of the updated twin"
+    );
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_twins_update_keeps_the_thruster_propellant_and_the_dumping() {
+    let (f, e) = (forces(), environments());
+    let (twin, world) = updated(noisy(), &f, &e);
+    assert_eq!(twin.plan().world.state(), &world);
+    let before = world.spacecraft[0];
+    let z = before.control.expect("controlled");
+    // Between `below` and `above`: only the carried flag keeps the dumping on.
+    let speeds = Vector3::from_column_slice(&z.momentum[..3]) / 0.05
+        - before.attitude.expect("attitude").rate;
+    let rho = speeds.amax() / 628.0;
+    assert!(z.dumping && rho > 0.05 && rho < 0.12 && z.propellant < 1.0, "{rho} {z:?}");
+    let (s, held) = sample(&mut live(twin.plan(), &f, &e, 0)).expect("the sample at the restart");
+    let used = held.expect("holds").command.on.iter().sum::<f64>() / (200.0 * G0);
+    let got = s.control.expect("controlled");
+    assert!(used > 0.0 && got.dumping, "{used}");
+    // 1e-12 kg is item 4's bound on the propellant.
+    assert_abs_diff_eq!(got.propellant, z.propellant - used, epsilon = 1e-12);
 }
