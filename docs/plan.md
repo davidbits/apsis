@@ -30,12 +30,13 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
-- Last batch check: whole gate ok at the T-0420 merge (3a598454; 2026-12-25, 1852 tests, none skipped), with
-  its batch review (T-0413): ten findings, written into **T-0425** (builder: the viewer's, with the worst
-  frame after a flood; dispatch when no task owns a viewer file, so after T-0421, T-0422, T-0424) and
-  **T-0426** (implementer, `session.rs`: a fork's error as a part, open violations in each part, cancel
-  the fork when the inputs close; merged). Merges since: 3 (T-0422, T-0426, T-0427); batch check and review at the fifth.
-- Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
+- Last batch check: whole gate ok at the T-0428 merge (9dc33b71; 2026-12-25), every branch since the one
+  before reviewed before its merge; the batch review read the lead's tooling commit (two findings, fixed:
+  `cargo xtask staged` refuses a contract that owns a literal path in no directory; a new directory is
+  owned as `<new directory>/**`). T-0413's ten findings are in **T-0425** (builder; dispatch when no task
+  owns a viewer file: after T-0424) with, added since: two missed mutants of `Live::advance` in the
+  viewer's `source.rs` (no test tells `true` from `false`), and reading `Prediction::open`. Merges since: 0.
+ (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
@@ -135,17 +136,22 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Open: **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
-  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0421** (implementer, R5: the run's files; blocked once on the lead's wrong path for the CLI,
-  resumed; then `reviewer`); **T-0428** (implementer, S2: `Edit`, `Input::Edit`, `Branch::edit`,
-  `without_covariance`; owns every file that names `Input`, 30 of them, the viewer's `command.rs`,
-  `source.rs`, `main.rs` and three test files included; then `reviewer`). **T-0423** (test-author, L10) is
-  done and reviewed (14 tests, its assumptions in the file's header), under **T-0424** (numerics-engineer,
-  L11 `normal_body`): dispatch **after T-0421 and T-0428 have merged** (it owns `scenario.rs`, the viewer's
-  `tests/common/mod.rs`, `apsis-sim` `run.rs` and `tests/twin.rs`): **remake the stub's copies first** (a
-  pattern that adds the field to `Array {` also hits a return type `-> Array {`: read the result), rebase
-  task/T-0423, then `reviewer` and `numerics-validator`. Then: T-0406 (L14) after T-0424; S3t and S3 after
-  T-0428; **T-0425** (the viewer's review findings) when no task owns a viewer file: after T-0421, T-0428
-  and T-0424; V9 with R7 after it. A2 after T-0424; A4 after T-0428.
+  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0424** (numerics-engineer, L11 `normal_body`, stacked on the reviewed tests of T-0423; stub
+  remade at c6f51391; then `reviewer` and `numerics-validator`; `cargo xtask merge T-0424` lands both);
+  **T-0429** (implementer, S6: `<stem>.spread.csv`; then `reviewer`). Next: S3t under S3 (drafts; write both
+  contracts and the stub of `apsis-net` `session.rs` first; put in them, from T-0428's worker, untested:
+  `Branch::edit` accepts an unknown spacecraft and only `start()` refuses it; `without_covariance` seems
+  to lift the refusal of a body-axes burn on a craft with covariance, so a draft could show an edit the
+  commit refuses: a test of that case); T-0406 (L14) and A2 after T-0424; **T-0425** after T-0424; V9 with
+  R7 after it; A3 after A2; A4 after A3.
+- **R5 is merged** (T-0421, reviewed): a run writes `outcomes.csv` and `covariance.csv`; `--from` reads
+  them and refuses covariance rows whose epochs differ from the samples; `replay` compares outcomes, not
+  `covariance.csv` (the ADR does not ask); an older run without outcomes reads as `None`, `--from` on it
+  fails naming the file. Added beyond the ADR: `TrajectoryError::Malformed(line)`, `record::covariance_path`.
+- **S2 is merged** (T-0428, reviewed): `Edit`, `Edit::inverse`, `Input::Edit` (last variant; the pinned
+  record keeps its bytes; `Input` is not `Copy`), `Branch::edit`, `Branch::without_covariance`,
+  `Branch::plan`. Nothing converts an `Input` to a message, so `wire.rs` is unchanged until S4. The viewer's
+  commands still send `Schedule` and `Cancel` (V10 moves them to `Edit`).
 - **T-0426 is merged** (reviewed): a plan that cannot fork is published as a part whose `stop` is the
   error; each part has `open`, the violations open at its end with begin and worst so far, judged from
   completed integrator steps (up to a step late; a duration limit to the start of the step under way; a
