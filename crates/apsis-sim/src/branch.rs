@@ -2,9 +2,7 @@
 //! it is the run.
 
 use crate::constraint::Constraint;
-use crate::run::{
-    Detector, PairDetector, Plan, Run, RunCheckpoint, RunError, segment_at, transition_at,
-};
+use crate::run::{Detector, PairDetector, Plan, Run, RunCheckpoint, RunError, retaken, segment_at};
 use crate::schedule::{Event, Schedule, et};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World};
 use apsis_core::force::ForceModel;
@@ -52,8 +50,9 @@ pub enum BranchError {
     /// The event to cancel is not scheduled.
     #[error("no such event")]
     NoSuchEvent,
-    /// The spacecraft cannot be reconfigured: unknown, burning, controlled, or a config that adds or drops drag,
-    /// radiation, `mass_properties`, `subsystems` or a part with a state (battery, storage, thermal node).
+    /// The spacecraft cannot be reconfigured: unknown, burning, or a config that adds or drops drag, radiation,
+    /// `mass_properties`, `subsystems`, a part with a state (battery, storage, thermal node) or the control, or changes
+    /// the control's period or number of wheels or couples.
     #[error("spacecraft cannot be reconfigured")]
     Spacecraft,
     /// The output interval is not usable.
@@ -140,7 +139,8 @@ impl<'a> Branch<'a> {
         (self.detectors, self.pairs) = (detectors, pairs);
     }
 
-    /// Gives `id` `config` and `state` at t0 and restarts its track there, as `Run::new` would, Phi kept.
+    /// Gives `id` `config` and `state` at t0 and restarts its track there, as `Run::new` would, Phi and the
+    /// control's hold kept.
     fn restart(
         &mut self,
         id: SpacecraftId,
@@ -151,22 +151,24 @@ impl<'a> Branch<'a> {
         let old = self.plan.world.config().get(i).ok_or(BranchError::Spacecraft)?;
         let (next_event, burning) =
             (self.at.spacecraft[i].next_event, self.at.spacecraft[i].burn_stop);
-        let areas = (old.drag.is_some(), old.radiation.is_some());
-        if burning.is_some()
-            || old.control.is_some()
-            || areas != (config.drag.is_some(), config.radiation.is_some())
-        {
+        let shape = |c: &SpacecraftConfig| {
+            let control = c.control.as_ref().map(|c| (c.period, c.wheels.len(), c.couples.len()));
+            (c.drag.is_some(), c.radiation.is_some(), control)
+        };
+        if burning.is_some() || shape(old) != shape(&config) {
             return Err(BranchError::Spacecraft);
         }
+        let environment = self.environment.get(i).filter(|_| config.control.is_some());
         let mut configs = self.plan.world.config().to_vec();
         configs[i] = config;
         let world = World::new(configs.into(), self.plan.world.state().clone())
             .map_err(|_| BranchError::Spacecraft)?;
         // Nothing is written before this point. `resume` recomputes `segment_end`, so no events or end are needed.
         let (orbit, propellant, craft) = (&state.orbit, state.propellant_mass, &world.config()[i]);
-        let phi = transition_at(&self.plan, i, &self.forces[i], &self.at.spacecraft[i], self.t0)
+        let around = (&self.forces[i][..], environment);
+        let (phi, held) = retaken(&self.plan, i, around, &self.at.spacecraft[i], self.t0)
             .map_err(|_| BranchError::Spacecraft)?;
-        let start = (orbit, phi, state.attitude, state.subsystems, None);
+        let start = (orbit, phi, state.attitude, state.subsystems, held);
         let track = segment_at((&[], &[]), self.t0, start, craft, propellant, None, next_event);
         self.plan.world = world;
         self.at.spacecraft[i] = track;
@@ -176,7 +178,8 @@ impl<'a> Branch<'a> {
     }
 
     /// Replaces `id`'s config and propellant (kg) from t0 on; the config must keep `mass_properties`,
-    /// `subsystems` and each part with a state (battery, storage, thermal node) present or absent.
+    /// `subsystems` and each part with a state (battery, storage, thermal node) present or absent, and a control its
+    /// period and numbers of wheels and couples. The control's hold in force at t0 goes on to its next sample.
     pub fn configure(
         &mut self,
         id: SpacecraftId,

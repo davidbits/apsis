@@ -972,17 +972,30 @@ fn declared(plan: &Plan, at: &RunCheckpoint) -> bool {
         && World::new(plan.world.config().clone(), held).is_ok()
 }
 
-/// Spacecraft `i`'s Phi at `epoch` in the step its checkpoint `at` holds, that step retaken.
-pub(crate) fn transition_at(
+/// Spacecraft `i`'s Phi and control hold at `epoch` in the step its checkpoint `at` holds, that step retaken; only a
+/// control needs `environment`.
+pub(crate) fn retaken(
     plan: &Plan,
     i: usize,
-    forces: &[Box<dyn ForceModel>],
+    (forces, environment): (&[Box<dyn ForceModel>], Option<&Environment>),
     at: &SpacecraftCheckpoint,
     epoch: Epoch,
-) -> Result<Option<Matrix6<f64>>, RunError> {
-    let mut track = track(plan, i, (forces, &[], None), Some(at))?;
-    while track.step_before(plan, epoch, &plan.world.config()[i])? {}
-    track.transition(epoch)
+) -> Result<(Option<Matrix6<f64>>, Option<Held>), RunError> {
+    let mut track = track(plan, i, (forces, &[], environment), Some(at))?;
+    if track.control.is_some() {
+        // The step as the run took it, not cut at an event or an end given since: its samples are in the past.
+        track.at.segment_end = at.segment_end;
+        track.propagator = restore((plan, track.id), forces, &track.at)?;
+    }
+    let craft = &plan.world.config()[i];
+    while track.step_before(plan, epoch, craft)? {}
+    let (seg, t) = (track.at.segment, (epoch - track.at.segment.epoch).to_seconds());
+    track.sample(t, craft)?;
+    let held = track.control.as_mut().and_then(|c| {
+        c.state_at(&seg, t);
+        c.shown
+    });
+    Ok((track.transition(epoch)?, held))
 }
 
 impl<'a> Run<'a> {
@@ -1915,18 +1928,41 @@ mod tests {
 
     #[test]
     #[ignore = "dataset: de440s, gm_de440, pck00011"]
-    fn a_controlled_craft_is_not_reconfigured() {
-        // Until task L9 (ADR 0053): a restart at the fork would lose the hold in force.
+    fn a_reconfigured_craft_keeps_the_hold_the_run_commanded() {
+        // Sample 60 falls on the fork, 60 s in: inside a step, or at the start of the segment after an impulse there. An
+        // event or end given to the branch first cuts the step that holds the fork; the past stays as it was flown,
+        // and the new gain waits for sample 61.
         let ((f, e), id) = (around(), SpacecraftId(0));
-        for (plan, want) in
-            [(uncontrolled(controlled()), Ok(())), (controlled(), Err(BranchError::Spacecraft))]
-        {
-            let config = plan.world.config()[0].clone();
+        let mut p = controlled();
+        let (mut craft, mut state) = (p.world.config()[0].clone(), p.world.state().clone());
+        let start = state.spacecraft[0].orbit.epoch;
+        let inertia = Matrix3::from_diagonal(&Vector3::new(100.0, 150.0, 200.0));
+        craft.mass_properties = MassProperties::new(inertia, Matrix3::zeros()).ok();
+        state.spacecraft[0].attitude.as_mut().expect("one").rate = Vector3::new(0.01, 0.02, -0.01);
+        p.world = World::new([craft.clone()].into(), state).expect("the same parts");
+        let at = |s: i64| start + Unit::Second * s;
+        let impulse = |s| {
+            let (delta_v, axes) = (Vector3::x(), Axes::Inertial);
+            Event::Maneuver(id, ImpulsiveManeuver { epoch: at(s), delta_v, axes })
+        };
+        craft.control.as_mut().expect("controlled").law = Law::Damper { gain: 0.2 };
+        for events in [vec![], vec![impulse(60)]] {
+            let plan = Plan { schedule: Schedule::new(events), ..p.clone() };
             let mut run = Run::with_subsystems(plan, &f, &[], &[], &e, None).expect("valid plan");
-            run.next_sample().expect("propagates");
-            let branch = run.fork().expect("at a sample");
-            assert_eq!(branch.clone().displace(id, &Vector6::repeat(1.0)), want);
-            assert_eq!(branch.clone().configure(id, config, 0.0), want);
+            (0..2).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
+            for (event, end) in [(None, p.end), (Some(impulse(61)), p.end), (None, at(61))] {
+                let mut branch = run.fork().expect("at a sample");
+                branch.set_output(Unit::Millisecond * 500).expect("the fork is a sample of it");
+                event.map_or(Ok(()), |e| branch.schedule(e)).expect("after the fork");
+                branch.set_end(end).expect("after the fork");
+                // Twice: the second starts from the first's restart.
+                branch.displace(id, &Vector6::repeat(1.0)).expect("displaced");
+                branch.configure(id, craft.clone(), 0.0).expect("the same parts");
+                let mut branch = branch.start().expect("valid branch");
+                branch.next_sample().expect("propagates");
+                assert_eq!(branch.held(id).map(|h| h.next), Some(61));
+                assert_eq!(branch.held(id), run.held(id));
+            }
         }
     }
 
