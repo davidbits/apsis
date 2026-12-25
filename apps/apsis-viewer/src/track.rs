@@ -11,6 +11,7 @@ use std::ops::Range;
 use hifitime::Epoch;
 use nalgebra::Vector3;
 
+use crate::crowd::Crowd;
 use crate::frame::Frame;
 use crate::interpolate::Drawn;
 use crate::overlay::umbras;
@@ -63,6 +64,8 @@ pub struct Seen {
     pub tracks: Vec<Track>,
     /// Where each of the run's marks is, m.
     pub marks: Vec<Vector3<f64>>,
+    /// Every spacecraft's marks among those, by id.
+    pub crowds: Vec<Crowd>,
     /// Every spacecraft, by id, where a stretch in umbra begins or ends: they are many, and the run takes too long for
     /// all of them in each picture.
     edges: HashMap<(usize, Epoch), Drawn>,
@@ -78,12 +81,17 @@ impl Seen {
             Frame::Fixed => frame.axes(run, mark.at, &[]).point(&mark.place),
             Frame::Rtn(_) => frame.axes(run, mark.at, &run.at(mark.at)).point(&mark.place),
         };
-        let marks = run.events.marks.iter().map(place).collect();
+        let marks: Vec<_> = run.events.marks.iter().map(place).collect();
+        let mut own = vec![vec![]; run.names.len()];
+        for (k, mark) in run.events.marks.iter().enumerate() {
+            own[run.events.all[mark.event].craft].push(k);
+        }
+        let crowds = own.into_iter().map(|own| Crowd::new(own, &marks)).collect();
         let (start, end) = run.span();
         let ends = |id| umbras(run, id, [start, end]).into_iter().flatten().map(move |at| (id, at));
         let edges = (0..run.names.len()).flat_map(ends);
         let edges = edges.map(|(id, at)| ((id, at), frame.drawn(run, at).swap_remove(id)));
-        Self { frame, tracks: tracks(run, frame), marks, edges: edges.collect() }
+        Self { frame, tracks: tracks(run, frame), marks, crowds, edges: edges.collect() }
     }
 }
 

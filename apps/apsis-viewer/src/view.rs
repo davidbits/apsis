@@ -38,6 +38,18 @@ impl Eye {
         (v.z < 0.0).then(|| [self.size[0] / 2.0 + scale * v.x, self.size[1] / 2.0 - scale * v.y])
     }
 
+    /// Whether nothing of the ball about `centre`, m about the frame centre, is in sight; near a corner of the view it
+    /// may say no too often.
+    pub fn misses(&self, centre: &Vector3<f64>, radius: f64) -> bool {
+        let v = self.orientation.inverse_transform_vector(&(centre - self.position));
+        // Off a side of the view, which leans outwards by `t` for each metre ahead.
+        let off = |across: f64, size: f64| {
+            let t = size / 2.0 / self.focal();
+            across.abs() + v.z * t > radius * t.hypot(1.0)
+        };
+        v.z > radius || off(v.x, self.size[0]) || off(v.y, self.size[1])
+    }
+
     /// Column-major matrix from metres about the eye, in the frame's axes, to clip coordinates (see [`clip`]).
     pub fn matrix(&self) -> [[f32; 4]; 4] {
         let turn = self.orientation.inverse().cast::<f32>().to_homogeneous();
@@ -176,6 +188,25 @@ mod tests {
             let back = eye.project(&(eye.position + ray * 1.0e4)).expect("in front of the eye");
             // The point is stored about a centre 7e6 m away: 1e-9 m of rounding seen from 1e4 m.
             assert_relative_eq!(back[..], pixel[..], epsilon = 1e-8);
+        }
+    }
+
+    #[test]
+    fn a_ball_is_missed_only_when_all_of_it_is_off_the_view() {
+        let eye = eye();
+        let ball = |pixel, along: f64| eye.position + eye.ray(pixel) * along;
+        // At the right edge's middle, and 100 px beyond it: there 1000 m off are 76.7 px for each 100 m.
+        for (pixel, along, radius, missed) in [
+            ([960.0, 540.0], 1000.0, 0.0, false),
+            ([1919.0, 540.0], 1000.0, 0.0, false),
+            ([1921.0, 540.0], 1000.0, 0.0, true),
+            ([2020.0, 540.0], 1000.0, 100.0, false),
+            ([2020.0, 540.0], 1000.0, 20.0, true),
+            ([960.0, -100.0], 1000.0, 20.0, true),
+            ([960.0, 540.0], -10.0, 9.0, true),
+            ([960.0, 540.0], -10.0, 11.0, false),
+        ] {
+            assert_eq!(eye.misses(&ball(pixel, along), radius), missed, "{pixel:?} {radius}");
         }
     }
 

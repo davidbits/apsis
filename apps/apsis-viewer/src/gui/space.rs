@@ -12,6 +12,7 @@ use super::render::{self, Shot};
 use super::timeline::{event_color, glyph};
 use super::{DIM, Show, TEXT, craft_color};
 use crate::camera::{Camera, Focus};
+use crate::crowd::{Ball, Size};
 use crate::frame::Frame;
 use crate::labels::{Area, Labels, PLATE, Wanted};
 use crate::objects::Object;
@@ -122,6 +123,20 @@ impl Look<'_> {
         #[expect(clippy::cast_possible_truncation, reason = "a place on the screen")]
         let at = rect.min + vec2(x as f32, y as f32);
         rect.contains(at).then_some(at)
+    }
+
+    /// How much of the screen `ball` takes.
+    fn size(&self, ball: &Ball) -> Size {
+        let distance = (ball.centre - self.eye.position).norm() - ball.radius;
+        // Less than what marks share a marker over.
+        let point = f64::from(CROWD) / 4.0 * self.scale;
+        if self.eye.misses(&ball.centre, ball.radius) {
+            Size::Unseen
+        } else if ball.radius * self.eye.focal() <= point * distance {
+            Size::Point
+        } else {
+            Size::Wide
+        }
     }
 
     fn hidden(&self, p: &Vector3<f64>) -> bool {
@@ -527,22 +542,22 @@ impl Show {
         let start = self.playback.span.0;
         let [first, last] = [self.window.from, self.window.from + self.window.length]
             .map(|s| start + s * Unit::Second);
-        // By place among the marks, as comparing the epochs of each takes longer than all else here.
-        let near = look.seen.tracks.iter().map(|track| {
+        let near = look.seen.tracks.iter().zip(&look.seen.crowds).flat_map(|(track, crowd)| {
             let [from, to] = track.revolution(now);
             let (from, to) = (from.max(first), to.min(last));
-            marks.partition_point(|m| m.at < from)..marks.partition_point(|m| m.at <= to)
+            let among =
+                marks.partition_point(|m| m.at < from)..marks.partition_point(|m| m.at <= to);
+            crowd.groups(&among, |ball| look.size(ball))
         });
-        let near: Vec<_> = near.collect();
-        let from = near.iter().map(|n| n.start).min().unwrap_or(0);
-        let to = near.iter().map(|n| n.end).max().unwrap_or(0).max(from);
+        let mut groups: Vec<_> = near.collect();
+        groups.sort_unstable_by_key(|group| group[0]);
         let here = self.run.events.at(now);
         let mut cells = HashMap::<[i32; 2], usize>::new();
         let mut seen = Vec::<(usize, Pos2, usize)>::new();
-        for (k, mark) in marks.iter().enumerate().take(to).skip(from) {
-            if !near[self.run.events.all[mark.event].craft].contains(&k) {
-                continue;
-            }
+        for group in groups {
+            // The one at the cursor stands for the others.
+            let next = group.get(group.partition_point(|k| *k < here.start));
+            let k = *next.filter(|k| here.contains(k)).unwrap_or(&group[0]);
             let p = &look.seen.marks[k];
             let Some(at) = look.place(p) else { continue };
             #[expect(clippy::cast_possible_truncation, reason = "a place on the screen")]
@@ -550,15 +565,14 @@ impl Show {
             match cells.entry(cell) {
                 Entry::Occupied(shown) => {
                     let shown = &mut seen[*shown.get()];
-                    shown.2 += 1;
-                    // The one at the cursor stands for the others.
+                    shown.2 += group.len();
                     if here.contains(&k) && !here.contains(&shown.0) {
                         shown.0 = k;
                     }
                 }
                 Entry::Vacant(free) if !look.hidden(p) => {
                     free.insert(seen.len());
-                    seen.push((k, at, 1));
+                    seen.push((k, at, group.len()));
                 }
                 Entry::Vacant(_) => {}
             }

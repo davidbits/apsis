@@ -4,6 +4,7 @@ pub mod board;
 pub mod body;
 pub mod camera;
 pub mod command;
+pub mod crowd;
 pub mod cursor;
 pub mod events;
 pub mod format;
