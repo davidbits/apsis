@@ -30,8 +30,8 @@ const SUN_CENTRED: FrameId = FrameId { centre: 10, orientation: 1 };
 const AU: f64 = 149_597_870_700.0;
 /// The flux at 1 AU, W/m^2: 3.828e26 W (IAU 2015 B3) / (4 pi AU^2).
 const FLUX: f64 = 1_361.166_465_408_575_3;
-/// An array of 2 m^2 and eta 0.3 facing the Sun at 1 AU, W: 0.6 `FLUX`.
-const P: f64 = 816.699_879_245_145_1;
+/// An array of 2 m^2 and eta 0.3 facing the Sun at 1 AU, W: eta A `FLUX` = 0.3 x 2 = 0.6 `FLUX`, 816.699879245145.
+const P: f64 = 0.6 * FLUX;
 /// The start of the runs, ET s (`access_passes.csv`).
 const T0: f64 = 802_048_000.0;
 const ID: SpacecraftId = SpacecraftId(0);
@@ -196,7 +196,6 @@ fn array_power_is_the_flux_times_eta_area_and_the_cosine_to_the_sun() {
         (AU, Some(Vector3::z()), 0.0),
         (2.0 * AU, None, P / 4.0),
     ];
-    assert_relative_eq!(P, 0.3 * 2.0 * FLUX, max_relative = 1e-15);
     for (radius, pointing, expected) in cases {
         let c = parts(Some(ARRAY), None, vec![mode(100.0, pointing)]);
         let z = SubsystemState { energy: None, ..energy(0.0) };
