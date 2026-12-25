@@ -3,7 +3,7 @@ use crate::branch::{Branch, BranchError};
 use crate::random::Draws;
 use crate::run::{Run, RunError};
 use crate::schedule::{Event, Schedule};
-use crate::world::{SpacecraftConfig, SpacecraftId, World};
+use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_core::estimate::Covariance;
 use apsis_core::maneuver::{FiniteBurn, ImpulsiveManeuver, Thrust};
 use hifitime::{Epoch, Unit};
@@ -206,14 +206,23 @@ impl Campaign {
 /// judged) and the first violation's start in s after that epoch (0.0 if open at the start, NaN if none). On a
 /// resumed run that keeps its tallies the margin covers the whole run, the start only violations reported after
 /// the resume.
-pub fn record(mut run: Run<'_>, events: &[(SpacecraftId, u32)]) -> Result<Vec<f64>, RunError> {
+pub fn record(run: Run<'_>, events: &[(SpacecraftId, u32)]) -> Result<Vec<f64>, RunError> {
+    record_each(run, events, |_| ())
+}
+
+/// [`record`], giving `each` every sample of the run in order; the run's end is one only at an output epoch.
+pub fn record_each(
+    mut run: Run<'_>,
+    events: &[(SpacecraftId, u32)],
+    mut each: impl FnMut(&WorldState),
+) -> Result<Vec<f64>, RunError> {
     // A run has a spacecraft, so a fresh one's world is at the plan's start.
     let from = run.origin().fork.or(run.world().state().spacecraft.first().map(|s| s.orbit.epoch));
     let since = |to: Epoch| from.map_or(f64::NAN, |from| (to - from).to_seconds());
     let mut first = vec![f64::NAN; events.len()];
     let mut violated = vec![f64::NAN; run.least().len()];
     loop {
-        let more = run.next_sample()?.is_some();
+        let more = run.next_sample()?.map(&mut each).is_some();
         for e in run.events() {
             for (t, id) in first.iter_mut().zip(events) {
                 if t.is_nan() && *id == (e.spacecraft, e.detector) {
@@ -347,4 +356,72 @@ pub fn summarize(outcomes: &[Outcome], spacecraft: usize) -> Summary {
         })
         .collect();
     Summary { columns, covariance }
+}
+
+/// The sums of one spacecraft at one sample over the branches, d = branch - nominal.
+#[derive(Clone, Debug)]
+struct Sums {
+    nominal: Vector6<f64>,
+    d: Vector6<f64>,
+    ddt: Matrix6<f64>,
+}
+
+/// A campaign's spread along time (ADR 0057): of each spacecraft at each sample, the mean and covariance of its
+/// branches about the nominal. Its size does not grow with the branches.
+#[derive(Clone, Debug)]
+pub struct Spread {
+    branches: u32,
+    /// Per sample, then per spacecraft.
+    samples: Vec<Vec<Sums>>,
+}
+
+impl Spread {
+    /// No branch yet; `nominal` is the samples of the run without variations.
+    #[must_use]
+    pub fn new(nominal: Vec<WorldState>) -> Self {
+        let sums = |s: SpacecraftState| Sums {
+            nominal: s.orbit.to_vector(),
+            d: Vector6::zeros(),
+            ddt: Matrix6::zeros(),
+        };
+        let samples =
+            nominal.into_iter().map(|w| w.spacecraft.into_iter().map(sums).collect()).collect();
+        Self { branches: 0, samples }
+    }
+
+    /// Adds a branch: its states (m, m/s) in the nominal's frame, per sample, then per spacecraft. The bits of
+    /// [`Spread::at`] depend on the order of the branches, so add them in branch order.
+    ///
+    /// # Panics
+    /// If `branch` has not one state per sample and spacecraft of the nominal.
+    pub fn add(&mut self, branch: &[Vector6<f64>]) {
+        let states = self.samples.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(branch.len(), states, "one state per sample and spacecraft");
+        self.branches += 1;
+        for (s, y) in self.samples.iter_mut().flatten().zip(branch) {
+            let d = y - s.nominal;
+            s.d += d;
+            s.ddt += d * d.transpose();
+        }
+    }
+
+    /// The mean less the nominal (m, m/s) and the sample covariance (over n - 1) of `id` at `sample`, counted from
+    /// 0; `None` under 2 branches, past the last sample or for an unknown spacecraft.
+    #[must_use]
+    pub fn at(&self, sample: usize, id: SpacecraftId) -> Option<(Vector6<f64>, Matrix6<f64>)> {
+        let s = self.samples.get(sample)?.get(id.0 as usize)?;
+        let n = f64::from(self.branches);
+        (n >= 2.0).then(|| (s.d / n, (s.ddt - s.d * s.d.transpose() / n) / (n - 1.0)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "one state per sample and spacecraft")]
+    fn a_branch_of_another_length_is_refused() {
+        Spread::new(vec![]).add(&[Vector6::zeros()]);
+    }
 }
