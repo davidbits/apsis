@@ -39,7 +39,10 @@ impl Covariance {
         Ok(Self::pack(p))
     }
 
-    fn pack(p: &Matrix6<f64>) -> Self {
+    /// The upper triangle of `p`, unchecked: for a propagated covariance, which rounding may have made
+    /// indefinite so that [`Covariance::new`] would refuse it.
+    #[must_use]
+    pub fn pack(p: &Matrix6<f64>) -> Self {
         Self(std::array::from_fn(|k| p[upper().nth(k).unwrap_or_default()]))
     }
 

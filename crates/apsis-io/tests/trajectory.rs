@@ -5,8 +5,9 @@ use apsis_core::propagator::{Integrator, Method};
 use apsis_core::subsystem::{Mode, Quantity, Rule, SubsystemState, Subsystems};
 use apsis_core::{attitude::Attitude, estimate::Covariance, frame::FrameId, state::CartesianState};
 use apsis_io::trajectory::{
-    TrajectoryError, read_binary, read_changes_csv, read_csv, read_subsystems_csv, write_binary,
-    write_changes_csv, write_covariance_csv, write_csv, write_subsystems_csv,
+    TrajectoryError, read_binary, read_changes_csv, read_covariance_csv, read_csv,
+    read_subsystems_csv, write_binary, write_changes_csv, write_covariance_csv, write_csv,
+    write_subsystems_csv,
 };
 use apsis_sim::subsystem::{Change, Crossing};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState};
@@ -503,5 +504,51 @@ fn a_change_row_with_an_unknown_name_is_refused() {
         let text = format!("et_ns,spacecraft,crossing,mode\n0,{row}\n");
         let read = read_changes_csv(text.as_bytes(), &craft());
         assert!(matches!(read, Err(TrajectoryError::UnknownName(_))), "{row}");
+    }
+}
+
+fn covariance_text(p: &nalgebra::Matrix6<f64>) -> String {
+    let mut s = state(1_500_000_000, FRAME, [1.0; 7]);
+    s.covariance = Some(Covariance::pack(p));
+    let mut out = vec![];
+    write_covariance_csv(&mut out, FRAME, [("a", &s), ("b", &s)]).expect("write");
+    String::from_utf8(out).expect("utf8")
+}
+
+#[test]
+fn a_covariance_that_rounding_made_indefinite_reads_back_to_the_same_bits() {
+    let mut p = nalgebra::Matrix6::identity() * 0.1;
+    (p[(5, 5)], p[(0, 1)], p[(1, 0)]) = (-1e-300, 1.0 / 3.0, 1.0 / 3.0);
+    assert!(Covariance::new(&p).is_err());
+    let names = ["a", "b"].map(String::from);
+    let read = read_covariance_csv(covariance_text(&p).as_bytes(), &names).expect("reads");
+    let ids: Vec<_> =
+        read.iter().map(|r| (r.0, r.1.to_et_duration().total_nanoseconds())).collect();
+    assert_eq!(ids, [(SpacecraftId(0), 1_500_000_000), (SpacecraftId(1), 1_500_000_000)]);
+    for (_, _, c) in read {
+        assert!(c.matrix().iter().map(|x| x.to_bits()).eq(p.iter().map(|x| x.to_bits())));
+    }
+}
+
+#[test]
+fn a_damaged_covariance_file_is_refused_at_its_line() {
+    let text = covariance_text(&nalgebra::Matrix6::identity());
+    let cases = [
+        (text[..text.len() - 2].to_owned(), "line 4 is cut or malformed"),
+        (text[..10].to_owned(), "line 1 is cut or malformed"),
+        (String::new(), "line 1 is cut or malformed"),
+        (text.replacen(",c66", "", 1), "line 2 is cut or malformed"),
+        (text.replacen(",1\n", "\n", 1), "line 3 is cut or malformed"),
+        (text.replacen(",b,1,", ",b,x,", 1), "line 4 is cut or malformed"),
+        (
+            text.replacen(",b,", ",ghost,", 1),
+            "unknown spacecraft, detector, crossing or mode ghost at line 4",
+        ),
+        (text.replacen("trajectory 3", "trajectory 2", 1), "unsupported trajectory version 2"),
+    ];
+    let names = ["a", "b"].map(String::from);
+    for (text, want) in cases {
+        let error = read_covariance_csv(text.as_bytes(), &names).expect_err(want);
+        assert_eq!(error.to_string(), want, "{text}");
     }
 }

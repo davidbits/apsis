@@ -3,6 +3,7 @@
 //! subsystem levels and mode changes of a run as CSV.
 
 use crate::scenario::{ConstraintKind, ConstraintTerm};
+use apsis_core::estimate::Covariance;
 use apsis_core::subsystem::{self, Mode, Quantity, Rule, SubsystemState};
 use apsis_core::{attitude::Attitude, frame::FrameId, state::CartesianState};
 use apsis_sim::constraint::{Level, Violation};
@@ -11,7 +12,7 @@ use apsis_sim::run::StateEvent;
 use apsis_sim::subsystem::{Change, Crossing};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState};
 use hifitime::{Duration, Epoch};
-use nalgebra::{Quaternion, UnitQuaternion, Vector3};
+use nalgebra::{Matrix6, Quaternion, UnitQuaternion, Vector3};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 
 /// The format version both writers write and both readers accept.
@@ -81,14 +82,17 @@ pub enum TrajectoryError {
     /// The margins given are not one per constraint: (margins, constraints).
     #[error("{0} margins for {1} constraints")]
     MarginsLength(usize, usize),
+    /// This line, from 1, is cut, has other columns or fields than its format, or a value that does not parse.
+    #[error("line {0} is cut or malformed")]
+    Malformed(usize),
 }
 
-fn et_ns(epoch: Epoch) -> Result<i64, TrajectoryError> {
+pub(crate) fn et_ns(epoch: Epoch) -> Result<i64, TrajectoryError> {
     i64::try_from(epoch.to_et_duration().total_nanoseconds())
         .map_err(|_| TrajectoryError::EpochOutOfRange)
 }
 
-fn epoch(et_ns: i64) -> Epoch {
+pub(crate) fn epoch(et_ns: i64) -> Epoch {
     Epoch::from_et_duration(Duration::from_truncated_nanoseconds(et_ns))
 }
 
@@ -167,6 +171,44 @@ pub fn write_csv<'a>(
     Ok(())
 }
 
+/// (row, column) of each covariance column.
+fn upper() -> impl Iterator<Item = (usize, usize)> {
+    (0..6).flat_map(|i| (i..6).map(move |j| (i, j)))
+}
+
+fn covariance_columns() -> String {
+    let entries: Vec<_> = upper().map(|(i, j)| format!("c{}{}", i + 1, j + 1)).collect();
+    format!("et_ns,spacecraft,{}", entries.join(","))
+}
+
+/// The whole of `input`, whose every line must end in a newline: a file cut inside a line is refused.
+pub(crate) fn whole(mut input: impl Read) -> Result<String, TrajectoryError> {
+    let mut text = String::new();
+    input.read_to_string(&mut text)?;
+    if text.ends_with('\n') {
+        Ok(text)
+    } else {
+        Err(TrajectoryError::Malformed(text.lines().count().max(1)))
+    }
+}
+
+/// `row` of each record of `text` and its line number, after the first line and the line of `columns`.
+pub(crate) fn rows<T>(
+    text: &str,
+    columns: &str,
+    row: impl Fn(&csv::StringRecord, usize) -> Result<T, TrajectoryError>,
+) -> Result<Vec<T>, TrajectoryError> {
+    let body = text.split_once('\n').map_or("", |(_, body)| body);
+    let mut csv = csv::Reader::from_reader(body.as_bytes());
+    if csv.headers()?.iter().ne(columns.split(',')) {
+        return Err(TrajectoryError::Malformed(2));
+    }
+    (3..)
+        .zip(csv.records())
+        .map(|(n, r)| row(&r.map_err(|_| TrajectoryError::Malformed(n))?, n))
+        .collect()
+}
+
 /// Writes the covariance of each `(name, sample)` that has one, in the order given and in `frame` (SI): the
 /// `# apsis-trajectory` line, the column line `et_ns,spacecraft,c11,c12,..,c66` (the 21 entries of the
 /// upper triangle by rows), one row each, numbers in the shortest form that parses back to the same bits.
@@ -177,23 +219,36 @@ pub fn write_covariance_csv<'a>(
 ) -> Result<(), TrajectoryError> {
     writeln!(out, "{CSV_TAG} {VERSION} {} {}", frame.centre, frame.orientation)?;
     let mut csv = csv::Writer::from_writer(out);
-    let upper: Vec<_> = (0..6).flat_map(|i| (i..6).map(move |j| (i, j))).collect();
-    csv.write_record(
-        ["et_ns", "spacecraft"]
-            .map(String::from)
-            .into_iter()
-            .chain(upper.iter().map(|(i, j)| format!("c{}{}", i + 1, j + 1))),
-    )?;
+    csv.write_record(covariance_columns().split(','))?;
     for (name, s) in rows {
         let Some(c) = s.covariance else { continue };
         let (p, et_ns) = (c.matrix(), checked_et_ns(frame, &s.orbit)?);
         csv.write_record(
             [et_ns.to_string(), name.to_string()]
                 .into_iter()
-                .chain(upper.iter().map(|&ij| p[ij].to_string())),
+                .chain(upper().map(|ij| p[ij].to_string())),
         )?;
     }
     Ok(csv.flush()?)
+}
+
+/// Reads a covariance file back, bit for bit and unchecked (see [`Covariance::pack`]), mapping each name to
+/// its place in `spacecraft`.
+pub fn read_covariance_csv(
+    input: impl Read,
+    spacecraft: &[String],
+) -> Result<Vec<(SpacecraftId, Epoch, Covariance)>, TrajectoryError> {
+    let text = whole(input)?;
+    read_header(&mut text.as_bytes(), (CSV_TAG, VERSION))?;
+    rows(&text, &covariance_columns(), |r, n| {
+        let (ns, sc, values): (i64, String, [f64; 21]) =
+            r.deserialize(None).map_err(|_| TrajectoryError::Malformed(n))?;
+        let id = spacecraft.iter().zip(0..).find_map(|(s, i)| (*s == sc).then_some(i));
+        let id = id.ok_or_else(|| TrajectoryError::UnknownName(format!("{sc} at line {n}")))?;
+        let mut p = Matrix6::zeros();
+        upper().zip(values).for_each(|(ij, x)| p[ij] = x);
+        Ok((SpacecraftId(id), epoch(ns), Covariance::pack(&p)))
+    })
 }
 
 /// Reads a CSV trajectory back, bit for bit; the column line says whether it has attitude.
