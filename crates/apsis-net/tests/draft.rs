@@ -14,23 +14,24 @@
 
 use apsis_core::attitude::{Attitude, MassProperties};
 use apsis_core::control::{Control, ControlState, Law, Sensors, Target, Wheel};
-use apsis_core::estimate::Covariance;
-use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
+use apsis_core::estimate::{Covariance, EstimatedState, Provenance};
+use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::{force::Segment, propagator::EventFunction};
 use apsis_io::scenario::{Format, Scenario, parse};
 use apsis_net::session::{Draft, Drafted, Parts, Session, spawn};
 use apsis_sim::constraint::{Constraint, Level, Limit, Violation};
 use apsis_sim::optimise::Element;
-use apsis_sim::run::{Detector, Plan, Run, StateEvent};
+use apsis_sim::run::{Detector, Plan, Run, RunError, StateEvent};
 use apsis_sim::schedule::{Event, Outcome};
 use apsis_sim::snapshot::digest;
 use apsis_sim::subsystem::Change;
-use apsis_sim::{twin::*, world::*};
+use apsis_sim::{branch::BranchError, twin::*, world::*};
 use hifitime::{Duration, Epoch, TimeScale, Unit};
 use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3, Vector6};
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::{fs::File, sync::Arc, sync::Mutex};
+use tokio::sync::oneshot;
 
 const ID: SpacecraftId = SpacecraftId(0);
 
@@ -121,6 +122,16 @@ fn committed(s: &Scenario, inputs: &[Input]) -> Plan {
         twin.apply(input).expect("accepted");
     }
     twin.plan().clone()
+}
+
+/// Why the twin refuses the last of `inputs`.
+fn refusal(s: &Scenario, inputs: &[Input]) -> RunError {
+    let (last, before) = inputs.split_last().expect("inputs");
+    let mut twin = twin(s);
+    for input in before {
+        twin.apply(input).expect("accepted");
+    }
+    twin.apply(last).expect_err("refused")
 }
 
 /// The digest of `plan` without its covariances.
@@ -241,6 +252,12 @@ fn answer(draft: &mut Draft, e: &Edit) -> Arc<Drafted> {
 
 fn open(s: Scenario) -> Session {
     spawn(s, File::create("/dev/null").expect("opens"))
+}
+
+fn send(session: &Session, input: Input) {
+    let (reply, outcome) = oneshot::channel();
+    session.inputs.blocking_send((input, Some(reply))).expect("session runs");
+    outcome.blocking_recv().expect("answered").expect("accepted");
 }
 
 /// Waits until the session's prediction of its latest plan is whole.
@@ -497,4 +514,165 @@ fn drafts_side_by_side_do_not_disturb_each_other() {
     end(session);
     let unchanged = second.drafted.borrow().clone().expect("answered");
     assert!(Arc::ptr_eq(&unchanged, &other));
+}
+
+#[test]
+fn a_draft_is_answered_with_no_reader_of_the_predictions() {
+    let session = open(watched());
+    let Session { inputs, prediction, drafts, thread, .. } = session;
+    drop(prediction);
+    let e = resized();
+    let got = answer(&mut drafts.open(), &e);
+    assert_draft(&got, &watched(), &committed(&watched(), &[Input::Edit(e)]));
+    drop(inputs);
+    thread.join().expect("no panic").expect("recorded");
+}
+
+/// An estimate at `hours` into `leo-24h`, 100 m from its plan.
+fn estimate(hours: i64) -> Input {
+    let s = scenario();
+    let t = start(&s) + hours * Unit::Hour;
+    let mut run = Run::new(s.plan, &s.forces, &[], &[]).expect("valid");
+    let mut orbit = loop {
+        let orbit = run.next_sample().expect("runs").expect("reached").spacecraft[0].orbit;
+        if orbit.epoch >= t {
+            break orbit;
+        }
+    };
+    orbit.position.x += 100.0;
+    let given =
+        EstimatedState { state: orbit, covariance: covariance(), provenance: Provenance::Given };
+    Input::Estimate(ID, given)
+}
+
+#[test]
+fn an_estimate_before_the_edit_has_the_draft_predicted_on_the_new_plan() {
+    let e = resized();
+    let session = open(watched());
+    let mut draft = session.drafts.open();
+    let old = answer(&mut draft, &e);
+    send(&session, estimate(1));
+    let digest = session.estimate.borrow().1;
+    let got = settled(&mut draft, |d| d.on.1 == digest);
+    assert_ne!(old.on.1, digest);
+    assert_eq!(got.edit, e);
+    assert_draft(&got, &watched(), &committed(&watched(), &[estimate(1), Input::Edit(e)]));
+    end(session);
+}
+
+#[test]
+fn an_estimate_while_a_draft_runs_has_it_predicted_on_the_new_plan() {
+    let (s, gate, waiting, release) = gated();
+    let session = open(s);
+    predicted(&session);
+    let e = resized();
+    let mut draft = session.drafts.open();
+    gate.countdown.store(HOLD.try_into().expect("small"), SeqCst);
+    draft.set(e.clone());
+    waiting.recv().expect("held");
+    send(&session, estimate(1));
+    let digest = session.estimate.borrow().1;
+    release.send(()).expect("held");
+    let got = settled(&mut draft, |d| d.on.1 == digest);
+    assert_draft(&got, &watched(), &committed(&watched(), &[estimate(1), Input::Edit(e)]));
+    end(session);
+}
+
+/// Drafts `e`, moves the plan by `input` and checks the refusal; then a later edit is answered on the new plan.
+fn outdated(e: &Edit, input: &Input, want: BranchError) {
+    let session = open(watched());
+    let mut draft = session.drafts.open();
+    answer(&mut draft, e);
+    send(&session, input.clone());
+    let digest = session.estimate.borrow().1;
+    let got = settled(&mut draft, |d| d.on.1 == digest);
+    let refused = got.outcome.as_ref().err();
+    assert_eq!(refused, Some(&RunError::Branch(want)));
+    assert_eq!(refused, Some(&refusal(&watched(), &[input.clone(), Input::Edit(e.clone())])));
+    assert_eq!(got.edit, *e);
+    let later = add(12 * Unit::Hour, 1.0);
+    let got = answer(&mut draft, &later);
+    let plan = committed(&watched(), &[input.clone(), Input::Edit(later)]);
+    assert_draft(&got, &watched(), &plan);
+    end(session);
+}
+
+#[test]
+fn an_estimate_past_an_epoch_of_the_edit_refuses_the_draft() {
+    outdated(&resized(), &estimate(7), BranchError::Outside);
+}
+
+#[test]
+fn a_draft_that_removes_a_cancelled_event_is_refused() {
+    let e = edit(&[filed()], &[impulse(10 * Unit::Hour, 10.0)]);
+    outdated(&e, &Input::Cancel(filed()), BranchError::NoSuchEvent);
+}
+
+/// Drafts `e` and checks that it is refused as the twin refuses it.
+fn assert_refused(session: &Session, s: &Scenario, e: &Edit, want: &RunError) {
+    let got = answer(&mut session.drafts.open(), e);
+    assert_eq!(got.outcome.as_ref().err(), Some(want), "{e:?}");
+    assert_eq!(&refusal(s, &[Input::Edit(e.clone())]), want, "{e:?}");
+    assert_eq!(got.on.1, session.estimate.borrow().1);
+}
+
+/// A burn of 20 N on `axes` for `seconds`, `after` the start of `leo-24h`.
+fn burn(after: Duration, seconds: i64, axes: Axes) -> Event {
+    let thrust = Thrust { force: [0.0, 0.0, 20.0].into(), isp: 300.0, axes };
+    let (start, duration) = (start(&scenario()) + after, seconds * Unit::Second);
+    Event::Burn(ID, FiniteBurn { start, duration, thrust })
+}
+
+/// `leo-24h` with propellant.
+fn fuelled() -> Scenario {
+    load(
+        &include_str!("../../../scenarios/leo-24h.toml")
+            .replace("propellant_mass_kg = 0.0", "propellant_mass_kg = 100.0"),
+    )
+}
+
+#[test]
+fn an_edit_the_twin_refuses_is_refused_with_its_error() {
+    let branch = RunError::Branch;
+    let Event::Maneuver(_, m) = impulse(Unit::Hour * 2, 1.0) else { unreachable!() };
+    let stranger = Event::Maneuver(SpacecraftId(7), m);
+    let overlapping = [burn(Unit::Hour * 1, 600, Axes::Rtn), burn(Unit::Hour * 1, 300, Axes::Rtn)];
+    let cases = [
+        (add(Unit::Second * 0, 1.0), branch(BranchError::Outside)),
+        (add(Unit::Hour * 25, 1.0), branch(BranchError::Outside)),
+        (edit(&[impulse(Unit::Hour * 1, 1.0)], &[]), branch(BranchError::NoSuchEvent)),
+        (edit(&[filed(), filed()], &[]), branch(BranchError::NoSuchEvent)),
+        (edit(&[], &[stranger]), branch(BranchError::Spacecraft)),
+        (
+            edit(&[filed()], &[impulse(Unit::Hour * 1, 1.0), stranger]),
+            branch(BranchError::Spacecraft),
+        ),
+        (edit(&[], &overlapping), RunError::InvalidPlan),
+    ];
+    let session = open(fuelled());
+    for (e, want) in cases {
+        assert_refused(&session, &fuelled(), &e, &want);
+    }
+    end(session);
+}
+
+/// `leo-tumble` without its burn, with a covariance.
+fn tumbling() -> Scenario {
+    let toml = include_str!("../../../scenarios/leo-tumble.toml");
+    let kept: Vec<_> = toml.lines().filter(|l| !l.starts_with("burns")).collect();
+    let mut s = load(&kept.join("\n"));
+    s.plan.world.spacecraft_mut(ID).expect("one craft").covariance = Some(covariance());
+    s
+}
+
+#[test]
+fn a_body_axes_burn_on_a_craft_with_covariance_is_refused_though_the_draft_drops_it() {
+    let e = edit(&[], &[burn(Unit::Hour * 1, 300, Axes::Body)]);
+    let session = open(tumbling());
+    assert_refused(&session, &tumbling(), &e, &RunError::InvalidPlan);
+    end(session);
+    // The covariance alone is what refuses it.
+    let mut free = tumbling();
+    free.plan.world.spacecraft_mut(ID).expect("one craft").covariance = None;
+    twin(&free).apply(&Input::Edit(e)).expect("accepted without one");
 }
