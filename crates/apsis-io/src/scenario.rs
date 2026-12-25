@@ -1309,8 +1309,10 @@ fn spacecraft(
     fit: Option<Fit>,
 ) -> Res<(SpacecraftConfig, SpacecraftState, Vec<Event>)> {
     let key = format!("spacecraft[{n}]");
-    let new = taken.iter().all(|c| c.name != s.name) && !["events", "changes"].contains(&&*s.name);
-    let name = "must be unique, of [A-Za-z0-9_-], not `events` or `changes`";
+    let files = ["events", "changes", "outcomes", "violations", "margins", "covariance"];
+    let new = taken.iter().all(|c| c.name != s.name) && !files.contains(&&*s.name);
+    let name =
+        "must be unique, of [A-Za-z0-9_-], not the name of a run's file (`events` and the like)";
     check(new && valid_name(&s.name), format!("{key}.name"), name)?;
     let mass = "must be finite and positive";
     check(positive(s.dry_mass_kg), format!("{key}.dry_mass_kg"), mass)?;

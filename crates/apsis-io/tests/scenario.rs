@@ -1357,3 +1357,11 @@ fn a_margin_condition_over_a_constraint_without_a_band_is_refused() {
         "optimise.conditions[0].constraint",
     );
 }
+
+#[test]
+fn a_spacecraft_may_not_take_the_name_of_a_runs_file() {
+    for name in ["events", "changes", "outcomes", "violations", "margins", "covariance"] {
+        rejected_key(&edited(&[("\"leo\"", &format!("\"{name}\""))]), "spacecraft[0].name");
+    }
+    ok(&edited(&[("\"leo\"", "\"outcome\"")]));
+}
