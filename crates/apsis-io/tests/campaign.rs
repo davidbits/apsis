@@ -1,15 +1,24 @@
-//! `write_csv` (ADR 0039, 0010): whole expected text, bit-exact numbers, errors and repeatability.
+//! The campaign files (ADR 0039, 0010, 0057): whole expected text, bit-exact numbers, errors and repeatability.
 use apsis_core::{event::Shadow, force::Segment, propagator::EventFunction, subsystem};
-use apsis_io::campaign::{event_columns, write_csv};
+use apsis_io::campaign::{SPREAD_VERSION, write_spread_csv};
+use apsis_io::campaign::{Spreads, event_columns, read_spread, spread_path, write_csv};
+use apsis_io::record::RecordError;
 use apsis_io::scenario::{ConstraintKind, ConstraintTerm, DetectorKind, DetectorTerm};
 use apsis_io::scenario::{Format, Scenario, parse};
 use apsis_io::trajectory::TrajectoryError;
-use apsis_sim::campaign::{Outcome, Summary, summarize};
+use apsis_sim::campaign::{Outcome, Spread, Summary, summarize};
 use apsis_sim::world::SpacecraftId;
 use apsis_sim::{constraint::Level, random::GENERATOR, run::Detector, snapshot::digest};
 use nalgebra::Vector6;
 use sha2::{Digest, Sha256};
-use std::io::{self, Write};
+use std::{fs, io, io::Write, path::Path, path::PathBuf};
+
+struct Broken;
+#[rustfmt::skip]
+impl Write for Broken {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> { Err(io::Error::other("full")) }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
 
 struct Never;
 #[rustfmt::skip]
@@ -161,16 +170,143 @@ fn the_summary_file_has_the_hand_written_header_and_every_number_back_bit_for_bi
 
 #[test]
 fn a_failing_writer_gives_its_error_and_two_calls_give_equal_bytes() {
-    struct Broken;
-    #[rustfmt::skip]
-    impl Write for Broken {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> { Err(io::Error::other("full")) }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
-    }
     let (s, o) = (scenario(), outcomes());
     let (m, c) = (summarize(&o, 2), s.campaign.as_ref().expect("campaign"));
     for r in [write_csv(Broken, vec![], &s, c, &o, &m), write_csv(vec![], Broken, &s, c, &o, &m)] {
         assert!(matches!(r, Err(TrajectoryError::Io(e)) if e.to_string() == "full"));
     }
     assert_eq!(written(&s, &o, &m), written(&s, &o, &m));
+}
+
+/// Two samples of `a` and `b`, and the spread of `n` branches, branch k off by (k + 1)(i + 1) / 3 in component
+/// i of state j = 0..4.
+fn spread(s: &Scenario, n: u32) -> (Vec<hifitime::Epoch>, Spread) {
+    let world = s.plan.world.state();
+    let t0 = world.spacecraft[0].orbit.epoch;
+    let mut spread = Spread::new(vec![world.clone(); 2]);
+    for k in 0..n {
+        let branch: Vec<_> = (0..4)
+            .map(|j| {
+                let y = world.spacecraft[j % 2].orbit.to_vector();
+                y + Vector6::from_fn(|i, _| {
+                    f64::from(k + 1) * [1.0, 2.0, 3.0, 4.0, 5.0, 6.0][i] / 3.0
+                })
+            })
+            .collect();
+        spread.add(&branch);
+    }
+    (vec![t0, t0 + hifitime::Unit::Second * 600.0], spread)
+}
+
+fn spread_text(s: &Scenario, n: u32) -> String {
+    let (epochs, spread) = spread(s, n);
+    let mut out = vec![];
+    write_spread_csv(&mut out, s, n as usize, &epochs, &spread).expect("writes");
+    String::from_utf8(out).expect("utf8")
+}
+
+fn file(name: &str, text: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.spread.csv"));
+    fs::write(&path, text).expect("write");
+    path
+}
+
+fn read(name: &str, text: &str) -> Result<Option<Spreads>, RecordError> {
+    read_spread(&scenario(), &file(name, text))
+}
+
+fn error(name: &str, text: &str) -> String {
+    match read(name, text) {
+        Err(RecordError::File { source, .. }) => source.to_string(),
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+#[test]
+fn the_spread_file_states_its_plan_and_reads_back_bit_for_bit() {
+    let s = scenario();
+    let text = spread_text(&s, 3);
+    let digest = digest(&s.plan, &s.physics).expect("digest");
+    let digest = digest.iter().fold(String::new(), |s, x| s + &format!("{x:02x}"));
+    let first = format!("# apsis-spread 1 {} {digest} 399 1 3", apsis_sim::snapshot::VERSION);
+    let columns = "et_ns,spacecraft,dx_m,dy_m,dz_m,dvx_m_s,dvy_m_s,dvz_m_s,c11,c12,c13,c14,c15,c16,c22,c23,c24,c25,c26,c33,c34,c35,c36,c44,c45,c46,c55,c56,c66";
+    assert_eq!(text.lines().take(2).collect::<Vec<_>>(), [first.as_str(), columns]);
+    assert!(text.lines().nth(2).is_some_and(|l| l.starts_with(&format!("{T0},a,"))));
+    let got = read("round", &text).expect("reads").expect("there");
+    let (epochs, spread) = spread(&s, 3);
+    assert_eq!((got.branches, got.checked, got.rows.len()), (3, true, 4));
+    assert_eq!(got.frame, s.plan.world.state().spacecraft[0].orbit.frame);
+    for (row, (k, id)) in got.rows.iter().zip([(0, 0), (0, 1), (1, 0), (1, 1)]) {
+        let id = SpacecraftId(id);
+        let (mean, covariance) = spread.at(k, id).expect("3 branches");
+        assert_eq!((row.spacecraft, row.epoch), (id, epochs[k]));
+        let bits = |x: &[f64]| x.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(row.mean.as_slice()), bits(mean.as_slice()));
+        assert_eq!(bits(row.covariance.matrix().as_slice()), bits(covariance.as_slice()));
+    }
+}
+
+#[test]
+fn a_sample_with_under_two_branches_has_no_row() {
+    let text = spread_text(&scenario(), 1);
+    assert_eq!(text.lines().count(), 2);
+    assert_eq!(read("one", &text).expect("reads").expect("there").rows.len(), 0);
+}
+
+#[test]
+fn a_cut_or_malformed_spread_file_names_its_line() {
+    let text = spread_text(&scenario(), 2);
+    let lines: Vec<_> = text.lines().collect();
+    let first: Vec<_> = lines[0].split(' ').collect();
+    let with = |i: usize, field: &str| {
+        let mut first = first.clone();
+        first[i] = field;
+        text.replacen(lines[0], &first.join(" "), 1)
+    };
+    let cut = &text[..text.len() - 1];
+    let cases = [
+        (cut.to_owned(), 6),
+        (with(2, "x"), 1),
+        (with(3, "x"), 1),
+        (with(4, &"0".repeat(63)), 1),
+        (with(4, &"g".repeat(64)), 1),
+        (with(5, "x"), 1),
+        (with(6, "x"), 1),
+        (with(7, "x"), 1),
+        (with(7, "2 2"), 1),
+        (text.replacen("dx_m", "x_m", 1), 2),
+        (text.replacen(lines[3], &format!("{},0", lines[3]), 1), 4),
+        (text.replacen(lines[3], &lines[3].replacen(",b,", ",b,x", 1), 1), 4),
+    ];
+    for (i, (bad, line)) in cases.iter().enumerate() {
+        assert_eq!(error("bad", bad), format!("line {line} is cut or malformed"), "case {i}");
+    }
+    let unknown = text.replacen(",b,", ",c,", 1);
+    assert!(error("name", &unknown).ends_with("c at line 4"));
+    assert_eq!(error("tag", "# apsis-outcomes 1\n"), "not an Apsis trajectory");
+}
+
+#[test]
+fn another_version_plan_or_snapshot_version_is_told_apart_and_a_missing_file_is_none() {
+    let s = scenario();
+    let text = spread_text(&s, 2);
+    let tag = format!("# apsis-spread {SPREAD_VERSION} {}", apsis_sim::snapshot::VERSION);
+    let next = text.replacen("# apsis-spread 1", "# apsis-spread 2", 1);
+    assert_eq!(error("version", &next), "unsupported trajectory version 2");
+    let digest = text.split(' ').nth(4).expect("digest");
+    let other = text.replacen(digest, &"0".repeat(64), 1);
+    assert!(error("plan", &other).starts_with("not a run of this scenario"));
+    let older = format!("# apsis-spread 1 {}", apsis_sim::snapshot::VERSION - 1);
+    let older = read("older", &other.replacen(&tag, &older, 1)).expect("reads").expect("there");
+    assert!(!older.checked);
+    let none = spread_path(Path::new(env!("CARGO_TARGET_TMPDIR")).join("none.csv").as_path());
+    assert!(none.ends_with("none.spread.csv"));
+    assert_eq!(read_spread(&s, &none).expect("no file"), None);
+    // A path through a file cannot be opened, and a directory cannot be read.
+    for path in [file("through", "").join("x"), PathBuf::from(env!("CARGO_TARGET_TMPDIR"))] {
+        assert!(matches!(read_spread(&s, &path), Err(RecordError::File { .. })));
+    }
+    let (epochs, spread) = spread(&s, 2);
+    let failed = write_spread_csv(Broken, &s, 2, &epochs, &spread);
+    assert!(matches!(failed, Err(TrajectoryError::Io(e)) if e.to_string() == "full"));
 }
