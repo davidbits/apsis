@@ -1,5 +1,6 @@
 //! A run's files (ADR 0022, 0024, 0050, 0054): each kind read back as written, their names, and the refusals.
 
+use apsis_core::estimate::Covariance;
 use apsis_core::event::Shadow;
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{Mode, Quantity, Rule, SubsystemState, Subsystems};
@@ -8,7 +9,7 @@ use apsis_io::record::{
     read_track, read_violations, write_tracks,
 };
 use apsis_io::scenario::{self, DetectorKind, DetectorTerm, Format, Scenario};
-use apsis_io::trajectory::TrajectoryError;
+use apsis_io::trajectory::{TrajectoryError, read_covariance_csv};
 use apsis_sim::subsystem::{Change, Crossing};
 use apsis_sim::world::{SpacecraftId, SpacecraftState, World, WorldState};
 use apsis_sim::{constraint::Violation, run::StateEvent};
@@ -254,4 +255,17 @@ fn the_margins_file_holds_each_constraints_least_margin() {
         "# apsis-margins 1\nconstraint,spacecraft,unit,least,least_et_ns,violations\n\
          tilt,s,rad,-0.5,2000000000,1\nkeepout,t,m,-1.5,8000000000,1\n"
     );
+}
+
+#[test]
+fn a_sample_with_a_covariance_adds_the_covariance_file() {
+    let (s, out) = (scenario(), fresh("record_covariance", false));
+    let covariance = Covariance::pack(&nalgebra::Matrix6::identity());
+    let track =
+        vec![sample(&s, 1), SpacecraftState { covariance: Some(covariance), ..sample(&s, 2) }];
+    let p = Product { tracks: vec![track], events: vec![], ..product(&s) };
+    write_tracks(&out, &s, &p).expect("writes");
+    let file = fs::File::open(out.path.with_extension("covariance.csv")).expect("written");
+    let read = read_covariance_csv(file, &["s".to_owned()]).expect("reads");
+    assert_eq!(read, [(SpacecraftId(0), at(2.0), covariance)]);
 }

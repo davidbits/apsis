@@ -13,10 +13,10 @@ use anyhow::{Context, bail, ensure};
 use apsis_core::{catalogue::Sgp4, state::CartesianState, time};
 use apsis_io::catalogue;
 use apsis_io::record::{
-    Output, Product, changes_path, constraint_paths, encode, encode_changes, encode_constraints,
-    encode_events, encode_subsystems, events_path, frame, has_subsystems, names, read_changes,
-    read_events, read_subsystems, read_track, read_violations, subsystems_path, track_path,
-    write_tracks,
+    Output, Product, changes_path, constraint_paths, covariance_path, encode, encode_changes,
+    encode_constraints, encode_events, encode_subsystems, events_path, frame, has_subsystems,
+    names, read_changes, read_events, read_subsystems, read_track, read_violations,
+    subsystems_path, track_path, write_tracks,
 };
 use apsis_io::scenario::{self, Format, Scenario};
 use apsis_io::{campaign::event_columns, campaign::write_csv, trajectory};
@@ -74,7 +74,7 @@ enum Command {
         #[arg(long)]
         from: Option<PathBuf>,
     },
-    /// Run for `--hours` from the start; also write `<stem>.covariance.csv` when a spacecraft has a covariance.
+    /// Run for `--hours` from the start.
     Predict {
         scenario: PathBuf,
         /// Hours from the scenario's start to the end of the run.
@@ -288,7 +288,17 @@ fn load_record(s: &Scenario, out: &Output, k: usize, p: &mut Product) -> anyhow:
         ensure!(n >= k, "{} holds fewer than {k} samples", path.display());
         Ok(())
     };
-    for (c, track) in s.plan.world.config().iter().zip(&mut p.tracks) {
+    let start = &s.plan.world.state().spacecraft;
+    let covariance = covariance_path(out);
+    let mut covariances = vec![];
+    if start.iter().any(|k| k.covariance.is_some()) {
+        let name = || covariance.display().to_string();
+        let file = File::open(&covariance).with_context(name)?;
+        covariances = trajectory::read_covariance_csv(file, &names(s)).with_context(name)?;
+    }
+    for (((c, track), initial), id) in
+        s.plan.world.config().iter().zip(&mut p.tracks).zip(start).zip(0..)
+    {
         let path = track_path(out, &c.name);
         *track = read_track(out, &path)?;
         enough(&path, track.len())?;
@@ -298,6 +308,15 @@ fn load_record(s: &Scenario, out: &Output, k: usize, p: &mut Product) -> anyhow:
             let levels = read_subsystems(&path)?;
             enough(&path, levels.len())?;
             track.iter_mut().zip(levels).for_each(|(t, z)| t.subsystems = Some(z));
+        }
+        if initial.covariance.is_some() {
+            let own: Vec<_> = covariances.iter().filter(|r| r.0.0 == id).collect();
+            enough(&covariance, own.len())?;
+            // A lost row, or the file of another run, would move covariances onto other samples.
+            let aligned = own.iter().zip(track.iter()).all(|(r, t)| r.1 == t.orbit.epoch);
+            let (file, name) = (covariance.display(), &c.name);
+            ensure!(aligned, "{file} has rows at other epochs than the samples of {name}");
+            track.iter_mut().zip(own).for_each(|(t, r)| t.covariance = Some(r.2));
         }
     }
     let cut = p.tracks[0].last().map(|t| t.orbit.epoch);
@@ -401,14 +420,6 @@ fn run(
     let p = propagate(&s, out, from, speed, every)?;
     write_tracks(out, &s, &p)?;
     let tracks = &p.tracks;
-    if hours.is_some() && tracks.iter().flatten().any(|t| t.covariance.is_some()) {
-        let names = names(&s);
-        let rows = (0..tracks[0].len())
-            .flat_map(|k| names.iter().zip(tracks).map(move |(n, t)| (n.as_str(), &t[k])));
-        let path = out.path.with_extension("covariance.csv");
-        let file = File::create(&path).with_context(|| path.display().to_string())?;
-        trajectory::write_covariance_csv(file, frame(&s), rows)?;
-    }
     write!(stdout, "{} samples", tracks[0].len())?;
     for (name, last) in names(&s).iter().zip(tracks.iter().filter_map(|t| t.last())) {
         let (y, mo, d, h, mi, sec, ns) = last.orbit.epoch.to_gregorian_utc();

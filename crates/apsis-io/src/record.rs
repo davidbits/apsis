@@ -190,6 +190,12 @@ pub fn read_changes(s: &Scenario, path: &Path) -> Result<Vec<Change>, RecordErro
     trajectory::read_changes_csv(file, s.plan.world.config()).map_err(at(path))
 }
 
+/// The covariance file, there when a spacecraft has a covariance.
+#[must_use]
+pub fn covariance_path(out: &Output) -> PathBuf {
+    out.path.with_extension("covariance.csv")
+}
+
 /// What a run produced.
 pub struct Product {
     /// Samples of each spacecraft, by id.
@@ -204,7 +210,7 @@ pub struct Product {
     pub changes: Vec<Change>,
 }
 
-/// Writes every file of `p` except the covariance and snapshots, replacing existing ones.
+/// Writes every file of `p` except snapshots, replacing existing ones.
 pub fn write_tracks(out: &Output, s: &Scenario, p: &Product) -> Result<(), RecordError> {
     let mut files = vec![(events_path(out), encode_events(s, &p.events)?)];
     let craft = s.plan.world.config();
@@ -220,6 +226,13 @@ pub fn write_tracks(out: &Output, s: &Scenario, p: &Product) -> Result<(), Recor
     }
     if !s.constraints.is_empty() {
         files.extend(constraint_paths(out).into_iter().zip(encode_constraints(s, p)?));
+    }
+    if p.tracks.iter().flatten().any(|t| t.covariance.is_some()) {
+        let (names, mut bytes) = (names(s), vec![]);
+        let rows = (0..p.tracks[0].len())
+            .flat_map(|k| names.iter().zip(&p.tracks).map(move |(n, t)| (n.as_str(), &t[k])));
+        trajectory::write_covariance_csv(&mut bytes, frame(s), rows)?;
+        files.push((covariance_path(out), bytes));
     }
     for (path, bytes) in files {
         fs::write(&path, bytes).map_err(at(&path))?;

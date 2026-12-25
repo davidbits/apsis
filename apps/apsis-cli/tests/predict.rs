@@ -1,6 +1,6 @@
 //! `apsis predict` (ADR 0039): the run of `--hours`, and the covariance file beside it.
 
-use apsis_io::scenario;
+use apsis_io::{scenario, trajectory};
 use apsis_sim::run::Run;
 use std::{ffi::OsString, fs, path::Path, path::PathBuf};
 
@@ -62,7 +62,6 @@ fn predict_equals_run_to_the_same_end_and_the_covariance_follows_the_library() -
         let track = fs::read(d.join(format!("p.s.{ext}")))?;
         assert_eq!(track, fs::read(d.join(format!("r.s.{ext}")))?);
         assert_eq!(track.starts_with(b"APSISTRJ"), ext == "bin");
-        assert!(!d.join("r.covariance.csv").exists(), "run writes no covariance file");
 
         let s = scenario::load(Path::new(&short))?;
         let mut run = Run::new(s.plan.clone(), &s.forces, &s.detectors, &s.pairs)?;
@@ -82,7 +81,16 @@ fn predict_equals_run_to_the_same_end_and_the_covariance_follows_the_library() -
             assert_eq!(name, "s");
             assert!(numbers.iter().map(|x| x.to_bits()).eq(upper));
         }
-        files.push(fs::read(d.join("p.covariance.csv"))?);
+        // `run` writes the same file for the same plan.
+        let bytes = fs::read(d.join("p.covariance.csv"))?;
+        assert_eq!(fs::read(d.join("r.covariance.csv"))?, bytes);
+        let read = trajectory::read_covariance_csv(&bytes[..], &["s".to_owned()])?;
+        assert!(
+            read.iter()
+                .map(|r| (r.1, Some(r.2)))
+                .eq(want.iter().map(|w| (w.orbit.epoch, w.covariance)))
+        );
+        files.push(bytes);
     }
     assert_eq!(files[0], files[1]);
     Ok(())

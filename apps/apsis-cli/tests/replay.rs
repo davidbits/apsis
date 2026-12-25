@@ -405,3 +405,80 @@ fn replay_names_a_subsystems_or_changes_file_that_is_missing_or_does_not_parse()
         }
     }
 }
+
+/// Point-mass spacecraft `a`, `b` and `c`, `a` and `c` with their own covariances, `b` with none, 61 samples
+/// 10 s apart.
+fn covariant(name: &str) -> anyhow::Result<PathBuf> {
+    let craft = |name: &str, x: f64, variance: Option<f64>| {
+        let covariance = variance.map_or_else(String::new, |v| {
+            let rows: Vec<Vec<f64>> =
+                (0..6).map(|i| (0..6).map(|j| if i == j { v } else { 0.0 }).collect()).collect();
+            format!("covariance = {rows:?}\n")
+        });
+        format!(
+            "[[spacecraft]]\nname = \"{name}\"\ndry_mass_kg = 1.0\npropellant_mass_kg = 0.0\n\
+             initial_state.cartesian = {{ position_m = [{x:?}, 0.0, 0.0], velocity_m_s = [0.0, 7.5e3, 0.0] }}\n\
+             {covariance}"
+        )
+    };
+    let body = "schema = 2\nepoch_utc = \"2025-06-01T12:00:00Z\"\nduration_s = 600.0\n\
+        output_step_s = 10.0\nframe_orientation = 1\nforces = [\"point_mass\"]\n\
+        central_body = { naif_id = 399, mu_m3_s2 = 3.986004418e14 }\n\
+        integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1000 }\n"
+        .to_owned()
+        + &craft("a", 7.0e6, Some(100.0))
+        + &craft("b", 7.1e6, None)
+        + &craft("c", 7.2e6, Some(400.0));
+    let path = dir(name).join("s.toml");
+    fs::write(&path, body)?;
+    Ok(path)
+}
+
+/// Every file beside `src` but the snapshots, and snapshot `k`, copied into the directory of `out`.
+fn record_at(src: &Path, out: &Path, k: u32) -> anyhow::Result<()> {
+    for path in files(src.parent().expect("a directory")).into_keys() {
+        let path = PathBuf::from(path);
+        if path.extension().is_none_or(|e| e != "snp") {
+            fs::copy(&path, out.with_file_name(path.file_name().expect("name")))?;
+        }
+    }
+    fs::copy(snp(src, k), snp(out, k))?;
+    Ok(())
+}
+
+#[test]
+fn from_gives_each_spacecraft_its_own_covariance_rows() -> anyhow::Result<()> {
+    let scenario = covariant("covariant")?;
+    let src = dir("covariant_src").join("r.csv");
+    run(&scenario, &src, &["--snapshot-every", EVERY])?;
+    let want = fs::read(src.with_extension("covariance.csv"))?;
+    for k in KS {
+        let out = dir(&format!("covariant_{k}")).join("r.csv");
+        record_at(&src, &out, k)?;
+        run(&scenario, &out, &["--from", text(&snp(&out, k))])?;
+        assert!(fs::read(out.with_extension("covariance.csv"))? == want, "{k}");
+    }
+    Ok(())
+}
+
+#[test]
+fn from_refuses_a_covariance_file_that_lost_a_middle_row() -> anyhow::Result<()> {
+    let scenario = covariant("lost_row")?;
+    let src = dir("lost_row_src").join("r.csv");
+    run(&scenario, &src, &["--snapshot-every", EVERY])?;
+    let d = dir("lost_row_40");
+    let out = d.join("r.csv");
+    record_at(&src, &out, 40)?;
+    let file = out.with_extension("covariance.csv");
+    let body = fs::read_to_string(&file)?;
+    let mut lines: Vec<_> = body.lines().collect();
+    // Two header lines, then `a` and `c` at each sample: `c` at sample 10. It still has 60 rows, over 40.
+    lines.remove(2 + 2 * 10 + 1);
+    fs::write(&file, lines.join("\n") + "\n")?;
+    assert_refused(&d, &scenario, &snp(&out, 40), "a row lost");
+    let o = cli(&["run", text(&scenario), "--out", text(&out), "--from", text(&snp(&out, 40))]);
+    let stderr = String::from_utf8(o.stderr)?;
+    let want = format!("{} has rows at other epochs than the samples of c", file.display());
+    assert!(stderr.contains(&want), "{stderr}");
+    Ok(())
+}
