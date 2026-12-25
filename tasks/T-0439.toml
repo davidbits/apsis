@@ -1,0 +1,30 @@
+title = "The attitude controller's CSV: <stem>.<name>.control.csv"
+agent = "implementer"
+owns = [
+  "crates/apsis-io/src/trajectory.rs", "crates/apsis-io/tests/trajectory.rs",
+  "apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/control.rs", "apps/apsis-cli/tests/scenarios.rs",
+  "scenarios/leo-pointing.toml",
+]
+goal = """
+ADR 0053, "Amendment: the loop", task L15, the last of attitude control: a run of a controlled craft writes
+`<stem>.<name>.control.csv`. Read ADR 0053 (the Decision's "Output" gives the columns:
+`et_ns,error_rad,rcs_kg,dumping,w0_rad_s,..`, one wheel column per wheel; the amendment's item on the
+run says what a sample of a controlled craft holds; the note "As built (L14, T-0406)" the scenario keys),
+and ADR 0057's "Amendment: the run's files" for how a run's file is headed (its version, the snapshot
+version, the plan's digest), read back, met when absent in an older run, and treated by `--from` and
+`replay` (T-0421 did this for `outcomes.csv` and `covariance.csv`, T-0429 for `spread.csv`: `apsis-io`
+`record.rs`, `trajectory.rs`, `campaign.rs`, the CLI's `lib.rs`; the shared helpers are `pub(crate)`).
+Decided: the file is written for each craft with a control and for no other; values are those of the
+recorded rows, written so that they read back bit for bit; a reader is in `apsis-io` beside the writer
+(the viewer plots them later); `--from` and `replay` treat it as they treat the run's other per-craft
+files. If doing that for `--from` needs more than the reader, say what in the report before building it.
+A run without a control writes the same files with the same bytes as today.
+No shipped scenario has a control: add `scenarios/leo-pointing.toml`, a small one (a LEO craft with
+wheels and couples holding a target through a slew and a wheel failure, a day or less), which the CLI's
+`tests/scenarios.rs` then runs with the others; say in its header comment what it shows.
+"""
+accept = [
+  "tests in crates/apsis-io/tests/trajectory.rs: rows read back bit for bit; a malformed line, a wrong version and a missing file as the run's other files give them",
+  "a test in apps/apsis-cli/tests/control.rs: `run` on scenarios/leo-pointing.toml writes the file, its rows equal the run's recorded control state at each sample, the same bytes twice and after `--from` at a sample in the slew; `replay` passes on it; the report shows the file's first three lines",
+  "every other test is unchanged and passes; cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; cargo xtask verify passes on task/T-0439",
+]
