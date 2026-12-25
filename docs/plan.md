@@ -34,7 +34,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   its batch review (T-0413): ten findings, written into **T-0425** (builder: the viewer's, with the worst
   frame after a flood; dispatch when no task owns a viewer file, so after T-0421, T-0422, T-0424) and
   **T-0426** (implementer, `session.rs`: a fork's error as a part, open violations in each part, cancel
-  the fork when the inputs close; after T-0422, before or after S3, not beside). Merges since: 0.
+  the fork when the inputs close; now free to go, before or after S3, not beside). Merges since: 1 (T-0422).
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -135,12 +135,16 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Open: **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
-  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0421** (implementer, R5: the run's files; then `reviewer`); **T-0422** (implementer, R6: outcomes in
-  a prediction's parts; then `reviewer`); **T-0423** (test-author, L10) under **T-0424** (numerics-engineer,
+  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0421** (implementer, R5: the run's files; then `reviewer`); **T-0427** (numerics-engineer, A1 of ADR 0051's amendment: NaN sunlight below the
+  equatorial radius, the cost of a stack; owns `apsis-sim` `tests/twin.rs`; then `reviewer` and
+  `numerics-validator`); **next free slot: T-0426**, then S2 once T-0427 has left `tests/twin.rs`;
+  **T-0423** (test-author, L10) under **T-0424** (numerics-engineer,
   L11 `normal_body`; **after T-0421 has left `scenario.rs` and the viewer's `tests/common/mod.rs`: remake
   the stub's copies first**; then `reviewer` and `numerics-validator`). Then: T-0406 (L14) after T-0424;
   S2 after T-0422 (both own `apsis-net` `tests/session.rs`); the viewer's next task (V9 with R7) after
   T-0421 and T-0422.
+- **R6 is merged** (T-0422, reviewed): `Prediction` parts carry `outcomes: Option<Vec<Outcome>>`, joined in
+  order by the reader, `Some` from a session. The viewer's three `source.rs` literals give `None` until R7.
 - **ADR 0051 has "Amendment: the run"** (T-0420, merged): launch in the run as the engine is now; its item
   5 is the task table A1 to A11, replacing the ADR's tasks 5 to 11. Decisions in it: an impacted craft
   rests on the turning Earth with a row at every sample; no new `SpacecraftCheckpoint` field, `VERSION` 22;
