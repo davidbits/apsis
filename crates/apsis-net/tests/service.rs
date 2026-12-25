@@ -780,14 +780,21 @@ fn in_process(rt: &Runtime, session: &Session, edit: Edit) -> Parts {
     })
 }
 
-/// The answers to `edit` up to the prediction's end, appended.
-async fn answer(stream: &mut Streaming<proto::Drafted>, edit: &proto::Edit) -> proto::Drafted {
+/// The answers to `edit` up to its prediction's end, appended. Before the first of them there may be more to `older`,
+/// none of which ends its prediction.
+async fn answer(
+    stream: &mut Streaming<proto::Drafted>,
+    edit: &proto::Edit,
+    older: &proto::Edit,
+) -> proto::Drafted {
     let mut held = proto::Prediction::default();
     loop {
         let mut drafted = stream.message().await.expect("streams").expect("an answer");
-        if drafted.edit.as_ref() != Some(edit) {
+        if held.samples.is_empty() && drafted.edit.as_ref() == Some(older) {
+            assert!(!drafted.grown.expect("accepted").ended);
             continue;
         }
+        assert_eq!(drafted.edit.as_ref(), Some(edit));
         append(&mut held, drafted.grown.take().expect("accepted"));
         if held.ended {
             drafted.grown = Some(held);
@@ -809,10 +816,13 @@ fn a_draft_over_the_service_is_the_draft_in_process_and_the_newest_edit_wins() {
         let edits = ReceiverStream::new(edits);
         let mut stream = client.draft(edits).await.expect("opens").into_inner();
         send.send(first.0.clone()).await.expect("open");
-        let answered = answer(&mut stream, &first.0).await;
-        assert_eq!(answered.on, digest(&s.plan, &s.physics).expect("digests"));
+        let older = stream.message().await.expect("streams").expect("an answer");
+        assert_eq!(older.on, digest(&s.plan, &s.physics).expect("digests"));
+        assert_eq!(older.edit.as_ref(), Some(&first.0));
+        assert!(!older.grown.expect("accepted").ended);
+        // While the older edit is still being predicted.
         send.send(newer.clone()).await.expect("open");
-        let answered = answer(&mut stream, &newer).await;
+        let answered = answer(&mut stream, &newer, &first.0).await;
         let grown = answered.grown.expect("accepted");
         assert_eq!((sent(&grown), answered.refused.as_str()), (states(&parts), ""));
         let fork = parts[0].provenance.origin.fork.map(ns);
