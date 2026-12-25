@@ -30,13 +30,9 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
-- Last batch check: whole gate ok at the T-0428 merge (9dc33b71; 2026-12-25), every branch since the one
-  before reviewed before its merge; the batch review read the lead's tooling commit (two findings, fixed:
-  `cargo xtask staged` refuses a contract that owns a literal path in no directory; a new directory is
-  owned as `<new directory>/**`). T-0413's ten findings are in **T-0425** (builder; dispatch when no task
-  owns a viewer file: after T-0424) with, added since: two missed mutants of `Live::advance` in the
-  viewer's `source.rs` (no test tells `true` from `false`), and reading `Prediction::open`. Merges since: 4 (T-0429, T-0432, T-0431, T-0424); batch check and review at the fifth.
- (T-0396, T-0399): the last review's six findings are closed; two new ones,
+- Last batch check: whole gate ok at the T-0433 merge (2731d47f; 2026-12-25, 1950 tests, none skipped);
+  batch review of what had skipped review (the lead's tooling fix, the serde pin): APPROVE. Merges since: 0.
+- Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
 - **Interface step 1 is merged** (T-0384, 2411 Rust lines, the first real agent through the new loop):
@@ -136,12 +132,21 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Open: **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
-  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0433** (implementer, A2 of ADR 0051's amendment: the launch types everywhere; owns
-  `crates/**` and `apps/**`, so it runs **alone**; then `reviewer`). When it has merged, side by side:
-  **T-0406** (L14; remake its stub from `scenario.rs` and rebase task/T-0404 first), **T-0425** (the
-  viewer's review findings), S4 (the wire: `proto/apsis.proto`, `wire.rs`, `service.rs`; write its contract
-  from the tree), A3 and A7 (test-authors, the stubs are A2 itself). Then A4 after A3, L15 after T-0406,
-  V9 with R7 and V10 after T-0425, "tallies across an estimate" after A4.
+  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0406** (numerics-engineer, L14: the control's keys in the scenario file, on the
+  reviewed tests of T-0404; stub remade; then `reviewer`; `cargo xtask merge T-0406` lands both);
+  **T-0425** (builder, surface: the viewer's review findings, ten items; read its pictures);
+  **T-0434** (test-author, A3: tests of launch in the run; then `reviewer`, then dispatch **T-0435**,
+  numerics-engineer, A4, contract and stub written; then `reviewer` and `numerics-validator`).
+  Next, when files free: S4 (the wire; write its contract from the tree: `proto/apsis.proto`, `wire.rs`,
+  `service.rs`, tests; `Prediction::open` and outcomes too), A7 (test-author, `apsis-io` `tests/ascent.rs`;
+  its model A8 needs a contract and stub first, after T-0406 has left `scenario.rs`), L15 after T-0406,
+  V9 with R7 and V10 after T-0425, "tallies across an estimate" and A5 with A6 after A4.
+- **A2 is merged** (T-0433, reviewed): `Event::Ascent`, `Action`, `Phase`, `SpacecraftConfig::vehicle`,
+  `Fate::Grounded`, `IMPACT`, `Plan::separation`, `ForceTerm::Ascent`, `VERSION` 22. A run, a branch at
+  `start()` and a twin (every input while its plan holds an `Ascent`) refuse a launch plan until A4 and A6.
+  Three pins moved, not the ADR's two: the snapshot's bytes, `LEO_DIGEST` and the session's `RECORD` (its
+  header and frames hold the plan's digest; the inputs' bytes are unchanged). Left for A4: a phase other
+  than `Free` without a vehicle is not refused; a branch refuses a launch edit only at `start()`.
 - **L10 and L11 are merged** (T-0423, T-0424; reviewed, VALID over 1000 random plans): `Array::normal_body`,
   the power of a body-fixed array from the attitude within each step, substeps cut by the hold and by the
   turn (`TURN`, 0.07 rad; the 8.4e-8 bound is for a turn about one axis). A controlled day with such an
