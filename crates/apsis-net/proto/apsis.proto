@@ -23,7 +23,22 @@ message Plan { bytes digest = 1; repeated Estimate spacecraft = 2; // each at th
 message Prediction { bytes plan = 1; optional sfixed64 fork = 2; optional sfixed64 until = 3; string stop = 4;
   repeated Estimate samples = 5; repeated Crossing events = 6; // samples by epoch, then id; stop "": ran to its end
   repeated Violation violations = 7; repeated Margin least = 8; // a Margin per constraint, in order; stop not "": no least
-}
+  repeated Craft craft = 11; // one per sample, in that order
+  repeated Violation open = 12; // open at this message's end, or before the error: no end
+  repeated Change changes = 13; repeated Flown outcomes = 14; World last = 15; } // last: the plan's end, off the grid
+message World { repeated Estimate spacecraft = 1; repeated Craft craft = 2; }
+message Craft { optional double propellant = 1; Attitude attitude = 2; Levels levels = 3; Control control = 4; } // kg
+message Attitude { repeated double q = 1; repeated double rate = 2; } // q: body to frame, x y z w; rate: body, rad/s
+message Levels { uint32 mode = 1; optional double energy = 2; optional double data = 3; // J, bit
+  optional double temperature = 4; } // K
+message Control { repeated double momentum = 1; optional double propellant = 2; bool dumping = 3; } // 6, N m s; kg
+enum Quantity { ENERGY = 0; DATA = 1; TEMPERATURE = 2; }
+message Change { uint32 spacecraft = 1; sfixed64 epoch = 2; uint32 mode = 3; // the mode after
+  oneof crossing { Quantity full = 4; Quantity empty = 5; uint32 rule = 6; } }
+enum Fate { APPLIED = 0; COMPLETED = 1; DEPLETED = 2; CUT = 3; OPEN = 4; FAILED = 5; MODE = 6; EMPTY = 7;
+  GROUNDED = 8; }
+message Flown { uint32 spacecraft = 1; uint32 index = 2; sfixed64 start = 3; sfixed64 end = 4; Fate fate = 5;
+  optional uint32 mode = 6; } // one maneuver or burn; mode: the one that does not thrust, with MODE
 message Violation { uint32 constraint = 1; optional sfixed64 start = 2; optional sfixed64 end = 3; double worst = 4;
   sfixed64 worst_epoch = 5; } // no start: open at the fork; no end: open at the run's end; worst < 0
 message Margin { optional double value = 1; optional sfixed64 epoch = 2; } // the least; in the constraint's unit

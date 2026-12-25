@@ -11,10 +11,11 @@ use apsis_core::filter::{Measurement, Observation};
 use apsis_core::frame::FrameId;
 use apsis_core::maneuver::{Axes, FiniteBurn, ImpulsiveManeuver, Thrust};
 use apsis_core::state::CartesianState;
-use apsis_core::subsystem::Failure;
+use apsis_core::subsystem::{Failure, Quantity};
 use apsis_sim::constraint::Violation;
 use apsis_sim::run::{Plan, RunError, StateEvent};
-use apsis_sim::schedule::Event;
+use apsis_sim::schedule::{Event, Fate, Outcome};
+use apsis_sim::subsystem::{Change, Crossing};
 use apsis_sim::twin::{Edit, Input};
 use apsis_sim::world::{SpacecraftId, SpacecraftState, WorldState};
 use hifitime::{Duration, Epoch, TimeScale::ET};
@@ -278,6 +279,30 @@ fn estimates<'a>(
     .collect()
 }
 
+/// What a world's spacecraft hold beside their estimates, in the order of [`estimates`].
+fn crafts<'a>(worlds: impl IntoIterator<Item = &'a WorldState>) -> Vec<proto::Craft> {
+    let each = worlds.into_iter().flat_map(|w| &w.spacecraft);
+    each.map(|s| proto::Craft {
+        propellant: Some(s.propellant_mass),
+        attitude: s.attitude.map(|a| proto::Attitude {
+            q: a.orientation.coords.as_slice().to_vec(),
+            rate: a.rate.as_slice().to_vec(),
+        }),
+        levels: s.subsystems.map(|z| proto::Levels {
+            mode: z.mode.into(),
+            energy: z.energy,
+            data: z.data,
+            temperature: z.temperature,
+        }),
+        control: s.control.map(|c| proto::Control {
+            momentum: c.momentum.to_vec(),
+            propellant: Some(c.propellant),
+            dumping: c.dumping,
+        }),
+    })
+    .collect()
+}
+
 pub(crate) fn plan(
     (plan, digest): &(Plan, [u8; 32]),
     start: &[u8; 32],
@@ -287,6 +312,47 @@ pub(crate) fn plan(
         spacecraft: estimates([plan.world.state()])?,
         events: plan.schedule.events().iter().map(scheduled).collect::<Result<_, _>>()?,
         start: start.to_vec(),
+    })
+}
+
+fn change(c: &Change) -> Result<proto::Change, WireError> {
+    let quantity = |q| match q {
+        Quantity::Energy => proto::Quantity::Energy,
+        Quantity::Data => proto::Quantity::Data,
+        Quantity::Temperature => proto::Quantity::Temperature,
+    };
+    let crossing = match c.crossing {
+        Crossing::Full(q) => proto::change::Crossing::Full(quantity(q).into()),
+        Crossing::Empty(q) => proto::change::Crossing::Empty(quantity(q).into()),
+        Crossing::Rule(i) => proto::change::Crossing::Rule(i.into()),
+    };
+    Ok(proto::Change {
+        spacecraft: c.spacecraft.0,
+        epoch: nanos(c.epoch)?,
+        mode: c.mode.into(),
+        crossing: Some(crossing),
+    })
+}
+
+fn flown(o: &Outcome) -> Result<proto::Flown, WireError> {
+    let fate = match o.fate {
+        Fate::Applied => proto::Fate::Applied,
+        Fate::Completed => proto::Fate::Completed,
+        Fate::Depleted => proto::Fate::Depleted,
+        Fate::Cut => proto::Fate::Cut,
+        Fate::Open => proto::Fate::Open,
+        Fate::Failed => proto::Fate::Failed,
+        Fate::Mode(_) => proto::Fate::Mode,
+        Fate::Empty => proto::Fate::Empty,
+        Fate::Grounded => proto::Fate::Grounded,
+    };
+    Ok(proto::Flown {
+        spacecraft: o.spacecraft.0,
+        index: u32::try_from(o.index).expect("fewer than 2^32 events"),
+        start: nanos(o.start)?,
+        end: nanos(o.end)?,
+        fate: fate.into(),
+        mode: if let Fate::Mode(m) = o.fate { Some(m.into()) } else { None },
     })
 }
 
@@ -321,15 +387,26 @@ pub(crate) fn prediction(parts: &[Arc<Prediction>]) -> Result<proto::Prediction,
     let origin = end.provenance.origin;
     let stop = end.stop.as_ref().and_then(|stop| stop.as_ref().err());
     let violations = parts.iter().flat_map(|p| &p.violations);
+    let samples = || parts.iter().flat_map(|p| &p.samples);
+    let changes = parts.iter().flat_map(|p| &p.changes);
+    let outcomes = parts.iter().flat_map(|p| p.outcomes.iter().flatten());
+    let last = end.last.as_ref().map(|w| {
+        Ok::<_, WireError>(proto::World { spacecraft: estimates([w])?, craft: crafts([w]) })
+    });
     Ok(proto::Prediction {
         plan: origin.plan.to_vec(),
         fork: origin.fork.map(nanos).transpose()?,
         until: end.provenance.until.map(nanos).transpose()?,
         stop: stop.map_or_else(String::new, ToString::to_string),
-        samples: estimates(parts.iter().flat_map(|p| &p.samples))?,
+        samples: estimates(samples())?,
         events: parts.iter().flat_map(|p| &p.events).map(crossing).collect::<Result<_, _>>()?,
         violations: violations.map(violation).collect::<Result<_, _>>()?,
         least: end.least.iter().copied().map(margin).collect::<Result<_, _>>()?,
+        craft: crafts(samples()),
+        open: end.open.iter().map(violation).collect::<Result<_, _>>()?,
+        changes: changes.map(change).collect::<Result<_, _>>()?,
+        outcomes: outcomes.map(flown).collect::<Result<_, _>>()?,
+        last: last.transpose()?,
     })
 }
 

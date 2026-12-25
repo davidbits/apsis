@@ -52,6 +52,7 @@ fn prediction() -> Prediction {
         events: vec![],
         violations: vec![],
         least: vec![],
+        ..Prediction::default()
     }
 }
 

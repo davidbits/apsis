@@ -4,6 +4,8 @@
 //! and the tests assume is marked `ASSUMES`.
 
 use apsis_core::subsystem::Failure;
+use apsis_core::subsystem::{Quantity, SubsystemState};
+use apsis_core::{attitude::Attitude, control::ControlState};
 use apsis_core::{estimate::*, filter::*, frame::FrameId, maneuver::*, state::CartesianState};
 use apsis_io::scenario::{Format, Scenario, parse};
 use apsis_io::{
@@ -12,16 +14,18 @@ use apsis_io::{
 };
 use apsis_net::proto::{self, failure::Part, input::Input as Msg, observe::Measurement as Meas};
 use apsis_net::proto::{event::Event as Ev, outcome::Outcome as Out, twin_client::TwinClient};
-use apsis_net::session::{CAPACITY, Drafts, Reply, Session, spawn};
+use apsis_net::session::{CAPACITY, Drafts, Prediction, Reply, Session, spawn};
 use apsis_net::wire::{self, WireError};
 use apsis_net::{ingest::Health, service};
-use apsis_sim::branch::BranchError;
-use apsis_sim::schedule::{Action, Event, Schedule};
-use apsis_sim::world::SpacecraftId;
-use apsis_sim::{run::*, snapshot::digest, twin::*};
+use apsis_sim::branch::{BranchError, Origin, Provenance as Forked};
+use apsis_sim::schedule::{self, Action, Event, Fate, Schedule};
+use apsis_sim::subsystem::{Change, Crossing as SubsystemCrossing};
+use apsis_sim::world::{Phase, SpacecraftId, SpacecraftState, WorldState};
+use apsis_sim::{constraint::Violation, run::*, snapshot::digest, twin::*};
 use hifitime::{Epoch, TimeScale, Unit};
-use nalgebra::{Matrix6, Vector3};
+use nalgebra::{Matrix6, Quaternion, UnitQuaternion, Vector3};
 use proptest::prelude::*;
+use prost::Message;
 use std::path::{Path, PathBuf};
 use std::{fs::File, sync::Arc, time::Duration};
 use tokio::runtime::{Builder, Runtime};
@@ -423,6 +427,162 @@ fn a_refused_frame_or_an_unknown_spacecraft_is_an_outcome_and_is_recorded() {
 
 /// Values whose bits a careless conversion loses.
 const TINY: f64 = f64::MIN_POSITIVE / 2.0;
+
+/// A spacecraft with every part a state can hold.
+fn craft() -> SpacecraftState {
+    let q = Quaternion::new(0.5, -0.5, 0.5, -0.5);
+    SpacecraftState {
+        orbit: orbit(0),
+        propellant_mass: -0.0,
+        covariance: None,
+        attitude: Some(Attitude {
+            orientation: UnitQuaternion::new_unchecked(q),
+            rate: Vector3::new(TINY, -0.0, 1.0),
+        }),
+        subsystems: Some(SubsystemState {
+            mode: u16::MAX,
+            energy: Some(-0.0),
+            data: Some(TINY),
+            temperature: None,
+        }),
+        control: Some(ControlState {
+            momentum: [1.0, -0.0, TINY, 4.0, 5.0, 6.0],
+            propellant: -0.0,
+            dumping: true,
+        }),
+        phase: Phase::Free,
+    }
+}
+
+/// [`craft`] as `apsis.proto` has it.
+fn craft_message() -> proto::Craft {
+    proto::Craft {
+        propellant: Some(-0.0),
+        attitude: Some(proto::Attitude {
+            q: vec![-0.5, 0.5, -0.5, 0.5],
+            rate: vec![TINY, -0.0, 1.0],
+        }),
+        levels: Some(proto::Levels {
+            mode: 65_535,
+            energy: Some(-0.0),
+            data: Some(TINY),
+            temperature: None,
+        }),
+        control: Some(proto::Control {
+            momentum: vec![1.0, -0.0, TINY, 4.0, 5.0, 6.0],
+            propellant: Some(-0.0),
+            dumping: true,
+        }),
+    }
+}
+
+/// A part that ends on an error, holding one of each thing: a change of each crossing and an outcome of each fate.
+fn full_part() -> Prediction {
+    let (id, t) = (SpacecraftId(3), at(t0()));
+    let changes = [
+        SubsystemCrossing::Full(Quantity::Energy),
+        SubsystemCrossing::Empty(Quantity::Data),
+        SubsystemCrossing::Empty(Quantity::Temperature),
+        SubsystemCrossing::Rule(u16::MAX),
+    ];
+    let change = |crossing| Change { spacecraft: id, epoch: t, crossing, mode: 2 };
+    let fates = [
+        Fate::Applied,
+        Fate::Completed,
+        Fate::Depleted,
+        Fate::Cut,
+        Fate::Open,
+        Fate::Failed,
+        Fate::Mode(7),
+        Fate::Empty,
+        Fate::Grounded,
+    ];
+    let outcome =
+        |fate| schedule::Outcome { spacecraft: id, index: 4, start: t, end: at(t0() + 1), fate };
+    Prediction {
+        provenance: Forked { origin: Origin { plan: [2; 32], fork: Some(t) }, until: Some(t) },
+        samples: vec![WorldState { spacecraft: vec![craft()] }],
+        events: vec![],
+        violations: vec![],
+        open: vec![Violation { constraint: 1, start: Some(t), end: None, worst: -TINY, at: t }],
+        least: vec![],
+        stop: Some(Err(RunError::InvalidPlan)),
+        changes: changes.map(change).to_vec(),
+        outcomes: Some(fates.map(outcome).to_vec()),
+        last: Some(WorldState { spacecraft: vec![craft()] }),
+    }
+}
+
+/// What `apsis.proto` says of [`full_part`]'s changes and outcomes.
+fn full_changes() -> (Vec<proto::Change>, Vec<proto::Flown>) {
+    use proto::{Fate as F, change::Crossing as C};
+    let crossings = [
+        C::Full(proto::Quantity::Energy.into()),
+        C::Empty(proto::Quantity::Data.into()),
+        C::Empty(proto::Quantity::Temperature.into()),
+        C::Rule(65_535),
+    ];
+    let change = |c| proto::Change { spacecraft: 3, epoch: t0(), mode: 2, crossing: Some(c) };
+    let fates = [
+        F::Applied,
+        F::Completed,
+        F::Depleted,
+        F::Cut,
+        F::Open,
+        F::Failed,
+        F::Mode,
+        F::Empty,
+        F::Grounded,
+    ];
+    let flown = |fate| proto::Flown {
+        spacecraft: 3,
+        index: 4,
+        start: t0(),
+        end: t0() + 1,
+        fate: i32::from(fate),
+        mode: (fate == F::Mode).then_some(7),
+    };
+    (crossings.map(change).to_vec(), fates.map(flown).to_vec())
+}
+
+#[test]
+fn every_value_of_a_part_crosses_bit_for_bit() {
+    let (mut session, _taken) = hand();
+    session.prediction = watch::channel([Arc::new(full_part())].into()).1;
+    let (rt, mut client) = connect(&session, vec![]);
+    let got = rt.block_on(async {
+        let mut stream = client.predictions(proto::Empty {}).await.expect("opens").into_inner();
+        stream.message().await.expect("streams").expect("one")
+    });
+    let estimate = proto::Estimate {
+        spacecraft: 0,
+        state: Some(wire::state(&orbit(0)).expect("fits")),
+        covariance: vec![],
+    };
+    let (changes, outcomes) = full_changes();
+    let open = proto::Violation {
+        constraint: 1,
+        start: Some(t0()),
+        end: None,
+        worst: -TINY,
+        worst_epoch: t0(),
+    };
+    let want = proto::Prediction {
+        plan: vec![2; 32],
+        fork: Some(t0()),
+        until: Some(t0()),
+        stop: RunError::InvalidPlan.to_string(),
+        samples: vec![estimate.clone()],
+        craft: vec![craft_message()],
+        open: vec![open],
+        changes,
+        outcomes,
+        last: Some(proto::World { spacecraft: vec![estimate], craft: vec![craft_message()] }),
+        ..proto::Prediction::default()
+    };
+    // Bytes, not `==`, which holds -0.0 equal to 0.0.
+    assert_eq!(got.encode_to_vec(), want.encode_to_vec());
+}
 
 /// Every event a message can carry, each in a plan's schedule.
 fn every_event() -> Vec<Event> {
