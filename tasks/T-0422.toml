@@ -2,7 +2,7 @@ title = "A session's prediction carries the outcomes of its maneuvers and burns"
 agent = "implementer"
 owns = [
   "crates/apsis-net/src/session.rs", "crates/apsis-net/src/wire.rs", "crates/apsis-net/tests/session.rs",
-  "apps/apsis-viewer/src/source.rs",
+  "apps/apsis-viewer/src/source.rs", "apps/apsis-viewer/tests/live.rs",
 ]
 goal = """
 ADR 0057, "Amendment: the run's files", task R6 (`Prediction::outcomes: Option<Vec<Outcome>>`, `Some` from
@@ -13,7 +13,8 @@ literal). Decide from the two texts and the code where the outcomes sit (on a pa
 `violations` are, joined in order by a reader, is what the parts' rule implies: confirm against the
 amendment and say in the report which you built and why). The engine side is merged:
 `apsis_sim::schedule::Outcome`, `Run::outcomes()` (T-0411). The viewer's `source.rs` is yours only for the
-literal the new field breaks; the viewer's use of outcomes is a later task.
+literal the new field breaks, and its `tests/live.rs` (T-0413's, merged after the ADR's row was written)
+for the one `Prediction` literal in `copy`; the viewer's use of outcomes is a later task.
 
 Fixed: a session's record keeps its bytes (the pinned `RECORD`); `proto/apsis.proto` does not change (the
 wire is S4's); the parts joined still equal a plain `Run`, now its outcomes included.
