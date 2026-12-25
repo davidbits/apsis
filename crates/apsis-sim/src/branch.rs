@@ -2,6 +2,7 @@
 //! it is the run.
 
 use crate::constraint::Constraint;
+use crate::control::Loop;
 use crate::run::{Detector, PairDetector, Plan, Run, RunCheckpoint, RunError, retaken, segment_at};
 use crate::schedule::{Event, Schedule, et};
 use crate::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World};
@@ -51,8 +52,8 @@ pub enum BranchError {
     #[error("no such event")]
     NoSuchEvent,
     /// The spacecraft cannot be reconfigured: unknown, burning, or a config that adds or drops drag, radiation,
-    /// `mass_properties`, `subsystems`, a part with a state (battery, storage, thermal node) or the control, or changes
-    /// the control's period or number of wheels or couples.
+    /// `mass_properties`, `subsystems`, a part with a state (battery, storage, thermal node) or the control, changes the
+    /// control's period or number of wheels or couples, or has a control that a run refuses.
     #[error("spacecraft cannot be reconfigured")]
     Spacecraft,
     /// The output interval is not usable.
@@ -163,14 +164,17 @@ impl<'a> Branch<'a> {
         configs[i] = config;
         let world = World::new(configs.into(), self.plan.world.state().clone())
             .map_err(|_| BranchError::Spacecraft)?;
-        // Nothing is written before this point. `resume` recomputes `segment_end`, so no events or end are needed.
-        let (orbit, propellant, craft) = (&state.orbit, state.propellant_mass, &world.config()[i]);
+        let plan = Plan { world, ..self.plan.clone() };
         let around = (&self.forces[i][..], environment);
         let (phi, held) = retaken(&self.plan, i, around, &self.at.spacecraft[i], self.t0)
             .map_err(|_| BranchError::Spacecraft)?;
-        let start = (orbit, phi, state.attitude, state.subsystems, held);
+        // Refused here, or it would be at the start and at every later change.
+        Loop::of(&plan, id, environment, held).map_err(|_| BranchError::Spacecraft)?;
+        // Nothing is written before this point. `resume` recomputes `segment_end`, so no events or end are needed.
+        let start = (&state.orbit, phi, state.attitude, state.subsystems, held);
+        let (craft, propellant) = (&plan.world.config()[i], state.propellant_mass);
         let track = segment_at((&[], &[]), self.t0, start, craft, propellant, None, next_event);
-        self.plan.world = world;
+        self.plan = plan;
         self.at.spacecraft[i] = track;
         self.at.world.spacecraft[i] = *state;
         self.lower(self.t0 + Unit::Nanosecond);

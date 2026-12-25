@@ -1985,6 +1985,33 @@ mod tests {
 
     #[test]
     #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_control_that_a_run_refuses_is_refused_by_configure_and_leaves_the_branch_unchanged() {
+        let ((f, e), id) = (around(), SpacecraftId(0));
+        let mut run = Run::with_subsystems(controlled(), &f, &[], &[], &e, None).expect("valid");
+        run.next_sample().expect("propagates");
+        let mut branch = run.fork().expect("at a sample");
+        let (config, at) = (run.world().config()[0].clone(), branch.at.clone());
+        let refused: [fn(&mut Control); 3] = [
+            |c| c.law = Law::Regulator { bandwidth: 0.6, damping: 0.7 },
+            // Of no couples, and below over above.
+            |c| c.dump = Some(Dump { above: 0.2, below: 0.8, gain: 0.01 }),
+            |c| c.wheels[0].axis = Vector3::x() * 2.0,
+        ];
+        for change in refused {
+            let mut new = config.clone();
+            change(new.control.as_mut().expect("controlled"));
+            assert_eq!(branch.configure(id, new, 0.0), Err(BranchError::Spacecraft));
+            assert_eq!((&branch.at, branch.provenance().until), (&at, None));
+            assert_eq!(branch.plan.world.config()[0], config);
+        }
+        let mut new = config;
+        new.control.as_mut().expect("controlled").law = Law::Damper { gain: 0.2 };
+        branch.configure(id, new, 0.0).expect("a valid control");
+        assert!(branch.start().is_ok());
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
     fn a_twins_update_on_a_sample_charges_its_pulses_once() {
         // Without noise the new plan's sample 0 is the run's sample at the update: the same pulses from the same tank.
         // At the start, where no sample was taken before, and at 60 s.
