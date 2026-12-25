@@ -8,12 +8,12 @@
 //! of ADR 0039. The seed is fixed (2026). For a correct implementation each bound fails on a new seed with the
 //! probability of a 5 sigma normal tail, 5.7e-7: at most 4e-4 for the 648 of them.
 use apsis_core::estimate::Covariance;
-use apsis_core::force::{ForceModel, PointMass};
-use apsis_core::propagator::{Integrator, Method};
+use apsis_core::force::{ForceModel, PointMass, Segment};
+use apsis_core::propagator::{EventFunction, Integrator, Method};
 use apsis_core::{frame::FrameId, state::CartesianState as State};
 use apsis_sim::branch::{Branch, predict};
-use apsis_sim::campaign::{Campaign, Outcome, Spread, Variation, record_each, summarize};
-use apsis_sim::run::{Plan, Run};
+use apsis_sim::campaign::{Campaign, Outcome, Spread, Variation, record, record_each, summarize};
+use apsis_sim::run::{Detector, Plan, Run};
 use apsis_sim::schedule::Schedule;
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
@@ -283,4 +283,78 @@ fn at_is_none_under_two_branches_past_the_last_sample_and_for_an_unknown_craft()
     for (s, c) in [(3, 0), (usize::MAX, 0), (0, 2), (2, 2), (0, u32::MAX)] {
         assert_eq!(spread.at(s, SpacecraftId(c)), None, "sample {s} craft {c}");
     }
+}
+
+/// The bits of every sample's and craft's mean and covariance.
+fn bits(spread: &Spread) -> Vec<u64> {
+    let slots = (0..SAMPLES).flat_map(|s| [0, 1].map(|c| (s, SpacecraftId(c))));
+    slots
+        .flat_map(|(s, id)| {
+            let (mean, cov) = spread.at(s, id).expect("two branches or more");
+            mean.iter().chain(cov.iter()).map(|x| x.to_bits()).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn the_bits_are_the_same_for_any_chunking_and_thread_count() {
+    const N: usize = 130;
+    let nominal = nominal();
+    let of = |chunk, threads| bits(&spread_of(nominal.clone(), &branches(N, chunk, threads)));
+    let want = of(N, 1);
+    for (chunk, threads) in [(N, 8), (3, 1), (3, 8), (64, 1), (64, 8)] {
+        assert_eq!(of(chunk, threads), want, "chunks of {chunk} on {threads} threads");
+    }
+}
+
+/// z - 1e6 m: crossed by the inclined spacecraft 1, never by the equatorial spacecraft 0.
+struct Level;
+
+impl EventFunction for Level {
+    fn value(&self, _: &Segment, _: f64, y: &Vector6<f64>) -> f64 {
+        y[2] - 1e6
+    }
+}
+
+/// `record_each` and `record` of the run `make` gives, against a hand drain of it, times from the plan's start.
+fn assert_records<'a>(make: impl Fn() -> Run<'a>) {
+    let ids = [(SpacecraftId(1), 1), (SpacecraftId(0), 1)];
+    let (mut run, mut worlds, mut first) = (make(), vec![], None);
+    loop {
+        let sample = run.next_sample().expect("propagates").cloned();
+        first = first.or_else(|| {
+            let found = run.events().iter().find(|e| e.spacecraft == ids[0].0);
+            found.map(|e| (e.state.epoch - start()).to_seconds())
+        });
+        let Some(world) = sample else { break };
+        worlds.push(world);
+    }
+    // The end is between two samples, so the world there is in no sample and `each` must not get it.
+    let end = run.finish().expect("propagates").state().clone();
+    assert_ne!(Some(&end), worlds.last());
+    let mut want = vec![];
+    for s in &end.spacecraft {
+        want.extend(s.orbit.to_vector().iter().chain([&s.propellant_mass]));
+    }
+    want.extend([first.expect("spacecraft 1 crosses"), f64::NAN]);
+    let want: Vec<_> = want.into_iter().map(f64::to_bits).collect();
+
+    let mut seen = vec![];
+    let got = record_each(make(), &ids, |w| seen.push(w.clone())).expect("propagates");
+    assert_eq!(seen, worlds);
+    let to_bits = |v: Vec<f64>| v.into_iter().map(f64::to_bits).collect::<Vec<_>>();
+    assert_eq!(to_bits(got), want, "record_each");
+    assert_eq!(to_bits(record(make(), &ids).expect("propagates")), want, "record");
+}
+
+#[test]
+fn record_each_gives_each_sample_once_in_order_and_returns_what_record_returns() {
+    let plan = plan(true, step() * 13 / 2);
+    let level = || vec![Detector { id: 1, function: Box::new(Level) }];
+    let detectors = vec![level(), level()];
+    let new = || Run::new(plan.clone(), forces(), &detectors, &[]).expect("valid plan");
+    assert_records(new);
+    let mut live = new();
+    live.next_sample().expect("propagates");
+    assert_records(|| live.fork().expect("after a sample").start().expect("valid branch"));
 }
