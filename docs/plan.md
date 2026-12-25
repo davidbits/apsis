@@ -34,6 +34,17 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   batch review of what had skipped review (the lead's tooling fix, the serde pin): APPROVE. Merges since then: T-0425, T-0436, T-0406, T-0438, T-0437: **a batch check and a batch review (T-0425,
   T-0436, T-0437) were started at 9d9508da; record their results here** (log:
   `<session scratchpad>/batch-check-9.log`; if the session is gone, run `cargo xtask check` again).
+- **Batch review of T-0425, T-0436, T-0437 (at 9d9508da): three findings, all in the viewer, to go into the
+  next viewer task's contract (V10)**, each with the test named: (1) `src/source.rs` about 336: a stale
+  `<stem>.covariance.csv` left by an earlier run into the same `--out` is shown as this run's sigma
+  (`write_tracks` never removes it; only the epochs are checked): read it only when a craft of the plan
+  has a covariance, test with a leftover file, and test the refusal "its rows are not at the epochs of
+  the tracks"; (2) `src/events.rs` about 289, shown by `src/inspect.rs` about 335: a contact or eclipse
+  spanning the latest prediction's reach is counted twice ("1 contacts in this run, 1 only in outdated
+  predictions"): mark a detector's continuation as going on, as `add_violation` does; a detector case in
+  the inspector test; (3) `src/events.rs` about 313 and 512: an outdated violation whose begin is unknown
+  is said to have "begun at" the old plan's start and the alert takes that time: carry the unknown begin
+  in `Cut::Since` and say "under way at T+... already: its begin is not known"; a test.
 - **Paused by the user (2026-12-25): no new task is dispatched until the user says to go on.** In flight
   when paused: T-0435 and T-0439 (below). Carry each to its merge or leave its state here; a worker of a
   session that has ended cannot be resumed: its branch `task/<id>` and worktree stay, and a new worker
