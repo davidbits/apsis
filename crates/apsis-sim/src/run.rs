@@ -48,8 +48,9 @@ use std::{
 const SLACK: f64 = 1e-8;
 
 /// Most a craft with an array fixed to it turns in a substep of h s, rad: h w, and h sqrt(w') as its rate w changes. About
-/// what the RTN axes of a low orbit do in 60 s (ADR 0050). Simpson's rule on cos(angle) then errs by
-/// h^4 (w^4 + 6 w^2 w' + 3 w'^2) / 2880, at most TURN^4 / 288 = 8.4e-8 of the power.
+/// what the RTN axes of a low orbit do in 60 s (ADR 0050). For a turn about one axis at a constant w', Simpson's rule on
+/// cos(angle) then errs by h^4 (w^4 + 6 w^2 w' + 3 w'^2) / 2880, at most TURN^4 / 288 = 8.4e-8 of the power; a tumble
+/// adds terms in w'' and w''' that this leaves out.
 const TURN: f64 = 0.07;
 
 /// Everything that fixes a run's trajectories; the same plan is given to `Run::new` and `Run::resume`.
