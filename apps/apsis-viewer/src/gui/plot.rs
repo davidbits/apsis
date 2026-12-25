@@ -10,6 +10,8 @@ use super::{DIM, Show, TEXT, WARNING, craft_color};
 use crate::format;
 use crate::plot::{Curve, reduce};
 use crate::quantity::{Quantity, band};
+use crate::recording::Recording;
+use crate::source::State;
 use crate::timeline::Window;
 
 /// The axis under a plot, and the places of its values' labels, points.
@@ -27,6 +29,12 @@ pub(super) struct Drawn {
     pub used: bool,
 }
 
+impl Drawn {
+    pub fn new(run: &Recording, (id, quantity): (usize, Quantity)) -> Self {
+        Self { curve: quantity.curve(run, id), line: None, used: true }
+    }
+}
+
 /// How a series is drawn.
 struct Look<'a> {
     color: Color32,
@@ -34,6 +42,8 @@ struct Look<'a> {
     cursor: [f64; 2],
     /// In the unit shown: the least and the greatest value allowed.
     limits: &'a [[f64; 2]],
+    /// Where what is shown is not of the latest plan, seconds from the run's start.
+    outdated: Vec<[f64; 2]>,
     /// The least span of values worth a scale: less is rounded away in every number shown.
     least: f64,
     marked: bool,
@@ -73,6 +83,15 @@ fn axes(painter: &egui::Painter, rect: Rect, window: &Window, [low, high]: [f64;
         let left = pos2(rect.min.x - 5.0, y(value));
         painter.text(left, Align2::RIGHT_CENTER, label, FontId::monospace(11.0), DIM);
         value += step;
+    }
+    for ends in &look.outdated {
+        let [from, to] = ends.map(|t| x(t).clamp(rect.min.x, rect.max.x));
+        if from < to {
+            painter.rect_filled(rect.with_min_x(from).with_max_x(to), 0.0, super::OUTDATED);
+            let at = pos2(from + 4.0, rect.max.y - 2.0);
+            let font = FontId::proportional(11.0);
+            painter.text(at, Align2::LEFT_BOTTOM, "outdated", font, super::CAUTION);
+        }
     }
     // Where a constraint is not met.
     for [least, most] in look.limits {
@@ -222,11 +241,7 @@ impl Show {
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a width")]
         let columns = (rect.width() * ui.pixels_per_point()) as usize;
         let key = (craft, plot.quantity);
-        let mut drawn = self.curves.remove(&key).unwrap_or_else(|| Drawn {
-            curve: plot.quantity.curve(&self.run, craft),
-            line: None,
-            used: true,
-        });
+        let mut drawn = self.curves.remove(&key).unwrap_or_else(|| Drawn::new(&self.run, key));
         drawn.used = true;
         match &drawn.curve {
             Err(why) => {
@@ -274,6 +289,12 @@ impl Show {
             color: craft_color(craft),
             cursor: [self.seconds(at), value.as_ref().map_or(f64::NAN, |value| value / unit.per)],
             limits: &shown,
+            outdated: run
+                .spans
+                .iter()
+                .filter(|span| span.state == State::Outdated)
+                .map(|span| [span.ends.0, span.ends.1].map(|at| self.seconds(at)))
+                .collect(),
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_possible_wrap,
@@ -298,10 +319,7 @@ impl Show {
             let mut row = |text: RichText| ui.add(egui::Label::new(text).truncate());
             let now = value.map_or_else(|why| why, |value| unit.with(value));
             row(RichText::new(now).monospace().color(Color32::WHITE));
-            row(RichText::new(match run.sample(at) {
-                Some(_) => "as recorded",
-                None => "interpolated",
-            }));
+            row(RichText::new(run.says(at)));
             // Not of the neighbours outside, which only lead the line to the edges.
             let inside = |t: f64| t >= window.from && t <= window.from + window.length;
             let seen: Vec<_> = line.iter().copied().filter(|p| inside(p[0])).collect();
@@ -363,7 +381,14 @@ mod tests {
                 let line = reduce(&curve.x, &curve.y, range, 1700);
                 *seen = Curve::extremes(&line);
                 let cursor = [500_000.0, 0.0];
-                let look = Look { color: TEXT, cursor, limits: &[], least: 1e-3, marked: false };
+                let look = Look {
+                    color: TEXT,
+                    cursor,
+                    limits: &[],
+                    outdated: vec![],
+                    least: 1e-3,
+                    marked: false,
+                };
                 draw(ui, rect, window, &line, &look);
             },
             state,
@@ -381,8 +406,14 @@ mod tests {
 
     #[test]
     fn a_constant_has_a_scale_and_a_series_has_room_about_it() {
-        let look =
-            Look { color: TEXT, cursor: [0.0, 5.0], limits: &[], least: 0.002, marked: false };
+        let look = Look {
+            color: TEXT,
+            cursor: [0.0, 5.0],
+            limits: &[],
+            outdated: vec![],
+            least: 0.002,
+            marked: false,
+        };
         assert_eq!(scale(&[[0.0, 5.0], [1.0, 5.0]], &look), [4.998, 5.002]);
         assert_eq!(scale(&[], &look), [4.998, 5.002]);
         let [low, high] = scale(&[[0.0, 0.0], [1.0, 10.0]], &look);

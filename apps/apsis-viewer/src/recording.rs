@@ -81,6 +81,12 @@ impl Span {
         span
     }
 
+    /// How many states the stretches before it have.
+    #[must_use]
+    pub fn before(&self) -> usize {
+        self.before
+    }
+
     fn world(&self, row: usize) -> &WorldState {
         row.checked_sub(1).map_or(self.plan.0.world.state(), |k| &self.samples[k])
     }
@@ -278,6 +284,29 @@ impl Recording {
     pub fn state(&self, at: Epoch) -> Option<State> {
         let span = self.span_at(at);
         (at <= span.ends.1).then_some(span.state)
+    }
+
+    /// What to say of the values at `at`: whose they are, and whether between two states.
+    #[must_use]
+    pub fn says(&self, at: Epoch) -> &'static str {
+        match (self.state(at), self.sample(at).is_some()) {
+            (Some(State::Recorded), true) => "as recorded",
+            (Some(State::Recorded), false) => "interpolated",
+            (Some(State::Past), true) => "as predicted then",
+            (Some(State::Past), false) => "as predicted then, interpolated",
+            (Some(State::Predicted), true) if at == self.now => "as estimated",
+            (Some(State::Predicted), true) => "as predicted",
+            (Some(State::Predicted), false) => "as predicted, interpolated",
+            (Some(State::Outdated), true) => "outdated prediction",
+            (Some(State::Outdated), false) => "outdated prediction, interpolated",
+            (None, _) => "not predicted: the last state before",
+        }
+    }
+
+    /// What has the values, for a sentence that goes on with "hold": the files or a session's predictions.
+    #[must_use]
+    pub fn holder(&self) -> &'static str {
+        if self.live.is_some() { "the predictions" } else { "the files" }
     }
 
     /// The parts of the time from `from` to `to` that are in one stretch each.

@@ -255,9 +255,16 @@ impl Now<'_> {
     fn source(&self) -> Section {
         let run = self.run;
         let mut fields = vec![
-            text("file", &run.file),
+            text(if run.live.is_some() { "source" } else { "file" }, &run.file),
             text("frame", format!("{}-centred, {}", run.body.name, run.axes())),
-            text("states", format!("{} recorded", run.states())),
+            text(
+                "states",
+                format!(
+                    "{} {}",
+                    run.states(),
+                    if run.live.is_some() { "predicted" } else { "recorded" }
+                ),
+            ),
         ];
         if let Some(radii) = run.body.radii {
             let radius = quantity::KM.with(radii.x);
@@ -320,7 +327,7 @@ impl Now<'_> {
     }
 
     fn part(&self, id: usize, part: Part, own: &Subsystems) -> Vec<Section> {
-        const NONE: &str = "not computed: the files hold only levels";
+        let none = format!("not computed: {} hold only levels", self.run.holder());
         let mut fields = vec![];
         let title = match part {
             Part::Modes => {
@@ -333,7 +340,7 @@ impl Now<'_> {
                 if let Some(array) = &own.array {
                     fields.push(number("area", array.area, plain("m\u{b2}", 3)));
                     fields.push(number("efficiency", array.efficiency, plain("", 3)));
-                    fields.push(text("power", NONE));
+                    fields.push(text("power", none));
                 }
                 "SOLAR ARRAY"
             }
@@ -343,7 +350,7 @@ impl Now<'_> {
                     fields.push(number("capacity", battery.capacity, quantity::WH));
                     fields.push(number("charge efficiency", battery.charge, plain("", 3)));
                     fields.push(number("discharge efficiency", battery.discharge, plain("", 3)));
-                    fields.push(text("charging power", NONE));
+                    fields.push(text("charging power", none));
                 }
                 "BATTERY"
             }

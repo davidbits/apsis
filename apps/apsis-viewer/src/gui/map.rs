@@ -3,6 +3,7 @@ use eframe::egui;
 use egui::{
     Align2, Color32, ColorImage, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2,
 };
+use std::cell::OnceCell;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use apsis_core::access::Station;
@@ -19,7 +20,9 @@ use crate::labels::Labels;
 use crate::objects::Object;
 use crate::overlay::Now;
 use crate::quantity::KM;
-use crate::track::Track;
+use crate::recording::{Recording, Span};
+use crate::source::State;
+use crate::track::{Seen, Track};
 
 /// Of the chart as a texture: what every device can hold.
 const TEXTURE: [u32; 2] = [2048, 1024];
@@ -33,13 +36,29 @@ const SIDE: f32 = 40.0;
 const FOOT: f32 = 20.0;
 const END: f32 = 14.0;
 
+/// Each spacecraft's ground track, by id, in parts with what each is of, along seconds from the run's start.
+pub(super) type Tracks = Vec<Vec<(State, Vec<Vec<Spot>>)>>;
+
+/// The ground tracks of `run`, which is `seen` in the frame of the body's surface.
+pub(super) fn tracks(run: &Recording, seen: &Seen) -> Tracks {
+    let start = run.span().0;
+    let along = |track: &Track| {
+        let mut places = track.places().peekable();
+        let part = |span: &Span| {
+            let own = std::iter::from_fn(|| places.next_if(|(at, _)| *at <= span.ends.1));
+            (span.state, unrolled(own.map(|(at, p)| ((at - start).to_seconds(), p))))
+        };
+        run.spans.iter().map(part).collect()
+    };
+    seen.tracks.iter().map(along).collect()
+}
+
 /// What the ground map keeps from frame to frame.
 #[derive(Default)]
 pub(super) struct Chart {
     /// The colour map; `None` without one, of which the status strip tells.
-    texture: Option<egui::TextureHandle>,
-    /// Each spacecraft's ground track, by id, along seconds from the run's start.
-    tracks: Vec<Vec<Vec<Spot>>>,
+    texture: OnceCell<Option<egui::TextureHandle>>,
+    pub tracks: Tracks,
     labels: Labels<Name>,
 }
 
@@ -65,7 +84,7 @@ impl Place {
         self,
         painter: &egui::Painter,
         spots: impl IntoIterator<Item = &'a Spot>,
-        stroke: Stroke,
+        (stroke, state): (Stroke, State),
     ) {
         let mut points = Vec::<Pos2>::new();
         let mut last = None;
@@ -77,7 +96,17 @@ impl Place {
             }
         }
         points.extend(last);
-        painter.add(Shape::line(points, stroke));
+        match state {
+            State::Recorded | State::Past => {
+                painter.add(Shape::line(points, stroke));
+            }
+            State::Predicted => {
+                painter.extend(Shape::dashed_line(&points, stroke, 9.0, 5.0));
+            }
+            State::Outdated => {
+                painter.extend(Shape::dashed_line(&points, stroke, 2.0, 5.0));
+            }
+        }
     }
 }
 
@@ -136,13 +165,10 @@ impl Show {
         }
         let mut chart = std::mem::take(&mut self.chart);
         if chart.tracks.is_empty() {
-            let along = |track: &Track| {
-                unrolled(track.places().map(|(at, p)| ((at - start).to_seconds(), p)))
-            };
-            chart.tracks = seen.tracks.iter().map(along).collect();
-            chart.texture = self.texture(ui);
+            chart.tracks = tracks(&self.run, &seen);
         }
-        self.ground(ui, &painter, place, chart.texture.as_ref());
+        let texture = chart.texture.get_or_init(|| self.texture(ui));
+        self.ground(ui, &painter, place, texture.as_ref());
         ground_tracks(&painter, place, &chart.tracks, &stretches);
         self.footprints(&painter, place, &craft);
         let spots = self.ground_marks(&painter, place, &craft, &mut chart.labels);
@@ -276,7 +302,7 @@ impl Show {
                 Stroke::new(1.2, SIGHT.gamma_multiply(0.6))
             };
             for part in unrolled(points) {
-                place.line(painter, &part, stroke);
+                place.line(painter, &part, (stroke, State::Recorded));
             }
         }
     }
@@ -321,18 +347,19 @@ impl Show {
 }
 
 /// Draws the `stretches` of the ground `tracks`, dim, and what is about the cursor bright, wider before it.
-fn ground_tracks(
-    painter: &egui::Painter,
-    place: Place,
-    tracks: &[Vec<Vec<Spot>>],
-    stretches: &[Stretch],
-) {
-    let all: Vec<_> = stretches.iter().zip(tracks).map(|(s, track)| s.layers(track)).collect();
+fn ground_tracks(painter: &egui::Painter, place: Place, tracks: &Tracks, stretches: &[Stretch]) {
+    let layers = stretches.iter().zip(tracks).map(|(stretch, track)| {
+        let parts = track.iter().map(|(state, parts)| (*state, stretch.layers(parts)));
+        parts.collect::<Vec<_>>()
+    });
+    let all: Vec<_> = layers.collect();
     for (layer, (width, strength)) in [(1.0, 0.5), (1.2, 1.0), (2.6, 1.0)].into_iter().enumerate() {
-        for (id, layers) in all.iter().enumerate() {
+        for (id, parts) in all.iter().enumerate() {
             let stroke = Stroke::new(width, craft_color(id).gamma_multiply(strength));
-            for part in &layers[layer] {
-                place.line(painter, part, stroke);
+            for (state, layers) in parts {
+                for part in &layers[layer] {
+                    place.line(painter, part, (stroke, *state));
+                }
             }
         }
     }

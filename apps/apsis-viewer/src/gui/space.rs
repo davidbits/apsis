@@ -16,6 +16,7 @@ use crate::frame::Frame;
 use crate::labels::{Area, Labels, PLATE, Wanted};
 use crate::objects::Object;
 use crate::overlay::{self, Arrow, Layers, Now, Sightline, Vector};
+use crate::source::State;
 use crate::view::{Eye, pick_sphere};
 use crate::{body::Pose, format, interpolate::Drawn, track, track::Seen};
 
@@ -402,6 +403,7 @@ impl Show {
         let stations = self.mark_stations(look, sights);
         taken.extend(stations.iter().map(|station| marker(station.at)));
         names.extend(stations);
+        let now = self.playback.at;
         for (id, (drawn, place)) in look.craft.iter().zip(&places).enumerate() {
             let Some((at, way)) = *place else { continue };
             let selected = self.selected.craft() == Some(id);
@@ -414,6 +416,11 @@ impl Show {
             let mut name = run.names[id].clone();
             if behind {
                 name = format!("{name} (behind {})", run.body.name);
+            }
+            match run.state(now) {
+                Some(State::Outdated) => name = format!("{name}, outdated prediction"),
+                None => name = format!("{name}, not predicted now"),
+                _ => {}
             }
             let rank = u8::from(!selected && focus != Focus::Craft(id));
             names.push(Named { key: Name::Craft(id), rank, at, text: name, color });
@@ -610,6 +617,10 @@ impl Show {
     fn legend(&self, look: &Look, layers: Layers, sights: &[Sightline]) -> Vec<(Color32, String)> {
         let run = &self.run;
         let mut rows = vec![];
+        if run.live.is_some() {
+            let text = "trajectories: solid past, dashed predicted, dotted outdated";
+            rows.push((craft_color(self.craft), text.to_owned()));
+        }
         if layers.vectors {
             let name = &run.names[self.craft];
             let sun = look.arrows.iter().any(|a| a.what == Vector::Sun);
@@ -639,7 +650,7 @@ impl Show {
                         "lines of sight: not computed: no access or line_of_sight detector"
                             .to_owned()
                     }
-                    (true, true) => format!("lines of sight of {of}: none recorded now"),
+                    (true, true) => format!("lines of sight of {of}: none now"),
                     (true, false) => format!("lines of sight of {of}: {}", under_way.join(", ")),
                 },
             ));

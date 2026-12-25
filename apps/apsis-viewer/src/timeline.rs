@@ -3,7 +3,7 @@
 
 use hifitime::Epoch;
 
-use crate::events::{Events, When};
+use crate::events::Events;
 
 /// The least length of a [`Window`], s.
 const LEAST: f64 = 1.0;
@@ -28,6 +28,16 @@ impl Window {
     #[must_use]
     pub fn new(total: f64) -> Self {
         Self { from: 0.0, length: total, total }
+    }
+
+    /// Goes on with a run that is now `total` s long: whole if it was.
+    pub fn resize(&mut self, total: f64) {
+        if self.is_whole() {
+            *self = Self::new(total);
+        }
+        self.total = total;
+        self.length = self.length.min(total);
+        self.pan(0.0);
     }
 
     /// Whether it is the whole run.
@@ -85,7 +95,7 @@ impl Window {
     }
 }
 
-/// A lane's events by their times, the run's ends where an event was under way there.
+/// A lane's events by their times, the ends of what is known of it where an event was under way there.
 pub struct Row {
     /// Begin and end, equal for an instant.
     spans: Vec<[f64; 2]>,
@@ -105,14 +115,11 @@ pub struct Item {
 }
 
 impl Row {
-    /// The rows of `events`' lanes in a run from `start` that lasts `total` s.
+    /// The rows of `events`' lanes in a run from `start`.
     #[must_use]
-    pub fn of(events: &Events, start: Epoch, total: f64) -> Vec<Self> {
+    pub fn of(events: &Events, start: Epoch) -> Vec<Self> {
         let seconds = |at: Epoch| (at - start).to_seconds();
-        let span = |k: &usize| match events.all[*k].when {
-            When::At(at) => [seconds(at); 2],
-            When::Between([begin, end]) => [begin.map_or(0.0, seconds), end.map_or(total, seconds)],
-        };
+        let span = |k: &usize| [events.all[*k].at(), events.all[*k].end()].map(seconds);
         let rows = events.lanes.iter();
         rows.map(|lane| Self { spans: lane.events.iter().map(span).collect() }).collect()
     }
@@ -199,6 +206,19 @@ mod tests {
         assert_eq!(window.from, 900.0);
         window.pan(-1e6);
         assert_eq!(window.from, 0.0);
+    }
+
+    #[test]
+    fn a_run_that_grows_is_still_shown_whole_and_a_part_of_it_stays() {
+        let mut window = Window::new(100.0);
+        window.resize(200.0);
+        assert_eq!(window, Window::new(200.0));
+        window.zoom(0.5, 150.0);
+        let shown = (window.from, window.length);
+        window.resize(300.0);
+        assert_eq!((window.from, window.length), shown);
+        window.resize(120.0);
+        assert_eq!((window.from, window.length), (20.0, 100.0));
     }
 
     #[test]

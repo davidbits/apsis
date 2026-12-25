@@ -13,9 +13,11 @@ const UNIT: f32 = 46.0;
 const BUTTONS: f32 = 90.0;
 const ROW: f32 = 20.0;
 
-/// Why nothing can be typed over a value.
-const NO_DRAFT: &str =
-    "recorded: a change is a draft, a branch the engine computes, and a finished run has none";
+/// Why nothing can be typed over a value of a finished run, and of a session's.
+const NO_DRAFT: [&str; 2] = [
+    "recorded: a change is a draft, a branch the engine computes, and a finished run has none",
+    "computed by the engine: a change is a draft, which this viewer cannot make yet",
+];
 
 /// `text` at the left of a place `width` points wide, cut to it.
 fn cell(ui: &mut egui::Ui, width: f32, text: RichText) -> egui::Response {
@@ -43,7 +45,8 @@ impl Show {
         });
         let k = self.run.until(at) - 1;
         ui.label(match self.run.sample(at) {
-            Some(k) => format!("at the cursor: sample {k}, as recorded"),
+            Some(k) => format!("at the cursor: sample {k}, {}", self.run.says(at)),
+            None if self.run.live.is_some() => format!("at the cursor: {}", self.run.says(at)),
             None => format!("at the cursor: interpolated, samples {k} to {}", k + 1),
         });
         ui.add_space(2.0);
@@ -62,7 +65,7 @@ impl Show {
                 }
             }
             ui.add_space(8.0);
-            ui.label(RichText::new(NO_DRAFT).color(DIM));
+            ui.label(RichText::new(NO_DRAFT[usize::from(self.run.live.is_some())]).color(DIM));
         });
         asked
     }
@@ -130,7 +133,9 @@ impl Show {
             self.typed = None;
         }
         if refused || noted && focused {
-            let why = RichText::new(NO_DRAFT).color(Color32::BLACK).background_color(CAUTION);
+            let why = RichText::new(NO_DRAFT[usize::from(self.run.live.is_some())])
+                .color(Color32::BLACK)
+                .background_color(CAUTION);
             ui.add(egui::Label::new(why).wrap());
         }
         asked

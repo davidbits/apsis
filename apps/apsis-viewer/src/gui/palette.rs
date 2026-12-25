@@ -6,7 +6,13 @@ use hifitime::Epoch;
 use super::keys::{BINDINGS, Command};
 use super::{Show, TEXT};
 use crate::{
-    camera::Focus, format, frame::Frame, objects::Object, palette::Names, quantity::Quantity,
+    camera::Focus,
+    format,
+    frame::Frame,
+    objects::{Object, Objects},
+    palette::Names,
+    quantity::Quantity,
+    recording::Recording,
 };
 
 /// Matches shown at a time, where the window is high enough for them.
@@ -32,6 +38,8 @@ pub enum Target {
     Save(String),
     /// Looks at it.
     Focus(Focus),
+    /// Selects this spacecraft and goes to the epoch.
+    Instant(usize, Epoch),
     /// To the mark of this place in the run's events.
     Mark(usize),
     Epoch(Epoch),
@@ -59,24 +67,29 @@ impl Palette {
     }
 }
 
+/// The quantities that the palette offers to plot.
+fn plots(run: &Recording) -> impl Iterator<Item = Quantity> + use<> {
+    let several = if run.names.len() > 1 { run.names.len() } else { 0 };
+    Quantity::PLAIN.into_iter().chain((0..several).map(Quantity::Range))
+}
+
+/// The names of all targets in `run`: the commands', the plots', those of `frames` and `objects`, the marks'.
+pub(super) fn names(run: &Recording, frames: &[Frame], objects: &Objects) -> Names {
+    let commands = BINDINGS.iter().map(|b| b.name.to_owned());
+    let plots = plots(run).map(|quantity| format!("Plot {}", quantity.name(run)));
+    let frames = frames.iter().map(|frame| format!("Frame: {}", frame.name(run)));
+    let objects = objects.full_names();
+    Names::new(commands.chain(plots).chain(frames).chain(objects).chain(run.events.mark_names()))
+}
+
+impl Palette {
+    /// Has the search done again, in what the run is now.
+    pub fn renew(&mut self) {
+        self.found = None;
+    }
+}
+
 impl Show {
-    /// The quantities that the palette offers to plot.
-    fn plots(&self) -> impl Iterator<Item = Quantity> + use<> {
-        let several = if self.run.names.len() > 1 { self.run.names.len() } else { 0 };
-        Quantity::PLAIN.into_iter().chain((0..several).map(Quantity::Range))
-    }
-
-    /// The names of all targets: the commands', the plots', the frames', the objects', the marks'.
-    pub(super) fn names(&self) -> Names {
-        let commands = BINDINGS.iter().map(|b| b.name.to_owned());
-        let plots = self.plots().map(|quantity| format!("Plot {}", quantity.name(&self.run)));
-        let frames = self.frames.iter().map(|frame| format!("Frame: {}", frame.name(&self.run)));
-        let objects = self.objects.full_names();
-        Names::new(
-            commands.chain(plots).chain(frames).chain(objects).chain(self.run.events.mark_names()),
-        )
-    }
-
     /// Everything `text` finds; an epoch, a rate or a name to save under that is typed out comes first.
     pub(super) fn find(&self, text: &str, places: bool) -> Vec<Target> {
         let text = text.trim();
@@ -91,8 +104,8 @@ impl Show {
         found.extend(rate.and_then(format::parse_rate).map(Target::Rate));
         let camera = after("camera").and_then(format::parse_camera).filter(|_| !places);
         found.extend(camera.map(Target::Camera));
-        let plots = BINDINGS.len();
-        let frames = plots + self.plots().count();
+        let commands = BINDINGS.len();
+        let frames = commands + plots(&self.run).count();
         let objects = frames + self.frames.len();
         let marks = objects + self.objects.rows.len();
         let mut workspaces = vec![];
@@ -103,18 +116,18 @@ impl Show {
             let of = |k: usize| Target::Workspace(names[k].to_owned());
             workspaces.extend(known.find(text, 0).into_iter().map(of));
         }
-        let offered: Vec<_> = self.plots().collect();
+        let offered: Vec<_> = plots(&self.run).collect();
         let known = self.found_by.find(text, if places { objects } else { 0 });
         let named = known.into_iter().map(|k| match k {
-            k if k < plots => Target::Command(BINDINGS[k].command),
-            k if k < frames => Target::Plot(offered[k - plots]),
+            k if k < commands => Target::Command(BINDINGS[k].command),
+            k if k < frames => Target::Plot(offered[k - commands]),
             k if k < objects => Target::Frame(self.frames[k - frames]),
             k if k < marks => Target::Object(self.objects.rows[k - objects].object),
             k => Target::Mark(k - marks),
         });
         found.extend(named);
         // After the commands when all are listed, else first: a few that match beside many events.
-        let place = if text.is_empty() && !places { plots } else { 0 };
+        let place = if text.is_empty() && !places { commands } else { 0 };
         found.splice(place..place, workspaces);
         found
     }
@@ -145,6 +158,7 @@ impl Show {
                 let mark = &self.run.events.marks[k];
                 (self.run.events.name(mark.event, mark.edge), elapsed(mark.at))
             }
+            Target::Instant(id, at) => (self.run.names[id].clone(), elapsed(at)),
             Target::Epoch(at) => (format!("Go to {}", format::utc(at)), elapsed(at)),
             Target::Frame(frame) => {
                 (format!("Frame: {}", frame.name(&self.run)), "viewport".into())

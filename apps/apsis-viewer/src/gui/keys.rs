@@ -32,6 +32,12 @@ pub enum Command {
     Inspector,
     /// Shows or hides the ground map.
     Map,
+    /// Shows or hides the margin board.
+    Margins,
+    /// Shows or hides the alert list.
+    Alerts,
+    /// To the start of a session's latest plan.
+    Now,
     /// Opens another viewport, like the one in use.
     Viewport,
     /// Closes the viewport in use.
@@ -80,7 +86,7 @@ const fn keyless(command: Command, name: &'static str) -> Binding {
 }
 
 /// Every command. The palette's own key is taken with Ctrl, also while text is typed.
-pub const BINDINGS: [Binding; 30] = [
+pub const BINDINGS: [Binding; 33] = [
     once(Command::PlayPause, "Play or pause", Key::Space, "Space"),
     once(Command::Reverse, "Reverse the direction of time", Key::J, "J"),
     key(Command::Faster(10.0), "Rate 10x faster", Key::L, "L"),
@@ -93,6 +99,7 @@ pub const BINDINGS: [Binding; 30] = [
     key(Command::SampleBack, "Previous sample", Key::Comma, ","),
     once(Command::RunStart, "Start of the run", Key::Home, "Home"),
     once(Command::RunEnd, "End of the run", Key::End, "End"),
+    once(Command::Now, "Now: the last estimate", Key::N, "N"),
     once(Command::GoTo, "Go to an object or event", Key::G, "G"),
     once(Command::Follow, "Look at the next object", Key::F, "F"),
     key(Command::Zoom(0.5), "Timeline: zoom in", Key::Plus, "+"),
@@ -103,6 +110,8 @@ pub const BINDINGS: [Binding; 30] = [
     once(Command::Objects, "Show or hide the objects", Key::O, "O"),
     once(Command::Inspector, "Show or hide the inspector", Key::I, "I"),
     once(Command::Map, "Show or hide the ground map", Key::M, "M"),
+    once(Command::Margins, "Show or hide the margin board", Key::B, "B"),
+    once(Command::Alerts, "Show or hide the alerts", Key::A, "A"),
     once(Command::Viewport, "New viewport", Key::V, "V"),
     once(Command::NextViewport, "Next viewport", Key::Tab, "Tab"),
     keyless(Command::CloseViewport, "Close the viewport"),

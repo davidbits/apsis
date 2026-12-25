@@ -13,6 +13,7 @@ use egui_tiles::TileId;
 use hifitime::{Epoch, Unit};
 use nalgebra::Vector3;
 
+use crate::board::Progress;
 use crate::camera::{Camera, FOV, Focus};
 use crate::cursor::Playback;
 use crate::format;
@@ -22,14 +23,18 @@ use crate::overlay::Layers;
 use crate::palette::Names;
 use crate::quantity::Quantity;
 use crate::recording::Recording;
+use crate::source::{Live, State};
 use crate::timeline::{Row, Window};
 use crate::track::{Seen, Track};
 use dock::{Dock, Pane};
+use follow::{Follower, Model, Wanted};
 use keys::Command;
 use palette::{Palette, Target};
 use space::{Sight, View};
+use watch::plate;
 
 mod dock;
+mod follow;
 mod inspector;
 mod keys;
 mod map;
@@ -40,6 +45,7 @@ mod render;
 mod space;
 mod timeline;
 mod tree;
+mod watch;
 
 /// At least 7:1 on the panels and on space (ADR 0059 item 5).
 const TEXT: Color32 = Color32::from_gray(200);
@@ -58,6 +64,11 @@ const CRAFT: [Color32; 6] = [
 /// The plate behind a caution, and what a warning is drawn in.
 const CAUTION: Color32 = Color32::from_rgb(255, 190, 60);
 const WARNING: Color32 = Color32::from_rgb(255, 120, 105);
+
+/// Of what is not of the latest plan, of what is, and the line at a session's now.
+const OUTDATED: Color32 = Color32::from_rgb(58, 46, 22);
+const PREDICTED: Color32 = Color32::from_rgb(38, 72, 110);
+const NOW: Color32 = Color32::from_rgb(120, 230, 255);
 
 /// Viewports at most (ADR 0059 item 1).
 const VIEWS: usize = 4;
@@ -142,6 +153,8 @@ fn second_plot(run: &Recording) -> Quantity {
 #[derive(Default)]
 pub struct App {
     show: Option<Show>,
+    /// Who makes ready what is new in the session on show.
+    follower: Option<Follower>,
 }
 
 impl App {
@@ -156,8 +169,8 @@ impl App {
     pub fn open(run: Recording, at: Epoch, mut aim: Aim) -> Self {
         let mut playback = Playback::new(run.span());
         playback.seek(at);
-        let (start, end) = run.span();
-        let total = (end - start).to_seconds();
+        let start = run.span().0;
+        let total = run.length();
         let objects = Objects::new(&run);
         let craft = match aim.focus {
             Some(Focus::Craft(id)) => id,
@@ -167,7 +180,7 @@ impl App {
         let layers = Layers { vectors: true, access: true, shadows: true };
         let sight = Sight { frame: Frame::Inertial, camera, layers };
         let mut show = Show {
-            dock: Dock::new(second_plot(&run)),
+            dock: Dock::new(second_plot(&run), run.live.is_some()),
             selected: Object::Craft(craft),
             craft,
             filter: String::new(),
@@ -180,7 +193,7 @@ impl App {
             typed: None,
             naming: String::new(),
             objects,
-            rows: Row::of(&run.events, start, total),
+            rows: Row::of(&run.events, start),
             window: Window::new(total),
             lane: 0,
             scrolled: 0.0,
@@ -197,9 +210,23 @@ impl App {
             rate: Field::default(),
             refused: None,
         };
-        show.found_by = show.names();
+        show.found_by = palette::names(&show.run, &show.frames, &show.objects);
         show.start(&aim);
-        Self { show: Some(show) }
+        Self { show: Some(show), follower: None }
+    }
+
+    /// Shows what `live`, the session of the run on show, publishes from now on.
+    pub fn follow(&mut self, live: Live) {
+        if let Some(show) = &self.show {
+            self.follower = Some(Follower::new(show.run.name.clone(), live));
+        }
+    }
+
+    /// Goes on with `run`, the one on show as it is now.
+    pub fn renew(&mut self, run: Recording) {
+        if let Some(show) = &mut self.show {
+            show.take(Model::new(run, &show.wanted()));
+        }
     }
 
     /// Does what the palette offers first for `text`; refused when it offers nothing.
@@ -251,6 +278,13 @@ impl App {
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         ui.visuals_mut().override_text_color = Some(TEXT);
         if let Some(show) = &mut self.show {
+            if let Some(follower) = &self.follower {
+                if let Some(model) = follower.next(show.wanted()) {
+                    follower.retire(show.take(model));
+                }
+                // For what is ready by then.
+                ui.ctx().request_repaint_after(Duration::from_millis(33));
+            }
             show.ui(ui);
             return;
         }
@@ -268,6 +302,35 @@ fn space_frame(ui: &egui::Ui) -> egui::Frame {
 }
 
 impl Show {
+    /// What is on show of the run.
+    fn wanted(&self) -> Wanted {
+        let map = self.dock.shows(Pane::Map);
+        let mut frames: Vec<_> = self.dock.views().map(|k| self.views[k].sight.frame).collect();
+        frames.extend(map.then_some(Frame::Fixed));
+        Wanted { frames, curves: self.curves.keys().copied().collect(), map }
+    }
+
+    /// Goes on with `model`, of the same session, and returns what was shown. A cursor that rests at now stays there.
+    fn take(&mut self, mut model: Model) -> Model {
+        let playback = &mut self.playback;
+        let rests = !playback.playing && playback.at == self.run.now;
+        playback.span = model.run.span();
+        playback.seek(if rests { model.run.now } else { playback.at });
+        std::mem::swap(&mut self.run, &mut model.run);
+        std::mem::swap(&mut self.rows, &mut model.rows);
+        std::mem::swap(&mut self.found_by, &mut model.found_by);
+        std::mem::swap(&mut self.seen, &mut model.seen);
+        std::mem::swap(&mut self.curves, &mut model.curves);
+        std::mem::swap(&mut self.chart.tracks, &mut model.tracks);
+        let total = self.run.length();
+        self.window.resize(total);
+        self.windows.values_mut().for_each(|window| window.resize(total));
+        if let Some(palette) = &mut self.palette {
+            palette.renew();
+        }
+        model
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui) {
         let before = self.playback.at;
         for command in keys::pressed(ui.ctx()) {
@@ -287,8 +350,7 @@ impl Show {
         asked.extend(panels.show(ui, |ui| self.panels(ui)).inner);
         self.curves.retain(|_, drawn| std::mem::take(&mut drawn.used));
         // The next frame's, with those a viewport was just given.
-        let mut frames: Vec<_> = self.dock.views().map(|k| self.views[k].sight.frame).collect();
-        frames.extend(self.dock.shows(Pane::Map).then_some(Frame::Fixed));
+        let frames = self.wanted().frames;
         self.seen.retain(|frame, _| frames.contains(frame));
         asked.extend(self.palette(ui.ctx()));
         for target in asked {
@@ -368,6 +430,10 @@ impl Show {
                 self.select(Object::Craft(self.run.events.all[mark.event].craft));
                 self.jump(mark.at);
             }
+            Target::Instant(id, at) => {
+                self.select(Object::Craft(id));
+                self.jump(at);
+            }
             Target::Epoch(at) => self.jump(at),
             Target::Rate(rate) => self.playback.ask(rate),
         }
@@ -404,6 +470,10 @@ impl Show {
             Command::Objects => self.dock.toggle(Pane::Objects),
             Command::Inspector => self.dock.toggle(Pane::Inspector),
             Command::Map => self.dock.toggle(Pane::Map),
+            Command::Margins => self.dock.toggle(Pane::Margins),
+            Command::Alerts => self.dock.toggle(Pane::Alerts),
+            Command::Now if self.run.live.is_some() => self.jump(self.run.now),
+            Command::Now => self.refused = Some("a finished run has no now".to_owned()),
             Command::GoTo => self.palette = Some(Palette::new(String::new(), true)),
             Command::Palette => {
                 self.palette = match self.palette {
@@ -604,6 +674,9 @@ impl Show {
         let slack = 1 * Unit::Millisecond;
         match format::parse_utc(text) {
             Some(to) if to >= start - slack && to <= end + slack => Ok(to),
+            Some(to) if self.run.live.is_some() && to > end && to <= self.run.planned => {
+                Err(format!("{text} is not predicted yet"))
+            }
             Some(_) => Err(format!("{text} is outside the run")),
             None => {
                 let shown = format::utc(self.playback.at);
@@ -648,6 +721,8 @@ impl Show {
                 (Pane::Objects, "Objects", "O", Command::Objects),
                 (Pane::Inspector, "Inspector", "I", Command::Inspector),
                 (Pane::Map, "Ground map", "M", Command::Map),
+                (Pane::Margins, "Margin board", "B", Command::Margins),
+                (Pane::Alerts, "Alerts", "A", Command::Alerts),
             ] {
                 let item = egui::Button::selectable(self.dock.shows(pane), name);
                 if ui.add(item.shortcut_text(key)).clicked() {
@@ -664,15 +739,58 @@ impl Show {
         asked
     }
 
+    /// Whose the states at `at` are, and whether there will be no more.
+    fn state(&self, ui: &mut egui::Ui, at: Epoch) {
+        let run = &self.run;
+        let _word = match run.state(at) {
+            Some(State::Recorded) => ui.label("RECORDED"),
+            Some(State::Past) => ui.label("PAST, AS PREDICTED THEN"),
+            Some(State::Predicted) if at == run.now => {
+                ui.label(RichText::new("NOW, AS ESTIMATED").color(NOW))
+            }
+            Some(State::Predicted) => ui.label("PREDICTED"),
+            Some(State::Outdated) => ui.label(plate("OUTDATED PREDICTION")),
+            None => ui.label(plate("NOT PREDICTED")),
+        };
+        if run.live.as_ref().is_some_and(|health| health.ended.is_some()) {
+            ui.label(plate("SESSION ENDED"));
+        }
+        if matches!(run.board.progress, Progress::Failed(_)) {
+            ui.label(plate("PREDICTION FAILED"));
+        }
+    }
+
+    /// How a session is, the worst first.
+    fn health(&self, ui: &mut egui::Ui) {
+        let run = &self.run;
+        let Some(health) = &run.live else { return };
+        ui.separator();
+        let reach = format::elapsed(self.seconds(run.reach()));
+        let (progress, failed) = match &run.board.progress {
+            Progress::Awaited => ("no prediction yet".to_owned(), None),
+            Progress::Growing => (format!("predicted to T+{reach} so far"), None),
+            Progress::Whole => ("predicted to the end".to_owned(), None),
+            Progress::Failed(why) => {
+                (format!("predicted to T+{reach} only"), Some(format!("failed there: {why}")))
+            }
+        };
+        let ended = health.ended.as_ref().and_then(|how| how.as_ref().err());
+        for why in [ended, health.refused.as_ref(), failed.as_ref()].into_iter().flatten() {
+            ui.add(egui::Label::new(plate(why)).truncate());
+        }
+        let text = format!("{progress}  |  {}: {}", self.alerts_held(), self.alert_counts());
+        ui.add(egui::Label::new(text).truncate());
+    }
+
     /// One line: what does not fit is cut and shown whole under the pointer. Returns what its menus ask for.
     fn strip(&mut self, ui: &mut egui::Ui) -> Vec<Target> {
         ui.strong(&self.run.name);
         ui.separator();
         let asked = self.menus(ui);
         ui.separator();
-        ui.label("RECORDED");
-        ui.separator();
         let at = self.playback.at;
+        self.state(ui, at);
+        ui.separator();
         if let Some(text) = self.epoch.ui(ui, "UTC", format::utc(at), 200.0) {
             self.refused = self.epoch_of(&text).map(|to| self.jump(to)).err();
         }
@@ -697,13 +815,14 @@ impl Show {
             (false, ..) => "paused",
             (true, false, true) => "playing",
             (true, false, false) => "playing in reverse",
+            (true, true, true) if self.run.live.is_some() => "waiting: end of the prediction",
             (true, true, true) => "waiting: end of the run",
             (true, true, false) => "waiting: start of the run",
         });
+        self.health(ui);
         if let Some(why) = &self.refused {
             ui.separator();
-            let why = RichText::new(why).color(Color32::BLACK).background_color(CAUTION);
-            ui.add(egui::Label::new(why).truncate());
+            ui.add(egui::Label::new(plate(why)).truncate());
         }
         ui.separator();
         let events = &self.run.events;

@@ -26,6 +26,8 @@ pub enum Pane {
     /// A viewport beside the first, by its number from 1 on.
     View(usize),
     Map,
+    Margins,
+    Alerts,
 }
 
 impl Pane {
@@ -79,7 +81,9 @@ impl Width {
 }
 
 /// The workspaces that are always there.
-const BUILT_IN: [&str; 3] = ["Flight", "Plots", "Ground"];
+const BUILT_IN: [&str; 4] = ["Flight", "Plots", "Ground", "Twin"];
+/// Of them the one that a session is opened in.
+const LIVE: &str = BUILT_IN[3];
 
 pub struct Dock {
     pub tree: Tree<Pane>,
@@ -128,6 +132,17 @@ fn built_in(name: &str, width: Width, second: Quantity) -> Tree<Pane> {
         } else {
             let row = [(map, 0.31), (scene, 0.69)];
             vec![(split(&mut tiles, LinearDir::Horizontal, &row), 0.82)]
+        }
+    } else if name == LIVE {
+        let [margins, alerts] = [Pane::Margins, Pane::Alerts].map(|pane| tabbed(&mut tiles, pane));
+        if width == Width::Narrow {
+            let row = [(margins, 0.5), (alerts, 0.5)];
+            vec![(scene, 0.56), (split(&mut tiles, LinearDir::Horizontal, &row), 0.24)]
+        } else {
+            let column = [(margins, 0.35), (alerts, 0.65)];
+            let column = split(&mut tiles, LinearDir::Vertical, &column);
+            let row = [(scene, 0.67), (column, 0.33)];
+            vec![(split(&mut tiles, LinearDir::Horizontal, &row), 0.75)]
         }
     } else if width == Width::Narrow {
         vec![(scene, 0.835)]
@@ -183,10 +198,12 @@ fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 impl Dock {
-    pub fn new(second: Quantity) -> Self {
+    /// The panels of a session, if it is `live`, or of a finished run.
+    pub fn new(second: Quantity, live: bool) -> Self {
         let width = Width::Wide;
-        let tree = built_in(BUILT_IN[0], width, second);
-        let (opened, current) = (tree.clone(), BUILT_IN[0].to_owned());
+        let name = if live { LIVE } else { BUILT_IN[0] };
+        let tree = built_in(name, width, second);
+        let (opened, current) = (tree.clone(), name.to_owned());
         Self { tree, opened, current, width, second, shown: vec![0], saved: vec![], file: None }
     }
 
@@ -286,7 +303,7 @@ impl Dock {
             self.tree.set_visible(id, !shown);
         } else {
             let (after, share) = match pane {
-                Pane::Inspector => (1, 0.38),
+                Pane::Inspector | Pane::Margins | Pane::Alerts => (1, 0.38),
                 Pane::Map => (0, 0.5),
                 _ => (0, 0.25),
             };
@@ -421,6 +438,8 @@ impl Behavior<Pane> for Panels<'_> {
                 Pane::Timeline => self.show.timeline(ui),
                 Pane::Plot(plot) => self.show.plot(ui, id, *plot),
                 Pane::Map => self.show.map(ui),
+                Pane::Margins => self.asked.extend(self.show.margins(ui)),
+                Pane::Alerts => self.asked.extend(self.show.alerts(ui)),
                 Pane::Scene | Pane::View(_) => {}
             }
             ui.take_available_space();
@@ -434,6 +453,8 @@ impl Behavior<Pane> for Panels<'_> {
             Pane::Scene => "SCENE".into(),
             Pane::View(k) => format!("SCENE {}", *k + 1).into(),
             Pane::Map => "GROUND MAP".into(),
+            Pane::Margins => "MARGINS".into(),
+            Pane::Alerts => "ALERTS".into(),
             Pane::Inspector => "INSPECTOR".into(),
             Pane::Timeline => "TIMELINE".into(),
             Pane::Plot(plot) => self.show.plot_title(plot).into(),
@@ -508,7 +529,7 @@ mod tests {
 
     #[test]
     fn a_workspace_saved_and_read_again_is_the_same_layout_exactly() {
-        let mut dock = Dock::new(Quantity::Energy);
+        let mut dock = Dock::new(Quantity::Energy, false);
         dock.plot(Quantity::Range(1));
         dock.toggle(Pane::Objects);
         // A share that no decimal has.
@@ -543,7 +564,7 @@ mod tests {
 
     #[test]
     fn the_side_columns_go_by_the_width_unless_the_layout_was_changed() {
-        let mut dock = Dock::new(Quantity::Speed);
+        let mut dock = Dock::new(Quantity::Speed, false);
         // At 1599 points the objects are behind the inspector.
         for (width, objects, inspector) in
             [(1599.0, false, true), (1199.0, false, false), (1600.0, true, true)]

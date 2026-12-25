@@ -244,7 +244,10 @@ impl Quantity {
         let lacks = |held: bool| {
             let what = self.name(run);
             (!held).then(|| {
-                format!("the files hold no {what} of {name}: was it added to the scenario after the run?")
+                let from = run.holder();
+                format!(
+                    "{from} hold no {what} of {name}: was it added to the scenario after the run?"
+                )
             })
         };
         let held = &run.held[id];
@@ -275,8 +278,13 @@ impl Quantity {
             Self::Range(other) if other >= run.names.len() => {
                 Some("no such spacecraft in this run".to_owned())
             }
+            Self::Sigma if run.live.is_some() => {
+                return Some("not shown: the viewer does not read a covariance yet".to_owned());
+            }
             Self::Sigma => Some("the files hold no covariance".to_owned()),
-            Self::Margin(_) => Some("the files hold only a constraint's least margin".to_owned()),
+            Self::Margin(_) => {
+                Some(format!("{} hold only a constraint's least margin", run.holder()))
+            }
             _ => None,
         };
         why.map(|why| format!("not computed: {why}"))
@@ -344,11 +352,17 @@ impl Quantity {
             let other = self.other().map(|other| run.recorded(k, other));
             self.of(run, id, &run.recorded(k, id), other.as_ref()) / self.unit().per
         };
-        let y: Vec<_> = (0..run.states()).map(y).collect();
+        let mut y: Vec<_> = (0..run.states()).map(y).collect();
         if y.iter().all(|y| y.is_nan()) {
             return Err("not computed: it is not defined in any state".to_owned());
         }
-        Ok(Curve { x: run.epochs().map(|at| (at - start).to_seconds()).collect(), y })
+        let mut x: Vec<_> = run.epochs().map(|at| (at - start).to_seconds()).collect();
+        // Nothing joins the states of two predictions.
+        for span in run.spans[1..].iter().rev() {
+            x.insert(span.before(), (span.ends.0 - start).to_seconds());
+            y.insert(span.before(), f64::NAN);
+        }
+        Ok(Curve { x, y })
     }
 
     /// The constraints on it of spacecraft `id`: the name, the least and the greatest value allowed, SI.

@@ -15,9 +15,14 @@ impl Show {
         egui::Panel::bottom("branches").frame(egui::Frame::new()).show(ui, |ui| {
             ui.add_space(4.0);
             ui.strong("BRANCHES");
-            ui.label("* plan (recorded)");
-            let none = "A finished run has no draft: a draft is a branch the engine computes, shown \
-                        beside the plan.";
+            let live = self.run.live.is_some();
+            ui.label(if live { "* plan (live)" } else { "* plan (recorded)" });
+            let none = if live {
+                "No draft: this viewer cannot make one yet."
+            } else {
+                "A finished run has no draft: a draft is a branch the engine computes, shown \
+                 beside the plan."
+            };
             ui.label(RichText::new(none).color(DIM));
         });
         let label = ui.label(RichText::new("Filter").color(DIM));

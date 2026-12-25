@@ -234,7 +234,7 @@ fn a_hundred_thousand_instants_and_a_thousand_intervals_fit_in_a_frame() {
 
     let (start, end) = run.span();
     let total = (end - start).to_seconds();
-    let rows = Row::of(events, start, total);
+    let rows = Row::of(events, start);
     let names = Names::new(events.mark_names());
     let mut near = Window::new(total);
     near.zoom(10.0 / total, 40_000.0);

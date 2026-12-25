@@ -496,12 +496,15 @@ fn what_cannot_be_shown_ends_with_its_cause() {
     std::fs::write(&broken, "schema = 2\n").expect("writes");
     let absent = out.with_file_name("absent.csv");
     let shown = [LEO, "--out", run];
-    let cases: [(&[&str], &str); 12] = [
+    let cases: [(&[&str], &str); 15] = [
         (&["absent.toml", "--out", run], "cannot read the scenario absent.toml: "),
         (&[broken.to_str().expect("text"), "--out", run], "broken.toml: "),
         (&[LEO, "--out", absent.to_str().expect("text")], "absent.leo.csv: "),
         (&[LEO, "--out", "run.txt"], "must be .csv or .bin"),
-        (&[LEO], "--out"),
+        (&[LEO, "--estimates", "absent.jsonl"], "cannot read the estimates absent.jsonl: "),
+        (&[LEO, "--estimates", LEO], "line 1 of the estimates "),
+        (&[LEO, "--record", LEO], "cannot make the record "),
+        (&[LEO, "--out", run, "--parts", "1"], "--parts"),
         (
             &[&shown[..], &["--at", "86400.5"]].concat(),
             "--at 86400.5 is outside the run, which is from 0 to 86400 s",

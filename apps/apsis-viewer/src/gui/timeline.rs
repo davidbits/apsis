@@ -5,10 +5,13 @@ use hifitime::{Epoch, Unit};
 
 use super::keys::Command;
 use super::palette::Target;
-use super::{DIM, Show, TEXT, WARNING, craft_color};
+use super::{CAUTION, DIM, NOW, OUTDATED, PREDICTED, Show, TEXT, WARNING, craft_color};
+use crate::board::Progress;
 use crate::events::{Edge, Event, Kind, Lane, When};
 use crate::format;
 use crate::objects::Object;
+use crate::recording::Span;
+use crate::source::State;
 use crate::timeline::{Item, NARROW, Window, hit};
 
 /// A lane's height, the axis's, and the width of the lanes' names, points.
@@ -108,7 +111,11 @@ impl Show {
 
     /// Draws it, and moves the cursor and the window by the pointer.
     pub(super) fn timeline(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.available_rect_before_wrap();
+        let mut rect = ui.available_rect_before_wrap();
+        if self.run.live.is_some() {
+            self.head(ui, rect.with_max_y(rect.min.y + LANE));
+            rect.min.y += LANE;
+        }
         let lanes = self.run.events.lanes.len();
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a few rows")]
         let fit = ((rect.height() - AXIS) / LANE).max(1.0) as usize;
@@ -121,6 +128,87 @@ impl Show {
         let names = rect.with_max_x(plot.min.x);
         self.names_of_lanes(ui, names, shown);
         self.lanes(ui, plot, shown);
+    }
+
+    /// Of a session, whose states are shown when: from and to, and in which colours it says so.
+    fn segments(&self) -> Vec<([Epoch; 2], &'static str, [Color32; 2])> {
+        let run = &self.run;
+        let of = |span: &Span| {
+            let (text, colors) = match span.state {
+                State::Recorded => ("recorded", [Color32::from_gray(70), TEXT]),
+                State::Past => ("past, as predicted then", [Color32::from_gray(70), TEXT]),
+                State::Predicted => ("predicted, from NOW", [PREDICTED, Color32::WHITE]),
+                State::Outdated => ("OUTDATED, by a plan before", [OUTDATED, CAUTION]),
+            };
+            ([span.ends.0, span.ends.1], text, colors)
+        };
+        let mut all: Vec<_> = run.spans.iter().map(of).collect();
+        let end = run.span().1;
+        if end < run.planned {
+            let (text, color) = match run.board.progress {
+                Progress::Failed(_) => ("NOT PREDICTED, the prediction failed", WARNING),
+                _ => ("not predicted yet", DIM),
+            };
+            all.push(([end, run.planned], text, [Color32::TRANSPARENT, color]));
+        }
+        all
+    }
+
+    /// The segments in one row over the lanes.
+    fn head(&self, ui: &mut egui::Ui, rect: Rect) {
+        let names = NAMES.min(rect.width() * 0.4);
+        let row = Rect::from_min_max(rect.min + vec2(names, 0.0), rect.max - vec2(RIGHT, 0.0));
+        write(ui, rect.with_max_x(row.min.x - 8.0).with_min_x(rect.min.x + 4.0), "states".into());
+        let width = f64::from(row.width().max(1.0));
+        #[expect(clippy::cast_possible_truncation, reason = "a place on the screen")]
+        let x = |at: Epoch| {
+            row.min.x + (self.window.place(self.seconds(at), width) as f32).clamp(0.0, row.width())
+        };
+        let painter = ui.painter_at(row);
+        let segments = self.segments();
+        for ([from, to], text, [fill, color]) in &segments {
+            let bar = Rect::from_x_y_ranges(x(*from)..=x(*to), row.y_range().shrink(2.0));
+            if bar.width() <= 0.0 {
+                continue;
+            }
+            let line = Stroke::new(1.0, color.gamma_multiply(0.6));
+            painter.rect(bar, 0.0, *fill, line, egui::StrokeKind::Inside);
+            // All of it, or as far as the comma, where that has room.
+            for text in [text, text.split(',').next().unwrap_or(text)] {
+                let font = FontId::proportional(12.0);
+                let galley = painter.layout_no_wrap(text.to_owned(), font, *color);
+                if galley.size().x + 8.0 <= bar.width() {
+                    painter.galley(bar.min + vec2(4.0, -1.0), galley, *color);
+                    break;
+                }
+            }
+        }
+        let text: Vec<_> = segments.iter().map(|segment| segment.1).collect();
+        let text = text.join("; ");
+        let over = ui.interact(row, ui.scope_id().with("states"), Sense::hover());
+        over.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("states: {text}"))
+        });
+        over.on_hover_text(text);
+    }
+
+    /// Of a session, a line at now, and a shade over what is not of the latest prediction.
+    fn now(&self, painter: &egui::Painter, plot: Rect) {
+        if self.run.live.is_none() {
+            return;
+        }
+        let width = f64::from(plot.width().max(1.0));
+        #[expect(clippy::cast_possible_truncation, reason = "a place on the screen")]
+        let x = |at: Epoch| plot.min.x + self.window.place(self.seconds(at), width) as f32;
+        let lanes = plot.with_max_y(plot.max.y - AXIS);
+        let after = x(self.run.reach()).max(plot.min.x);
+        if after < plot.max.x {
+            painter.rect_filled(lanes.with_min_x(after), 0.0, Color32::from_black_alpha(90));
+        }
+        let now = x(self.run.now);
+        if (plot.min.x..=plot.max.x).contains(&now) {
+            painter.vline(now, plot.min.y..=lanes.max.y + 8.0, Stroke::new(2.0, NOW));
+        }
     }
 
     /// The lanes' names, which scroll when there are more lanes than room.
@@ -193,6 +281,7 @@ impl Show {
 
         let painter = ui.painter_at(plot.expand2(vec2(40.0, 0.0)).with_min_x(plot.min.x - 24.0));
         self.axis(&painter, plot, shown);
+        self.now(&painter, plot);
         for (k, (lane, items)) in
             self.run.events.lanes[lanes.clone()].iter().zip(&items).enumerate()
         {
