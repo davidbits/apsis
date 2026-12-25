@@ -140,27 +140,33 @@ impl Row {
         // Of the run, not of the window, so that a pan does not deal the neighbours anew.
         #[expect(clippy::cast_possible_truncation, reason = "a count of stretches")]
         let crowd = |at: f64| (at / (CROWD / width * window.length)).floor() as i64;
+        let end = self.spans.partition_point(|s| s[0] <= window.from + window.length + reach);
+        let place = |k: usize| self.spans[k].map(|at| window.place(at, width));
+        let narrow = |x: [f64; 2]| x[1] - x[0] < NARROW;
         let mut items = Vec::<Item>::new();
-        let mut last = None;
-        for (k, span) in self.spans.iter().enumerate().skip(from) {
-            if span[0] > window.from + window.length + reach {
-                break;
-            }
-            let x = span.map(|at| window.place(at, width));
-            let narrow = x[1] - x[0] < NARROW;
-            match items.last_mut() {
-                // `last` is `None` after a wide item, which nothing joins.
-                Some(item)
-                    if narrow && x[0] - item.x[1] < NARROW && Some(crowd(span[0])) == last =>
-                {
-                    item.x[1] = x[1];
-                    item.count += 1;
+        let mut next = from;
+        while next < end {
+            let mut item = Item { x: place(next), first: next, count: 1, room: 0.0 };
+            next += 1;
+            let own = crowd(self.spans[item.first][0]);
+            // In jumps, each to the last that begins near enough to the one before: 1e5 may join here.
+            while narrow(place(next - 1)) {
+                let near = |s: &[f64; 2]| {
+                    window.place(s[0], width) - item.x[1] < NARROW && crowd(s[0]) == own
+                };
+                let mut to = next + self.spans[next..end].partition_point(near);
+                // Nothing begins within a wide one, so that only the last can be wide; it is an item of its own.
+                if to > next && !narrow(place(to - 1)) {
+                    to -= 1;
                 }
-                _ => {
-                    items.push(Item { x, first: k, count: 1, room: 0.0 });
-                    last = narrow.then(|| crowd(span[0]));
+                if to == next {
+                    break;
                 }
+                item.x[1] = place(to - 1)[1];
+                next = to;
             }
+            item.count = next - item.first;
+            items.push(item);
         }
         let mut next = width;
         for item in items.iter_mut().rev() {
@@ -249,6 +255,43 @@ mod tests {
         let items = row.items(&near, 1000.0);
         let seen: Vec<_> = items.iter().map(|i| (i.x, i.first, i.count)).collect();
         assert_eq!(seen, [([20.0; 2], 1, 1), ([40.0; 2], 2, 1), ([580.0, 1180.0], 3, 1)]);
+    }
+
+    #[test]
+    fn every_event_is_in_one_item_and_only_neighbours_apart_or_of_two_stretches_are_not_joined() {
+        // Instants of which each other 500 are crowded, and every 97th an interval; one point a second.
+        let mut at = 0.0;
+        let span = |k: u32| {
+            let apart = if (k / 500).is_multiple_of(2) { 0.05 } else { 0.013 * f64::from(k % 101) };
+            at += f64::from(k % 13) * f64::from(k % 7) * apart;
+            let from = at;
+            at += if k.is_multiple_of(97) { 6.5 } else { 0.0 };
+            [from, at]
+        };
+        let row = Row { spans: (0..5000).map(span).collect() };
+        let window = Window::new(row.spans[4999][1]);
+        let items = row.items(&window, window.length);
+        assert!(items.len() > 500 && items.iter().any(|item| item.count > 20));
+        let narrow = |k: usize| row.spans[k][1] - row.spans[k][0] < NARROW;
+        // From an item's last event to the next one: whether they are to be one.
+        let joins = |k: usize| {
+            let [a, b] = [row.spans[k], row.spans[k + 1]];
+            let crowd = |x: f64| (x / CROWD).floor();
+            narrow(k)
+                && narrow(k + 1)
+                && b[0] - a[1] < NARROW
+                && (crowd(a[0]) - crowd(b[0])).abs() < 0.5
+        };
+        let mut next = 0;
+        for item in &items {
+            assert_eq!(item.first, next);
+            next += item.count;
+            assert!((item.first..next - 1).all(joins), "{item:?}");
+            assert!(next == 5000 || !joins(next - 1), "{item:?}");
+            let ends = [row.spans[item.first][0], row.spans[next - 1][1]];
+            assert!(item.x.iter().zip(ends).all(|(x, end)| (x - end).abs() < 1e-6));
+        }
+        assert_eq!(next, 5000);
     }
 
     #[test]
