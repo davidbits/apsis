@@ -689,3 +689,30 @@ fn a_plan_that_cannot_fork_says_why_in_its_only_part() {
     assert_eq!(part.provenance.origin.plan, digest(&done.estimate.0, &()).expect("serialises"));
     assert!(part.samples.is_empty() && part.least.is_empty());
 }
+
+#[test]
+fn with_every_reader_dropped_the_prediction_is_cancelled_and_the_record_is_whole() {
+    let (held, waiting) = channel();
+    let (release, released) = channel();
+    let mut s = scenario();
+    let function = Box::new(Gate(Mutex::new((0, held, released))));
+    s.detectors = vec![vec![Detector { id: 0, function }]];
+    let path = format!("{}/../../target/net-unread.rec", env!("CARGO_MANIFEST_DIR"));
+    let session = spawn(s, File::create(&path).expect("creates"));
+    waiting.recv().expect("held");
+    drop(session.prediction);
+    for input in inputs() {
+        let (reply, outcome) = oneshot::channel();
+        session.inputs.blocking_send((input, Some(reply))).expect("session runs");
+        let _ = outcome.blocking_recv().expect("answered");
+    }
+    release.send(()).expect("held");
+    // Without a releaser the gate no longer holds; it still tells of each 200 evaluations.
+    drop(release);
+    drop(session.inputs);
+    session.thread.join().expect("no panic").expect("recorded");
+    // The last plan's day is thousands of evaluations; cancelled, it takes one sample.
+    assert_eq!(waiting.try_iter().count(), 0);
+    let read = run("read", &inputs());
+    assert_eq!(std::fs::read(path).expect("reads"), std::fs::read(read.path).expect("reads"));
+}

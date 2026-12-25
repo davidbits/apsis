@@ -80,7 +80,8 @@ pub struct Session {
     pub inputs: mpsc::Sender<(Input, Option<Reply>)>,
     /// The latest accepted plan and its digest.
     pub estimate: watch::Receiver<Arc<(Plan, [u8; 32])>>,
-    /// The latest prediction as far as it has got; each value holds all its parts.
+    /// The latest prediction as far as it has got; each value holds all its parts. Once every receiver is dropped, the
+    /// running prediction is cancelled.
     pub prediction: watch::Receiver<Parts>,
     /// Questions about plans beside the session's; only the newest waiting is answered.
     pub questions: Sender<Question>,
@@ -193,7 +194,14 @@ fn predict<'a>(
             out.send_replace(parts.as_slice().into());
         };
         match fork {
-            Ok(branch) => grow(branch, constraints, &cancel, true, || (), publish),
+            Ok(branch) => {
+                let unread = || {
+                    if out.is_closed() {
+                        cancel.store(true, Relaxed);
+                    }
+                };
+                grow(branch, constraints, &cancel, true, unread, publish);
+            }
             Err(refused) => publish(*refused),
         }
     }
