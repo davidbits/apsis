@@ -2,6 +2,7 @@ title = "A campaign's spread along time as a file: <stem>.spread.csv"
 agent = "implementer"
 owns = [
   "crates/apsis-io/src/campaign.rs", "crates/apsis-io/tests/campaign.rs",
+  "crates/apsis-io/src/trajectory.rs", "crates/apsis-io/src/record.rs",
   "apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/monte_carlo.rs",
 ]
 goal = """
