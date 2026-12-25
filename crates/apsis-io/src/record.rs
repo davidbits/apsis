@@ -240,20 +240,36 @@ fn modes(s: &Scenario, id: SpacecraftId) -> &[Mode] {
     config.and_then(|c| c.subsystems.as_ref()).map_or(&[], |s| &s.modes)
 }
 
+const FATE_WORDS: [(Fate, &str); 8] = [
+    (Fate::Applied, "applied"),
+    (Fate::Completed, "burned:duration"),
+    (Fate::Depleted, "burned:propellant"),
+    (Fate::Cut, "burned:thruster"),
+    (Fate::Open, "burned:open"),
+    (Fate::Failed, "skipped:thruster"),
+    (Fate::Empty, "skipped:propellant"),
+    (Fate::Grounded, "skipped:grounded"),
+];
+
 /// Every fate and its word, a [`Fate::Mode`] for each of `modes`: a fate not here is neither written nor read.
 fn fate_words(modes: &[Mode]) -> impl Iterator<Item = (Fate, String)> {
-    let fixed = [
-        (Fate::Applied, "applied"),
-        (Fate::Completed, "burned:duration"),
-        (Fate::Depleted, "burned:propellant"),
-        (Fate::Cut, "burned:thruster"),
-        (Fate::Open, "burned:open"),
-        (Fate::Failed, "skipped:thruster"),
-        (Fate::Empty, "skipped:propellant"),
-        (Fate::Grounded, "skipped:grounded"),
-    ];
     let mode = |(j, m): (u16, &Mode)| (Fate::Mode(j), format!("skipped:mode:{}", m.name));
-    fixed.into_iter().map(|(f, w)| (f, w.into())).chain((0..).zip(modes).map(mode))
+    FATE_WORDS.into_iter().map(|(f, w)| (f, w.into())).chain((0..).zip(modes).map(mode))
+}
+
+/// Where [`fate_words`] has `fate`: a `match`, so that a new variant does not compile until it is placed.
+fn fate_slot(fate: Fate) -> usize {
+    match fate {
+        Fate::Applied => 0,
+        Fate::Completed => 1,
+        Fate::Depleted => 2,
+        Fate::Cut => 3,
+        Fate::Open => 4,
+        Fate::Failed => 5,
+        Fate::Empty => 6,
+        Fate::Grounded => 7,
+        Fate::Mode(j) => FATE_WORDS.len() + usize::from(j),
+    }
 }
 
 fn encode_outcomes(s: &Scenario, outcomes: &[Outcome]) -> Result<Vec<u8>, TrajectoryError> {
@@ -266,8 +282,8 @@ fn encode_outcomes(s: &Scenario, outcomes: &[Outcome]) -> Result<Vec<u8>, Trajec
         let unknown = || TrajectoryError::UnknownName(format!("{o:?}"));
         let craft = s.plan.world.config().get(o.spacecraft.0 as usize).ok_or_else(unknown)?;
         let event = event_word(s, o.spacecraft, o.index).ok_or_else(unknown)?;
-        let mut words = fate_words(modes(s, o.spacecraft));
-        let fate = words.find(|w| w.0 == o.fate).ok_or_else(unknown)?.1;
+        let entry = fate_words(modes(s, o.spacecraft)).nth(fate_slot(o.fate));
+        let fate = entry.filter(|w| w.0 == o.fate).ok_or_else(unknown)?.1;
         let (start, end) = (trajectory::et_ns(o.start)?, trajectory::et_ns(o.end)?);
         csv.serialize((&craft.name, o.index, event, start, end, fate))?;
     }
@@ -380,4 +396,20 @@ pub fn write_tracks(out: &Output, s: &Scenario, p: &Product) -> Result<(), Recor
         fs::write(&path, bytes).map_err(at(&path))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_fate_is_at_its_slot() {
+        let mode = |name: &str| {
+            let name = name.into();
+            Mode { name, load: 1.0, data: 0.0, pointing: None, thrust: false, transmit: true }
+        };
+        for (slot, (fate, _)) in fate_words(&[mode("a"), mode("b")]).enumerate() {
+            assert_eq!(fate_slot(fate), slot, "{fate:?}");
+        }
+    }
 }
