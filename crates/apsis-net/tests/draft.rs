@@ -12,6 +12,9 @@
 //!   of the receiver too.
 //! - `set` after the session's end does nothing.
 
+use apsis_core::attitude::{Attitude, MassProperties};
+use apsis_core::control::{Control, ControlState, Law, Sensors, Target, Wheel};
+use apsis_core::estimate::Covariance;
 use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_core::{force::Segment, propagator::EventFunction};
 use apsis_io::scenario::{Format, Scenario, parse};
@@ -24,8 +27,10 @@ use apsis_sim::snapshot::digest;
 use apsis_sim::subsystem::Change;
 use apsis_sim::{twin::*, world::*};
 use hifitime::{Duration, Epoch, TimeScale, Unit};
-use nalgebra::Vector6;
-use std::{fs::File, sync::Arc};
+use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3, Vector6};
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::{fs::File, sync::Arc, sync::Mutex};
 
 const ID: SpacecraftId = SpacecraftId(0);
 
@@ -61,6 +66,17 @@ fn watched() -> Scenario {
     let limit = Limit::Band(level, f64::NEG_INFINITY, 6_886_000.0);
     let constraints = vec![Constraint { spacecraft: ID, limit }];
     Scenario { constraints, detectors: vec![vec![node()]], ..scenario() }
+}
+
+fn covariance() -> Covariance {
+    Covariance::new(&Matrix6::identity()).expect("positive definite")
+}
+
+/// [`watched`] with a covariance in its plan.
+fn uncertain() -> Scenario {
+    let mut s = watched();
+    s.plan.world.spacecraft_mut(ID).expect("one craft").covariance = Some(covariance());
+    s
 }
 
 /// An impulse along the velocity, `after` the start of `leo-24h`, m/s.
@@ -227,9 +243,26 @@ fn open(s: Scenario) -> Session {
     spawn(s, File::create("/dev/null").expect("opens"))
 }
 
+/// Waits until the session's prediction of its latest plan is whole.
+fn predicted(session: &Session) {
+    let mut prediction = session.prediction.clone();
+    let whole = |p: &Parts| p.last().is_some_and(|p| p.stop.is_some());
+    block_on(prediction.wait_for(whole)).expect("session runs");
+}
+
 fn end(session: Session) {
     drop(session.inputs);
     session.thread.join().expect("no panic").expect("recorded");
+}
+
+/// Drafts `e` alone on `s` and checks it against the commit; returns the answer and the plain run.
+fn drafted(s: fn() -> Scenario, e: &Edit) -> (Arc<Drafted>, Tail) {
+    let session = open(s());
+    let got = answer(&mut session.drafts.open(), e);
+    assert_eq!(got.on.1, session.estimate.borrow().1);
+    let want = assert_draft(&got, &s(), &committed(&s(), &[Input::Edit(e.clone())]));
+    end(session);
+    (got, want)
 }
 
 #[test]
@@ -254,4 +287,214 @@ fn a_draft_gives_the_committed_plans_samples_from_the_last_one_before_the_edit()
         assert_draft(&answer(&mut reused, &e), &watched(), &plan);
     }
     end(session);
+}
+
+#[test]
+fn a_draft_grows_in_parts_from_one_sample() {
+    let (got, want) = drafted(watched, &resized());
+    assert!(!want.events.is_empty() && !want.outcomes.is_empty());
+    let parts = parts(&got);
+    assert!(parts.len() > 1 && parts[0].samples.len() == 1);
+}
+
+#[test]
+fn a_violation_begun_before_the_fork_stays_in_the_draft() {
+    let (got, want) = drafted(watched, &add(10 * Unit::Hour, -10.0));
+    let fork = parts(&got)[0].provenance.origin.fork.expect("forked");
+    let [violation] = want.violations[..] else { panic!("{:?}", want.violations) };
+    assert!(violation.start.expect("begun") < fork && violation.end.is_some_and(|e| e > fork));
+}
+
+#[test]
+fn an_edit_that_breaks_a_constraint_shows_its_violation_and_margin() {
+    let (_, want) = drafted(watched, &edit(&[filed()], &[impulse(10 * Unit::Hour, 10.0)]));
+    assert_eq!(want.violations.len(), 1);
+    assert!(matches!(want.least[..], [Some((m, _))] if m < 0.0), "{:?}", want.least);
+}
+
+#[test]
+fn a_draft_has_no_covariance_and_the_committed_orbits_bits() {
+    let e = resized();
+    let session = open(uncertain());
+    let got = answer(&mut session.drafts.open(), &e);
+    end(session);
+    let plan = committed(&uncertain(), &[Input::Edit(e.clone())]);
+    let (_, want) = plain(&uncertain(), plan, earliest(&e));
+    let got = joined(&got);
+    assert!(want.samples.iter().all(|w| w.spacecraft[0].covariance.is_some()));
+    assert!(got.samples.iter().all(|w| w.spacecraft[0].covariance.is_none()));
+    let orbits = |t: &Tail| t.samples.iter().map(|w| w.spacecraft[0].orbit).collect::<Vec<_>>();
+    assert_eq!(orbits(&got), orbits(&want));
+    assert_eq!((got.violations, got.least), (want.violations, want.least));
+}
+
+fn power() -> Scenario {
+    load(include_str!("../../../scenarios/leo-power.toml"))
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_draft_with_subsystems_gives_the_committed_levels_and_changes() {
+    let command = Event::Command(ID, start(&power()) + Unit::Hour, 1);
+    let (_, want) = drafted(power, &edit(&[], &[command]));
+    assert!(!want.changes.is_empty() && want.samples[0].spacecraft[0].subsystems.is_some());
+}
+
+/// `leo-power`'s orbit for 600 s, its craft turned to the RTN axes by three wheels every 500 ms instead of its
+/// subsystems.
+fn wheeled() -> Scenario {
+    let mut s = power();
+    let inertia = Matrix3::from_diagonal(&Vector3::new(100.0, 150.0, 200.0));
+    let axes = [Vector3::x(), Vector3::y(), Vector3::z()];
+    let control = Control {
+        period: 500 * Unit::Millisecond,
+        law: Law::Regulator { bandwidth: 0.05, damping: 0.7 },
+        target: Target::Rtn(UnitQuaternion::identity()),
+        sensors: Sensors { attitude: 1e-5, rate: 1e-6, bias: Vector3::zeros(), seed: 7, stream: 1 },
+        wheels: axes.map(|axis| Wheel { axis, inertia: 0.05, torque: 0.2, speed: 628.0 }).to_vec(),
+        couples: vec![],
+        dump: None,
+    };
+    let mut config = s.plan.world.config()[0].clone();
+    config.subsystems = None;
+    config.mass_properties = Some(MassProperties::new(inertia, Matrix3::zeros()).expect("valid"));
+    config.control = Some(control);
+    let mut state = s.plan.world.state().clone();
+    let craft = &mut state.spacecraft[0];
+    craft.subsystems = None;
+    let orientation = UnitQuaternion::identity();
+    craft.attitude = Some(Attitude { orientation, rate: Vector3::zeros() });
+    let momentum = [1.0, -0.5, 0.5, 0.0, 0.0, 0.0];
+    craft.control = Some(ControlState { momentum, propellant: 0.0, dumping: false });
+    s.plan.end = craft.orbit.epoch + 600 * Unit::Second;
+    s.plan.output = 10 * Unit::Second;
+    s.plan.world = World::new([config].into(), state).expect("parts match");
+    s
+}
+
+#[test]
+#[ignore = "dataset: de440s, earth_bpc"]
+fn a_draft_with_a_controller_gives_the_committed_wheels() {
+    let epoch = start(&wheeled()) + 305 * Unit::Second;
+    let delta_v = [0.0, 1.0, 0.0].into();
+    let m = ImpulsiveManeuver { epoch, delta_v, axes: Axes::Rtn };
+    let (_, want) = drafted(wheeled, &edit(&[], &[Event::Maneuver(ID, m)]));
+    let momentum = |w: &WorldState| w.spacecraft[0].control.expect("controlled").momentum;
+    assert_ne!(momentum(&want.samples[0]), momentum(want.samples.last().expect("samples")));
+}
+
+#[test]
+fn an_empty_edit_is_answered_with_the_plans_own_samples() {
+    let session = open(watched());
+    let got = answer(&mut session.drafts.open(), &Edit::default());
+    end(session);
+    let got = joined(&got);
+    let (_, want) = plain(&watched(), watched().plan, start(&watched()));
+    let skipped = want.samples.len() - got.samples.len();
+    assert_eq!(got.samples, want.samples[skipped..]);
+    assert_eq!(got.least, want.least);
+}
+
+/// Holds the run that makes the evaluation it is armed for, until released.
+struct Gate {
+    countdown: AtomicIsize,
+    evaluations: AtomicUsize,
+    held: Sender<()>,
+    released: Mutex<Receiver<()>>,
+}
+
+struct Gated(Arc<Gate>);
+
+impl EventFunction for Gated {
+    fn value(&self, _: &Segment, t: f64, _: &Vector6<f64>) -> f64 {
+        let gate = &*self.0;
+        gate.evaluations.fetch_add(1, SeqCst);
+        // Only a run under way, not the first sample that the twin takes of each plan.
+        if t > 0.0 && gate.countdown.fetch_sub(1, SeqCst) == 1 {
+            gate.held.send(()).expect("the test waits");
+            gate.released.lock().expect("sole user").recv().expect("released");
+        }
+        1.0
+    }
+}
+
+/// [`watched`] behind a gate, with what tells of a held run and what releases it.
+fn gated() -> (Scenario, Arc<Gate>, Receiver<()>, Sender<()>) {
+    let (held, waiting) = channel();
+    let (release, released) = channel();
+    let released = Mutex::new(released);
+    let (countdown, evaluations) = (AtomicIsize::new(0), AtomicUsize::new(0));
+    let gate = Arc::new(Gate { countdown, evaluations, held, released });
+    let mut s = watched();
+    s.detectors[0].push(Detector { id: 1, function: Box::new(Gated(gate.clone())) });
+    (s, gate, waiting, release)
+}
+
+/// Evaluations before a hold, and more than any one sample makes: a day is thousands.
+const HOLD: usize = 200;
+
+#[test]
+fn an_edit_set_before_the_first_part_is_out_is_predicted_the_same() {
+    let (s, gate, waiting, release) = gated();
+    gate.countdown.store(1, SeqCst);
+    let session = open(s);
+    waiting.recv().expect("held");
+    assert_eq!(session.prediction.borrow().len(), 0);
+    let e = resized();
+    let mut draft = session.drafts.open();
+    draft.set(e.clone());
+    release.send(()).expect("held");
+    let got = settled(&mut draft, |_| true);
+    assert_draft(&got, &watched(), &committed(&watched(), &[Input::Edit(e)]));
+    end(session);
+}
+
+#[test]
+fn a_newer_set_wins_and_ends_the_older_prediction() {
+    let (s, gate, waiting, release) = gated();
+    let session = open(s);
+    predicted(&session);
+    let (older, newer) = (resized(), add(6 * Unit::Hour, -3.0));
+    let count = || gate.evaluations.load(SeqCst);
+    let before = count();
+    answer(&mut session.drafts.open(), &newer);
+    let alone = count() - before;
+    assert!(alone > 6 * HOLD, "{alone}: too short a run to tell");
+
+    let mut draft = session.drafts.open();
+    let before = count();
+    gate.countdown.store(HOLD.try_into().expect("small"), SeqCst);
+    draft.set(older);
+    waiting.recv().expect("held");
+    draft.set(newer.clone());
+    release.send(()).expect("held");
+    let got = settled(&mut draft, |d| d.edit == newer);
+    let used = count() - before;
+    // Uncancelled, the older draft would cost about as much again.
+    assert!(used < alone + 3 * HOLD, "{used} against {alone}");
+    assert_draft(&got, &watched(), &committed(&watched(), &[Input::Edit(newer.clone())]));
+    end(session);
+    let left = draft.drafted.borrow().clone().expect("answered");
+    assert_eq!(left.edit, newer);
+}
+
+#[test]
+fn drafts_side_by_side_do_not_disturb_each_other() {
+    let (s, gate, waiting, release) = gated();
+    let session = open(s);
+    predicted(&session);
+    let (a, b) = (resized(), add(3 * Unit::Hour, 1.0));
+    let (mut first, mut second) = (session.drafts.open(), session.drafts.open());
+    gate.countdown.store(HOLD.try_into().expect("small"), SeqCst);
+    first.set(a.clone());
+    waiting.recv().expect("held");
+    // Answered while the first is held: each has its own thread.
+    let other = answer(&mut second, &b);
+    release.send(()).expect("held");
+    let got = settled(&mut first, |d| d.edit == a);
+    assert_draft(&got, &watched(), &committed(&watched(), &[Input::Edit(a)]));
+    assert_draft(&other, &watched(), &committed(&watched(), &[Input::Edit(b)]));
+    end(session);
+    let unchanged = second.drafted.borrow().clone().expect("answered");
+    assert!(Arc::ptr_eq(&unchanged, &other));
 }
