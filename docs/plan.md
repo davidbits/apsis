@@ -30,10 +30,11 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
-- Last batch check: whole gate ok at the T-0411 merge (d28c18bd; 2026-12-25, 1788 tests, none skipped), with
-  its batch review (T-0405, T-0409): no finding; the palette's name index and the marks by index assume a
-  fixed event list, which T-0413 was told to rebuild under a live session. Merges since: 4 (T-0415 with T-0414; T-0417 with T-0416; T-0419 with T-0418; T-0413, 3012 viewer
-  lines unread by a reviewer). **Batch check and review due at the next merge.**
+- Last batch check: whole gate ok at the T-0420 merge (3a598454; 2026-12-25, 1852 tests, none skipped), with
+  its batch review (T-0413): ten findings, written into **T-0425** (builder: the viewer's, with the worst
+  frame after a flood; dispatch when no task owns a viewer file, so after T-0421, T-0422, T-0424) and
+  **T-0426** (implementer, `session.rs`: a fork's error as a part, open violations in each part, cancel
+  the fork when the inputs close; after T-0422, before or after S3, not beside). Merges since: 0.
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
