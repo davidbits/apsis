@@ -182,6 +182,20 @@ fn a_failing_branch_names_the_first_k_exits_1_and_leaves_no_file() {
 }
 
 #[test]
+fn a_failing_nominal_run_is_named_and_leaves_no_file() {
+    let d = dir("mc_nominal");
+    // `t` at rest falls into the centre about 1000 s in, after the sample the branches fork at.
+    let text = format!("{HEAD}{TABLE}").replace("[-7.5e3, 0.0, 0.0]", "[0.0, 0.0, 0.0]");
+    let path = d.join("s.toml");
+    fs::write(&path, text).expect("write scenario");
+    let out = d.join("out/c.csv");
+    let [path, out] = [&path, &out].map(|p| p.to_str().expect("utf-8"));
+    let err = apsis(&["monte-carlo", path, "--runs", "3", "--out", out]).expect_err("falls");
+    assert!(err.starts_with("the nominal run, without variations: "), "{err}");
+    assert_eq!(fs::read_dir(d.join("out")).expect("dir").count(), 0);
+}
+
+#[test]
 fn a_summary_path_that_cannot_be_written_removes_the_branches_file() {
     let d = dir("mc_summary_dir");
     fs::create_dir(d.join("out/c.summary.csv")).expect("directory in the way");
@@ -220,7 +234,6 @@ fn the_spread_of_a_shipped_campaign_ends_at_the_summarys_covariance_on_any_threa
     };
     let (stdout, text) = written("1");
     assert!(written("8").1 == text, "the spread's bytes depend on the threads");
-    text.lines().take(3).for_each(|l| eprintln!("{l}"));
 
     let s = scenario::load(Path::new(path)).expect("loads");
     let spread = read_spread(&s, &spread_path(&out)).expect("reads").expect("written");

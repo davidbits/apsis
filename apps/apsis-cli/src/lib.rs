@@ -548,6 +548,23 @@ fn solve(
 /// Branches run at a time: their tracks are held until added to the spread, in branch order.
 const CHUNK: usize = 64;
 
+fn samples(branch: Branch<'_>) -> Result<Vec<WorldState>, RunError> {
+    let (mut run, mut worlds) = (branch.start()?, vec![]);
+    while let Some(world) = run.next_sample()? {
+        worlds.push(world.clone());
+    }
+    Ok(worlds)
+}
+
+/// Refuses branch `k` unless the end state and propellant of each spacecraft are finite.
+fn finite(k: u64, o: &Outcome, spacecraft: usize) -> Result<(), CampaignError> {
+    if o.outputs[..7 * spacecraft].iter().all(|x| x.is_finite()) {
+        Ok(())
+    } else {
+        Err(CampaignError::NotFinite(k))
+    }
+}
+
 /// The `n` branches of the campaign `c` in order, the sample epochs of the run without variations and the
 /// branches' spread about it (ADR 0057).
 fn run_campaign(
@@ -573,10 +590,7 @@ fn run_campaign(
         let inputs = inputs[k].get().expect("applied first").clone();
         Ok((Outcome { inputs, outputs }, track))
     };
-    let (mut nominal, mut worlds) = (fork.clone().start()?, vec![]);
-    while let Some(world) = nominal.next_sample()? {
-        worlds.push(world.clone());
-    }
+    let worlds = samples(fork.clone()).context("the nominal run, without variations")?;
     let epochs: Vec<_> = worlds.iter().map(|w| w.spacecraft[0].orbit.epoch).collect();
     let (mut spread, mut outcomes) = (Spread::new(worlds), vec![]);
     let cancel = AtomicBool::new(false);
@@ -593,8 +607,7 @@ fn run_campaign(
                 RunError::Branch(e) => CampaignError::Branch(k, e),
                 e => CampaignError::Run(k, e),
             })?;
-            let finite = o.outputs[..7 * spacecraft].iter().all(|x| x.is_finite());
-            ensure!(finite, CampaignError::NotFinite(k));
+            finite(k, &o, spacecraft)?;
             spread.add(&track);
             outcomes.push(o);
         }
@@ -776,6 +789,19 @@ mod tests {
         integrator.dop853 = { rtol = 1e-12, atol = 1e-12, max_steps = 1000 }\n\
         [[spacecraft]]\nname = \"s\"\ndry_mass_kg = 1.0\npropellant_mass_kg = 0.0\n\
         initial_state.cartesian = { position_m = [7.0e6, 0.0, 0.0], velocity_m_s = [0.0, 7.5e3, 0.0] }\n";
+
+    #[test]
+    fn a_non_finite_end_state_or_propellant_of_any_spacecraft_refuses_the_branch() {
+        // Two spacecraft, 7 outputs each, then an event time, NaN if there was none.
+        let cases = [(7, f64::NAN, false), (13, f64::INFINITY, false), (14, f64::NAN, true)];
+        for (i, x, accepted) in cases {
+            let mut outputs = vec![0.0; 15];
+            outputs[i] = x;
+            let got = finite(3, &Outcome { inputs: vec![], outputs }, 2);
+            let want = if accepted { Ok(()) } else { Err(CampaignError::NotFinite(3)) };
+            assert_eq!(got, want, "output {i}");
+        }
+    }
 
     #[test]
     fn a_duration_off_the_step_appends_the_final_state() -> anyhow::Result<()> {
