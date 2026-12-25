@@ -31,7 +31,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0433 merge (2731d47f; 2026-12-25, 1950 tests, none skipped);
-  batch review of what had skipped review (the lead's tooling fix, the serde pin): APPROVE. Merges since: 0.
+  batch review of what had skipped review (the lead's tooling fix, the serde pin): APPROVE. Merges since: 1 (T-0425, surface: in the next batch review).
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -134,13 +134,21 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
   `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0406** (numerics-engineer, L14: the control's keys in the scenario file, on the
   reviewed tests of T-0404; stub remade; then `reviewer`; `cargo xtask merge T-0406` lands both);
-  **T-0425** (builder, surface: the viewer's review findings, ten items; read its pictures);
+  **T-0436** (builder, surface, V9 with R7: outcomes as flown, margins and power as plots, the
+  derivation removed; its scenario under the viewer's `tests/data/`; read its pictures);
   **T-0434** (test-author, A3: tests of launch in the run; then `reviewer`, then dispatch **T-0435**,
   numerics-engineer, A4, contract and stub written; then `reviewer` and `numerics-validator`).
   Next, when files free: S4 (the wire; write its contract from the tree: `proto/apsis.proto`, `wire.rs`,
   `service.rs`, tests; `Prediction::open` and outcomes too), A7 (test-author, `apsis-io` `tests/ascent.rs`;
   its model A8 needs a contract and stub first, after T-0406 has left `scenario.rs`), L15 after T-0406,
   V9 with R7 and V10 after T-0425, "tallies across an estimate" and A5 with A6 after A4.
+- **T-0425 is merged** (surface, two pictures read): the live twin's ten review findings. A refused input
+  and a session ended mid-prediction are said on uncut lines at 1000 px; the worst frame after 1e5 alerts
+  is 6.5 to 11.5 ms and the worst idle frame 3.1 to 4.3 ms (CPU time, the suite beside it, load 64 to 93;
+  before: 42 to 72 and 15 ms); the viewer reads `Prediction::open` and the fork's error, and drops its
+  reader before joining. Left: the first strip line is still cut after the rate at 1000 px; a search
+  typed into the palette still runs in the frame; the track upload moved off the UI thread is not
+  measured (no GPU in a test); for up to a step an open violation shows on the lane with no alert listed.
 - **A2 is merged** (T-0433, reviewed): `Event::Ascent`, `Action`, `Phase`, `SpacecraftConfig::vehicle`,
   `Fate::Grounded`, `IMPACT`, `Plan::separation`, `ForceTerm::Ascent`, `VERSION` 22. A run, a branch at
   `start()` and a twin (every input while its plan holds an `Ascent`) refuse a launch plan until A4 and A6.
