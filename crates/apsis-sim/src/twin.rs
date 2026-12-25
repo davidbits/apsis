@@ -95,7 +95,8 @@ impl<'a> Twin<'a> {
     }
 
     /// The world of the plan cut at `t` and `id`'s prior covariance P- there: the run's own with `id`'s
-    /// process noise mapped by Phi in 30 s pieces (ADR 0045), with none exactly the run's.
+    /// process noise mapped by Phi in 30 s pieces (ADR 0045), with none exactly the run's, but for the pulses of a
+    /// control sample at `t`: they are not charged yet.
     pub fn prior(&self, id: SpacecraftId, t: Epoch) -> Result<(World, Matrix6<f64>), RunError> {
         let ((world, _), p) = self.priors(id, t, |j| j == id, |_| true)?;
         Ok((world, p))
@@ -182,8 +183,9 @@ impl<'a> Twin<'a> {
         known.filter(|s| fits(s)).map(|_| ()).ok_or(BranchError::Spacecraft.into())
     }
 
-    /// The world of the plan cut at `t`, `Outside` before its start. Each spacecraft `among` picks with a
-    /// covariance and q > 0 has its prior there as its covariance (ADR 0045's amendment); one run serves all.
+    /// The world of the plan cut at `t`, before the pulses of a control sample due there, which the new plan takes;
+    /// `Outside` before its start. Each spacecraft `among` picks with a covariance and q > 0 has its prior there as its
+    /// covariance (ADR 0045's amendment); one run serves all.
     fn cut(&self, t: Epoch, among: impl Fn(SpacecraftId) -> bool) -> Result<Cut, RunError> {
         let start = start(&self.plan).filter(|&s| et(s) <= et(t)).ok_or(BranchError::Outside)?;
         let events = self.plan.schedule.events().iter().filter(|e| et(e.epoch()) <= et(t)).copied();
@@ -206,7 +208,7 @@ impl<'a> Twin<'a> {
                 idle.push(j);
             }
         }
-        let mut world = run.finish()?;
+        let mut world = run.hand_over()?;
         for (j, p) in priors {
             world.spacecraft_mut(j).expect("known id").covariance = Some(p);
         }

@@ -1271,6 +1271,21 @@ impl<'a> Run<'a> {
         Ok(self.world)
     }
 
+    /// [`Run::finish`] for a plan that starts there and takes a control sample due there itself: the pulses of that
+    /// sample are not charged here.
+    pub(crate) fn hand_over(mut self) -> Result<World, RunError> {
+        self.advance(self.plan.end)?;
+        for track in &self.tracks {
+            let (seg, state) = (&track.at.segment, self.world.spacecraft_mut(track.id));
+            if let Some((c, z)) = track.control.as_ref().zip(state.and_then(|s| s.control.as_mut()))
+            {
+                let before = c.before(seg, (self.plan.end - seg.epoch).to_seconds()).state;
+                *z = ControlState { momentum: z.momentum, ..before };
+            }
+        }
+        Ok(self.world)
+    }
+
     /// Advances every spacecraft to `epoch`, tracks in id order once [`Run::interleave`] has stepped them
     /// for any pairs, and writes its orbit into the world.
     fn advance(&mut self, epoch: Epoch) -> Result<(), RunError> {
@@ -1320,9 +1335,11 @@ impl<'a> Run<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::twin::{Input, Twin};
     use crate::world::{SpacecraftConfig, SpacecraftState};
     use apsis_core::attitude::MassProperties;
-    use apsis_core::control::{Control, Law, Sensors, Target, Wheel};
+    use apsis_core::control::{Control, Couple, Dump, Law, Sensors, Target, Wheel};
+    use apsis_core::estimate::{Covariance, EstimatedState};
     use apsis_core::maneuver::FiniteBurn;
     use apsis_core::subsystem::{
         Array, Battery, Mode, Quantity, Rule, Subsystems, Sunlight, Thermal,
@@ -1908,6 +1925,48 @@ mod tests {
             let branch = run.fork().expect("at a sample");
             assert_eq!(branch.clone().displace(id, &Vector6::repeat(1.0)), want);
             assert_eq!(branch.clone().configure(id, config, 0.0), want);
+        }
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_twins_update_on_a_sample_charges_its_pulses_once() {
+        // Without noise the new plan's sample 0 is the run's sample at the update: the same pulses from the same tank.
+        // At the start, where no sample was taken before, and at 60 s.
+        let ((f, e), id) = (around(), SpacecraftId(0));
+        let mut p = controlled();
+        let (mut craft, mut state) = (p.world.config()[0].clone(), p.world.state().clone());
+        let couple = |f: f64| {
+            let (position, force) = (Vector3::y(), Vector3::z() * f);
+            Couple { position, force, isp: 200.0, min_on: 0.0 }
+        };
+        let c = craft.control.as_mut().expect("controlled");
+        c.couples = [0.5, -0.5].map(couple).to_vec();
+        c.dump = Some(Dump { above: 0.02, below: 0.01, gain: 0.01 });
+        let z = state.spacecraft[0].control.as_mut().expect("controlled");
+        (z.momentum[0], z.propellant) = (20.0, 1.0);
+        p.world = World::new([craft].into(), state).expect("the same parts");
+        for n in [1, 2] {
+            let mut run =
+                Run::with_subsystems(p.clone(), &f, &[], &[], &e, None).expect("valid plan");
+            (0..n).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
+            let s = run.world().state().spacecraft[0];
+            let covariance = Covariance::new(&Matrix6::identity()).expect("positive definite");
+            let provenance = apsis_core::estimate::Provenance::Given;
+            let estimate = EstimatedState { state: s.orbit, covariance, provenance };
+            let mut twin = Twin::new(p.clone(), &f, &[], &[], &[]).with_environment(&e);
+            twin.apply(&Input::Estimate(id, estimate)).expect("accepted");
+            let mut updated = Run::with_subsystems(twin.plan().clone(), &f, &[], &[], &e, None)
+                .expect("valid plan");
+            updated.next_sample().expect("propagates");
+            let [flown, twin] = [&run, &updated].map(|run| {
+                let z = run.world().state().spacecraft[0].control.expect("controlled");
+                (run.held(id).expect("controlled").command.on, z.propellant)
+            });
+            assert!(flown.0[1] > 0.1, "{flown:?}");
+            assert_eq!(twin.0, flown.0);
+            // ADR 0053's bound on the propellant, kg; a pulse of 0.1 s takes 5e-5 kg.
+            approx::assert_abs_diff_eq!(twin.1, flown.1, epsilon = 1e-12);
         }
     }
 
