@@ -30,10 +30,8 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
-- Last batch check: whole gate ok at the T-0433 merge (2731d47f; 2026-12-25, 1950 tests, none skipped);
-  batch review of what had skipped review (the lead's tooling fix, the serde pin): APPROVE. Merges since then: T-0425, T-0436, T-0406, T-0438, T-0437: **a batch check and a batch review (T-0425,
-  T-0436, T-0437) were started at 9d9508da; record their results here** (log:
-  `<session scratchpad>/batch-check-9.log`; if the session is gone, run `cargo xtask check` again).
+- Last batch check: whole gate ok at the T-0437 merge (9d9508da; 2026-12-25, 2028 tests, none skipped).
+  Merges since: 0.
 - **Batch review of T-0425, T-0436, T-0437 (at 9d9508da): three findings, all in the viewer, to go into the
   next viewer task's contract (V10)**, each with the test named: (1) `src/source.rs` about 336: a stale
   `<stem>.covariance.csv` left by an earlier run into the same `--out` is shown as this run's sigma
