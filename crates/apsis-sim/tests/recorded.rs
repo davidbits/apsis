@@ -2,20 +2,35 @@
 //! item 3) against closed forms, CSPICE `gfposc` passes and the runs that make the rows. The models are ADR 0050's
 //! and ADR 0054's.
 
-use approx::assert_abs_diff_eq;
+use approx::{assert_abs_diff_eq, assert_relative_eq};
+use apsis_core::access::{Access, Station};
+use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::frame::FrameId;
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::state::CartesianState as State;
-use apsis_core::subsystem::{Quantity, SubsystemState, Subsystems};
+use apsis_core::subsystem::{
+    Array, Battery, Environment, Failure, Mode, Quantity, SubsystemState, Subsystems, Sunlight,
+};
 use apsis_sim::constraint::{self, Constraint, Level, Limit};
 use apsis_sim::optimise::Element;
 use apsis_sim::run::{Plan, Run};
 use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::subsystem::{Power, power};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch};
+use nalgebra::Vector3;
+use std::{env, path::Path, sync::Arc};
 
 const EARTH: FrameId = FrameId::EARTH_J2000;
+/// J2000 axes about the Sun, NAIF 10: the Sun is at -r, unshadowed.
+const SUN_CENTRED: FrameId = FrameId { centre: 10, orientation: 1 };
+/// IAU 2012 Resolution B2, m.
+const AU: f64 = 149_597_870_700.0;
+/// The flux at 1 AU, W/m^2: 3.828e26 W (IAU 2015 B3) / (4 pi AU^2).
+const FLUX: f64 = 1_361.166_465_408_575_3;
+/// An array of 2 m^2 and eta 0.3 facing the Sun at 1 AU, W: 0.6 `FLUX`.
+const P: f64 = 816.699_879_245_145_1;
 /// The start of the runs, ET s (`access_passes.csv`).
 const T0: f64 = 802_048_000.0;
 const ID: SpacecraftId = SpacecraftId(0);
@@ -74,8 +89,213 @@ fn point_mass(mu: f64) -> Vec<Vec<Box<dyn ForceModel>>> {
     vec![vec![Box::new(PointMass { mu })]]
 }
 
+fn ephemeris(kernels: &[&str]) -> Arc<Ephemeris> {
+    let var = |d: &str| {
+        env::var(format!("APSIS_DATASET_{d}")).expect("dataset unset: run through the gate")
+    };
+    let spk: Vec<_> = kernels.iter().map(|k| var(k)).collect();
+    let paths: Vec<_> = spk.iter().map(Path::new).collect();
+    let loaded = Ephemeris::load(&paths, Path::new(&var("GM_DE440")), Path::new(&var("PCK00011")));
+    Arc::new(loaded.expect("kernels load"))
+}
+
+fn environment(e: &Arc<Ephemeris>, centre: i32, stations: &[Station]) -> Environment {
+    let access = stations.iter().map(|s| Access::new(e.clone(), s.clone())).collect();
+    Environment { sunlight: Sunlight::new(e.clone(), centre).expect("radii"), stations: access }
+}
+
+fn mode(load: f64, pointing: Option<Vector3<f64>>) -> Mode {
+    Mode { name: "m".into(), load, data: 0.0, pointing, thrust: true, transmit: true }
+}
+
+fn parts(array: Option<Array>, battery: Option<Battery>, modes: Vec<Mode>) -> Subsystems {
+    Subsystems { array, battery, storage: None, thermal: None, modes, rules: vec![] }
+}
+
+/// 2 m^2 at eta 0.3: `P` W at 1 AU.
+const ARRAY: Array = Array { area: 2.0, efficiency: 0.3 };
+
+/// Charges at 0.9, discharges at 0.8.
+fn battery(capacity: f64) -> Battery {
+    Battery { capacity, charge: 0.9, discharge: 0.8 }
+}
+
 fn energy(joules: f64) -> SubsystemState {
     SubsystemState { mode: 0, energy: Some(joules), data: None, temperature: None }
+}
+
+/// `radius` m from the Sun along +y, moving along -x: R = +y, T = -x, N = +z, the Sun along -R.
+fn heliocentric(t: f64, radius: f64) -> State {
+    state(t, SUN_CENTRED, [0.0, radius, 0.0], [-3e4, 0.0, 0.0])
+}
+
+/// `power` of a craft with `c`, its row `z` at 1 AU and `t` s, in a plan with the failures `events`.
+fn at_one_au(
+    env: &Environment,
+    c: &Subsystems,
+    events: &[Event],
+    t: f64,
+    z: SubsystemState,
+) -> Power {
+    let start = row(heliocentric(0.0, AU), Some(z));
+    let p = plan(&[(Some(c.clone()), start)], 1e4, 60.0, events.to_vec());
+    power(&p, ID, env, &row(heliocentric(t, AU), Some(z))).expect("subsystems")
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn array_power_is_the_flux_times_eta_area_and_the_cosine_to_the_sun() {
+    // P_a = eta A L / (4 pi d^2) max(0, cos) (ADR 0050). About the Sun d = |r| and the craft is lit. `None` tracks
+    // the Sun; else the normal is in RTN, here R = +y, T = -x, N = +z with the Sun along -R: -R faces it, (-1/2,
+    // sqrt(3)/2, 0) is 60 degrees off, +R is behind, T and N are edge-on. Twice as far gives a quarter. P's rounding:
+    // 1e-12 relative; 1e-9 W for a zero.
+    let env = environment(&ephemeris(&["DE440S"]), 10, &[]);
+    let sixty = Vector3::new(-0.5, 0.75_f64.sqrt(), 0.0);
+    let cases = [
+        (AU, None, P),
+        (AU, Some(-Vector3::x()), P),
+        (AU, Some(sixty), P / 2.0),
+        (AU, Some(Vector3::x()), 0.0),
+        (AU, Some(Vector3::y()), 0.0),
+        (AU, Some(Vector3::z()), 0.0),
+        (2.0 * AU, None, P / 4.0),
+    ];
+    assert_relative_eq!(P, 0.3 * 2.0 * FLUX, max_relative = 1e-15);
+    for (radius, pointing, expected) in cases {
+        let c = parts(Some(ARRAY), None, vec![mode(100.0, pointing)]);
+        let z = SubsystemState { energy: None, ..energy(0.0) };
+        let s = row(heliocentric(0.0, radius), Some(z));
+        let p = plan(&[(Some(c), s)], 1e4, 60.0, vec![]);
+        let got = power(&p, ID, &env, &s).expect("subsystems").array.expect("an array");
+        assert_relative_eq!(got, expected, max_relative = 1e-12, epsilon = 1e-9);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn in_the_umbra_the_array_gives_nothing_and_the_battery_discharges() {
+    // 7000 km from the Earth's centre along the line to the Sun, behind it: the whole disc is covered, P_a = 0 and
+    // E' = -100 / 0.8 = -125 W. In front of the Earth, the control: 0.6 FLUX (AU / d)^2 with d the geometric distance,
+    // good to 1e-6 relative against the apparent Sun's.
+    let e = ephemeris(&["DE440S"]);
+    let env = environment(&e, 399, &[]);
+    let sun = e.state(10, EARTH, after(0.0)).expect("Sun").position;
+    let side = sun.cross(&Vector3::z()).normalize() * 7.5e3;
+    let c = parts(Some(ARRAY), Some(battery(1e6)), vec![mode(100.0, None)]);
+    let at = |along: f64| {
+        let r: [f64; 3] = (sun.normalize() * along).into();
+        let s = row(state(0.0, EARTH, r, side.into()), Some(energy(5e5)));
+        let p = plan(&[(Some(c.clone()), s)], 1e4, 60.0, vec![]);
+        power(&p, ID, &env, &s).expect("subsystems")
+    };
+    let dark = at(-7e6);
+    assert_eq!(dark.array, Some(0.0));
+    assert_abs_diff_eq!(dark.battery.expect("a battery"), -125.0, epsilon = 1e-9);
+    let d = sun.norm() - 7e6;
+    assert_relative_eq!(
+        at(7e6).array.expect("an array"),
+        P * (AU / d).powi(2),
+        max_relative = 1e-6
+    );
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn array_failures_at_or_before_the_rows_epoch_scale_its_power() {
+    // ADR 0050 item 8: a row reads the state after the failures at its epoch. The craft keeps 1/2 at 1000 s, 1/2 of
+    // that at 2000 s and nothing at 3000 s; another craft's failure at 500 s is not its own. With nothing left the
+    // battery gives the 100 W load: -125 W.
+    let env = environment(&ephemeris(&["DE440S"]), 10, &[]);
+    let fail = |id, t, f| Event::Failure(id, after(t), Failure::Array(f));
+    let events = vec![
+        fail(OTHER, 500.0, 0.0),
+        fail(ID, 1000.0, 0.5),
+        fail(ID, 2000.0, 0.5),
+        fail(ID, 3000.0, 0.0),
+    ];
+    let c = parts(Some(ARRAY), Some(battery(1e6)), vec![mode(100.0, None)]);
+    let s = row(heliocentric(0.0, AU), Some(energy(5e5)));
+    let p = plan(&[(Some(c.clone()), s), (Some(c), s)], 1e4, 60.0, events);
+    let cases = [(999.0, 1.0), (1000.0, 0.5), (1999.0, 0.5), (2000.0, 0.25), (3000.0, 0.0)];
+    for (t, left) in cases {
+        let got = power(&p, ID, &env, &row(heliocentric(t, AU), s.subsystems)).expect("subsystems");
+        assert_relative_eq!(got.array.expect("an array"), left * P, max_relative = 1e-12);
+    }
+    let last = power(&p, ID, &env, &row(heliocentric(3000.0, AU), s.subsystems));
+    let rate = last.and_then(|x| x.battery).expect("a battery");
+    assert_abs_diff_eq!(rate, -125.0, epsilon = 1e-9);
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn battery_rate_is_that_of_the_rows_mode_and_zero_held_at_a_bound() {
+    // P_n = P - load; E' = 0.9 P_n, or P_n / 0.8 below 0; 0 at a bound it would pass, not at one it leaves (ADR 0050).
+    // Mode 0, 100 W: 0.9 x 716.699879245145 = 645.029891320631 W. Mode 1, 1000 W: -183.300120754855 / 0.8 =
+    // -229.125150943569 W. C = 1 MJ. P's rounding of 1e-12 relative: 2e-9 W.
+    let env = environment(&ephemeris(&["DE440S"]), 10, &[]);
+    let c = parts(Some(ARRAY), Some(battery(1e6)), vec![mode(100.0, None), mode(1000.0, None)]);
+    let (charge, drain) = (645.029_891_320_631, -229.125_150_943_569);
+    let cases = [
+        (0, 5e5, charge),
+        (0, 1e6, 0.0),
+        (0, 0.0, charge),
+        (1, 5e5, drain),
+        (1, 0.0, 0.0),
+        (1, 1e6, drain),
+    ];
+    for (mode, joules, expected) in cases {
+        let got = at_one_au(&env, &c, &[], 0.0, SubsystemState { mode, ..energy(joules) });
+        let rate = got.battery.expect("a battery");
+        assert_abs_diff_eq!(rate, expected, epsilon = 2e-9);
+    }
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_failed_battery_is_full_at_the_capacity_it_keeps() {
+    // 1 MJ keeps 1/2 from 1000 s: 5e5 J charges before, 0.9 x (P - 100) = 645.029891320631 W, and is full from then
+    // on. Keeping nothing, E = 0 is both bounds: neither charge nor, with no array left, discharge.
+    let env = environment(&ephemeris(&["DE440S"]), 10, &[]);
+    let c = parts(Some(ARRAY), Some(battery(1e6)), vec![mode(100.0, None)]);
+    let fail = |f| Event::Failure(ID, after(1000.0), f);
+    let half = [fail(Failure::Battery(0.5))];
+    let rate = |events: &[Event], t, joules| {
+        at_one_au(&env, &c, events, t, energy(joules)).battery.expect("a battery")
+    };
+    assert_abs_diff_eq!(rate(&half, 999.0, 5e5), 645.029_891_320_631, epsilon = 2e-9);
+    assert_abs_diff_eq!(rate(&half, 1000.0, 5e5), 0.0);
+    let none = fail(Failure::Battery(0.0));
+    assert_abs_diff_eq!(rate(&[none], 1000.0, 0.0), 0.0);
+    assert_abs_diff_eq!(rate(&[none, fail(Failure::Array(0.0))], 1000.0, 0.0), 0.0);
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_part_the_craft_lacks_has_no_power() {
+    // An array alone: `P` W at 1 AU. A battery alone: -100 / 0.8 = -125 W. Neither: subsystems all the same.
+    let env = environment(&ephemeris(&["DE440S"]), 10, &[]);
+    let modes = || vec![mode(100.0, None)];
+    let bare = SubsystemState { energy: None, ..energy(0.0) };
+    let got = at_one_au(&env, &parts(Some(ARRAY), None, modes()), &[], 0.0, bare);
+    assert_eq!(got.battery, None);
+    assert_relative_eq!(got.array.expect("an array"), P, max_relative = 1e-12);
+    let got = at_one_au(&env, &parts(None, Some(battery(1e6)), modes()), &[], 0.0, energy(5e5));
+    assert_eq!(got.array, None);
+    assert_abs_diff_eq!(got.battery.expect("a battery"), -125.0, epsilon = 1e-9);
+    let got = at_one_au(&env, &parts(None, None, modes()), &[], 0.0, bare);
+    assert_eq!(got, Power { array: None, battery: None });
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn a_craft_without_subsystems_or_unknown_has_no_power() {
+    let env = environment(&ephemeris(&["DE440S"]), 10, &[]);
+    let c = parts(Some(ARRAY), Some(battery(1e6)), vec![mode(100.0, None)]);
+    let equipped = row(heliocentric(0.0, AU), Some(energy(5e5)));
+    let bare = row(heliocentric(0.0, AU), None);
+    let p = plan(&[(Some(c), equipped), (None, bare)], 1e4, 60.0, vec![]);
+    assert_eq!(power(&p, OTHER, &env, &bare), None);
+    assert_eq!(power(&p, SpacecraftId(2), &env, &equipped), None);
 }
 
 /// Craft 0 far from the origin and craft 1 with its position `r` m and its velocity `v` m/s.
