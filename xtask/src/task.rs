@@ -117,7 +117,32 @@ fn added_rust_lines(dir: &Path, selection: &[&str]) -> Result<usize> {
     Ok(numstat.lines().filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok()).sum())
 }
 
+/// Fails if the contract owns a path in a directory the tree lacks: a mistyped path blocks its worker.
+fn owned_dirs_exist(root: &Path, contract: &str) -> Result<()> {
+    let task: Task = toml::from_str(&fs::read_to_string(root.join(contract))?)?;
+    let wild =
+        |c: &std::path::Component| c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{']);
+    let lost: Vec<&String> = task
+        .owns
+        .iter()
+        .filter(|p| {
+            let parent = Path::new(p).parent().unwrap_or(Path::new(""));
+            !root.join(parent.components().take_while(|c| !wild(c)).collect::<PathBuf>()).is_dir()
+        })
+        .collect();
+    ensure!(
+        lost.is_empty(),
+        "FAIL contract: {contract} owns paths in no directory of the tree: {lost:?}. \
+         Correct the path; a new directory is owned as `<existing parent>/**`."
+    );
+    Ok(())
+}
+
 pub fn staged(root: &Path) -> Result<()> {
+    let contracts = ["diff", "--cached", "--name-only", "--diff-filter=AM", "--", "tasks/*.toml"];
+    for contract in git(root, &contracts)?.lines() {
+        owned_dirs_exist(root, contract)?;
+    }
     let branch = git(root, &["branch", "--show-current"])?;
     let task = branch.strip_prefix("task/").map(|id| Ok::<_, anyhow::Error>((id, load(root, id)?)));
     let task = task.transpose()?;
