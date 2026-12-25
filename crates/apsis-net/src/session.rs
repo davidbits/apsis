@@ -15,15 +15,13 @@ use apsis_sim::{
     world::WorldState,
 };
 use hifitime::{Duration, Epoch, TimeScale};
-use std::future::poll_fn;
-use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::{fs::File, io::Write};
 use tokio::runtime::{Builder, Runtime};
+use tokio::select;
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// Inputs the channel holds before a sender waits for room.
@@ -161,11 +159,14 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
         thread::scope(move |scope| {
             scope.spawn(move || predict(drained, &s.constraints, reached, &prediction_out));
             scope.spawn(move || {
-                // `serve`'s end closes `plans`, by panic too.
-                while let Some(handle) = runtime.block_on(either(opened.recv(), async {
-                    while plans.changed().await.is_ok() {}
-                    None
-                })) {
+                // `serve`'s end closes `plans`, by panic too; first, so that no stream of handles outlasts it.
+                while let Some(handle) = runtime.block_on(async {
+                    select! {
+                        biased;
+                        () = async { while plans.changed().await.is_ok() {} } => None,
+                        handle = opened.recv() => handle,
+                    }
+                }) {
                     let plans = plans.clone();
                     scope.spawn(move || draft(s, reached, plans, handle, runtime));
                 }
@@ -174,16 +175,6 @@ pub fn spawn(scenario: Scenario, record: File) -> Session {
         })
     });
     Session { inputs, estimate, prediction, drafts: Drafts(Some(drafts)), thread, scenario }
-}
-
-/// The output of the first future that is ready, `a`'s if both are.
-async fn either<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
-    let (mut a, mut b) = (pin!(a), pin!(b));
-    poll_fn(|cx| match a.as_mut().poll(cx) {
-        Poll::Pending => b.as_mut().poll(cx),
-        ready @ Poll::Ready(_) => ready,
-    })
-    .await
 }
 
 /// The twin thread's work: takes inputs until they end, recording each, and cancels the running fork if it fails.
@@ -375,7 +366,14 @@ fn draft<'a>(
     runtime: &Runtime,
 ) {
     let mut kept = None;
-    while runtime.block_on(either(edits.changed(), plans.changed())).is_ok() {
+    // The session's end first, then the handle's: neither a stream of edits nor one of plans outlasts them.
+    while runtime
+        .block_on(async {
+            select! { biased; plan = plans.changed() => plan, edit = edits.changed() => edit }
+        })
+        .is_ok()
+        && edits.has_changed().is_ok()
+    {
         let Some(edit) = edits.borrow_and_update().clone() else { continue };
         let on = plans.borrow_and_update().clone();
         let stale =
@@ -712,6 +710,26 @@ mod tests {
             let [part] = &parts[..] else { panic!("{} parts", parts.len()) };
             assert_eq!(part.samples, vec![]);
             assert_eq!(part.stop.as_ref().and_then(|s| s.as_ref().err()), Some(&error));
+        }
+    }
+
+    #[test]
+    fn an_ended_session_or_a_dropped_handle_leaves_a_waiting_edit_unanswered() {
+        let s = scenario();
+        let runtime = Builder::new_current_thread().build().expect("builds");
+        for session_ends in [true, false] {
+            let (session, plans) = watch::channel(Arc::new((s.plan.clone(), [0; 32])));
+            let ((edits, taken), (out, drafted)) = (watch::channel(None), watch::channel(None));
+            // The filed burn twice, so refused: one more round, which a client's next edit would find, would answer.
+            let remove = s.plan.schedule.events().repeat(2);
+            edits.send_replace(Some(Edit { remove, add: vec![] }));
+            if session_ends {
+                drop(session);
+            } else {
+                drop(edits);
+            }
+            draft(&s, &Mutex::default(), plans, (taken, out), &runtime);
+            assert!(drafted.borrow().is_none(), "session ends: {session_ends}");
         }
     }
 }
