@@ -407,6 +407,9 @@ impl Spread {
 
     /// The mean less the nominal (m, m/s) and the sample covariance (over n - 1) of `id` at `sample`, counted from
     /// 0; `None` under 2 branches, past the last sample or for an unknown spacecraft.
+    ///
+    /// A variance that should be 0 can round to below it when the branches lie off the nominal (by 1e-14 of the squared
+    /// offset at 200 branches, more with more of them), so clamp it before a square root.
     #[must_use]
     pub fn at(&self, sample: usize, id: SpacecraftId) -> Option<(Vector6<f64>, Matrix6<f64>)> {
         let s = self.samples.get(sample)?.get(id.0 as usize)?;
