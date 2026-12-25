@@ -20,13 +20,15 @@ use apsis_core::maneuver::{Axes, FiniteBurn, Thrust, rtn_to_inertial};
 use apsis_core::propagator::{Checkpoint, Integrator, Method, RawAttitude};
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{Environment, Sunlight};
-use apsis_sim::branch::{Branch, BranchError};
-use apsis_sim::run::{Held, Plan, Run};
+use apsis_sim::branch::{Branch, BranchError, predict};
+use apsis_sim::campaign::{Campaign, Outcome, Scale, Variation, record, summarize};
+use apsis_sim::run::{Held, Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Matrix3, Matrix6, Rotation3, UnitQuaternion, Vector3, Vector6};
-use std::{env, iter::from_fn, path::Path, sync::Arc};
+use std::num::NonZeroUsize;
+use std::{env, iter::from_fn, path::Path, sync::Arc, sync::atomic::AtomicBool};
 
 const MU: f64 = 3.986004418e14;
 const ID: SpacecraftId = SpacecraftId(0);
@@ -238,6 +240,13 @@ fn controller(c: &mut SpacecraftConfig) -> &mut Control {
     c.control.as_mut().expect("controlled")
 }
 
+/// `p`'s config with the noise's stream `k`.
+fn streamed(p: &Plan, k: u64) -> SpacecraftConfig {
+    let mut c = config(p);
+    controller(&mut c).sensors.stream = k;
+    c
+}
+
 fn displacement() -> Vector6<f64> {
     Vector6::new(1000.0, -2000.0, 500.0, 3.0, -4.0, 5.0)
 }
@@ -394,4 +403,90 @@ fn configure_refuses_a_changed_loop_and_leaves_the_branch_unchanged() {
         assert_eq!(branch.provenance().until, None, "{what}");
         assert_eq!(rest(branch), untouched, "{what}");
     }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn campaign_branch_k_is_the_run_configured_with_stream_k() {
+    // The craft's own stream is 1, so branch 1 restarts with the stream it had.
+    let (f, e) = (forces(), environments());
+    let p = noisy_plan(burn());
+    let fine = fine(&p);
+    let campaign = Campaign { seed: 9, variations: vec![] };
+    for (case, n) in FORKS {
+        let run = live(&p, &f, &e, n);
+        let mut base = fork(&run);
+        base.set_output(fine.output).expect("t0 is a sample of it");
+        let branches = [0, 1, 2].map(|k| {
+            let mut b = base.clone();
+            let drawn = campaign.apply(k, &p.schedule, run.world(), &mut b);
+            assert_eq!(drawn, Ok(vec![]));
+            let got = rest(b);
+            let mut configured = base.clone();
+            configured.configure(ID, streamed(&p, k), 50.0).expect("same loop");
+            assert_eq!(got, rest(configured), "branch {k}, {case}");
+            let zero = Vector6::zeros();
+            let expected = by_hand(&fine, &run, streamed(&p, k), &zero, &f, &e);
+            assert_eq!(got, drain(expected), "branch {k}, {case}");
+            got
+        });
+        // The first output is inside the hold taken before the fork, with the past's noise; the streams part at the
+        // next sample.
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            assert_eq!(branches[a][0], branches[b][0], "{a} and {b}, {case}");
+            assert_ne!(branches[a], branches[b], "{a} and {b}, {case}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_campaigns_variations_of_a_controlled_craft_keep_its_stream() {
+    let (f, e) = (forces(), environments());
+    let p = noisy_plan(burn());
+    let spread = Matrix6::from_diagonal(&Vector6::new(1e4, 1e4, 1e4, 1.0, 1.0, 1.0));
+    let variations = vec![
+        Variation::State(ID, Covariance::new(&spread).expect("positive definite")),
+        Variation::Scale(ID, Scale::DryMass, 0.05),
+    ];
+    let campaign = Campaign { seed: 9, variations };
+    for (case, n) in FORKS {
+        let run = live(&p, &f, &e, n);
+        for k in [0, 2] {
+            let mut b = fork(&run);
+            let drawn = campaign.apply(k, &p.schedule, run.world(), &mut b).expect("applies");
+            let mut new = streamed(&p, k);
+            new.dry_mass *= drawn[6];
+            let by = Vector6::from_column_slice(&drawn[..6]);
+            let expected = by_hand(&p, &run, new, &by, &f, &e);
+            assert_eq!(rest(b), drain(expected), "branch {k}, {case}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_controlled_campaign_is_the_same_on_1_and_8_threads() {
+    let (f, e) = (forces(), environments());
+    let p = noisy_plan(burn());
+    let run = live(&p, &f, &e, 2);
+    let (base, world) = (fork(&run), run.world().clone());
+    let (campaign, cancel) = (Campaign { seed: 9, variations: vec![] }, AtomicBool::new(false));
+    let outcomes = |threads| {
+        let branch = |k: usize| {
+            let mut b = base.clone();
+            campaign.apply(k as u64, &p.schedule, &world, &mut b)?;
+            Ok(b)
+        };
+        let threads = NonZeroUsize::new(threads).expect("positive");
+        let done = predict(threads, 8, &cancel, branch, |_, run| record(run, &[]));
+        let done = done.into_iter().collect::<Result<Vec<_>, RunError>>().expect("all run");
+        done.into_iter().map(|outputs| Outcome { inputs: vec![], outputs }).collect::<Vec<_>>()
+    };
+    let (one, eight) = (outcomes(1), outcomes(8));
+    assert_eq!(format!("{eight:?}"), format!("{one:?}"));
+    let summary = summarize(&one, 1);
+    assert_eq!(format!("{:?}", summarize(&eight, 1)), format!("{summary:?}"));
+    // The burn on the body's axes carries each branch's noise into its end velocity.
+    assert!(summary.columns[3..6].iter().all(|c| c.sd > 0.0), "{summary:?}");
 }
