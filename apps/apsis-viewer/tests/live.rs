@@ -8,7 +8,7 @@ use apsis_core::maneuver::{Axes, ImpulsiveManeuver};
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::Quantity;
 use apsis_io::scenario::{Format, Scenario, parse};
-use apsis_net::session::{Parts, Prediction, Session};
+use apsis_net::session::{Drafts, Parts, Prediction, Session};
 use apsis_sim::constraint::Violation;
 use apsis_sim::subsystem::{Change, Crossing};
 use apsis_sim::{schedule::Event, snapshot::SnapshotError, twin::Input, world::SpacecraftId};
@@ -103,7 +103,7 @@ fn stage(text: &str, plan: &Planned) -> Stage {
         inputs,
         estimate,
         prediction,
-        questions: questions::channel().0,
+        drafts: Drafts::default(),
         thread: std::thread::spawn(move || ended.recv().unwrap_or(Ok(()))),
         scenario: Arc::new(scenario(text)),
     });

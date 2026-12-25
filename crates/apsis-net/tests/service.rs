@@ -12,7 +12,7 @@ use apsis_io::{
 };
 use apsis_net::proto::{self, failure::Part, input::Input as Msg, observe::Measurement as Meas};
 use apsis_net::proto::{event::Event as Ev, outcome::Outcome as Out, twin_client::TwinClient};
-use apsis_net::session::{CAPACITY, Reply, Session, spawn};
+use apsis_net::session::{CAPACITY, Drafts, Reply, Session, spawn};
 use apsis_net::wire::{self, WireError};
 use apsis_net::{ingest::Health, service};
 use apsis_sim::{branch::BranchError, run::*, schedule::Event, snapshot::digest};
@@ -177,8 +177,8 @@ fn hand() -> (Session, mpsc::Receiver<(Input, Option<Reply>)>) {
     let estimate = watch::channel(Arc::new((s.plan, first))).1;
     let prediction = watch::channel(Arc::default()).1;
     let thread = std::thread::spawn(|| Ok(()));
-    let (questions, scenario) = (std::sync::mpsc::channel().0, Arc::new(scenario()));
-    (Session { inputs, estimate, prediction, questions, thread, scenario }, taken)
+    let (drafts, scenario) = (Drafts::default(), Arc::new(scenario()));
+    (Session { inputs, estimate, prediction, drafts, thread, scenario }, taken)
 }
 
 /// Ends the server and the client, then the session, and reads what it recorded.
