@@ -31,7 +31,7 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
 - Last batch check: whole gate ok at the T-0433 merge (2731d47f; 2026-12-25, 1950 tests, none skipped);
-  batch review of what had skipped review (the lead's tooling fix, the serde pin): APPROVE. Merges since: 2 (T-0425 and T-0436, surface: both in the next batch review).
+  batch review of what had skipped review (the lead's tooling fix, the serde pin): APPROVE. Merges since: 3 (T-0425 and T-0436, surface: both in the next batch review; T-0406).
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -132,11 +132,9 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
 - Open: **T-0404** (L13, 748 lines of tests of the controller's scenario keys, reviewed, fixed, done) under
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
-  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0406** (numerics-engineer, L14: the control's keys in the scenario file, on the
-  reviewed tests of T-0404; stub remade; then `reviewer`; `cargo xtask merge T-0406` lands both);
-  **T-0438** (implementer, S4: the wire; owns `crates/apsis-net/**`; then `reviewer`); **T-0437**
-  (implementer, `record.rs`: `skipped:grounded` is written and not read; dispatch when T-0406 has merged,
-  a third wide gate before; under 60 lines it merges on the gate); the viewer is free: V10 (step 6 by
+  `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0438** (implementer, S4: the wire; owns `crates/apsis-net/**`; then `reviewer`); **T-0437**
+  (implementer, `record.rs`: `skipped:grounded` is written and not read; under 60 lines it merges on the
+  gate); next free slot: L15 (the control's CSV: `apsis-io` `trajectory.rs`, the CLI's `lib.rs`); the viewer is free: V10 (step 6 by
   typed values) when a slot is;
   **T-0434** (test-author, A3: tests of launch in the run; then `reviewer`, then dispatch **T-0435**,
   numerics-engineer, A4, contract and stub written; then `reviewer` and `numerics-validator`).
@@ -144,6 +142,10 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `service.rs`, tests; `Prediction::open` and outcomes too), A7 (test-author, `apsis-io` `tests/ascent.rs`;
   its model A8 needs a contract and stub first, after T-0406 has left `scenario.rs`), L15 after T-0406,
   V9 with R7 and V10 after T-0425, "tallies across an estimate" and A5 with A6 after A4.
+- **L13 and L14 are merged** (T-0404, T-0406; reviewed): `[spacecraft.control]`, its wheels and couples,
+  the failures `wheel` and `couple`, read, refused and written back. As built against ADR 0053's block (a
+  note is in the ADR): `target = { mode = [axis, to] }`; `rcs_propellant_kg` and `speed0_rpm` required; a
+  tank not below the dry mass refused in the file only. Attitude control now lacks only L15 (the CSV).
 - **Interface step 5 is whole** (T-0436, surface, 1111 lines, three pictures read; V9 with R7): burns and
   maneuvers as flown from the outcomes of a run's files or a session, an older run says what is not
   computed and its limit; margin and power plots by `constraint::margin` and `subsystem::power` at the

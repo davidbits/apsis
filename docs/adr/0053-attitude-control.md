@@ -366,3 +366,10 @@ larger of the lengths proposed before and after it" twice, and the prototype sha
 **Limits.** A twin's update restarts the run at its estimate, so there k is 0, the grid takes that epoch's phase and the
 noise sequence begins again; h, propellant and `dumping` go on. The step budget `max_steps` counts joint steps cut at
 samples: a body-axes burn needs at least one a hold.
+
+**As built (L14, T-0406).** Where the scenario file differs from the block above: the `"mode"` target is
+`target = { mode = [axis, to] }`, since `Target::Mode` needs the second axis and the first is the array's
+`normal_body`; `rcs_propellant_kg` and `speed0_rpm` are required; `rcs_propellant_kg` not below `dry_mass_kg` is
+refused at its key (the tank is part of the dry mass; the engine itself does not compare them, so a plan built
+in code is not held to it); a control whose run the Sun's ephemeris does not cover, and a station target without
+the Earth's orientation, are refused at their keys, because the controller would command nothing.
