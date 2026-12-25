@@ -352,6 +352,17 @@ fn every_fate_is_written_as_its_word() {
 }
 
 #[test]
+fn outcomes_of_every_fate_read_back_as_written() {
+    let (s, out) = (scheduled(), fresh("record_every_fate", false));
+    let mut rows = outcomes();
+    rows[8].fate = Fate::Grounded;
+    let p = Product { outcomes: rows.clone(), ..product(&s) };
+    write_tracks(&out, &s, &p).expect("writes");
+    let read = read_outcomes(&s, &out.path.with_extension("outcomes.csv")).expect("reads");
+    assert_eq!(read, Some(Outcomes { rows, checked: true }));
+}
+
+#[test]
 fn outcomes_of_another_digest_are_refused_unless_the_snapshot_version_differs() {
     let (s, path, text) = outcomes_file("record_digest");
     let other = text.replacen(&digest(&s), &"0".repeat(64), 1);

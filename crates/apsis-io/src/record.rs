@@ -240,20 +240,20 @@ fn modes(s: &Scenario, id: SpacecraftId) -> &[Mode] {
     config.and_then(|c| c.subsystems.as_ref()).map_or(&[], |s| &s.modes)
 }
 
-/// `None` for a mode that is not in `modes`.
-fn fate_word(fate: Fate, modes: &[Mode]) -> Option<String> {
-    let word = match fate {
-        Fate::Applied => "applied",
-        Fate::Completed => "burned:duration",
-        Fate::Depleted => "burned:propellant",
-        Fate::Cut => "burned:thruster",
-        Fate::Open => "burned:open",
-        Fate::Failed => "skipped:thruster",
-        Fate::Mode(j) => return Some(format!("skipped:mode:{}", modes.get(usize::from(j))?.name)),
-        Fate::Empty => "skipped:propellant",
-        Fate::Grounded => "skipped:grounded",
-    };
-    Some(word.into())
+/// Every fate and its word, a [`Fate::Mode`] for each of `modes`: a fate not here is neither written nor read.
+fn fate_words(modes: &[Mode]) -> impl Iterator<Item = (Fate, String)> {
+    let fixed = [
+        (Fate::Applied, "applied"),
+        (Fate::Completed, "burned:duration"),
+        (Fate::Depleted, "burned:propellant"),
+        (Fate::Cut, "burned:thruster"),
+        (Fate::Open, "burned:open"),
+        (Fate::Failed, "skipped:thruster"),
+        (Fate::Empty, "skipped:propellant"),
+        (Fate::Grounded, "skipped:grounded"),
+    ];
+    let mode = |(j, m): (u16, &Mode)| (Fate::Mode(j), format!("skipped:mode:{}", m.name));
+    fixed.into_iter().map(|(f, w)| (f, w.into())).chain((0..).zip(modes).map(mode))
 }
 
 fn encode_outcomes(s: &Scenario, outcomes: &[Outcome]) -> Result<Vec<u8>, TrajectoryError> {
@@ -266,7 +266,8 @@ fn encode_outcomes(s: &Scenario, outcomes: &[Outcome]) -> Result<Vec<u8>, Trajec
         let unknown = || TrajectoryError::UnknownName(format!("{o:?}"));
         let craft = s.plan.world.config().get(o.spacecraft.0 as usize).ok_or_else(unknown)?;
         let event = event_word(s, o.spacecraft, o.index).ok_or_else(unknown)?;
-        let fate = fate_word(o.fate, modes(s, o.spacecraft)).ok_or_else(unknown)?;
+        let mut words = fate_words(modes(s, o.spacecraft));
+        let fate = words.find(|w| w.0 == o.fate).ok_or_else(unknown)?.1;
         let (start, end) = (trajectory::et_ns(o.start)?, trajectory::et_ns(o.end)?);
         csv.serialize((&craft.name, o.index, event, start, end, fate))?;
     }
@@ -315,20 +316,7 @@ fn decode_outcomes(s: &Scenario, input: impl Read) -> Result<Outcomes, Trajector
         if event_word(s, spacecraft, index) != Some(&event) {
             return Err(unknown(format!("{event} {index}")));
         }
-        let modes = modes(s, spacecraft);
-        let fates = [
-            Fate::Applied,
-            Fate::Completed,
-            Fate::Depleted,
-            Fate::Cut,
-            Fate::Open,
-            Fate::Failed,
-            Fate::Empty,
-        ];
-        let fate = fates
-            .into_iter()
-            .chain((0..).zip(modes).map(|(j, _)| Fate::Mode(j)))
-            .find(|&f| fate_word(f, modes).as_ref() == Some(&word));
+        let fate = fate_words(modes(s, spacecraft)).find(|w| w.1 == word).map(|w| w.0);
         let (start, end) = (trajectory::epoch(start), trajectory::epoch(end));
         let fate = fate.ok_or_else(|| unknown(word))?;
         Ok(Outcome { spacecraft, index, start, end, fate })
