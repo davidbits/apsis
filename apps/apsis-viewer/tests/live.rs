@@ -23,9 +23,9 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use hifitime::{Epoch, Unit};
 use nalgebra::Matrix6;
 use std::fs::File;
-use std::sync::{Arc, mpsc as questions};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use window::{ask, field, press, strip_says};
 
 /// Six hours of leo and chaser, a maneuver after one; keepout is violated, tilt is not.
@@ -89,16 +89,16 @@ struct Stage {
     plan: watch::Sender<Planned>,
     parts: watch::Sender<Parts>,
     /// Ends the session.
-    end: questions::Sender<Result<(), SnapshotError>>,
+    end: mpsc::Sender<Result<(), SnapshotError>>,
     live: Live,
-    _inputs: mpsc::Receiver<(Input, Option<apsis_net::session::Reply>)>,
+    _inputs: tokio::sync::mpsc::Receiver<(Input, Option<apsis_net::session::Reply>)>,
 }
 
 fn stage(text: &str, plan: &Planned) -> Stage {
-    let (inputs, taken) = mpsc::channel(1);
+    let (inputs, taken) = tokio::sync::mpsc::channel(1);
     let (plan, estimate) = watch::channel(plan.clone());
     let (parts, prediction) = watch::channel(Parts::default());
-    let (end, ended) = questions::channel::<Result<(), SnapshotError>>();
+    let (end, ended) = mpsc::channel::<Result<(), SnapshotError>>();
     let live = Live::of(Session {
         inputs,
         estimate,
