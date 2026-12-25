@@ -1,0 +1,25 @@
+title = "A campaign's spread along time as a file: <stem>.spread.csv"
+agent = "implementer"
+owns = [
+  "crates/apsis-io/src/campaign.rs", "crates/apsis-io/tests/campaign.rs",
+  "apps/apsis-cli/src/lib.rs", "apps/apsis-cli/tests/monte_carlo.rs",
+]
+goal = """
+ADR 0057, "Amendment: the live session", task S6: `apsis monte-carlo` writes `<stem>.spread.csv`. Read the
+amendment's item on the spread (the block with `Spread`, `Spread::at` and `record_each`, and the bullets
+under it: the file's columns and version, how the caller runs `predict` in chunks and adds each chunk's
+tracks in branch order) and ADR 0057's "Amendment: the run's files" for how a run's file states its
+version, the snapshot version and the plan's digest in its first line, and how a reader meets an older
+run without the file (as `outcomes.csv` and `covariance.csv` do since T-0421: `apsis-io` `record.rs`,
+`trajectory.rs`, the CLI's `lib.rs`). `apsis_sim::campaign::{Spread, record_each}` are merged (T-0419).
+Decided: the covariance columns are written as `covariance.csv` writes them; the mean is the mean minus
+the nominal; a sample with fewer than two branches (`Spread::at` gives `None`) has no row; the file's bytes
+do not depend on the number of threads or on the chunk size; a reader for the file is in `apsis-io` beside
+the writer, since the viewer reads it later (step 7). The summary file `monte-carlo` writes now keeps its
+bytes.
+"""
+accept = [
+  "tests in crates/apsis-io/tests/campaign.rs: what is written reads back bit for bit; a malformed line, a wrong version and a missing file each give the error or None the run's other files give",
+  "a test in apps/apsis-cli/tests/monte_carlo.rs: `monte-carlo` on a shipped campaign scenario writes the file, the same bytes on 1 and 8 threads, its last sample's covariance within 1e-12 relative of the summary's; the report shows the file's first three lines",
+  "every other test is unchanged and passes; cargo xtask mutants reports no missed mutant in the changed code, or each miss is explained; cargo xtask verify passes on task/T-0429",
+]
