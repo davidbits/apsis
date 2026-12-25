@@ -578,7 +578,10 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use apsis_core::event::Shadow;
     use apsis_io::scenario::{Format, parse};
+    use apsis_sim::schedule::Schedule;
+    use apsis_sim::world::{SpacecraftId, World};
     use std::time::{Duration, Instant};
 
     /// Polls until the latest plan's prediction is shown; the bound only stops a hang.
@@ -616,5 +619,65 @@ mod tests {
         assert_eq!(Ok(new), digest(&live.shown.plan.0, &()));
         assert!(live.shown.older.is_empty());
         live.close().expect("recorded");
+    }
+
+    #[test]
+    fn a_violation_that_only_a_new_start_of_the_count_has_cleared_stays_until_the_schedule_changes()
+    {
+        let plan = parse(include_str!("../../../scenarios/leo-24h.toml"), Format::Toml);
+        let plan = plan.expect("valid").plan;
+        let first = start(&plan);
+        let hour = |k: i64| first + k * Unit::Hour;
+        // The same world, an hour later each time.
+        let at = |k: i64, schedule: &Schedule| -> Planned {
+            let mut world = plan.world.state().clone();
+            world.spacecraft[0].orbit.epoch = hour(k);
+            let world = World::new(plan.world.config().clone(), world).expect("consistent");
+            Arc::new((Plan { world, schedule: schedule.clone(), ..plan.clone() }, [0; 32]))
+        };
+        let parts = |plan: &Planned, violations: Vec<Violation>| -> Parts {
+            let origin = Origin { plan: [0; 32], fork: None };
+            let mut end = plan.0.world.state().clone();
+            end.spacecraft[0].orbit.epoch = hour(24);
+            let part = Prediction {
+                provenance: Provenance { origin, until: None },
+                samples: vec![end],
+                events: vec![],
+                violations,
+                least: vec![],
+                stop: Some(Ok(())),
+                changes: vec![],
+                last: None,
+            };
+            [Arc::new(part)].into()
+        };
+        let kind = ConstraintKind::LongestEclipse(399, Shadow::Umbra, 3600.0);
+        let limits = [ConstraintTerm { name: "dark".into(), spacecraft: SpacecraftId(0), kind }];
+        let (start, end) = (Some(hour(10)), Some(hour(11)));
+        let violation = Violation { constraint: 0, start, end, worst: -1.0, at: hour(11) };
+        let same = &plan.schedule;
+        let other = Schedule::new(vec![Scheduled::Command(SpacecraftId(0), hour(5), 0)]);
+        let plans = [at(0, same), at(1, same), at(2, &other)];
+        let mut shown = Shown {
+            plan: plans[0].clone(),
+            prediction: parts(&plans[0], vec![violation]),
+            older: vec![],
+            past: vec![],
+            uncounted: vec![],
+            live: Some(Health::default()),
+        };
+        shown.restart(plans[1].clone());
+        shown.prediction = parts(&plans[1], vec![]);
+        shown.overtake(&limits);
+        assert_eq!(shown.uncounted, [Uncounted { violation, since: first }]);
+        // Counted again, it is the prediction's own.
+        let mut again = shown.clone();
+        again.prediction = parts(&plans[1], vec![violation]);
+        again.overtake(&limits);
+        assert_eq!(again.uncounted, []);
+        shown.restart(plans[2].clone());
+        shown.prediction = parts(&plans[2], vec![]);
+        shown.overtake(&limits);
+        assert_eq!(shown.uncounted, [], "another schedule");
     }
 }

@@ -325,8 +325,11 @@ impl Show {
         let total = self.run.length();
         self.window.resize(total);
         self.windows.values_mut().for_each(|window| window.resize(total));
+        // All that was kept by a mark's place.
+        let mark = |k| self.run.events.mark_of(&model.run.events, k);
+        self.views.iter_mut().for_each(|view| view.renew(mark));
         if let Some(palette) = &mut self.palette {
-            palette.renew();
+            palette.renew(mark);
         }
         model
     }

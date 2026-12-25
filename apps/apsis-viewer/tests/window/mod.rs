@@ -69,7 +69,7 @@ pub fn ask(window: &mut Harness<App>, text: &str) {
 
 /// Whether the strip at the top has a text that contains `text`: the panels tell some of it too.
 pub fn strip_says(window: &Harness<App>, text: &str) -> bool {
-    window.get_all_by_label_contains(text).any(|node| node.rect().min.y < 20.0)
+    window.query_all_by_label_contains(text).any(|node| node.rect().min.y < 20.0)
 }
 
 pub fn click(window: &mut Harness<App>, at: Pos2) {

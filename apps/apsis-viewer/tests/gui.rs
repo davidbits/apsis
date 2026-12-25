@@ -489,6 +489,25 @@ fn the_same_arguments_give_the_same_picture_and_another_camera_another() {
 }
 
 #[test]
+fn the_same_estimates_and_parts_give_the_same_picture_of_a_session() {
+    const DIR: &str = env!("CARGO_MANIFEST_DIR");
+    let scenario = format!("{DIR}/../../scenarios/leo-constraints.toml");
+    let estimates = format!("{DIR}/tests/data/leo-constraints.jsonl");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gui_session");
+    std::fs::create_dir_all(&dir).expect("creates");
+    let picture = |name: &str, extra: &[&str]| {
+        let file = dir.join(name);
+        let output = viewer(&file, &[&[scenario.as_str()], extra].concat());
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        std::fs::read(file).expect("written")
+    };
+    let part = ["--estimates", &estimates, "--parts", "40"];
+    let first = picture("a.png", &part);
+    assert!(first == picture("b.png", &part));
+    assert!(first != picture("c.png", &part[..2]) && first != picture("d.png", &part[2..]));
+}
+
+#[test]
 fn what_cannot_be_shown_ends_with_its_cause() {
     let out = run_files("gui_refused");
     let run = out.to_str().expect("text");

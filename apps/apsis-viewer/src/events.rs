@@ -21,7 +21,7 @@ use crate::source::{State, Stretch, Uncounted, least};
 
 /// What the files do not say and the viewer reads off the plan is labelled so wherever it shows.
 const DERIVED: &str = "derived from the plan";
-const PLANNED: &str = "planned: not predicted yet";
+const PLANNED: &str = "planned: past what is predicted";
 
 /// What kind of thing happened; lanes are in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -504,6 +504,23 @@ impl Events {
         self.lanes.push(Lane { kind, craft: Some(craft), detector, of, events, note });
     }
 
+    /// The place among these marks of the mark `k` of `before`, the same run's when it was shorter.
+    #[must_use]
+    pub fn mark_of(&self, before: &Self, k: usize) -> Option<usize> {
+        let old = &before.marks[k];
+        let was = &before.all[old.event];
+        let first = self.marks.partition_point(|m| m.at < old.at);
+        let same = |m: &Mark| {
+            let is = &self.all[m.event];
+            (m.edge, is.kind, is.craft) == (old.edge, was.kind, was.craft)
+        };
+        let here = self.marks[first..].iter().take_while(|m| m.at == old.at);
+        let here: Vec<_> = (first..).zip(here).filter(|(_, m)| same(m)).collect();
+        // Of several at one epoch, the one that is called the same.
+        let named = here.iter().find(|(_, m)| self.all[m.event].what == was.what);
+        named.or(here.first()).map(|(k, _)| *k)
+    }
+
     /// The name of the event `k` of [`Events::all`], at one of its edges or as a whole.
     #[must_use]
     pub fn name(&self, k: usize, edge: Edge) -> String {
@@ -818,6 +835,7 @@ impl Notes {
                 }
             }
             None if recorded => "not computed: the files hold no margin".to_owned(),
+            None if latest.of.ended() => "not predicted: the prediction failed".to_owned(),
             None => "not predicted yet".to_owned(),
         };
         let limits = physics.constraints.iter().enumerate().map(limit).collect();

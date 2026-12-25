@@ -51,6 +51,12 @@ fn apart(a: &Area, b: &Area) -> bool {
 }
 
 impl<K: Copy + Eq + Hash + Ord> Labels<K> {
+    /// Goes on with other keys for the same things; one without is forgotten.
+    pub fn rename(&mut self, key: impl Fn(K) -> Option<K>) {
+        let shown = std::mem::take(&mut self.shown).into_iter();
+        self.shown = shown.filter_map(|(old, slot)| Some((key(old)?, slot))).collect();
+    }
+
     /// Where the texts of `wanted` go within `view`, in their order; `None` for one that yields to others. Nothing
     /// covers an area of `taken`. A label shown before stays, unless one of a lower rank takes its place.
     pub fn place(

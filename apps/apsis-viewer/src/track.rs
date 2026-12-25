@@ -126,8 +126,10 @@ impl Dash {
     #[must_use]
     pub fn new(state: State, length: f64, [from, to]: [f64; 2], distance: f64, eye: &Eye) -> Self {
         let turn = DASH * distance / eye.focal() * (to - from) / length;
-        // A power of two, so that dashes only halve or join while the eye moves.
-        let period = if turn.is_normal() { turn.log2().round().exp2() } else { 0.0 };
+        // By powers of two, so that dashes only halve or join while the eye moves; of a whole turn, so that those of one
+        // revolution lie on those of the next and leave their gaps open.
+        let whole = if turn.is_normal() { (turn / TAU).log2().round().exp2() * TAU } else { 0.0 };
+        let period = whole.min(TAU);
         let phase = if period > 0.0 { (from / period).rem_euclid(1.0) } else { 0.0 };
         Self { state, period, phase }
     }

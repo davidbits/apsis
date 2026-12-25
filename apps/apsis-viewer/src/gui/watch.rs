@@ -106,9 +106,9 @@ impl Show {
         let name = format!("{} {}", term.name, self.run.names[craft]);
         let counted = if own.counted { ", counted from the plan's start" } else { "" };
         let Some((least, at)) = own.least else {
-            let words = "no margin yet";
-            let cells =
-                [(WORD, RichText::new("?").color(DIM)), (f32::INFINITY, RichText::new(&name))];
+            let failed = matches!(self.run.board.progress, Progress::Failed(_));
+            let words = if failed { "no margin: the prediction failed" } else { "no margin yet" };
+            let cells = [(f32::INFINITY, RichText::new(format!("{name}: {words}")).color(DIM))];
             row(ui, false, &format!("{name}: {words}{counted}"), &cells);
             return None;
         };
@@ -154,8 +154,11 @@ impl Show {
         if alerts.all.is_empty() {
             ui.label(match self.run.board.progress {
                 Progress::Awaited => "none: no part of the prediction is out yet",
+                Progress::Failed(_) => "none up to where the prediction stopped",
                 Progress::Growing => "none up to here: more of the prediction is to come",
-                _ => "none: no violation, and no subsystem filled, emptied or fired a rule",
+                Progress::Whole => {
+                    "none: no violation, and no subsystem filled, emptied or fired a rule"
+                }
             });
             return None;
         }

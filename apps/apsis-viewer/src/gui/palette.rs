@@ -59,11 +59,23 @@ pub struct Palette {
     found: Option<Vec<Target>>,
     /// The place in `found` of the one Enter takes.
     chosen: usize,
+    /// The one to choose when the search is done again.
+    kept: Option<Target>,
 }
 
 impl Palette {
     pub fn new(text: String, places: bool) -> Self {
-        Self { text, places, found: None, chosen: 0 }
+        Self { text, places, found: None, chosen: 0, kept: None }
+    }
+
+    /// Has the search done again, as the run has gone on: Enter still takes the same, though its mark, which `mark`
+    /// finds, has another place.
+    pub fn renew(&mut self, mark: impl Fn(usize) -> Option<usize>) {
+        let found = self.found.take().unwrap_or_default();
+        self.kept = match found.into_iter().nth(self.chosen) {
+            Some(Target::Mark(k)) => mark(k).map(Target::Mark),
+            other => other,
+        };
     }
 }
 
@@ -80,13 +92,6 @@ pub(super) fn names(run: &Recording, frames: &[Frame], objects: &Objects) -> Nam
     let frames = frames.iter().map(|frame| format!("Frame: {}", frame.name(run)));
     let objects = objects.full_names();
     Names::new(commands.chain(plots).chain(frames).chain(objects).chain(run.events.mark_names()))
-}
-
-impl Palette {
-    /// Has the search done again, in what the run is now.
-    pub fn renew(&mut self) {
-        self.found = None;
-    }
 }
 
 impl Show {
@@ -179,6 +184,9 @@ impl Show {
         let mut palette = self.palette.take()?;
         let mut found =
             palette.found.take().unwrap_or_else(|| self.find(&palette.text, palette.places));
+        if let Some(kept) = palette.kept.take() {
+            palette.chosen = found.iter().position(|target| *target == kept).unwrap_or(0);
+        }
         let count = |key| ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key));
         if count(Key::Escape) > 0 {
             return None;

@@ -5,11 +5,13 @@ mod common;
 use apsis_viewer::camera::{Camera, Focus};
 use apsis_viewer::frame::Frame;
 use apsis_viewer::ground::{Stretch, unrolled};
-use apsis_viewer::track::{self, CHORD, PIECE, Seen};
+use apsis_viewer::source::State;
+use apsis_viewer::track::{self, CHORD, Dash, PIECE, Seen};
 use apsis_viewer::view::{Eye, to_render};
 use common::recording;
 use hifitime::Unit;
 use nalgebra::{Matrix4, Vector3, Vector4};
+use std::f64::consts::TAU;
 
 const SIZE: [f64; 2] = [1920.0, 1080.0];
 
@@ -119,6 +121,29 @@ fn a_revolution_is_a_period_and_the_turns_are_counted_from_the_cursor() {
     let begin = -std::f64::consts::TAU * 3000.0 / period;
     // Within the orbit's eccentricity, 0.01, twice over.
     assert!((lines.turns[0][0] - begin).abs() < 0.04, "{}", lines.turns[0][0]);
+}
+
+#[test]
+fn the_dashes_of_one_revolution_lie_on_those_of_the_next() {
+    let eye = Camera::towards(Focus::Body, &Vector3::x(), 2e7).eye(
+        &Vector3::zeros(),
+        (&Vector3::zeros(), 6.4e6),
+        [1600.0, 900.0],
+    );
+    for distance in [1e5, 3e6, 2e7, 1e10] {
+        // Half a radian of an orbit, on three revolutions.
+        let dash = |revolution: f64| {
+            let from = 0.3 + revolution * TAU;
+            Dash::new(State::Predicted, 3.5e6, [from, from + 0.5], distance, &eye)
+        };
+        let first = dash(0.0);
+        assert!(first.period > 0.0);
+        for later in [dash(1.0), dash(2.0)] {
+            assert_eq!(later.period, first.period);
+            let off = (later.phase - first.phase).rem_euclid(1.0);
+            assert!(off.min(1.0 - off) < 1e-6, "{distance}: {off}");
+        }
+    }
 }
 
 #[test]

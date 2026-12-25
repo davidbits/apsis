@@ -67,6 +67,14 @@ impl View {
     pub fn new(sight: Sight) -> Self {
         Self { sight, labels: Labels::default() }
     }
+
+    /// Goes on with a run whose marks have other places, which `mark` finds.
+    pub fn renew(&mut self, mark: impl Fn(usize) -> Option<usize>) {
+        self.labels.rename(|name| match name {
+            Name::Mark(k) => mark(k).map(Name::Mark),
+            name => Some(name),
+        });
+    }
 }
 
 /// What a label in the scene or on the map names.

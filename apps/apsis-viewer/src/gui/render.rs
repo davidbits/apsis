@@ -174,7 +174,7 @@ impl Shot {
         view.push(four(pose.sun.unwrap_or_default(), pose.sun.is_some()));
         view.push(four(Vector3::new(eye.size[0], eye.size[1], 0.0), false));
 
-        let of_track = lines.anchors.first().map_or(1, Vec::len);
+        let of_track = lines.anchors.first().map_or(1, |pieces| pieces.len().max(1));
         let mut whole = Pieces { dim: vec![], trail: vec![] };
         for (id, color) in colors.iter().enumerate() {
             let pieces = lines.anchors[id].iter().zip(&lines.turns[id]).zip(&lines.dashes[id]);
@@ -410,10 +410,6 @@ impl Shot {
             pass.set_bind_group(0, &bind(device, &painter.body, &entries), &[]);
             pass.set_vertex_buffer(0, painter.globe.slice(..));
             pass.draw(0..6 * SEGMENTS[0] * SEGMENTS[1], 0..1);
-        }
-        // The cursor's piece is always near, so there are pieces of both kinds or of none.
-        if self.near.is_empty() {
-            return;
         }
         let Some((_, tracks)) = painter.tracks.get(&self.seen.frame) else { return };
         let vertices = |all: &[[f32; 4]]| {
