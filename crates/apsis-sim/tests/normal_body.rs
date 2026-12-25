@@ -16,27 +16,36 @@
 //! - a constraint on the stored energy reads the same energy as the samples;
 //! - `subsystem::power` reads the attitude of the row; a row without one is not tested.
 
+use approx::{assert_abs_diff_eq, assert_relative_eq};
 use apsis_core::attitude::{Attitude, MassProperties};
-use apsis_core::control::{Control, ControlState, Couple, Law, Sensors, Target};
+use apsis_core::control::{
+    Axis, Control, ControlState, Couple, Direction, Law, Sensors, Target, Wheel,
+};
 use apsis_core::ephemeris::Ephemeris;
 use apsis_core::force::ForceModel;
 use apsis_core::frame::FrameId;
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{
-    Array, Battery, Environment, Mode, Rule, SubsystemState, Subsystems, Sunlight,
+    Array, Battery, Environment, Failure, Mode, Quantity, Rule, SubsystemState, Subsystems,
+    Sunlight,
 };
+use apsis_sim::constraint::{Constraint, Level, Limit};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
-use apsis_sim::world::{SpacecraftConfig, SpacecraftState, World, WorldState};
+use apsis_sim::subsystem::{Change, Crossing, power};
+use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
-use nalgebra::{Matrix3, UnitQuaternion, Vector3};
-use std::{env, path::Path, sync::Arc};
+use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector3};
+use std::{env, f64::consts::PI, path::Path, sync::Arc};
 
 /// IAU 2012 Resolution B2, m.
 const AU: f64 = 149_597_870_700.0;
+/// The array's power facing the Sun at 1 AU, W.
+const P: f64 = 0.6 * 1_361.166_465_408_575_3;
 /// The start of every run, ET s.
 const T0: f64 = 802_048_000.0;
+const ID: SpacecraftId = SpacecraftId(0);
 const E0: f64 = 5e5;
 
 type Craft = (SpacecraftConfig, SpacecraftState);
@@ -44,6 +53,11 @@ type Forces = Vec<Vec<Box<dyn ForceModel>>>;
 
 fn at(t: f64) -> Epoch {
     Epoch::from_et_seconds(T0) + Duration::from_seconds(t)
+}
+
+/// Seconds from the start to `epoch`.
+fn since(epoch: Epoch) -> f64 {
+    (epoch - at(0.0)).to_seconds()
 }
 
 fn ephemeris(spk: bool) -> Arc<Ephemeris> {
@@ -68,9 +82,25 @@ fn heliocentric(speed: f64) -> CartesianState {
     CartesianState { epoch: at(0.0), frame, position, velocity }
 }
 
+/// The rotation taking the perpendicular unit vectors `b` onto `d`.
+fn aim(b: [Vector3<f64>; 2], d: [Vector3<f64>; 2]) -> UnitQuaternion<f64> {
+    let basis = |[p, q]: [Vector3<f64>; 2]| Matrix3::from_columns(&[p, q, p.cross(&q)]);
+    let turn = basis(d) * basis(b).transpose();
+    UnitQuaternion::from_rotation_matrix(&Rotation3::from_matrix_unchecked(turn))
+}
+
+fn about_z(angle: f64) -> UnitQuaternion<f64> {
+    UnitQuaternion::from_scaled_axis(Vector3::z() * angle)
+}
+
 /// A normal off every body axis, and the body axis perpendicular to it.
 fn skew() -> [Vector3<f64>; 2] {
     [Vector3::new(0.6, 0.0, 0.8), Vector3::y()]
+}
+
+/// The attitude with [`skew`]'s normal `off` rad from the Sun, turned from -x toward +y, its second axis on z.
+fn off_sun(off: f64) -> UnitQuaternion<f64> {
+    about_z(-off) * aim(skew(), [-Vector3::x(), Vector3::z()])
 }
 
 fn control(target: Target) -> Control {
@@ -94,6 +124,21 @@ fn inert() -> Control {
     Control { couples, ..control(Target::Inertial(UnitQuaternion::identity())) }
 }
 
+/// Wheels on x, y and z, 0.2 N m, `speed` rad/s at most, holding `target`.
+fn wheeled(target: Target, speed: f64) -> Control {
+    let wheels = [Vector3::x(), Vector3::y(), Vector3::z()]
+        .map(|axis| Wheel { axis, inertia: 0.05, torque: 0.2, speed })
+        .to_vec();
+    Control { wheels, ..control(target) }
+}
+
+/// [`skew`]'s normal on the mode's pointing.
+fn on_mode() -> Control {
+    let [normal, second] = skew();
+    let second = Axis { body: second, to: Direction::Frame(Vector3::z()) };
+    wheeled(Target::Mode(normal, second), 628.0)
+}
+
 fn mode(load: f64, pointing: Option<Vector3<f64>>) -> Mode {
     Mode { name: "m".into(), load, data: 0.0, pointing, thrust: true, transmit: true }
 }
@@ -113,6 +158,11 @@ fn parts(
         modes,
         rules,
     }
+}
+
+fn rising(level: f64, mode: Option<u16>) -> Rule {
+    let name = "level".into();
+    Rule { name, quantity: Quantity::Energy, level, rising: true, mode }
 }
 
 /// Principal inertia diag(100, 150, 200) kg m^2, so a turn about body z alone stays at its rate; the battery at [`E0`],
@@ -159,8 +209,251 @@ fn plan(crafts: Vec<Craft>, end: f64, output: f64, events: Vec<Event>) -> Plan {
     Plan { world, end: at(end), output, schedule: Schedule::new(events) }
 }
 
+/// What a run of a one-craft plan shows: each sample, the pointing error there and every change.
+struct Trace {
+    rows: Vec<SpacecraftState>,
+    errors: Vec<f64>,
+    changes: Vec<Change>,
+}
+
+/// A run of `p`'s one craft in the closed-form scene.
+fn trace(p: &Plan, env: &[Environment]) -> Trace {
+    let forces: Forces = vec![vec![]];
+    let mut run =
+        Run::with_subsystems(p.clone(), &forces, &[], &[], env, None).expect("valid plan");
+    let mut got = Trace { rows: vec![], errors: vec![], changes: vec![] };
+    while let Some(w) = run.next_sample().expect("propagates") {
+        got.rows.push(w.spacecraft[0]);
+        got.errors.push(run.held(ID).and_then(|h| h.error).expect("a target"));
+        got.changes.extend_from_slice(run.changes());
+    }
+    got
+}
+
+fn energy(s: &SpacecraftState) -> f64 {
+    s.subsystems.and_then(|z| z.energy).expect("a battery")
+}
+
+/// The array's power `subsystem::power` reads from the row `s`, W.
+fn array_power(p: &Plan, env: &Environment, s: &SpacecraftState) -> f64 {
+    power(p, ID, env, s).and_then(|x| x.array).expect("a row with an attitude has a power")
+}
+
 fn scene() -> Vec<Environment> {
     environments(&ephemeris(false), 10, 1)
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_held_body_array_gives_the_cosine_of_its_attitude_to_the_sun_and_never_less_than_zero() {
+    // The mode tracks the Sun, which gives a body array nothing. Load 300 W, eta_c 0.9, eta_d 0.8, so E' is
+    //   0 deg: 0.9 (816.699879245145 - 300)     =  465.029891320631 W
+    //  60 deg: 0.9 (408.349939622573 - 300)     =   97.514945660315 W
+    //  90, 120, 180 deg: -300 / 0.8             = -375 W   (a P of `P` cos 120 = -408 W would give -885 W)
+    // E(600 s) = 5e5 + 600 E'. `skew`'s normal tells q n from q^-1 n: the latter has cos 0.36 and 0.60 at 0 and 60.
+    // E: 1e-6 J (ADR 0050, "Tests"); P is constant, so Simpson is exact and 600 sums of eps/2 x 8e5 J leave 6e-8 J.
+    // P at a row: 1e-9 W, the rounding of q and of P (1e-12 relative); behind the array it is 0 exactly.
+    let env = scene();
+    let cases = [
+        (0.0, P, 465.029_891_320_631),
+        (60.0, P / 2.0, 97.514_945_660_315),
+        (90.0, 0.0, -375.0),
+        (120.0, 0.0, -375.0),
+        (180.0, 0.0, -375.0),
+    ];
+    for (degrees, watts, rate) in cases {
+        let q = off_sun(f64::to_radians(degrees));
+        let subs = parts(Some(skew()[0]), [0.9, 0.8], vec![mode(300.0, None)], vec![]);
+        let c = craft(heliocentric(0.0), Some(inert()), (q, Vector3::zeros()), subs);
+        let p = plan(vec![c], 600.0, 60.0, vec![]);
+        let got = trace(&p, &env);
+        assert_eq!(got.rows.len(), 11);
+        for s in &got.rows {
+            let expected = E0 + rate * since(s.orbit.epoch);
+            assert_abs_diff_eq!(energy(s), expected, epsilon = 1e-6);
+            let read = array_power(&p, &env[0], s);
+            assert_abs_diff_eq!(read, watts, epsilon = 1e-9);
+            assert!(read >= 0.0 && (degrees <= 90.0 || read == 0.0), "{degrees}: {read}");
+        }
+    }
+}
+
+/// The normal body x, `from` rad off the Sun at the start and turning at a constant rate to `to` rad off it in 600 s,
+/// about z, normal to the Sun line; the control is inert and its target the start's attitude.
+fn turning([from, to]: [f64; 2], load: f64, rules: Vec<Rule>) -> (Plan, f64) {
+    // Rz(pi - off) x = (-cos off, sin off, 0).
+    let q = about_z(PI - from);
+    let rate = (from - to) / 600.0;
+    let control = Control { target: Target::Inertial(q), ..inert() };
+    let subs = parts(Some(Vector3::x()), [1.0, 1.0], vec![mode(load, None)], rules);
+    let c = craft(heliocentric(0.0), Some(control), (q, Vector3::z() * rate), subs);
+    (plan(vec![c], 600.0, 10.0, vec![]), rate.abs())
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn the_energy_over_a_slew_is_the_integral_of_the_cosine_of_the_actual_attitude() {
+    // Off = w t from 0 to 60 deg, w = pi / 1800 rad/s: E(t) = 5e5 + `P` sin(w t) / w - 100 t, so E(600) =
+    // 5e5 + 816.699879245145 x 0.866025403784 x 1800 / pi - 6e4. At the target's attitude, 0 deg, P t would give
+    // 84 700 J more. The report-only level is E(100.5 s), crossed there alone.
+    // E: 1e-6 J; Simpson over substeps of at most 1 s errs by P w^4 h^4 t / 2880 = 2e-9 J. Epoch: 1e-6 s (ADR 0050).
+    let env = scene();
+    let w = PI / 1800.0;
+    let stored = |t: f64| E0 + P * (w * t).sin() / w - 100.0 * t;
+    let (p, _) = turning([0.0, PI / 3.0], 100.0, vec![rising(stored(100.5), None)]);
+    let got = trace(&p, &env);
+    assert_eq!(got.rows.len(), 61);
+    for s in &got.rows {
+        assert_abs_diff_eq!(energy(s), stored(since(s.orbit.epoch)), epsilon = 1e-6);
+    }
+    let [change] = got.changes[..] else { panic!("one change: {:?}", got.changes) };
+    assert_eq!((change.crossing, change.mode), (Crossing::Rule(0), 0));
+    assert_abs_diff_eq!(since(change.epoch), 100.5, epsilon = 1e-6);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn an_array_turned_past_edge_on_during_a_slew_stops_charging() {
+    // Off from 0 to 140 deg, no load: E stops at 5e5 + `P` / w at w t = pi / 2, 385.714 s, inside a piece, and stays.
+    // 1e-6 J: the kink is cut (ADR 0050, "Notes after the cut"); uncut, its 1 s substep would err by 0.5 J.
+    let env = scene();
+    let (p, w) = turning([0.0, f64::to_radians(140.0)], 0.0, vec![]);
+    for s in &trace(&p, &env).rows {
+        let angle = w * since(s.orbit.epoch);
+        let expected = E0 + P * angle.min(PI / 2.0).sin() / w;
+        assert_abs_diff_eq!(energy(s), expected, epsilon = 1e-6);
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn power_of_a_recorded_row_is_that_of_the_rows_attitude() {
+    // The run's own rows of a slew from 0 to 140 deg under 100 W: P = `P` max(0, cos w t), and into the battery, eta 1,
+    // P - 100. 1e-6 W: the attitude's integration at 1e-12 a step over 600 steps is within 1e-9 rad, 1e-6 W.
+    let env = scene();
+    let (p, w) = turning([0.0, f64::to_radians(140.0)], 100.0, vec![]);
+    for s in &trace(&p, &env).rows {
+        let expected = P * (w * since(s.orbit.epoch)).cos().max(0.0);
+        let got = power(&p, ID, &env[0], s).expect("subsystems");
+        assert_abs_diff_eq!(got.array.expect("an array"), expected, epsilon = 1e-6);
+        assert_abs_diff_eq!(got.battery.expect("a battery"), expected - 100.0, epsilon = 1e-6);
+    }
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn the_least_margin_of_the_energy_is_that_of_the_actual_attitude() {
+    // Off from 120 to 0 deg at w = pi / 900 rad/s, load `P` / 2: nothing until 90 deg at 150 s, and E is least where
+    // P cos = load, at 60 deg, 300 s: E = 5e5 + `P` (1 - sin 60) / w - 300 `P` / 2. The margin over 1e5 J is that
+    // less 1e5, 1e-6 J; E'' = 1.2 W/s there, so its epoch is within 0.1 s by a wide margin.
+    let env = scene();
+    let (p, w) = turning([2.0 * PI / 3.0, 0.0], P / 2.0, vec![]);
+    let forces: Forces = vec![vec![]];
+    let level = Level::Subsystem(Quantity::Energy);
+    let constraints = [Constraint { spacecraft: ID, limit: Limit::Band(level, 1e5, 3e6) }];
+    let mut run = Run::with_subsystems(p, &forces, &[], &[], &env, None).expect("valid plan");
+    run.constrain(&constraints).expect("valid constraint");
+    while run.next_sample().expect("propagates").is_some() {}
+    let (margin, epoch) = run.least()[0].expect("a margin");
+    let least = E0 + P * (1.0 - (PI / 3.0).sin()) / w - 150.0 * P;
+    assert_abs_diff_eq!(margin, least - 1e5, epsilon = 1e-6);
+    assert_abs_diff_eq!(since(epoch), 300.0, epsilon = 0.1);
+}
+
+/// A craft at rest whose normal is 60 deg off the Sun and whose control holds it on the Sun, a turn about body y, with
+/// its wheel y at `momentum` N m s, limit 200 rad/s, or lost from the start.
+fn short_of_target(momentum: f64, lost: bool) -> Plan {
+    let target = Target::Inertial(off_sun(0.0));
+    let subs = parts(Some(skew()[0]), [1.0, 1.0], vec![mode(100.0, None)], vec![]);
+    let q = (off_sun(PI / 3.0), Vector3::zeros());
+    let mut c = craft(heliocentric(0.0), Some(wheeled(target, 200.0)), q, subs);
+    c.1.control =
+        c.1.control.map(|z| ControlState { momentum: [0.0, momentum, 0.0, 0.0, 0.0, 0.0], ..z });
+    let failure = Event::Failure(ID, at(0.0), Failure::Wheel(1));
+    plan(vec![c], 900.0, 60.0, if lost { vec![failure] } else { vec![] })
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_wheel_that_keeps_the_craft_short_of_its_target_keeps_the_power_short_too() {
+    // The error is about frame z, body y, alone: the turn wants +y torque, wheel y slowing from 0 toward negative.
+    // Wheel y lost, or already at -200 rad/s (-10 N m s / 0.05 kg m^2),
+    // leaves the craft at 60 deg: P = `P` / 2, E = 5e5 + (408.349939622573 - 100) t, 1e-6 J. The target's attitude
+    // would give `P`. The same craft with wheel y at rest reaches it: 800 s after a turn of wn 0.05 rad/s, zeta 0.7,
+    // the error is under 1e-9 rad and P is `P` to 1e-9 relative.
+    let env = scene();
+    for (case, momentum, lost) in [("lost", 0.0, true), ("saturated", -10.0, false)] {
+        let p = short_of_target(momentum, lost);
+        for s in &trace(&p, &env).rows {
+            let expected = E0 + (P / 2.0 - 100.0) * since(s.orbit.epoch);
+            assert_abs_diff_eq!(energy(s), expected, epsilon = 1e-6);
+            let read = array_power(&p, &env[0], s);
+            assert!((read / (P / 2.0) - 1.0).abs() <= 1e-9, "{case}: {read}");
+        }
+        let got = trace(&p, &env);
+        assert_abs_diff_eq!(got.errors[got.errors.len() - 1], PI / 3.0, epsilon = 1e-9);
+    }
+    let p = short_of_target(0.0, false);
+    let rows = trace(&p, &env).rows;
+    assert_relative_eq!(array_power(&p, &env[0], &rows[rows.len() - 1]), P, max_relative = 1e-9);
+}
+
+/// The crossing time of [`pointed`]'s rule, s, between samples 100 and 101.
+const CROSS: f64 = 100.5;
+
+/// A craft settled on the Sun in mode 0 whose level, `P` - 100 W for [`CROSS`] s above [`E0`], puts it in mode 1,
+/// whose pointing is 60 deg off the Sun.
+fn pointed(events: Vec<Event>) -> Plan {
+    // In RTN, with the Sun along -R.
+    let away = Vector3::new(-0.5, 0.75_f64.sqrt(), 0.0);
+    let modes = vec![mode(100.0, None), mode(100.0, Some(away))];
+    let level = rising(E0 + (P - 100.0) * CROSS, Some(1));
+    let subs = parts(Some(skew()[0]), [1.0, 1.0], modes, vec![level]);
+    // 1 mm/s turns the Sun line 6e-12 rad in 900 s.
+    let c = craft(heliocentric(1e-3), Some(on_mode()), (off_sun(0.0), Vector3::zeros()), subs);
+    plan(vec![c], 900.0, 1.0, events)
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn the_mode_target_turns_the_body_array_and_its_power_follows_the_turn() {
+    // Settled on the Sun, P = `P` until the craft turns: E = 5e5 + 716.699879245145 t up to sample 101, which takes
+    // mode 1 with the error still 60 deg and no turn made. A power taken at the mode's pointing would halve from
+    // 100.5 s. Settled again, P = `P` / 2: E(900) - E(840) = 60 (408.349939622573 - 100) J, 1e-6 J.
+    let env = scene();
+    let p = pointed(vec![]);
+    let got = trace(&p, &env);
+    let [change] = got.changes[..] else { panic!("one change: {:?}", got.changes) };
+    assert_eq!((change.crossing, change.mode), (Crossing::Rule(0), 1));
+    assert_abs_diff_eq!(since(change.epoch), CROSS, epsilon = 1e-6);
+    for (k, s) in got.rows.iter().enumerate().take(102) {
+        assert_abs_diff_eq!(energy(s), E0 + (P - 100.0) * since(s.orbit.epoch), epsilon = 1e-6);
+        assert_relative_eq!(array_power(&p, &env[0], s), P, max_relative = 1e-9);
+        let off = if k < 101 { 0.0 } else { PI / 3.0 };
+        assert_abs_diff_eq!(got.errors[k], off, epsilon = 1e-9);
+    }
+    let [before, last] = [840, 900].map(|k| got.rows[k]);
+    assert_relative_eq!(array_power(&p, &env[0], &last), P / 2.0, max_relative = 1e-9);
+    assert_abs_diff_eq!(energy(&last) - energy(&before), 60.0 * (P / 2.0 - 100.0), epsilon = 1e-6);
+}
+
+#[test]
+#[ignore = "dataset: gm_de440, pck00011"]
+fn a_mode_change_does_not_depend_on_the_attitude_after_it() {
+    // All three wheels lost at 101 s, the sample that turns, or at 150 s, in the turn: the change at 100.5 s and every
+    // sample up to the loss keep their bits.
+    let env = scene();
+    let base = trace(&pointed(vec![]), &env);
+    for (seconds, lost) in [(101.0, 101), (150.0, 150)] {
+        let failure = |i| Event::Failure(ID, at(seconds), Failure::Wheel(i));
+        let got = trace(&pointed((0..3).map(failure).collect()), &env);
+        assert_eq!(format!("{:?}", got.changes), format!("{:?}", base.changes), "{lost}");
+        assert_eq!(base.changes.len(), 1);
+        let upto = |t: &Trace| format!("{:?}", &t.rows[..=lost]);
+        assert_eq!(upto(&got), upto(&base), "{lost}");
+        let [turned, other] = [&got, &base].map(|t| energy(&t.rows[900]).to_bits());
+        assert_ne!(turned, other, "{lost}: the turns differ");
+    }
 }
 
 /// What a run of the closed-form craft with `normal_body`, controlled or not, answers.
