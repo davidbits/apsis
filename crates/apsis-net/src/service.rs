@@ -78,10 +78,9 @@ impl Twin for Service {
         &self,
         _: Request<Empty>,
     ) -> Result<Response<Self::PredictionsStream>, Status> {
-        let latest = WatchStream::new(self.prediction.clone()).filter_map(|p| {
-            p.last()?.stop.as_ref()?;
-            Some(wire::prediction(&p).map_err(Status::from))
-        });
-        Ok(Response::new(Box::pin(latest)))
+        let mut seen = session::Parts::default();
+        let growing = WatchStream::new(self.prediction.clone())
+            .filter_map(move |p| Some(wire::unsent(&mut seen, &p)?.map_err(Status::from)));
+        Ok(Response::new(Box::pin(growing)))
     }
 }

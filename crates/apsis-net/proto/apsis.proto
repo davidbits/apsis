@@ -1,6 +1,7 @@
 syntax = "proto3"; package apsis.v1; // SI; epoch: sfixed64 ns past J2000 in ET; duration: sfixed64 ns
 service Twin { rpc Submit(Input) returns (Outcome); rpc Health(Empty) returns (Sources); // one Source per --telemetry
-  rpc Estimates(Empty) returns (stream Plan); rpc Predictions(Empty) returns (stream Prediction); } // latest, newer
+  rpc Estimates(Empty) returns (stream Plan); rpc Predictions(Empty) returns (stream Prediction); // latest, then what each newer value adds
+  }
 message Empty {} message Frame { sint32 centre = 1; sint32 orientation = 2; }
 message State { sfixed64 epoch = 1; Frame frame = 2; repeated double r = 3; repeated double v = 4; } // 3 each, m, m/s
 message Estimate { uint32 spacecraft = 1; State state = 2; repeated double covariance = 3; } // 21, or 0: none
@@ -23,6 +24,9 @@ message Plan { bytes digest = 1; repeated Estimate spacecraft = 2; // each at th
 message Prediction { bytes plan = 1; optional sfixed64 fork = 2; optional sfixed64 until = 3; string stop = 4;
   repeated Estimate samples = 5; repeated Crossing events = 6; // samples by epoch, then id; stop "": ran to its end
   repeated Violation violations = 7; repeated Margin least = 8; // a Margin per constraint, in order; stop not "": no least
+  // A message holds the parts the client has not had. `first`: the index of its first sample in all of `samples`; 0
+  // replaces what came before. Samples, craft, events, violations, changes and outcomes append; `least`, `open` and
+  uint64 first = 9; bool ended = 10; // `stop` are as of this message
   repeated Craft craft = 11; // one per sample, in that order
   repeated Violation open = 12; // open at this message's end, or before the error: no end
   repeated Change changes = 13; repeated Flown outcomes = 14; World last = 15; } // last: the plan's end, off the grid

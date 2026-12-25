@@ -5,7 +5,7 @@ use crate::ingest::Health;
 use crate::proto::{
     self, event::Event as Ev, failure::Part, input::Input as Msg, observe::Measurement as Meas,
 };
-use crate::session::Prediction;
+use crate::session::{Parts, Prediction};
 use apsis_core::estimate::{Covariance, CovarianceError, EstimatedState, Provenance};
 use apsis_core::filter::{Measurement, Observation};
 use apsis_core::frame::FrameId;
@@ -381,9 +381,9 @@ fn margin(least: Option<(f64, Epoch)>) -> Result<proto::Margin, WireError> {
     Ok(proto::Margin { value: least.map(|(value, _)| value), epoch })
 }
 
-/// The parts of a finished prediction as one message.
+/// Consecutive parts of a prediction as one message, without its `first`.
 pub(crate) fn prediction(parts: &[Arc<Prediction>]) -> Result<proto::Prediction, WireError> {
-    let end = parts.last().expect("a finished prediction has a part");
+    let end = parts.last().expect("a message has a part");
     let origin = end.provenance.origin;
     let stop = end.stop.as_ref().and_then(|stop| stop.as_ref().err());
     let violations = parts.iter().flat_map(|p| &p.violations);
@@ -402,11 +402,30 @@ pub(crate) fn prediction(parts: &[Arc<Prediction>]) -> Result<proto::Prediction,
         events: parts.iter().flat_map(|p| &p.events).map(crossing).collect::<Result<_, _>>()?,
         violations: violations.map(violation).collect::<Result<_, _>>()?,
         least: end.least.iter().copied().map(margin).collect::<Result<_, _>>()?,
+        first: 0,
+        ended: end.stop.is_some(),
         craft: crafts(samples()),
         open: end.open.iter().map(violation).collect::<Result<_, _>>()?,
         changes: changes.map(change).collect::<Result<_, _>>()?,
         outcomes: outcomes.map(flown).collect::<Result<_, _>>()?,
         last: last.transpose()?,
+    })
+}
+
+/// The parts that a client which had `seen` has not had, as one message: all of them after another prediction's,
+/// `None` if there are none. `seen` becomes `parts`.
+pub(crate) fn unsent(
+    seen: &mut Parts,
+    parts: &Parts,
+) -> Option<Result<proto::Prediction, WireError>> {
+    // A prediction keeps its first part for as long as it grows.
+    let grown = seen.first().zip(parts.first()).is_some_and(|(a, b)| Arc::ptr_eq(a, b));
+    let from = if grown { seen.len() } else { 0 };
+    *seen = parts.clone();
+    (from < parts.len()).then(|| {
+        let samples = parts[..from].iter().flat_map(|p| &p.samples);
+        let first = samples.map(|w| w.spacecraft.len() as u64).sum();
+        Ok(proto::Prediction { first, ..prediction(&parts[from..])? })
     })
 }
 

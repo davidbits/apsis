@@ -14,7 +14,7 @@ use apsis_io::{
 };
 use apsis_net::proto::{self, failure::Part, input::Input as Msg, observe::Measurement as Meas};
 use apsis_net::proto::{event::Event as Ev, outcome::Outcome as Out, twin_client::TwinClient};
-use apsis_net::session::{CAPACITY, Drafts, Prediction, Reply, Session, spawn};
+use apsis_net::session::{CAPACITY, Drafts, Parts, Prediction, Reply, Session, spawn};
 use apsis_net::wire::{self, WireError};
 use apsis_net::{ingest::Health, service};
 use apsis_sim::branch::{BranchError, Origin, Provenance as Forked};
@@ -31,7 +31,7 @@ use std::{fs::File, sync::Arc, time::Duration};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, watch};
 use tonic::transport::{Channel, Endpoint, Server, server::TcpIncoming};
-use tonic::{Code, Request};
+use tonic::{Code, Request, Streaming};
 
 const SECOND: i64 = 1_000_000_000;
 type Client = TwinClient<Channel>;
@@ -425,6 +425,79 @@ fn a_refused_frame_or_an_unknown_spacecraft_is_an_outcome_and_is_recorded() {
     assert_eq!(frames, [(moved_in, None), (Input::Schedule(stray_in), None)]);
 }
 
+/// Appends `m` to what a client holds of a prediction, as `apsis.proto` says to.
+fn append(held: &mut proto::Prediction, m: proto::Prediction) {
+    if m.first == 0 {
+        *held = m;
+        return;
+    }
+    assert_eq!((held.samples.len() as u64, &held.plan, held.ended), (m.first, &m.plan, false));
+    let before = std::mem::replace(held, m);
+    held.first = 0;
+    held.samples.splice(0..0, before.samples);
+    held.craft.splice(0..0, before.craft);
+    held.events.splice(0..0, before.events);
+    held.violations.splice(0..0, before.violations);
+    held.changes.splice(0..0, before.changes);
+    held.outcomes.splice(0..0, before.outcomes);
+}
+
+/// The next prediction, its messages appended up to its end.
+async fn whole(stream: &mut Streaming<proto::Prediction>) -> proto::Prediction {
+    let mut held = proto::Prediction::default();
+    while !held.ended {
+        append(&mut held, stream.message().await.expect("streams").expect("a message"));
+    }
+    held
+}
+
+/// The parts of the prediction of a session on [`scenario`].
+fn finished() -> Parts {
+    let done = spawn(scenario(), File::create("/dev/null").expect("opens"));
+    drop(done.inputs);
+    done.thread.join().expect("no panic").expect("recorded");
+    done.prediction.borrow().clone()
+}
+
+/// The states of `parts`' samples, by epoch, then id.
+fn states(parts: &[Arc<Prediction>]) -> Vec<proto::State> {
+    let worlds = parts.iter().flat_map(|p| &p.samples);
+    let craft = worlds.flat_map(|w| &w.spacecraft);
+    craft.map(|c| wire::state(&c.orbit).expect("fits")).collect()
+}
+
+fn sent(p: &proto::Prediction) -> Vec<proto::State> {
+    p.samples.iter().filter_map(|e| e.state.clone()).collect()
+}
+
+#[test]
+fn predictions_arrive_part_by_part_and_a_late_client_gets_them_in_one_message() {
+    let parts = finished();
+    assert!(parts.len() > 3);
+    let (mut session, _taken) = hand();
+    let (publish, published) = watch::channel(parts[..1].into());
+    session.prediction = published;
+    let (rt, mut client) = connect(&session, vec![]);
+    rt.block_on(async {
+        let mut stream = client.predictions(proto::Empty {}).await.expect("opens").into_inner();
+        let mut held = proto::Prediction::default();
+        for (from, to) in [(0, 1), (1, 3), (3, parts.len())] {
+            publish.send_replace(parts[..to].into());
+            let m = stream.message().await.expect("streams").expect("a part");
+            let first = states(&parts[..from]).len() as u64;
+            assert_eq!((m.first, sent(&m)), (first, states(&parts[from..to])));
+            assert_eq!((m.ended, m.stop.as_str()), (to == parts.len(), ""));
+            append(&mut held, m);
+        }
+        let mut late = client.predictions(proto::Empty {}).await.expect("opens").into_inner();
+        assert_eq!(late.message().await.expect("streams"), Some(held.clone()));
+        // Another prediction, its first part not the one seen: it replaces.
+        publish.send_replace(finished()[..2].into());
+        let newer = stream.message().await.expect("streams").expect("newer");
+        assert_eq!((newer.first, sent(&newer)), (0, states(&parts[..2])));
+    });
+}
+
 /// Values whose bits a careless conversion loses.
 const TINY: f64 = f64::MIN_POSITIVE / 2.0;
 
@@ -573,6 +646,7 @@ fn every_value_of_a_part_crosses_bit_for_bit() {
         until: Some(t0()),
         stop: RunError::InvalidPlan.to_string(),
         samples: vec![estimate.clone()],
+        ended: true,
         craft: vec![craft_message()],
         open: vec![open],
         changes,
@@ -729,43 +803,13 @@ fn estimates_and_predictions_give_the_current_plan_then_a_newer_one() {
             covariance: vec![],
         };
         assert_eq!(first.spacecraft[0], estimate(0));
-        ordered(&predictions.message().await.expect("streams").expect("one"), origin(&s, &s.plan));
+        ordered(&whole(&mut predictions).await, origin(&s, &s.plan));
         let outcome = submit(&mut client, msg(Msg::Schedule(m))).await;
         let newer = plans.message().await.expect("streams").expect("a newer plan");
         assert_eq!((outcome, newer.digest.len()), (Some(Out::Plan(newer.digest)), 32));
-        ordered(
-            &predictions.message().await.expect("streams").expect("newer"),
-            origin(&s, twin.plan()),
-        );
+        ordered(&whole(&mut predictions).await, origin(&s, twin.plan()));
     });
     finish(rt, client, session, &file, &s);
-}
-
-#[test]
-fn a_prediction_is_sent_when_it_is_finished_its_parts_as_one_message() {
-    let done = spawn(scenario(), File::create("/dev/null").expect("opens"));
-    drop(done.inputs);
-    done.thread.join().expect("no panic").expect("recorded");
-    let parts = done.prediction.borrow().clone();
-    assert!(parts.len() > 1);
-    let (mut session, _taken) = hand();
-    let (publish, published) = watch::channel(parts[..parts.len() - 1].into());
-    session.prediction = published;
-    let (rt, mut client) = connect(&session, vec![]);
-    let message = rt.block_on(async {
-        let mut stream = client.predictions(proto::Empty {}).await.expect("opens").into_inner();
-        // The unfinished one is taken first.
-        settle().await;
-        publish.send_replace(parts.clone());
-        stream.message().await.expect("streams").expect("one")
-    });
-    let want: Vec<_> = parts
-        .iter()
-        .flat_map(|p| &p.samples)
-        .flat_map(|w| w.spacecraft.iter().map(|c| wire::state(&c.orbit).expect("fits")))
-        .collect();
-    let got: Vec<_> = message.samples.into_iter().filter_map(|e| e.state).collect();
-    assert_eq!((got, message.stop.as_str()), (want, ""));
 }
 
 #[test]
