@@ -2012,6 +2012,26 @@ mod tests {
 
     #[test]
     #[ignore = "dataset: de440s, gm_de440, pck00011"]
+    fn a_campaign_is_refused_while_a_controlled_craft_burns() {
+        let ((f, e), id, mut p) = (around(), SpacecraftId(0), controlled());
+        let craft = p.world.spacecraft_mut(id).expect("one craft");
+        craft.propellant_mass = 1.0;
+        let start = craft.orbit.epoch + Unit::Second * 30;
+        let thrust = Thrust { force: Vector3::x() * 1e-3, isp: 300.0, axes: Axes::Rtn };
+        let burn = FiniteBurn { start, duration: Unit::Second * 60, thrust };
+        p.schedule = Schedule::new(vec![Event::Burn(id, burn)]);
+        let mut run = Run::with_subsystems(p, &f, &[], &[], &e, None).expect("valid plan");
+        (0..2).for_each(|_| assert!(run.next_sample().expect("propagates").is_some()));
+        let mut branch = run.fork().expect("at a sample");
+        let campaign = Campaign { seed: 9, variations: vec![] };
+        let applied = campaign.apply(3, &run.plan.schedule, run.world(), &mut branch);
+        assert_eq!(applied, Err(BranchError::Spacecraft));
+        assert_eq!((&branch.at, branch.provenance().until), (&run.checkpoint(), None));
+        assert_eq!(branch.plan.world.config(), run.plan.world.config());
+    }
+
+    #[test]
+    #[ignore = "dataset: de440s, gm_de440, pck00011"]
     fn a_twins_update_on_a_sample_charges_its_pulses_once() {
         // Without noise the new plan's sample 0 is the run's sample at the update: the same pulses from the same tank.
         // At the start, where no sample was taken before, and at 60 s.
