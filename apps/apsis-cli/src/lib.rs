@@ -11,6 +11,7 @@ mod serve;
 
 use anyhow::{Context, bail, ensure};
 use apsis_core::{catalogue::Sgp4, state::CartesianState, time};
+use apsis_io::campaign::{event_columns, spread_path, write_csv, write_spread_csv};
 use apsis_io::catalogue;
 use apsis_io::record::{
     Output, Product, changes_path, constraint_paths, covariance_path, encode, encode_changes,
@@ -19,10 +20,10 @@ use apsis_io::record::{
     read_violations, subsystems_path, track_path, write_tracks,
 };
 use apsis_io::scenario::{self, Format, Scenario};
-use apsis_io::{campaign::event_columns, campaign::write_csv, trajectory};
+use apsis_io::trajectory;
 use apsis_net::catalogue::{CELESTRAK, Group, Query};
 use apsis_sim::branch::{Branch, predict};
-use apsis_sim::campaign::{CampaignError, Outcome, record, summarize};
+use apsis_sim::campaign::{Campaign, CampaignError, Outcome, Spread, record_each, summarize};
 use apsis_sim::clock::ClockMode;
 use apsis_sim::optimise::{Status, optimise};
 use apsis_sim::run::{Plan, Run, RunError, StateEvent};
@@ -84,7 +85,8 @@ enum Command {
         #[arg(long, value_parser = output_format)]
         out: Output,
     },
-    /// Run the scenario's `[monte_carlo]` campaign; write `--out` (a row a branch) and `<stem>.summary.csv`.
+    /// Run the scenario's `[monte_carlo]` campaign; write `--out` (a row a branch), `<stem>.summary.csv` and
+    /// `<stem>.spread.csv`.
     MonteCarlo {
         scenario: PathBuf,
         /// Number of branches.
@@ -543,6 +545,74 @@ fn solve(
     Ok(())
 }
 
+/// Branches run at a time: their tracks are held until added to the spread, in branch order.
+const CHUNK: usize = 64;
+
+/// The `n` branches of the campaign `c` in order, the sample epochs of the run without variations and the
+/// branches' spread about it (ADR 0057).
+fn run_campaign(
+    s: &Scenario,
+    c: &Campaign,
+    n: NonZeroUsize,
+    threads: NonZeroUsize,
+) -> anyhow::Result<(Vec<Outcome>, Vec<Epoch>, Spread)> {
+    let (plan, fork) = fork_at_start(s)?;
+    let spacecraft = plan.world.config().len();
+    let (events, inputs) = (event_columns(s), vec![OnceLock::new(); n.get()]);
+    let branch = |k: usize| {
+        let mut b = fork.clone();
+        let drawn = c.apply(k as u64, &plan.schedule, &plan.world, &mut b)?;
+        inputs[k].set(drawn).expect("each k is built once");
+        Ok(b)
+    };
+    let drain = |k: usize, r| {
+        let mut track = vec![];
+        let outputs = record_each(r, &events, |w| {
+            track.extend(w.spacecraft.iter().map(|s| s.orbit.to_vector()));
+        })?;
+        let inputs = inputs[k].get().expect("applied first").clone();
+        Ok((Outcome { inputs, outputs }, track))
+    };
+    let (mut nominal, mut worlds) = (fork.clone().start()?, vec![]);
+    while let Some(world) = nominal.next_sample()? {
+        worlds.push(world.clone());
+    }
+    let epochs: Vec<_> = worlds.iter().map(|w| w.spacecraft[0].orbit.epoch).collect();
+    let (mut spread, mut outcomes) = (Spread::new(worlds), vec![]);
+    let cancel = AtomicBool::new(false);
+    for first in (0..n.get()).step_by(CHUNK) {
+        let results = predict(
+            threads,
+            CHUNK.min(n.get() - first),
+            &cancel,
+            |k| branch(first + k),
+            |k, r| drain(first + k, r),
+        );
+        for (r, k) in results.into_iter().zip(first as u64..) {
+            let (o, track) = r.map_err(|e| match e {
+                RunError::Branch(e) => CampaignError::Branch(k, e),
+                e => CampaignError::Run(k, e),
+            })?;
+            let finite = o.outputs[..7 * spacecraft].iter().all(|x| x.is_finite());
+            ensure!(finite, CampaignError::NotFinite(k));
+            spread.add(&track);
+            outcomes.push(o);
+        }
+    }
+    Ok((outcomes, epochs, spread))
+}
+
+/// Writes every file or, on failure, none.
+fn write_together(files: &[(PathBuf, Vec<u8>)]) -> anyhow::Result<()> {
+    for (i, (path, bytes)) in files.iter().enumerate() {
+        if let Err(e) = fs::write(path, bytes) {
+            files[..i].iter().try_for_each(|(written, _)| fs::remove_file(written))?;
+            return Err(e).with_context(|| path.display().to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Runs the scenario's campaign of `n` branches (ADR 0039); no file is written unless every branch succeeds.
 fn monte_carlo(
     path: &Path,
@@ -553,27 +623,8 @@ fn monte_carlo(
 ) -> anyhow::Result<()> {
     let s = scenario::load(path)?;
     let c = s.campaign.as_ref().context("the scenario has no [monte_carlo] table")?;
-    let (plan, fork) = fork_at_start(&s)?;
-    let spacecraft = plan.world.config().len();
-    let (events, inputs) = (event_columns(&s), vec![OnceLock::new(); n.get()]);
-    let branch = |k: usize| {
-        let mut b = fork.clone();
-        let drawn = c.apply(k as u64, &plan.schedule, &plan.world, &mut b)?;
-        inputs[k].set(drawn).expect("each k is built once");
-        Ok(b)
-    };
-    let drain = |k: usize, r| {
-        let outputs = record(r, &events)?;
-        Ok(Outcome { inputs: inputs[k].get().expect("applied first").clone(), outputs })
-    };
-    let results = predict(workers(threads), n.get(), &AtomicBool::new(false), branch, drain);
-    let outcomes = results.into_iter().zip(0..).map(|(r, k)| match r {
-        Err(RunError::Branch(e)) => Err(CampaignError::Branch(k, e)),
-        Err(e) => Err(CampaignError::Run(k, e)),
-        Ok(o) if o.outputs[..7 * spacecraft].iter().all(|x| x.is_finite()) => Ok(o),
-        Ok(_) => Err(CampaignError::NotFinite(k)),
-    });
-    let outcomes: Vec<_> = outcomes.collect::<Result<_, _>>()?;
+    let (outcomes, epochs, spread) = run_campaign(&s, c, n, workers(threads))?;
+    let spacecraft = s.plan.world.config().len();
     let summary = summarize(&outcomes, spacecraft);
     let (mut branches, mut table) = (vec![], vec![]);
     write_csv(&mut branches, &mut table, &s, c, &outcomes, &summary)?;
@@ -587,13 +638,17 @@ fn monte_carlo(
             writeln!(stdout, "{name} covariance {:?}", row.iter().collect::<Vec<_>>())?;
         }
     }
-    let summary_path = out.with_extension("summary.csv");
-    fs::write(out, &branches).with_context(|| out.display().to_string())?;
-    if let Err(e) = fs::write(&summary_path, &table) {
-        fs::remove_file(out)?;
-        return Err(e).with_context(|| summary_path.display().to_string());
+    let mut along = vec![];
+    write_spread_csv(&mut along, &s, outcomes.len(), &epochs, &spread)?;
+    let files = [
+        (out.to_path_buf(), branches),
+        (out.with_extension("summary.csv"), table),
+        (spread_path(out), along),
+    ];
+    write_together(&files)?;
+    for (path, _) in &files {
+        writeln!(stdout, "wrote {}", path.display())?;
     }
-    writeln!(stdout, "wrote {}\nwrote {}", out.display(), summary_path.display())?;
     Ok(())
 }
 

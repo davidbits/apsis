@@ -1,7 +1,7 @@
 //! `apsis monte-carlo` (ADR 0039): the branches file against the library, the summary file, thread count,
 //! the dropped covariance, the refusals and a failing branch.
 
-use apsis_io::campaign::{event_columns, write_csv};
+use apsis_io::campaign::{event_columns, read_spread, spread_path, write_csv};
 use apsis_io::scenario::{self, Scenario};
 use apsis_sim::campaign::{Outcome, record, summarize};
 use apsis_sim::run::Run;
@@ -191,6 +191,59 @@ fn a_summary_path_that_cannot_be_written_removes_the_branches_file() {
     let err = apsis(&words).expect_err("summary unwritable");
     assert!(err.contains("c.summary.csv"), "{err}");
     assert!(!out.exists());
+}
+
+#[test]
+fn a_spread_path_that_cannot_be_written_removes_the_other_two_files() {
+    let d = dir("mc_spread_dir");
+    fs::create_dir(d.join("out/c.spread.csv")).expect("directory in the way");
+    let path = write(&d, TABLE);
+    let out = d.join("out/c.csv");
+    let words = ["monte-carlo", &path, "--runs", "3", "--out", out.to_str().expect("utf-8")];
+    let err = apsis(&words).expect_err("spread unwritable");
+    assert!(err.contains("c.spread.csv"), "{err}");
+    assert!(!out.exists() && !d.join("out/c.summary.csv").exists());
+}
+
+#[test]
+#[ignore = "dataset: de440s"]
+fn the_spread_of_a_shipped_campaign_ends_at_the_summarys_covariance_on_any_thread_count() {
+    // More than one chunk of 64.
+    const RUNS: &str = "70";
+    let d = dir("mc_spread");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/leo-campaign.toml");
+    let out = d.join("out/c.csv");
+    let written = |threads| {
+        let words = ["monte-carlo", path, "--runs", RUNS, "--threads", threads, "--out"];
+        let stdout = apsis(&[&words[..], &[out.to_str().expect("utf-8")]].concat()).expect("runs");
+        (stdout, fs::read_to_string(spread_path(&out)).expect("spread file"))
+    };
+    let (stdout, text) = written("1");
+    assert!(written("8").1 == text, "the spread's bytes depend on the threads");
+    text.lines().take(3).for_each(|l| eprintln!("{l}"));
+
+    let s = scenario::load(Path::new(path)).expect("loads");
+    let spread = read_spread(&s, &spread_path(&out)).expect("reads").expect("written");
+    // A day at 60 s; the fork's own sample has no row.
+    assert_eq!((spread.branches, spread.rows.len()), (70, 1440));
+    let last = spread.rows.last().expect("rows");
+    assert_eq!(last.epoch, s.plan.end);
+    let lines = stdout.lines().filter_map(|l| l.split_once(" covariance ["));
+    let want: Vec<Vec<f64>> = lines
+        .map(|(_, l)| {
+            l.trim_end_matches(']').split(", ").map(|x| x.parse().expect("number")).collect()
+        })
+        .collect();
+    assert_eq!(want.len(), 6);
+    let got = last.covariance.matrix();
+    for i in 0..6 {
+        for j in 0..6 {
+            // Relative to the two sigmas, as an entry may be near zero.
+            let bound = 1e-12 * (want[i][i] * want[j][j]).sqrt();
+            let error = (got[(i, j)] - want[i][j]).abs();
+            assert!(error <= bound, "C {i} {j}: {error} for {bound}");
+        }
+    }
 }
 
 /// `HEAD` on the ephemeris, which gives the Earth's radius, with an altitude floor on `s` that some draws of
