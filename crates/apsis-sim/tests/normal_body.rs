@@ -22,23 +22,25 @@ use apsis_core::control::{
     Axis, Control, ControlState, Couple, Direction, Law, Sensors, Target, Wheel,
 };
 use apsis_core::ephemeris::Ephemeris;
-use apsis_core::force::ForceModel;
+use apsis_core::force::{ForceModel, PointMass};
 use apsis_core::frame::FrameId;
 use apsis_core::propagator::{Integrator, Method};
 use apsis_core::state::CartesianState;
 use apsis_core::subsystem::{
     Array, Battery, Environment, Failure, Mode, Quantity, Rule, SubsystemState, Subsystems,
-    Sunlight,
+    Sunlight, Thermal,
 };
 use apsis_sim::constraint::{Constraint, Level, Limit};
 use apsis_sim::run::{Plan, Run, RunError};
 use apsis_sim::schedule::{Event, Schedule};
+use apsis_sim::snapshot::{read, write};
 use apsis_sim::subsystem::{Change, Crossing, power};
 use apsis_sim::world::{SpacecraftConfig, SpacecraftId, SpacecraftState, World, WorldState};
 use hifitime::{Duration, Epoch, Unit};
 use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector3};
-use std::{env, f64::consts::PI, path::Path, sync::Arc};
+use std::{env, f64::consts::PI, iter::from_fn, path::Path, sync::Arc};
 
+const MU: f64 = 3.986004418e14;
 /// IAU 2012 Resolution B2, m.
 const AU: f64 = 149_597_870_700.0;
 /// The array's power facing the Sun at 1 AU, W.
@@ -454,6 +456,139 @@ fn a_mode_change_does_not_depend_on_the_attitude_after_it() {
         let [turned, other] = [&got, &base].map(|t| energy(&t.rows[900]).to_bits());
         assert_ne!(turned, other, "{lost}: the turns differ");
     }
+}
+
+/// A 6878 km circular orbit that starts under the Sun, so it passes through the shadow half a turn on.
+fn leo(e: &Ephemeris) -> CartesianState {
+    let frame = FrameId::EARTH_J2000;
+    let sun = e.state(10, frame, at(0.0)).expect("Sun").position.normalize();
+    let side = sun.cross(&Vector3::z()).normalize();
+    let r = 6878e3;
+    let (position, velocity) = (sun * r, side * (MU / r).sqrt());
+    CartesianState { epoch: at(0.0), frame, position, velocity }
+}
+
+fn point_mass(n: usize) -> Forces {
+    (0..n).map(|_| vec![Box::new(PointMass { mu: MU }) as Box<dyn ForceModel>]).collect()
+}
+
+/// Sun-tracking in mode 0 and radial in mode 1, with a thermal node, which feels where the substeps fall.
+fn leo_parts(normal_body: Option<Vector3<f64>>, modes: Vec<Mode>, rules: Vec<Rule>) -> Subsystems {
+    let thermal =
+        Thermal { capacity: 1e4, absorptance: 0.3, emissivity: 0.8, sun_area: 1.0, area: 1.0 };
+    Subsystems { thermal: Some(thermal), ..parts(normal_body, [0.9, 0.8], modes, rules) }
+}
+
+/// Energy and temperature of each sample of [`tracking_and_rtn_arrays_keep_the_bits_they_had`], as bits.
+const PINNED: [[u64; 2]; 11] = [
+    [0x411e_8480_0000_0000, 0x4072_2000_0000_0000],
+    [0x4124_73f3_4253_80c9, 0x4073_c72c_d4ca_8b79],
+    [0x4122_90f5_d1d3_882f, 0x4075_29c4_fe21_fad8],
+    [0x4121_0338_b138_7c5f, 0x4075_a699_6f4d_7c07],
+    [0x4114_4ad1_6270_f8be, 0x4074_92dd_b7a3_c48a],
+    [0x40fa_3cc5_89c3_e2f5, 0x4073_d88c_0d98_65ef],
+    [0, 0x4073_5554_a44c_a94c],
+    [0x40ff_4bad_aacd_fea0, 0x4073_a0ed_b8e9_dab3],
+    [0x4118_1d32_6a23_342b, 0x4074_6feb_f57e_4dc0],
+    [0x4123_36e8_0f97_c3e2, 0x4075_2839_c41d_1bec],
+    [0x4127_d211_2843_f3da, 0x4076_121c_fb65_b800],
+];
+/// Its changes: ns after the start, and the mode after each.
+const PINNED_CHANGES: [(i128, u16); 4] =
+    [(224_776_032_976, 1), (1_495_371_045_711, 0), (3_286_582_256_357, 0), (5_260_629_123_719, 1)];
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn tracking_and_rtn_arrays_keep_the_bits_they_had() {
+    // Not a reference value: the run without `normal_body`, pinned from the code before the field
+    // existed (main at "open T-0421 to T-0424"), by this scene with the field left out of the `Array`. 6000 s of LEO with both edges of the shadow; the
+    // array tracks the Sun until 6e5 J, then lies radial until 4.5e5 J. A controlled craft and one without control
+    // read the same: only a body array's subsystems follow the attitude's pieces.
+    let e = ephemeris(true);
+    let env = environments(&e, 399, 2);
+    let modes = vec![mode(300.0, None), mode(500.0, Some(Vector3::x()))];
+    let below = Rule { rising: false, ..rising(4.5e5, Some(0)) };
+    let subs = leo_parts(None, modes, vec![rising(6e5, Some(1)), below]);
+    let start = (about_z(0.5), Vector3::zeros());
+    let turned = wheeled(Target::Rtn(UnitQuaternion::identity()), 628.0);
+    let crafts =
+        vec![craft(leo(&e), Some(turned), start, subs.clone()), craft(leo(&e), None, start, subs)];
+    let forces = point_mass(2);
+    let p = plan(crafts, 6000.0, 600.0, vec![]);
+    let mut run = Run::with_subsystems(p, &forces, &[], &[], &env, None).expect("valid plan");
+    let (mut rows, mut changes) = (vec![], [vec![], vec![]]);
+    while let Some(w) = run.next_sample().expect("propagates") {
+        let read = [0, 1].map(|i| {
+            let z = w.spacecraft[i].subsystems.expect("subsystems");
+            [z.energy, z.temperature].map(|x| x.expect("a part").to_bits())
+        });
+        assert_eq!(read[0], read[1], "sample {}", rows.len());
+        rows.push(read[0]);
+        for c in run.changes() {
+            let ns = (c.epoch - at(0.0)).total_nanoseconds();
+            changes[c.spacecraft.0 as usize].push((ns, c.mode));
+        }
+    }
+    assert_eq!(rows, PINNED);
+    assert_eq!(changes[0], PINNED_CHANGES);
+    assert_eq!(changes[1], PINNED_CHANGES);
+}
+
+/// A body array in LEO under a noisy control that follows the mode: toward the Sun, then, from 2e4 J of charge on,
+/// along the track.
+fn noisy(e: &Ephemeris, normal_body: Option<Vector3<f64>>) -> Plan {
+    let modes = vec![mode(300.0, None), mode(300.0, Some(Vector3::y()))];
+    let subs = leo_parts(normal_body, modes, vec![rising(E0 + 2e4, Some(1))]);
+    let mut control = on_mode();
+    (control.sensors.attitude, control.sensors.rate) = (1e-5, 1e-6);
+    let q = (off_sun(PI / 3.0), Vector3::zeros());
+    plan(vec![craft(leo(e), Some(control), q, subs)], 300.0, 7.3, vec![])
+}
+
+/// Every sample still to come with the changes delivered beside it, then the final world.
+fn drain(mut run: Run) -> Vec<String> {
+    let mut all: Vec<_> = from_fn(|| {
+        let w = run.next_sample().expect("propagates").map(|w| format!("{w:?}"))?;
+        Some(format!("{w} {:?}", run.changes()))
+    })
+    .collect();
+    all.push(format!("{:?}", run.finish().expect("propagates").state()));
+    all
+}
+
+#[test]
+#[ignore = "dataset: de440s, gm_de440, pck00011"]
+fn resume_at_each_sample_and_a_fork_keep_the_bits_of_a_body_array() {
+    let e = ephemeris(true);
+    let (env, forces, mus) = (environments(&e, 399, 1), point_mass(1), vec![MU]);
+    let p = noisy(&e, Some(skew()[0]));
+    let start = |p: &Plan, cut| {
+        Run::with_subsystems(p.clone(), &forces, &[], &[], &env, cut).expect("valid")
+    };
+    let mut run = start(&p, None);
+    let (mut all, mut cuts) = (vec![], vec![run.checkpoint()]);
+    let (mut branch, mut changes) = (None, 0);
+    while let Some(w) = run.next_sample().expect("propagates") {
+        let w = format!("{w:?}");
+        changes += run.changes().len();
+        all.push(format!("{w} {:?}", run.changes()));
+        cuts.push(run.checkpoint());
+        if all.len() == 10 {
+            branch = run.fork();
+        }
+    }
+    all.push(format!("{:?}", run.finish().expect("propagates").state()));
+    // The change, the turn after it and the array's attitude are all in what is compared.
+    assert_eq!(changes, 1);
+    assert_ne!(drain(start(&noisy(&e, None), None)), all);
+    for (k, cut) in cuts.iter().enumerate() {
+        let mut file = vec![];
+        write(&mut file, &p, &mus, cut).expect("writes");
+        let cut = read(&file[..], &p, &mus).expect("own snapshot reads");
+        assert_eq!(drain(start(&p, Some(cut))), all[k..], "resumed at {k}");
+    }
+    let branch = branch.expect("ten samples delivered");
+    assert_eq!(drain(branch.start().expect("starts")), all[10..]);
 }
 
 /// What a run of the closed-form craft with `normal_body`, controlled or not, answers.
