@@ -2266,3 +2266,24 @@ The entries below are in merge order; "Next, in order" near the end of this sect
 - The test author's throwaway loop (T-0393) found a missing refusal (NaN in a resumed hold) before the model
   existed: letting a test author build a disposable model is worth its tokens for a loop with carried state.
 
+## 2026-12-25: T-0399 to T-0412
+
+- `hifitime`'s `Epoch` orders and compares in TAI rounded to the ns, so two ET epochs 1 ns apart can tie and
+  two scales of one instant can subtract to different lengths: a run hung on it (454 of 2000 random plans).
+  Every order in `apsis-sim` and the scenario's range checks now go through the ET duration (`schedule::et`);
+  a new comparison of two `Epoch`s is a defect until shown otherwise. A candidate for an `xtask` check.
+- A fixed-step attitude's stored step is carried state: three tasks (T-0388's fix, T-0403, T-0409) each
+  closed one case. The rule that ended it is the simplest one: the configured step after every step.
+- "No bit moves" in a contract for a fix of diverging runs cannot hold for the runs that diverged: say
+  "onto the bits a restore already gave" (T-0409's accepted exception).
+- A test task dispatched before its model's contract and stub are on `main` cannot pass `verify` (T-0404):
+  commit the pair and the stub together, always. A stub that copies a source file goes stale when another
+  task edits that file: remake it before the model task starts (T-0406's).
+- A timed test near its limit fails the batch check under load even on thread CPU time (17.99 ms against
+  16.67 ms). The remedy was less work per frame (to 3.5 to 6.7 ms), not a looser limit.
+- A lead's `check > log; grep ...` line reports the exit of the last command: the failed batch check came
+  back as exit 0. Print the gate's own exit code.
+- A session that publishes a prediction in parts gives its first part in 12 ms where the whole took 1.1 s;
+  the 21 ms draft of ADR 0059 was no measurement (13.1 ms measured, 0.3 to 0.4 s a revolution with a
+  controller at 0.1 s).
+

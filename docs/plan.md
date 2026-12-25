@@ -30,10 +30,9 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   `start.sh`, the surface and core `verify`, the stamp, the stop hook, the tier refusal, the commit-size rule
   per tier, and `merge` over a moved `main`. **Not yet run: a real agent carrying a contract through it**
   (the harness calling the hooks, a `builder` reading its own pictures), and `mutants` since the change.
-- Last batch check: whole gate ok at the T-0405 merge (15b14b97; 2026-12-25, 1734 tests, none skipped). The
-  one before failed at 59bcdc82 on the viewer's crowded-frame test (17.99 ms against 16.67 ms under load);
-  T-0405 took the frame to 3.5 to 6.7 ms (marks near the cursor compared by index, event names searched once
-  each). Merges since: 4 (T-0409 with T-0408; T-0401; T-0407; T-0412). **Batch check and review due at the next merge.**
+- Last batch check: whole gate ok at the T-0411 merge (d28c18bd; 2026-12-25, 1788 tests, none skipped), with
+  its batch review (T-0405, T-0409): no finding; the palette's name index and the marks by index assume a
+  fixed event list, which T-0413 was told to rebuild under a live session. Merges since: 0.
 - Batch review at the T-0403 merge (T-0396, T-0399): the last review's six findings are closed; two new ones,
   both in T-0405 (the map's bright track outside the timeline's window; a viewport closed by its cross stays
   the active one).
@@ -135,11 +134,16 @@ is in `docs/log.md` (search it with `rg`); decisions are in `docs/adr/`. The met
   **T-0406** (L14, `scenario.rs`; contract and stub written, **not dispatched before L11 is merged**, and
   after T-0412 has left `scenario.rs`: rebase task/T-0404 on `main` first; the `"mode"` target is
   `{ mode = [axis, to] }`, a decision to add to ADR 0053's block); **T-0413** (builder, V8: the viewer's step 5, a live twin with predictions as they grow, the margin
-  board and alerts; pictures); **T-0410** (test-author, R1) under **T-0411** (numerics-engineer, R2:
-  `Outcome`, `Run::outcomes`; then `reviewer`); **T-0414** (test-author, L8) under **T-0415** (numerics-engineer, L9, with the
-  twin's double pulse charge and `run.rs` about 510; **after T-0411 has left `run.rs`**; then `reviewer`
-  and `numerics-validator`). S2 (`twin.rs`, `branch.rs`, the viewer's `command.rs`) waits for T-0413 and
+  board and alerts; pictures); **T-0414** (L8, 12 tests, reviewed, fixed, rebased on `main`) under **T-0415**
+  (numerics-engineer, L9, with the twin's double pulse charge and `run.rs` about 510; running; then
+  `reviewer` and `numerics-validator`). S2 (`twin.rs`, `branch.rs`, the viewer's `command.rs`) waits for T-0413 and
   T-0415.
+- **R1 and R2 are merged** (T-0410, T-0411; reviewed): `schedule::Outcome`, `Fate`, `Run::outcomes()`; a
+  checkpoint carries nothing new, `VERSION` 21, the benchmark + 0.0013 %. Undecided by the ADR and the
+  tests: at the plan's end an `Open` burn is published after a maneuver of the same craft there. Next of the
+  run's files: R3 with R4 (`constraint::margin`, `subsystem::power`; R4 takes `run.rs` after T-0415), R5
+  (the files; `apsis-io`, `apsis-cli`, `estimate.rs`; it also owns `scenario.rs`, so before or after T-0406,
+  not beside), R6 (`apsis-net`, 40 lines, any time now), then R7 in the viewer after T-0413.
 - T-0412 is merged (reviewed): the optimiser, `Branch`'s staleness and the scenario's range checks order by
   ET. Left, no task: `constraint.rs` `Tally::fold` orders a `Daily` window by `Epoch`'s order (off by 1 ns
   on a tied pair; with the tallies-across-estimates pair after R4); `apsis-io` `ccsds/oem.rs` about 71
